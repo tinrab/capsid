@@ -1,36 +1,32 @@
-//! Error categories retained across local HTTP and SSH transport boundaries.
+use std::{error::Error, fmt, io};
 
 use serde::{Deserialize, Serialize};
-use std::{error::Error, fmt, io};
 
 use crate::store::StoreError;
 
-/// Stable categories independent of diagnostic wording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
-    /// The selected resource does not exist.
     NotFound,
-    /// A request conflicts with accepted state.
+
     Conflict,
-    /// The owner cannot currently admit this operation.
+
     Busy,
-    /// A finite operation allowance is exhausted, independently of server capacity.
+
     QuotaExceeded,
-    /// Durable storage has no capacity.
+
     StorageFull,
-    /// Input failed boundary validation.
+
     InvalidInput,
-    /// The caller lacks authority.
+
     PermissionDenied,
-    /// The outcome may be uncertain because a deadline expired.
+
     TimedOut,
-    /// An internal or unclassified failure.
+
     Internal,
 }
 
 impl Category {
-    /// Another startup attempt cannot repair an explicit rejection of unchanged intent.
     pub(crate) fn is_terminal_startup_rejection(self) -> bool {
         matches!(
             self,
@@ -42,7 +38,6 @@ impl Category {
         )
     }
 
-    /// HTTP status associated with this category.
     pub fn status(self) -> u16 {
         match self {
             Self::NotFound => 404,
@@ -56,7 +51,7 @@ impl Category {
             Self::Internal => 500,
         }
     }
-    /// Classify a response that carries no Cell error body.
+
     pub fn from_status(status: u16) -> Self {
         match status {
             404 => Self::NotFound,
@@ -70,7 +65,7 @@ impl Category {
             _ => Self::Internal,
         }
     }
-    /// Retain actionable error kinds at existing I/O interfaces.
+
     pub fn io_kind(self) -> io::ErrorKind {
         match self {
             Self::NotFound => io::ErrorKind::NotFound,
@@ -83,7 +78,7 @@ impl Category {
             Self::Internal => io::ErrorKind::Other,
         }
     }
-    /// Classify host failures without discarding the original diagnostic.
+
     pub fn from_io(error: &io::Error) -> Self {
         if let Some(category) = Self::retained(error) {
             return category;
@@ -100,16 +95,17 @@ impl Category {
         }
     }
 
-    /// Recover a typed boundary rejection through bounded transport wrappers.
     pub(crate) fn retained(mut error: &(dyn Error + 'static)) -> Option<Self> {
         for _ in 0..16 {
             if let Some(boundary) = error.downcast_ref::<BoundaryError>() {
                 return Some(boundary.code);
             }
+
             // A store rejection wrapped as an I/O error keeps its category.
             if let Some(store) = error.downcast_ref::<StoreError>() {
                 return Some(Self::from_store(store));
             }
+
             error = if let Some(inner) = error
                 .downcast_ref::<io::Error>()
                 .and_then(io::Error::get_ref)
@@ -123,25 +119,22 @@ impl Category {
     }
 }
 
-/// Classified error body shared by every Cell HTTP boundary.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoundaryError {
-    /// A safe diagnostic suitable for the caller.
     pub error: String,
-    /// Stable category independent of the diagnostic wording.
+
     pub code: Category,
 }
+
 impl BoundaryError {
-    /// Construct a classified diagnostic.
     pub fn new(code: Category, error: impl Into<String>) -> Self {
         Self {
             code,
             error: error.into(),
         }
     }
-    /// Decode a response. Bodies not produced by Cell, such as framework rejections,
-    /// are classified by their HTTP status.
+
     pub fn response(status: u16, bytes: &[u8]) -> io::Error {
         serde_json::from_slice::<Self>(bytes)
             .unwrap_or_else(|_| {
@@ -152,20 +145,21 @@ impl BoundaryError {
             })
             .into_io()
     }
-    /// Convert to an I/O error without flattening its category.
+
     pub fn into_io(self) -> io::Error {
         io::Error::new(self.code.io_kind(), self)
     }
 }
+
 impl fmt::Display for BoundaryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.error)
     }
 }
+
 impl Error for BoundaryError {}
 
 impl Category {
-    /// Classify a store rejection.
     pub(crate) fn from_store(error: &StoreError) -> Self {
         match error {
             StoreError::NotFound { .. } => Self::NotFound,
@@ -200,7 +194,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_wrapped_store_rejection_keeps_its_category() {
+    fn test_a_wrapped_store_rejection_keeps_its_category() {
         let wrapped = io::Error::other(StoreError::Conflict("taken".into()));
         assert_eq!(Category::from_io(&wrapped), Category::Conflict);
         let twice = io::Error::other(io::Error::other(StoreError::Busy("full")));

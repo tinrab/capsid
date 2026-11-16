@@ -1,6 +1,8 @@
-//! Guest barrier owned by PID 1. User processes stay stopped across VM restore.
+use std::{
+    fs, io, thread,
+    time::{Duration, Instant},
+};
 
-use super::{Agent, MainProcess, error_result};
 use cell_protocol::{
     GuestResult,
     checkpoint::{Action, Phase, Status, VERSION},
@@ -9,12 +11,10 @@ use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
-use std::{
-    fs, io, thread,
-    time::{Duration, Instant},
-};
 
-pub(super) struct Barrier {
+use super::{Agent, MainProcess, error_result};
+
+pub(crate) struct Barrier {
     status: Status,
     stopped: Vec<(i32, u64)>,
 }
@@ -32,6 +32,7 @@ impl Barrier {
             stopped: Vec::new(),
         }
     }
+
     fn bind(&mut self, checkpoint: &str, attempt: &str) -> io::Result<()> {
         if self.status.checkpoint != checkpoint
             || !matches!(self.status.phase, Phase::Quiesced | Phase::Bound)
@@ -43,14 +44,17 @@ impl Barrier {
                 "restored checkpoint or attempt does not match its barrier",
             ));
         }
+
         self.status.attempt = attempt.into();
         self.status.phase = Phase::Bound;
         Ok(())
     }
+
     fn quiesce(&mut self, main: i32) -> io::Result<()> {
         if std::process::id() != 1 {
             return Err(io::Error::other("checkpoint barrier requires guest PID 1"));
         }
+
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let mut moving = false;
@@ -70,6 +74,7 @@ impl Barrier {
                 if task.kernel || matches!(task.state, 'T' | 't' | 'Z' | 'X') {
                     continue;
                 }
+
                 moving = true;
                 if self.stopped.len() >= 4096 {
                     return Err(io::Error::other("too many guest processes to checkpoint"));
@@ -84,24 +89,29 @@ impl Barrier {
                     Err(failure) => return Err(failure.into()),
                 }
             }
+
             if !moving {
                 if !inspect(main)?.is_some_and(|task| !matches!(task.state, 'Z' | 'X')) {
                     return Err(io::Error::other(
                         "application exited before checkpoint quiescence",
                     ));
                 }
+
                 self.status.phase = Phase::Quiesced;
                 return Ok(());
             }
+
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "guest processes did not quiesce",
                 ));
             }
+
             thread::sleep(Duration::from_millis(5));
         }
     }
+
     fn release(&self) -> io::Result<()> {
         for &(pid, ticks) in &self.stopped {
             if inspect(pid)?
@@ -117,7 +127,7 @@ impl Barrier {
     }
 }
 
-pub(super) fn handle(
+pub(crate) fn handle(
     agent: &mut Agent,
     envelope: &str,
     version: u32,
@@ -127,6 +137,7 @@ pub(super) fn handle(
         if version != VERSION {
             return Err(io::Error::other("unsupported checkpoint capability"));
         }
+
         let checkpoint = match &action {
             Action::Prepare { checkpoint }
             | Action::Bind { checkpoint, .. }
@@ -144,6 +155,7 @@ pub(super) fn handle(
                     "restore envelope does not match new attempt",
                 ));
             }
+
             let barrier = agent
                 .checkpoint
                 .as_mut()
@@ -152,12 +164,14 @@ pub(super) fn handle(
             agent.attempt.clone_from(attempt);
             return Ok(barrier.status.clone());
         }
+
         if envelope != agent.attempt {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "checkpoint request belongs to another attempt",
             ));
         }
+
         let cancelling = matches!(&action, Action::Cancel { .. });
         match action {
             Action::Prepare { checkpoint } => {
@@ -169,6 +183,7 @@ pub(super) fn handle(
                     {
                         return Err(io::Error::other("checkpoint identity was already released"));
                     }
+
                     if agent.boot.is_management()
                         || agent.stop_deadline.is_some()
                         || !matches!(&agent.main, MainProcess::Started { process, .. } if process.outcome.is_none())
@@ -177,9 +192,11 @@ pub(super) fn handle(
                             "checkpoint requires a running application",
                         ));
                     }
+
                     agent.checkpoint =
                         Some(Barrier::new(checkpoint.clone(), agent.attempt.clone()));
                 }
+
                 let barrier = agent
                     .checkpoint
                     .as_mut()
@@ -189,6 +206,7 @@ pub(super) fn handle(
                         "another checkpoint owns this guest barrier",
                     ));
                 }
+
                 if barrier.status.phase == Phase::Preparing {
                     let MainProcess::Started { process, .. } = &agent.main else {
                         return Err(io::Error::other("checkpoint has no application process"));
@@ -213,6 +231,7 @@ pub(super) fn handle(
                 if barrier.status.checkpoint != checkpoint {
                     return Err(io::Error::other("another checkpoint owns this barrier"));
                 }
+
                 let cancel = cancelling;
                 if (cancel && barrier.status.phase == Phase::Bound)
                     || (!cancel && barrier.status.phase != Phase::Bound)
@@ -221,6 +240,7 @@ pub(super) fn handle(
                         "checkpoint must be rebound before restore resume; cancel belongs to the source attempt",
                     ));
                 }
+
                 barrier.release()?;
                 let mut status = barrier.status.clone();
                 status.phase = Phase::Running;
@@ -242,6 +262,7 @@ struct Task {
     ticks: u64,
     kernel: bool,
 }
+
 fn inspect(pid: i32) -> io::Result<Option<Task>> {
     let text = match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(text) => text,

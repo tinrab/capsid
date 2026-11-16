@@ -1,4 +1,12 @@
-//! Authenticated command polling and bounded immutable artifact acquisition.
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::http::Method;
+use tokio::sync::watch;
 
 use super::{
     dispatch::{Asset, CHUNK_BYTES, Image, Poll, Polled},
@@ -14,21 +22,14 @@ use crate::{
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::WorkerJournal,
 };
-use axum::http::Method;
-use std::{
-    io::{self, Write},
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-use tokio::sync::watch;
 
-pub(super) struct Task {
+pub(crate) struct Task {
     session: watch::Sender<Option<(Session, bool)>>,
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
     error: Arc<Mutex<Option<String>>>,
 }
+
 impl Task {
     pub fn start(root: PathBuf) -> io::Result<Self> {
         ArtifactCache::configure(&root, None)?;
@@ -50,6 +51,7 @@ impl Task {
                         Err(e) => Some(e.to_string()),
                     };
                 }
+
                 let selected = *current.borrow_and_update();
                 if let Some((session, volumes)) = selected {
                     let result = tokio::select! {
@@ -92,6 +94,7 @@ impl Task {
                         {
                             eprintln!("worker execution poll: {error}");
                         }
+
                         *slot = error;
                     }
                 }
@@ -101,6 +104,7 @@ impl Task {
                     _=tokio::time::sleep(Duration::from_millis(200))=>{},
                 }
             }
+
             cancel_downloads(&mut downloads).await;
         });
         Ok(Self {
@@ -110,6 +114,7 @@ impl Task {
             error,
         })
     }
+
     pub fn update(&self, session: Option<(Session, bool)>) {
         self.session.send_if_modified(|old| {
             if *old == session {
@@ -120,9 +125,11 @@ impl Task {
             }
         });
     }
+
     pub fn error(&self) -> Option<String> {
         self.error.lock().ok().and_then(|v| v.clone())
     }
+
     pub async fn shutdown(self) {
         let _ = self.stop.send(true);
         let _ = self.task.await;
@@ -172,6 +179,7 @@ async fn poll(
             }
         }
     }
+
     let management_image = helper.filter(|_| prefer_management || application.is_none());
     let request = Poll {
         volumes: volumes.then(|| journal.volume_report()).transpose()?,
@@ -200,15 +208,18 @@ async fn poll(
             "execution reply belongs to another worker session",
         ));
     }
+
     if let Some(snapshot) = reply.volumes {
         journal.accept_volumes(session, &snapshot)?;
     }
+
     if let Some(networks) = reply.private_networks {
         let path = root.join("private-networks.json");
         if host::read_json::<Vec<Network>>(&path).ok().as_ref() != Some(&networks) {
             host::atomic_json(&path, &networks)?;
         }
     }
+
     if let Some(ack) = reply.acknowledged {
         if !observation.as_ref().is_some_and(|o| {
             o.instance.id == ack.instance
@@ -220,8 +231,10 @@ async fn poll(
                 "controller acknowledged a different execution observation",
             ));
         }
+
         journal.acknowledge_execution(ack.instance, ack.attempt, ack.sequence)?;
     }
+
     if let Some(delivery) = reply.delivery {
         if delivery.cluster != member.cluster.id
             || delivery.node != session.node
@@ -233,8 +246,10 @@ async fn poll(
                 "execution command belongs to another worker session",
             ));
         }
+
         journal.accept_execution(&delivery)?;
     }
+
     if let Some(image) = &reply.image {
         let expected = if let Some(id) = image.management {
             journal
@@ -292,6 +307,7 @@ async fn install(root: &Path, session: Session, image: &Image) -> io::Result<()>
         if cached {
             continue;
         }
+
         let mut staging =
             tokio::task::block_in_place(|| tempfile::NamedTempFile::new_in(writer.staging()?))?;
         let mut offset = 0;
@@ -320,9 +336,11 @@ async fn install(root: &Path, session: Session, image: &Image) -> io::Result<()>
                     "artifact chunk length differs from its manifest",
                 ));
             }
+
             tokio::task::block_in_place(|| staging.write_all(&bytes))?;
             offset += bytes.len() as u64;
         }
+
         tokio::task::block_in_place(|| -> io::Result<()> {
             staging.as_file().sync_all()?;
             writer.publish(object, staging.path())
@@ -361,12 +379,12 @@ fn wanted(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use super::*;
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn cached_image_verification_allows_heartbeats_on_a_single_executor_worker()
+    async fn test_cached_image_verification_allows_heartbeats_on_a_single_executor_worker()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let image = tokio::task::block_in_place(|| -> io::Result<Image> {

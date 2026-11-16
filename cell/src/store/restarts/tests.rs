@@ -1,9 +1,10 @@
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::{
     domain::{Instance, InstanceSpec, ObservedState, RequestId, Runtime},
     restart::{Policy, delay_ms},
 };
-use std::collections::BTreeSet;
 
 fn instance(
     store: &mut ControllerStore,
@@ -40,7 +41,7 @@ fn schedule(store: &mut ControllerStore, instance: &Instance) -> Result<Plan, St
 }
 
 #[test]
-fn backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attempt()
+fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attempt()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("controller.db");
@@ -77,7 +78,7 @@ fn backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attempt()
 }
 
 #[test]
-fn stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_later_manual_start()
+fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_later_manual_start()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("controller.db");
@@ -107,7 +108,7 @@ fn stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_later_
 }
 
 #[test]
-fn quiescing_unknown_execution_preserves_its_original_uncertain_history()
+fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
@@ -181,13 +182,14 @@ fn worker(node: crate::domain::NodeId) -> Candidate {
 }
 
 #[test]
-fn a_remote_instance_restarts_on_its_own_worker_after_it_reports_termination()
+fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_termination()
 -> Result<(), Box<dyn std::error::Error>> {
+    use std::num::NonZeroU64;
+
     use crate::{
         domain::{CleanupState, NodeId, WorkerRecord},
         execution::{Observation, command_receipt},
     };
-    use std::num::NonZeroU64;
 
     let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
     let node = NodeId::new();

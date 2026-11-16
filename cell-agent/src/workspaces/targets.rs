@@ -1,5 +1,3 @@
-//! A private writable tree with a read-only application view underneath FUSE.
-
 use std::{
     fs,
     io::{self, Read as _},
@@ -7,24 +5,25 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::platform;
 use nix::mount::MsFlags;
 use rustix::{
     fs::{Mode, OFlags, ResolveFlags},
     mount::{MoveMountFlags, OpenTreeFlags},
 };
 
+use crate::platform;
+
 const OPEN_DIRECTORY: OFlags = OFlags::PATH
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW);
 
-pub(super) struct Tree {
+pub(crate) struct Tree {
     writable: OwnedFd,
     visible: OwnedFd,
 }
 
-pub(super) struct Target {
+pub(crate) struct Target {
     directory: OwnedFd,
     parent: OwnedFd,
     name: String,
@@ -53,7 +52,7 @@ fn pinned(fd: &OwnedFd) -> PathBuf {
 }
 
 impl Tree {
-    pub(super) fn prepare() -> io::Result<Self> {
+    pub(crate) fn prepare() -> io::Result<Self> {
         // /run belongs to init, not the application overlay or its quotas.
         fs::create_dir("/run/cell-workspaces")?;
         nix::mount::mount(
@@ -75,6 +74,7 @@ impl Tree {
                 "reserved workspace root contains application files",
             ));
         }
+
         nix::mount::mount(
             Some("/run/cell-workspaces/tree"),
             &destination_path,
@@ -106,13 +106,14 @@ impl Tree {
         Ok(Self { writable, visible })
     }
 
-    pub(super) fn target(&self, target: &str) -> io::Result<Target> {
+    pub(crate) fn target(&self, target: &str) -> io::Result<Target> {
         cell_protocol::workspace::validate_target(target)?;
         let tail = &target["/workspaces/".len()..];
         let mut directory = self.writable.try_clone()?;
         for component in tail.split('/') {
             directory = ensure_directory(&directory, component)?;
         }
+
         let (parent, name) = tail.rsplit_once('/').unwrap_or((".", tail));
         // NO_XDEV rejects an ancestor already hidden by another mount. Resolve
         // against the pinned read-only view, never an application-provided root.
@@ -125,7 +126,7 @@ impl Tree {
 }
 
 impl Target {
-    pub(super) fn install(&self, staging: &Path) -> io::Result<()> {
+    pub(crate) fn install(&self, staging: &Path) -> io::Result<()> {
         let mounted =
             rustix::mount::open_tree(rustix::fs::CWD, staging, OpenTreeFlags::OPEN_TREE_CLOEXEC)?;
         rustix::mount::move_mount(
@@ -138,14 +139,14 @@ impl Target {
         Ok(())
     }
 
-    pub(super) fn cleanup_path(&self) -> PathBuf {
+    pub(crate) fn cleanup_path(&self) -> PathBuf {
         // The pinned parent is on the read-only view. No writable path lookup
         // or open on the potentially blocked FUSE filesystem is needed here.
         PathBuf::from(format!("/proc/1/fd/{}", self.parent.as_raw_fd())).join(&self.name)
     }
 }
 
-pub(super) fn is_fuse(path: &Path) -> io::Result<bool> {
+pub(crate) fn is_fuse(path: &Path) -> io::Result<bool> {
     let fd = rustix::fs::open(path, OPEN_DIRECTORY, Mode::empty())?;
     // statfs on FUSE calls the serving process and can block indefinitely.
     // Kernel mount metadata identifies even a disconnected mount without I/O.

@@ -1,13 +1,12 @@
-//! Formatter ownership proof for application disk preparation.
+use std::{io, path::Path};
 
 use super::{Disk, GroupPhase, GroupRecord, Owner, read_group};
 use crate::{
     domain::{AttemptId, InstanceId, ProcessIdentity},
     host, supervisor, versions,
 };
-use std::{io, path::Path};
 
-pub(super) fn preparation_group(
+pub(crate) fn preparation_group(
     root: &Path,
     instance: InstanceId,
     snapshot: &supervisor::Snapshot,
@@ -33,8 +32,6 @@ pub(super) fn preparation_group(
     Ok(Some(group))
 }
 
-/// Inspect the final sole-writer receipt after supervisor death and terminate
-/// its recorded formatter. An unobserved spawn remains uncertain.
 pub(crate) fn recover_formatter(
     root: &Path,
     instance: InstanceId,
@@ -43,6 +40,7 @@ pub(crate) fn recover_formatter(
     if snapshot.host_boot_id != host::boot_id()? || host::process_is_live(&snapshot.supervisor)? {
         return Ok(());
     }
+
     if let Some(group) = preparation_group(root, instance, snapshot)?
         && let GroupPhase::Formatting { process } = &group.phase
     {
@@ -59,9 +57,11 @@ pub(crate) fn preparation_terminated(
     if snapshot.host_boot_id != host::boot_id()? {
         return Ok(true);
     }
+
     if host::process_is_live(&snapshot.supervisor)? {
         return Ok(false);
     }
+
     if let Some(group) = preparation_group(root, instance, snapshot)? {
         return group.available(root);
     }

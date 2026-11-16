@@ -1,11 +1,11 @@
-//! Observe actual execution before reconciling durable group reservations.
-
-use crate::domain::ObservedState;
-use crate::host;
-use crate::runs::RunError;
-use crate::store::{ControllerStore, StoreError, job_groups::Observation};
-use crate::worker::Worker;
-use crate::workload::Lifecycle;
+use crate::{
+    domain::ObservedState,
+    host,
+    runs::RunError,
+    store::{ControllerStore, StoreError, job_groups::Observation},
+    worker::Worker,
+    workload::Lifecycle,
+};
 
 pub(crate) fn poll(worker: &Worker, store: &mut ControllerStore) -> Result<(), RunError> {
     let mut observations = Vec::new();
@@ -16,6 +16,7 @@ pub(crate) fn poll(worker: &Worker, store: &mut ControllerStore) -> Result<(), R
         {
             workload = store.remove_workload(&member.workload.to_string(), member.remove)?;
         }
+
         let run = store.job_run(
             &workload.id.to_string(),
             workload
@@ -53,6 +54,7 @@ pub(crate) fn poll(worker: &Worker, store: &mut ControllerStore) -> Result<(), R
             terminated,
         });
     }
+
     store.reconcile_job_groups(&observations, &host::boot_time()?)?;
     Ok(())
 }

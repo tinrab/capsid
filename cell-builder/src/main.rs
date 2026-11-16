@@ -1,9 +1,8 @@
-//! Internal guest-side OCI materializer. Never run filesystem tools on the host.
-
 use std::{
     collections::HashSet,
     fs::{self, File},
     io::{self, Read},
+    num::ParseIntError,
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
@@ -22,7 +21,22 @@ use cell_image::{
 };
 use cell_protocol::{read_frame, write_frame};
 use clap::Parser;
+use thiserror::Error;
 use vsock::{VMADDR_CID_ANY, VsockListener};
+
+#[derive(Debug, Error)]
+enum BuilderError {
+    #[error(transparent)]
+    Image(#[from] cell_image::ImageError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("invalid builder output capacity: {0}")]
+    Capacity(#[source] ParseIntError),
+    #[error("{0}")]
+    Rejected(&'static str),
+}
 
 #[derive(Parser)]
 struct Arguments {
@@ -32,21 +46,29 @@ struct Arguments {
     reference: Option<String>,
 }
 
-fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
+fn run(arguments: Arguments) -> Result<(), BuilderError> {
     let command_line = fs::read_to_string("/proc/cmdline")?;
     let attempt = command_line
         .split_whitespace()
         .find_map(|word| word.strip_prefix("cell.builder="));
     let Some(attempt) = attempt else {
-        return Err("cell-builder can run only inside its managed builder guest".into());
+        return Err(BuilderError::Rejected(
+            "cell-builder can run only inside its managed builder guest",
+        ));
     };
     if !fs::metadata("/dev/vdd")?.file_type().is_block_device() {
-        return Err("builder output is not its assigned block device".into());
+        return Err(BuilderError::Rejected(
+            "builder output is not its assigned block device",
+        ));
     }
+
     let limits = ImageLimits::default();
     if fs::metadata(&arguments.archive)?.len() > limits.source_bytes {
-        return Err("OCI archive exceeds source byte limit".into());
+        return Err(BuilderError::Rejected(
+            "OCI archive exceeds source byte limit",
+        ));
     }
+
     let layout = Path::new("/work/oci");
     unpack_transport(File::open(&arguments.archive)?, layout, &limits)?;
     let image = VerifiedImage::load(layout, arguments.reference.as_deref(), &limits)?;
@@ -60,6 +82,7 @@ fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     if matches!(action, BuilderAction::Reuse) {
         return report(resolution, BuildOutcome::Reused);
     }
+
     image.select_for_unpack(layout)?;
     // Runtime bundle generation resolves users during conversion. Only materialize
     // files here; the application guest owns identity resolution at launch.
@@ -75,9 +98,10 @@ fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     let (count, data_bytes) = measure_tree(root, limits.files)?;
     let capacity = fs::read_to_string("/sys/class/block/vdd/size")?
         .trim()
-        .parse::<u64>()?
+        .parse::<u64>()
+        .map_err(BuilderError::Capacity)?
         .checked_mul(512)
-        .ok_or("builder output capacity overflow")?;
+        .ok_or(BuilderError::Rejected("builder output capacity overflow"))?;
     let output_bytes = filesystem_size(count, data_bytes, capacity)?;
     status(Command::new("/sbin/mke2fs").args([
         "-q",
@@ -105,10 +129,7 @@ fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
     )
 }
 
-fn report(
-    resolution: BuilderResolution,
-    outcome: BuildOutcome,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn report(resolution: BuilderResolution, outcome: BuildOutcome) -> Result<(), BuilderError> {
     let result = BuilderResult {
         resolution,
         outcome,
@@ -118,7 +139,7 @@ fn report(
     Ok(())
 }
 
-fn decide(resolution: &BuilderResolution) -> Result<BuilderAction, Box<dyn std::error::Error>> {
+fn decide(resolution: &BuilderResolution) -> Result<BuilderAction, BuilderError> {
     let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, BUILDER_PORT)?;
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -139,7 +160,9 @@ fn decide(resolution: &BuilderResolution) -> Result<BuilderAction, Box<dyn std::
     let decision: BuilderDecision = read_frame(&mut stream)?;
     if decision.schema_version != BUILDER_PROTOCOL_VERSION || decision.attempt != resolution.attempt
     {
-        return Err("builder decision has the wrong version or attempt".into());
+        return Err(BuilderError::Rejected(
+            "builder decision has the wrong version or attempt",
+        ));
     }
     Ok(decision.action)
 }
@@ -154,6 +177,7 @@ fn measure_tree(path: &Path, limit: u64) -> io::Result<(u64, u64)> {
         if count > limit {
             return Err(io::Error::other("materialized file count limit exceeded"));
         }
+
         let metadata = fs::symlink_metadata(&path)?;
         if metadata.is_file() && inodes.insert((metadata.dev(), metadata.ino())) {
             bytes = bytes
@@ -210,6 +234,7 @@ fn status(command: &mut Command) -> io::Result<()> {
             tail.truncate(STDERR_LIMIT);
         }
     }
+
     let status = child.wait()?;
     // Tool output can contain image-selected filenames. Keep it bounded and
     // escape controls so it cannot add serial protocol records or terminal codes.
@@ -220,6 +245,7 @@ fn status(command: &mut Command) -> io::Result<()> {
     if !detail.is_empty() {
         println!("CELL_BUILDER_TOOL_STDERR:{detail}");
     }
+
     if !status.success() {
         return Err(io::Error::other(format!(
             "{} failed: {status}{}",
@@ -238,29 +264,31 @@ fn main() -> ExitCode {
     match run(Arguments::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let failure = if let Some(error) = error.downcast_ref::<cell_image::ImageError>() {
-                let category = match error {
-                    cell_image::ImageError::UnsupportedPlatform(_) => {
-                        FailureCategory::GuestIncompatible
-                    }
-                    cell_image::ImageError::Invalid(_)
-                    | cell_image::ImageError::Json(_)
-                    | cell_image::ImageError::Spec(_) => FailureCategory::InvalidInput,
-                    cell_image::ImageError::Io(error) => match error.kind() {
-                        io::ErrorKind::InvalidData
-                        | io::ErrorKind::InvalidInput
-                        | io::ErrorKind::UnexpectedEof => FailureCategory::InvalidInput,
-                        io::ErrorKind::StorageFull | io::ErrorKind::OutOfMemory => {
-                            FailureCategory::ResourceLimit
+            let failure = match &error {
+                BuilderError::Image(error) => {
+                    let category = match error {
+                        cell_image::ImageError::UnsupportedPlatform(_) => {
+                            FailureCategory::GuestIncompatible
                         }
-                        _ => FailureCategory::ConversionFailed,
-                    },
-                };
-                ImageFailure::new(category, error)
-            } else if let Some(error) = error.downcast_ref::<io::Error>() {
-                ImageFailure::from_io(error, FailureCategory::ConversionFailed)
-            } else {
-                ImageFailure::new(FailureCategory::ConversionFailed, error)
+                        cell_image::ImageError::Invalid(_)
+                        | cell_image::ImageError::Json(_)
+                        | cell_image::ImageError::Spec(_) => FailureCategory::InvalidInput,
+                        cell_image::ImageError::Io(error) => match error.kind() {
+                            io::ErrorKind::InvalidData
+                            | io::ErrorKind::InvalidInput
+                            | io::ErrorKind::UnexpectedEof => FailureCategory::InvalidInput,
+                            io::ErrorKind::StorageFull | io::ErrorKind::OutOfMemory => {
+                                FailureCategory::ResourceLimit
+                            }
+                            _ => FailureCategory::ConversionFailed,
+                        },
+                    };
+                    ImageFailure::new(category, error)
+                }
+                BuilderError::Io(error) => {
+                    ImageFailure::from_io(error, FailureCategory::ConversionFailed)
+                }
+                error => ImageFailure::new(FailureCategory::ConversionFailed, error),
             };
             if let Ok(command_line) = fs::read_to_string("/proc/cmdline")
                 && let Some(attempt) = command_line
@@ -284,7 +312,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_failure_drains_large_stderr_and_retains_bounded_escaped_cause() {
+    fn test_tool_failure_drains_large_stderr_and_retains_bounded_escaped_cause() {
         let Err(error) = status(Command::new("/bin/sh").args([
             "-c",
             "i=0; while [ $i -lt 64 ]; do printf '%4096s' x >&2; i=$((i+1)); done; printf '\\nCELL_BUILDER_RESULT:forged\\033[31m\\nno space left on device\\n' >&2; exit 17",
@@ -300,12 +328,13 @@ mod tests {
     }
 
     #[test]
-    fn successful_tool_with_stderr_does_not_become_a_failure() -> io::Result<()> {
+    fn test_successful_tool_with_stderr_does_not_become_a_failure() -> io::Result<()> {
         status(Command::new("/bin/sh").args(["-c", "printf 'tool warning\\n' >&2"]))
     }
 
     #[test]
-    fn filesystem_sizing_compacts_small_images_and_rejects_capacity_overflow() -> io::Result<()> {
+    fn test_filesystem_sizing_compacts_small_images_and_rejects_capacity_overflow() -> io::Result<()>
+    {
         let capacity = 512 * 1024 * 1024;
         assert_eq!(
             filesystem_size(20, 2 * 1024 * 1024, capacity)?,

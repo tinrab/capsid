@@ -1,4 +1,11 @@
-//! Single-use enrollment and certificate authorization share SQLite transactions.
+use std::{
+    error::Error,
+    io, iter,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{
     CERT_SECONDS, Certificate, Endpoint, Enrollment, Grant, Identity, MemberInfo, Renewal, Role,
@@ -8,17 +15,10 @@ use crate::{
     domain::NodeId,
     store::{FIRST_MEMBER, Replicated, registry_path},
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::{
-    error::Error,
-    io, iter,
-    net::SocketAddr,
-    path::{Path, PathBuf},
-};
 
-pub(super) struct Registry<'a> {
-    pub(super) connection: Replicated,
-    pub(super) identity: &'a Identity,
+pub(crate) struct Registry<'a> {
+    pub(crate) connection: Replicated,
+    pub(crate) identity: &'a Identity,
 }
 
 struct TokenRecord {
@@ -29,8 +29,7 @@ struct TokenRecord {
     certificate: Option<String>,
 }
 
-/// Every controller's TCP endpoint, in member order.
-pub(super) fn controllers(connection: &Connection) -> io::Result<Vec<Endpoint>> {
+pub(crate) fn controllers(connection: &Connection) -> io::Result<Vec<Endpoint>> {
     let mut statement = connection
         .prepare("SELECT address FROM controllers ORDER BY member")
         .map_err(error)?;
@@ -49,6 +48,7 @@ pub(super) fn controllers(connection: &Connection) -> io::Result<Vec<Endpoint>> 
 fn error(e: impl Error + Send + Sync + 'static) -> io::Error {
     io::Error::other(e)
 }
+
 fn role_name(role: Role) -> &'static str {
     match role {
         Role::Worker => "worker",
@@ -57,7 +57,6 @@ fn role_name(role: Role) -> &'static str {
     }
 }
 
-/// Controller database of the root that holds a `cluster` directory.
 fn controller(directory: &Path) -> PathBuf {
     directory
         .parent()
@@ -66,7 +65,6 @@ fn controller(directory: &Path) -> PathBuf {
 }
 
 impl<'a> Registry<'a> {
-    /// Record the cluster identity in the replicated registry once.
     pub fn initialize(directory: &Path, identity: &'a Identity) -> io::Result<()> {
         let mut connection = Replicated::open_registry(&controller(directory)).map_err(error)?;
         let existing = |connection: &Replicated| -> io::Result<bool> {
@@ -83,6 +81,7 @@ impl<'a> Registry<'a> {
             // which needs this controller's listener running first.
             return Ok(());
         }
+
         if !existing(&connection)? {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -118,13 +117,12 @@ impl<'a> Registry<'a> {
         Self::open(directory, identity).map(|_| ())
     }
 
-    /// Whether the registry already holds a cluster identity, read without
-    /// starting the controller group.
     pub fn initialized(directory: &Path) -> io::Result<bool> {
         let path = registry_path(&controller(directory));
         if !present(&path)? {
             return Ok(false);
         }
+
         let connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(error)?;
@@ -165,9 +163,6 @@ impl<'a> Registry<'a> {
         })
     }
 
-    /// Consume a controller token and register `node` as a new member at
-    /// `address`. A retry with the same token, node, and address returns the
-    /// same member.
     pub fn join_controller(
         &mut self,
         token: &str,
@@ -197,6 +192,7 @@ impl<'a> Registry<'a> {
             }
             return Ok(member as u64);
         }
+
         let token: Option<(String, i64, Option<String>)> = tx
             .query_row(
                 "SELECT role,expires,node FROM tokens WHERE hash=?1",
@@ -215,6 +211,7 @@ impl<'a> Registry<'a> {
                 ));
             }
         }
+
         let node = node.to_string();
         tx.execute(
             "UPDATE tokens SET node=?2 WHERE hash=?1",
@@ -242,8 +239,6 @@ impl<'a> Registry<'a> {
         Ok(member as u64)
     }
 
-    /// Endpoints of every controller except the one in this identity.
-    /// Every controller's endpoint, this controller's first.
     pub fn controller_endpoints(&self) -> io::Result<Vec<Endpoint>> {
         let own = self.identity.endpoint;
         Ok(iter::once(own)
@@ -259,6 +254,7 @@ impl<'a> Registry<'a> {
         if !(1..=3600).contains(&ttl) {
             return Err(io::Error::other("enrollment TTL must be 1..=3600 seconds"));
         }
+
         let token = format!(
             "{}{}",
             uuid::Uuid::new_v4().simple(),
@@ -282,6 +278,7 @@ impl<'a> Registry<'a> {
                 "enrollment receipt capacity is full; retry after old certificates expire",
             ));
         }
+
         tx.execute(
             "INSERT INTO tokens(hash,role,expires) VALUES(?1,?2,?3)",
             params![digest(token.as_bytes()), role_name(role), expires_at],
@@ -304,6 +301,7 @@ impl<'a> Registry<'a> {
                 "enrollment cluster or credential is invalid",
             ));
         }
+
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -337,6 +335,7 @@ impl<'a> Registry<'a> {
                 "enrollment credential has a different role",
             ));
         }
+
         let csr = digest(&request.csr);
         if let Some(accepted_node) = node {
             if accepted_node != request.node.to_string()
@@ -346,6 +345,7 @@ impl<'a> Registry<'a> {
                     "enrollment credential was already consumed by another request",
                 ));
             }
+
             let revoked: bool = tx
                 .query_row(
                     "SELECT revoked FROM nodes WHERE id=?1",
@@ -362,9 +362,11 @@ impl<'a> Registry<'a> {
             )
             .map_err(error);
         }
+
         if current >= expiry {
             return Err(io::Error::other("enrollment credential has expired"));
         }
+
         let exists: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1)",
@@ -377,12 +379,14 @@ impl<'a> Registry<'a> {
                 "node identity is already owned by this cluster",
             ));
         }
+
         let count: u32 = tx
             .query_row("SELECT count(*) FROM nodes", [], |r| r.get(0))
             .map_err(error)?;
         if count >= 1024 {
             return Err(io::Error::other("cluster node identity capacity is full"));
         }
+
         let certificate = pki::sign(
             self.identity,
             request.node,
@@ -464,6 +468,7 @@ impl<'a> Registry<'a> {
             }
             return serde_json::from_str(&record).map_err(error);
         }
+
         tx.execute("DELETE FROM certificates WHERE expires<=?1", [current])
             .map_err(error)?;
         let count: u32 = tx
@@ -478,6 +483,7 @@ impl<'a> Registry<'a> {
                 "node certificate renewal capacity is full until old certificates expire",
             ));
         }
+
         let certificate = pki::sign(
             self.identity,
             member.node,
@@ -516,8 +522,6 @@ impl<'a> Registry<'a> {
         tx.commit().map_err(error)
     }
 
-    /// Forget a controller removed from the group: nodes stop trying its
-    /// endpoint, and its node is revoked. Repeating this changes nothing.
     pub fn remove_controller(&mut self, member: u64) -> io::Result<()> {
         let tx = self
             .connection
@@ -541,7 +545,6 @@ impl<'a> Registry<'a> {
         tx.commit().map_err(error)
     }
 
-    /// Whether `node` is a controller that was removed and revoked.
     pub fn controller_revoked(&self, node: NodeId) -> io::Result<bool> {
         Ok(self
             .connection
@@ -556,7 +559,7 @@ impl<'a> Registry<'a> {
     }
 }
 
-pub(super) fn authorize(
+pub(crate) fn authorize(
     connection: &Connection,
     peer: &str,
     current: i64,
@@ -564,7 +567,7 @@ pub(super) fn authorize(
     authorize_role(connection, peer, current, Role::Worker)
 }
 
-pub(super) fn authorize_proxy(
+pub(crate) fn authorize_proxy(
     connection: &Connection,
     peer: &str,
     current: i64,

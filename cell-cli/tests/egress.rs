@@ -1,12 +1,12 @@
-//! Exercise catalogue administration through the CLI and a real local daemon.
-
 #![cfg(target_os = "linux")]
 
-use std::error::Error;
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::{
+    error::Error,
+    fs,
+    os::unix::fs::PermissionsExt,
+    process::{Child, Command, Output, Stdio},
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 
@@ -40,7 +40,8 @@ fn successful(output: Output) -> Result<Value, Box<dyn Error>> {
 }
 
 #[test]
-fn catalogue_commands_preserve_pins_and_replay_through_the_daemon() -> Result<(), Box<dyn Error>> {
+fn test_catalogue_commands_preserve_pins_and_replay_through_the_daemon()
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     let binaries = root.path().join("bin");
@@ -142,14 +143,16 @@ fn catalogue_commands_preserve_pins_and_replay_through_the_daemon() -> Result<()
 }
 
 #[tokio::test]
-async fn local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch()
+async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch()
 -> Result<(), Box<dyn Error>> {
-    use cell::domain::{InstanceSpec, OperationKind, RequestId};
-    use cell::egress::access::{Definition, Destination, Operation};
-    use cell::egress::grants::{
-        Action, Handle, Issue, Outcome, Reply, Request, Response, Scope, Target,
+    use cell::{
+        domain::{InstanceSpec, OperationKind, RequestId},
+        egress::{
+            access::{Definition, Destination, Operation},
+            grants::{Action, Handle, Issue, Outcome, Reply, Request, Response, Scope, Target},
+        },
+        store::{ControllerStore, WorkerJournal},
     };
-    use cell::store::{ControllerStore, WorkerJournal};
 
     let root = tempfile::tempdir()?;
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;

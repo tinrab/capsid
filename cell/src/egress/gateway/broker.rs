@@ -1,5 +1,3 @@
-//! Fixed-upstream TLS and narrowly forwarded request/response metadata.
-
 use std::{io, sync::Arc, time::Duration};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
@@ -10,7 +8,7 @@ use zeroize::Zeroizing;
 
 use crate::{egress::access::BrokerRoute, error::Category, secrets::Value};
 
-pub(super) fn connector() -> io::Result<TlsConnector> {
+pub(crate) fn connector() -> io::Result<TlsConnector> {
     let certificates = rustls_native_certs::load_native_certs();
     let mut roots = rustls::RootCertStore::empty();
     for certificate in certificates.certs {
@@ -18,9 +16,11 @@ pub(super) fn connector() -> io::Result<TlsConnector> {
             .add(certificate)
             .map_err(|_| io::Error::other("invalid broker TLS trust roots"))?;
     }
+
     if roots.is_empty() {
         return Err(io::Error::other("broker TLS trust roots unavailable"));
     }
+
     let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
@@ -34,7 +34,7 @@ pub(super) fn connector() -> io::Result<TlsConnector> {
     Ok(TlsConnector::from(Arc::new(config)))
 }
 
-pub(super) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
+pub(crate) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
     connector: &TlsConnector,
     route: &BrokerRoute,
     stream: S,
@@ -55,7 +55,7 @@ pub(super) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
         })
 }
 
-pub(super) fn inject(
+pub(crate) fn inject(
     headers: &mut HeaderMap,
     route: &BrokerRoute,
     credential: Value,
@@ -68,6 +68,7 @@ pub(super) fn inject(
             "invalid broker credential",
         ));
     }
+
     let mut joined = Zeroizing::new(Vec::with_capacity(
         route.credential_prefix.len() + bytes.len(),
     ));
@@ -82,7 +83,7 @@ pub(super) fn inject(
     Ok(())
 }
 
-pub(super) fn response_headers(headers: &HeaderMap, route: &BrokerRoute) -> HeaderMap {
+pub(crate) fn response_headers(headers: &HeaderMap, route: &BrokerRoute) -> HeaderMap {
     // Never return reflected credentials, account cookies, routing fields, or
     // authentication challenges from the credential consumer to the guest.
     // A route's own list was validated against those when it was published.

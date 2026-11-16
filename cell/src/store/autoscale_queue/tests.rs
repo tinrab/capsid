@@ -1,10 +1,11 @@
+use std::error::Error;
+
 use super::*;
 use crate::{
     autoscale::{Action, Demand, queue::Activity},
     domain::{AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, RequestId},
     workload::{Spec, State as ReplicaState},
 };
-use std::error::Error;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 

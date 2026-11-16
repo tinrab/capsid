@@ -1,10 +1,3 @@
-//! Metadata-only secret management; values are bounded raw request bodies.
-
-use super::{Action, ApiError, ApiState};
-use crate::{
-    domain::RequestId,
-    secrets::{self, EXPECTED_HEADER, REQUEST_HEADER, Reference},
-};
 use axum::{
     Json,
     body::Bytes,
@@ -13,14 +6,20 @@ use axum::{
 };
 use serde_json::Value;
 
-pub(super) struct Put {
+use super::{Action, ApiError, ApiState};
+use crate::{
+    domain::RequestId,
+    secrets::{self, EXPECTED_HEADER, REQUEST_HEADER, Reference},
+};
+
+pub(crate) struct Put {
     pub name: String,
     pub request_id: RequestId,
     pub expected: Option<Reference>,
     pub value: secrets::Value,
 }
 
-pub(super) async fn put(
+pub(crate) async fn put(
     State(state): State<ApiState>,
     Path(name): Path<String>,
     headers: HeaderMap,
@@ -33,6 +32,7 @@ pub(super) async fn put(
             "managed secrets require daemon --secret-key-file".into(),
         ));
     }
+
     if headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -43,6 +43,7 @@ pub(super) async fn put(
             "secret input requires application/octet-stream".into(),
         ));
     }
+
     let request_id = header(&headers, REQUEST_HEADER)?
         .ok_or_else(|| {
             ApiError(
@@ -93,11 +94,11 @@ fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a s
         .transpose()
 }
 
-pub(super) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     state.call(Action::Secrets).await
 }
 
-pub(super) async fn inspect(
+pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, ApiError> {

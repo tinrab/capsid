@@ -1,10 +1,5 @@
-//! Bounded raw credential delivery, separate from ordinary JSON responses.
+use std::io;
 
-use super::Client;
-use crate::{
-    egress::{gateway::AUTHORITY_TIMEOUT, grants::CredentialRequest},
-    secrets::Value,
-};
 use axum::{
     body::Bytes,
     http::{Method, Request},
@@ -12,8 +7,13 @@ use axum::{
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
-use std::io;
 use zeroize::Zeroizing;
+
+use super::Client;
+use crate::{
+    egress::{gateway::AUTHORITY_TIMEOUT, grants::CredentialRequest},
+    secrets::Value,
+};
 
 impl Client {
     pub(crate) async fn egress_credential(&self, value: &CredentialRequest) -> io::Result<Value> {
@@ -53,6 +53,7 @@ impl Client {
                         "broker credential delivery denied or unavailable",
                     ));
                 }
+
                 if response
                     .headers()
                     .get("content-type")
@@ -67,6 +68,7 @@ impl Client {
                 {
                     return Err(io::Error::other("invalid credential authority response"));
                 }
+
                 let mut body = response.into_body();
                 let mut bytes = Zeroizing::new(Vec::with_capacity(4096));
                 while let Some(frame) = body.frame().await {
@@ -78,8 +80,10 @@ impl Client {
                     if bytes.len().saturating_add(data.len()) > 4096 {
                         return Err(io::Error::other("credential delivery exceeds header bound"));
                     }
+
                     bytes.extend_from_slice(data);
                 }
+
                 if bytes.is_empty() || !bytes.iter().all(|byte| (33..=126).contains(byte)) {
                     return Err(io::Error::other("invalid credential header value"));
                 }

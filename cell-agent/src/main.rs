@@ -1,5 +1,3 @@
-//! Minimal guest init and application supervisor. This executable runs as guest PID 1.
-
 use std::{
     collections::{BTreeMap, VecDeque},
     ffi::CString,
@@ -40,6 +38,7 @@ mod sessions;
 mod transport;
 mod volumes;
 mod workspaces;
+
 use identity::{ApplicationRoot, Identity};
 use transport::Transport;
 
@@ -90,8 +89,10 @@ impl LogBuffer {
             if self.bytes.len() == LOG_CAPACITY {
                 self.bytes.pop_front();
             }
+
             self.bytes.push_back(byte);
         }
+
         self.end += bytes.len() as u64;
     }
 
@@ -161,12 +162,14 @@ impl BootMode {
     fn is_management(&self) -> bool {
         matches!(self, Self::Management { .. })
     }
+
     fn file_owner(&self) -> Option<&ManagementOwner> {
         match self {
             Self::Management { owner } => owner.as_ref(),
             Self::Application { .. } => None,
         }
     }
+
     fn launch(&self) -> Option<&AcceptedLaunch> {
         match self {
             Self::Application { launch } => launch.as_ref(),
@@ -210,11 +213,13 @@ impl Agent {
             _ => Ok(None),
         }
     }
+
     fn forwarding_active(&self) -> bool {
         matches!(&self.main, MainProcess::Started { process, .. } if process.outcome.is_none())
             && self.stop_deadline.is_none()
             && self.checkpoint.is_none()
     }
+
     fn readiness_status(&self) -> Option<cell_protocol::readiness::Status> {
         let MainProcess::Started { context, .. } = &self.main else {
             return None;
@@ -233,9 +238,11 @@ impl Agent {
         status.ready &= self.forwarding_active();
         Some(status)
     }
+
     fn publication_ready(&self) -> bool {
         self.readiness_status().is_none_or(|status| status.ready)
     }
+
     fn state(&self) -> io::Result<GuestState> {
         if self.boot.file_owner().is_some() {
             return Ok(GuestState::FilesReady);
@@ -263,9 +270,11 @@ impl Agent {
         if request.version != VERSION {
             return Ok(error("protocol version or run attempt does not match"));
         }
+
         if request.request_id.is_empty() || request.request_id.len() > 128 {
             return Ok(error("request_id must contain 1 to 128 bytes"));
         }
+
         if let GuestAction::Checkpoint { version, action } = request.action {
             return Ok(checkpoint::handle(
                 self,
@@ -274,9 +283,11 @@ impl Agent {
                 action,
             ));
         }
+
         if request.attempt_id != self.attempt {
             return Ok(error("run attempt does not match"));
         }
+
         if self.checkpoint.is_some()
             && !matches!(
                 request.action,
@@ -297,6 +308,7 @@ impl Agent {
                 {
                     return Ok(error("workspace mounts require an active application boot"));
                 }
+
                 let identity = match self.root.resolve(&binding.user) {
                     Ok(identity) => identity,
                     Err(error) => return Ok(error_result(error)),
@@ -343,11 +355,13 @@ impl Agent {
                 if let Some(message) = &self.mount_failure {
                     return Ok(error(message));
                 }
+
                 if !self.boot.is_management() || self.stop_deadline.is_some() {
                     return Ok(error(
                         "file management requires a dedicated active management boot",
                     ));
                 }
+
                 if self
                     .boot
                     .file_owner()
@@ -355,6 +369,7 @@ impl Agent {
                 {
                     return Ok(error("file management user is immutable within a boot"));
                 }
+
                 let owner = identity::management_owner(&user)?;
                 self.boot = BootMode::Management {
                     owner: Some(ManagementOwner { user, owner }),
@@ -373,6 +388,7 @@ impl Agent {
                         "block volume target overlaps the reserved workspace tree",
                     ));
                 }
+
                 if let Some(old) = &self.volumes {
                     return Ok(if old.bindings == mounts {
                         GuestResult::State {
@@ -382,6 +398,7 @@ impl Agent {
                         error("volume bindings are immutable within a boot")
                     });
                 }
+
                 if !matches!(self.main, MainProcess::Ready)
                     || self.boot.file_owner().is_some()
                     || self.stop_deadline.is_some()
@@ -410,11 +427,13 @@ impl Agent {
                 if let Some(message) = &self.mount_failure {
                     return Ok(error(message));
                 }
+
                 if self.boot.is_management() {
                     return Ok(error(
                         "application launch is forbidden in a file-management boot",
                     ));
                 }
+
                 if let Some(launch) = self.boot.launch() {
                     return Ok(
                         if launch.request_id == request.request_id && launch.action == action {
@@ -428,9 +447,11 @@ impl Agent {
                         },
                     );
                 }
+
                 if self.stop_deadline.is_some() {
                     return Ok(error("application launch is forbidden after stop"));
                 }
+
                 let GuestAction::Launch {
                     workspaces,
                     argv,
@@ -440,12 +461,14 @@ impl Agent {
                 else {
                     unreachable!()
                 };
-                if let Err(message) = validate_command(argv, env) {
-                    return Ok(error(&message));
+                if let Err(error) = validate_command(argv, env) {
+                    return Ok(error_result(error));
                 }
+
                 if let Err(error) = settings.validate() {
                     return Ok(error_result(error));
                 }
+
                 if !workspaces.is_empty() {
                     let Some(mounts) = &self.workspaces else {
                         return Ok(error("guest runtime has no workspace client"));
@@ -461,6 +484,7 @@ impl Agent {
                         Err(failure) => return Ok(error_result(failure)),
                     }
                 }
+
                 self.boot = BootMode::Application {
                     launch: Some(AcceptedLaunch {
                         request_id: request.request_id,
@@ -506,6 +530,7 @@ impl Agent {
                         "exec request_id was already used for a noninteractive command",
                     ));
                 }
+
                 if let Some(record) = self.sessions.get(&request.request_id) {
                     return Ok(
                         if record.argv == argv
@@ -522,9 +547,11 @@ impl Agent {
                         },
                     );
                 }
+
                 if self.execs.len() + self.sessions.len() >= MAX_EXECS {
                     return Ok(error("exec history limit reached for this boot"));
                 }
+
                 let active = self.sessions.values().try_fold(0, |count, record| {
                     record
                         .session
@@ -534,6 +561,7 @@ impl Agent {
                 if active >= cell_protocol::session::MAX_ACTIVE {
                     return Ok(error("streaming exec concurrency limit reached"));
                 }
+
                 let context = match self.exec_context(&argv, &overrides) {
                     Ok(context) => context,
                     Err(error) => return Ok(error_result(error)),
@@ -567,6 +595,7 @@ impl Agent {
                         "exec request_id was already used for a streaming command",
                     ));
                 }
+
                 if let Some(record) = self.execs.get(&request.request_id) {
                     return Ok(if record.argv == argv && record.overrides == overrides {
                         GuestResult::Exec {
@@ -578,16 +607,19 @@ impl Agent {
                         )
                     });
                 }
+
                 if self.stop_deadline.is_some()
                     || !matches!(&self.main, MainProcess::Started { process, .. } if process.outcome.is_none())
                 {
                     return Ok(error("exec requires a running application"));
                 }
+
                 if self.execs.len() + self.sessions.len() >= MAX_EXECS {
                     return Ok(error(
                         "exec history limit reached for this boot; entries cannot be evicted safely",
                     ));
                 }
+
                 let context = match self.exec_context(&argv, &overrides) {
                     Ok(context) => context,
                     Err(error) => return Ok(error_result(error)),
@@ -653,6 +685,7 @@ impl Agent {
         if self.checkpoint.is_some() {
             return Ok(false);
         }
+
         loop {
             match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
                 Ok(WaitStatus::Exited(pid, code)) => self.record_exit(pid, ExitOutcome::Code(code)),
@@ -665,19 +698,23 @@ impl Agent {
                 Err(e) => return Err(e.into()),
             }
         }
+
         if let Some(mounts) = &mut self.workspaces {
             mounts.tick()?;
         }
+
         for record in self.sessions.values_mut() {
             let session = &mut record.session;
             session.tick()?;
         }
+
         let now = Instant::now();
         if self.stop_deadline.is_some_and(|deadline| now >= deadline) {
             // PID 1 and the caller are excluded by kill(-1). The PID-1 guard in
             // main prevents this operation from ever being used on the host.
             let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
         }
+
         if matches!(
             self.state()?,
             GuestState::Exited { .. } | GuestState::LaunchFailed { .. }
@@ -696,6 +733,7 @@ impl Agent {
         {
             return;
         }
+
         if let MainProcess::Started { process, .. } = &mut self.main
             && process.pid == pid
         {
@@ -703,6 +741,7 @@ impl Agent {
             let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
             return;
         }
+
         for record in self.execs.values_mut() {
             let process = &mut record.process;
             if process.pid == pid && process.outcome.is_none() {
@@ -733,13 +772,14 @@ impl Agent {
         if !self.forwarding_active() || self.stop_deadline.is_some() {
             return Err(io::Error::other("exec requires a running application"));
         }
+
         overrides.validate()?;
         let MainProcess::Started { context, .. } = &self.main else {
             unreachable!()
         };
         let mut env = context.env.clone();
         env.extend(overrides.environment.clone());
-        validate_command(argv, &env).map_err(io::Error::other)?;
+        validate_command(argv, &env)?;
         let identity = match &overrides.user {
             Some(user) => self.root.resolve(user)?,
             None => context.identity.clone(),
@@ -768,16 +808,19 @@ fn error_result(error: io::Error) -> GuestResult {
     }
 }
 
-fn validate_command(argv: &[String], env: &BTreeMap<String, String>) -> Result<(), String> {
+fn validate_command(argv: &[String], env: &BTreeMap<String, String>) -> io::Result<()> {
+    let invalid = |message| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
     if argv.is_empty() || argv.len() > 128 || argv[0].is_empty() {
-        return Err("command requires an executable and at most 128 arguments".to_owned());
+        return invalid("command requires an executable and at most 128 arguments");
     }
+
     if argv
         .iter()
         .any(|arg| arg.len() > 4096 || arg.contains('\0'))
     {
-        return Err("argument contains NUL or exceeds 4096 bytes".to_owned());
+        return invalid("argument contains NUL or exceeds 4096 bytes");
     }
+
     if env.len() > 128
         || env.iter().any(|(key, value)| {
             key.is_empty()
@@ -787,7 +830,7 @@ fn validate_command(argv: &[String], env: &BTreeMap<String, String>) -> Result<(
                 || value.contains('\0')
         })
     {
-        return Err("invalid environment name or value".to_owned());
+        return invalid("invalid environment name or value");
     }
     Ok(())
 }
@@ -829,6 +872,7 @@ fn spawn(
             Ok(())
         });
     }
+
     let mut child = command.spawn()?;
     let pid = Pid::from_raw(i32::try_from(child.id()).map_err(io::Error::other)?);
     let stdout = child
@@ -915,6 +959,7 @@ impl Attachments {
             copy: copy::Service::start(transport, agent.attempt.clone())?,
         })
     }
+
     fn update(&mut self, agent: &Agent) -> io::Result<()> {
         self.forwarding.check()?;
         self.sessions.check()?;
@@ -932,6 +977,7 @@ fn run() -> io::Result<()> {
             "cell-agent must run as PID 1 inside the guest",
         ));
     }
+
     let boot = platform::boot()?;
     let transport = Transport::for_platform(boot.platform);
     let attempt = boot.attempt.clone();
@@ -944,16 +990,20 @@ fn run() -> io::Result<()> {
                 Err(error) => return Err(error),
             }
         }
+
         root.initialize_clone(&attempt)?;
     }
+
     // A container runtime provides the resolver configuration.
     if boot.network != Network::Isolated && boot.platform == Platform::Vm {
         root.configure_dns(&attempt)?;
     }
+
     guest::start(&transport)?;
     if boot.platform == Platform::Container && boot.network == Network::Egress {
         guest::start_proxy(&transport)?;
     }
+
     let listener = transport.listen(GUEST_PORT)?;
     let session_registry = sessions::Registry::default();
     listener.set_nonblocking(true)?;
@@ -989,6 +1039,7 @@ fn run() -> io::Result<()> {
         if agent.tick()? {
             break;
         }
+
         if let Some(attachments) = &mut attachments {
             attachments.update(&agent)?;
         }
@@ -1017,12 +1068,14 @@ fn run() -> io::Result<()> {
                             _ => {}
                         }
                     }
+
                     let result = agent.handle(request)?;
                     if agent.checkpoint.is_some() {
                         attachments.take();
                     } else if attachments.is_none() {
                         attachments = Some(Attachments::start(&boot, &transport, &agent)?);
                     }
+
                     if let Some(attachments) = &mut attachments {
                         attachments.update(&agent)?;
                     }
@@ -1046,6 +1099,7 @@ fn run() -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
+
     drop(attachments);
     let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
     sync();
@@ -1068,6 +1122,7 @@ fn main() {
         }
         return;
     }
+
     if args.get(1).is_some_and(|arg| arg == "boot-network") {
         match fs::read_to_string("/proc/cmdline")
             .and_then(|cmdline| BootConfig::from_kernel_command_line(&cmdline))
@@ -1080,6 +1135,7 @@ fn main() {
         }
         return;
     }
+
     if args.get(1).is_some_and(|arg| arg == "container-probe") {
         if let Err(error) = probe::run(args.get(2).is_some_and(|arg| arg == "--gpu")) {
             eprintln!("container probe failed: {error}");
@@ -1087,6 +1143,7 @@ fn main() {
         }
         return;
     }
+
     if args.get(1).is_some_and(|arg| arg == "workspace-client") {
         if let Err(error) = workspaces::run_client(&args[2..]) {
             eprintln!("workspace client failed: {error}");

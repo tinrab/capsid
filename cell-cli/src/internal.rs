@@ -1,5 +1,3 @@
-//! Helper process entry points. Roles spawn these with `cell internal NAME`.
-
 use std::{io, process::ExitCode};
 
 use cell::{
@@ -9,7 +7,7 @@ use cell::{
 
 use crate::args::InternalCommands;
 
-pub(super) fn run(command: &InternalCommands) -> io::Result<ExitCode> {
+pub(crate) fn run(command: &InternalCommands) -> io::Result<ExitCode> {
     match command {
         InternalCommands::PrepareImage { state_dir, id } => {
             preparation::run(state_dir, *id).map(|()| ExitCode::SUCCESS)

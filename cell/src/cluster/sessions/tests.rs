@@ -1,14 +1,16 @@
+use std::collections::BTreeSet;
+
 use super::{
     super::{Enrollment, initialize, now, pki},
     *,
 };
 use crate::domain::{AgentId, RequestId, Runtime};
-use std::collections::BTreeSet;
 
 type Result = std::result::Result<(), Box<dyn Error>>;
+
 #[test]
 fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_report() -> Result {
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     let epoch = registry.next_controller_epoch()?;
     let hello = fixture.hello();
@@ -41,6 +43,7 @@ fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_repo
     );
     Ok(())
 }
+
 struct Fixture {
     root: tempfile::TempDir,
     identity: super::super::Identity,
@@ -49,8 +52,9 @@ struct Fixture {
     tag: AgentTag,
     current: i64,
 }
+
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         let identity = initialize(
             root.path(),
@@ -84,6 +88,7 @@ impl Fixture {
             current,
         })
     }
+
     fn hello(&self) -> Connect {
         Connect {
             protocol: versions::CLUSTER,
@@ -92,6 +97,7 @@ impl Fixture {
             last_controller_epoch: 0,
         }
     }
+
     fn report(&self, session: Session, boot: &str, sequence: u64) -> io::Result<Heartbeat> {
         Ok(Heartbeat {
             protocol: versions::CLUSTER,
@@ -125,7 +131,7 @@ impl Fixture {
 
 #[test]
 fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     let epoch = registry.next_controller_epoch()?;
     let hello = fixture.hello();
@@ -165,9 +171,9 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
 }
 
 #[test]
-fn duplicate_reports_do_not_refresh_liveness_and_stale_or_conflicting_reports_are_refused() -> Result
-{
-    let fixture = Fixture::new()?;
+fn test_duplicate_reports_do_not_refresh_liveness_and_stale_or_conflicting_reports_are_refused()
+-> Result {
+    let fixture = Fixture::create()?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     let epoch = registry.next_controller_epoch()?;
     let hello = fixture.hello();
@@ -214,8 +220,9 @@ fn duplicate_reports_do_not_refresh_liveness_and_stale_or_conflicting_reports_ar
 }
 
 #[test]
-fn newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_cannot_revive() -> Result {
-    let fixture = Fixture::new()?;
+fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_cannot_revive()
+-> Result {
+    let fixture = Fixture::create()?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     let epoch = registry.next_controller_epoch()?;
     let mut hello = fixture.hello();
@@ -288,8 +295,9 @@ fn newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_cannot_r
 }
 
 #[test]
-fn controller_incarnations_require_reconnection_and_reject_a_worker_with_later_history() -> Result {
-    let fixture = Fixture::new()?;
+fn test_controller_incarnations_require_reconnection_and_reject_a_worker_with_later_history()
+-> Result {
+    let fixture = Fixture::create()?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     let first_epoch = registry.next_controller_epoch()?;
     let mut hello = fixture.hello();

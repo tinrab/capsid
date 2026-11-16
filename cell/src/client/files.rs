@@ -44,8 +44,6 @@ enum Connection {
 }
 
 impl Client {
-    /// Copy caller-owned local files into a guest. Only guest paths, content
-    /// identity, and bytes cross the API boundary. Retries reuse the original ID.
     pub async fn copy_into(
         &self,
         resource: &str,
@@ -116,6 +114,7 @@ impl Client {
                         if !matches!(&received, Ok(Response::Complete { .. })) {
                             cancel.cancel();
                         }
+
                         let (sent, mut writer) = sending
                             .join()
                             .map_err(|_| io::Error::other("copy sender stopped unexpectedly"))?;
@@ -154,8 +153,6 @@ impl Client {
         Ok(receipt)
     }
 
-    /// Copy guest data into a client-selected local destination. The receiving
-    /// host verifies metadata and payloads before publication and ignores guest IDs.
     pub async fn copy_out(
         &self,
         resource: &str,
@@ -190,6 +187,7 @@ impl Client {
                     "copy receipt differs from the received snapshot",
                 ));
             }
+
             snapshot.publish(
                 &Root::open(Path::new("/"))?,
                 destination.as_os_str().as_bytes(),
@@ -273,6 +271,7 @@ impl Client {
                 if status != StatusCode::ACCEPTED {
                     return Err(io::Error::other("invalid delegated copy status"));
                 }
+
                 let bytes = Limited::new(reply.into_body(), 64 * 1024)
                     .collect()
                     .await
@@ -280,6 +279,7 @@ impl Client {
                     .to_bytes();
                 return Ok(CopyResponse::Proxy(bytes.to_vec()));
             }
+
             if status == StatusCode::SWITCHING_PROTOCOLS {
                 if reply
                     .headers()
@@ -297,6 +297,7 @@ impl Client {
                     drain: false,
                 }));
             }
+
             let body = Limited::new(reply.into_body(), cell_protocol::MAX_FRAME_BYTES)
                 .collect()
                 .await
@@ -342,6 +343,7 @@ struct SenderFailure {
     stop: CancellationToken,
     complete: bool,
 }
+
 impl Drop for SenderFailure {
     fn drop(&mut self) {
         if !self.complete {
@@ -354,6 +356,7 @@ struct CopyStream<W> {
     inner: W,
     cancelled: Pin<Box<WaitForCancellationFutureOwned>>,
 }
+
 impl<W: AsyncRead + Unpin> AsyncRead for CopyStream<W> {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -367,6 +370,7 @@ impl<W: AsyncRead + Unpin> AsyncRead for CopyStream<W> {
         Pin::new(&mut this.inner).poll_read(context, bytes)
     }
 }
+
 impl<W: AsyncWrite + Unpin> AsyncWrite for CopyStream<W> {
     fn poll_write(
         self: Pin<&mut Self>,
@@ -379,6 +383,7 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for CopyStream<W> {
         }
         Pin::new(&mut this.inner).poll_write(context, bytes)
     }
+
     fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         if this.cancelled.as_mut().poll(context).is_ready() {
@@ -386,6 +391,7 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for CopyStream<W> {
         }
         Pin::new(&mut this.inner).poll_flush(context)
     }
+
     fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.get_mut().inner).poll_shutdown(context)
     }

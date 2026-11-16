@@ -1,7 +1,3 @@
-//! One source attachment's TCP gateway. Guest packets never select caller identity.
-use super::{ConnectRequest, Context, Route};
-use crate::client::Client;
-use cell_protocol::{forwarding, read_frame, write_frame};
 use std::{
     io,
     net::{Ipv4Addr, TcpListener, TcpStream},
@@ -10,6 +6,11 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
+
+use cell_protocol::{forwarding, read_frame, write_frame};
+
+use super::{ConnectRequest, Context, Route};
+use crate::client::Client;
 
 pub(crate) fn run(context: Context) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::new(172, 30, 0, 1), 1054))?;
@@ -43,6 +44,7 @@ fn forward(context: Context, stream: TcpStream, stop: Arc<AtomicBool>) -> io::Re
             "private service destination is not a service address",
         ));
     }
+
     let request = ConnectRequest {
         instance: context.instance,
         attempt: context.attempt,
@@ -61,10 +63,12 @@ fn forward(context: Context, stream: TcpStream, stop: Arc<AtomicBool>) -> io::Re
         {
             return Err(io::Error::other("worker denied private service connection"));
         }
+
         worker.set_read_timeout(None)?;
         worker.set_write_timeout(None)?;
         return forwarding::relay(stream.into(), worker.into(), stop);
     }
+
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -86,6 +90,7 @@ fn forward(context: Context, stream: TcpStream, stop: Arc<AtomicBool>) -> io::Re
             "private service returned a different destination port",
         ));
     }
+
     let mut guest = route
         .channel
         .connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;

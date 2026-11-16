@@ -38,17 +38,15 @@ use crate::{
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Physical ownership of the host scratch formatter, separate from the VMM.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum FormatterState {
-    /// No formatter has been spawned by this supervisor.
     NotStarted,
-    /// Spawn is authorized, but its identity has not been committed.
+
     Starting,
-    /// The formatter may still write its assigned scratch disk.
+
     Running { process: ProcessIdentity },
-    /// The parent has reaped its formatter.
+
     Exited { code: Option<i32> },
 }
 
@@ -130,7 +128,6 @@ pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
     }
 }
 
-/// Run an independently supervised image preparation. Invoked by the selected host executable.
 pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io::Result<()> {
     let authorized_attempt = super::guard::authorize_worker(root, id, &owner)?;
     let directory = directory(root, id);
@@ -145,6 +142,7 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
             "preparation identity is stale or already claimed",
         ));
     }
+
     let mut snapshot = Snapshot {
         id,
         attempt: config.attempt,
@@ -168,6 +166,7 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
     {
         snapshot.runtime = ProcessState::Exited { code: None };
     }
+
     let (conversion, publication) = match result {
         Ok(Completed {
             image,
@@ -197,6 +196,7 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
             .lock()?
             .consume(receipt.transfer)?;
     }
+
     drop(conversion);
     fault::checkpoint(root, "builder_ready", config.attempt)?;
     Ok(())
@@ -219,6 +219,7 @@ fn execute(
         fs::copy(&asset.path, vm.join(name))?;
         fs::set_permissions(vm.join(name), fs::Permissions::from_mode(0o444))?;
     }
+
     let input = directory.join("input");
     supervisor::private_directory(&input)?;
     let source = root.join("artifacts").join(config.request.archive.hex());
@@ -228,10 +229,12 @@ fn execute(
             "source archive checksum mismatch",
         )));
     }
+
     fs::copy(&source, input.join("image.tar"))?;
     if let Some(reference) = &config.request.reference {
         fs::write(input.join("reference"), reference)?;
     }
+
     let disks = Disks::for_archive(source.metadata()?.len());
     format_disk(
         root,
@@ -260,11 +263,13 @@ fn execute(
                 Some(rustix::process::Gid::from_raw(65534)),
             )?;
         }
+
         fs::set_permissions(
             vm.join(name),
             fs::Permissions::from_mode(if name == "input.ext4" { 0o444 } else { 0o600 }),
         )?;
     }
+
     let path = |name: &str| {
         if config.mode == RuntimeMode::Jailed {
             format!("/{name}")
@@ -368,6 +373,7 @@ fn execute(
     if child.try_wait()?.is_none() {
         child.kill()?;
     }
+
     let status = child.wait()?;
     snapshot.runtime = ProcessState::Exited {
         code: status.code(),
@@ -377,6 +383,7 @@ fn execute(
             .join()
             .map_err(|_| io::Error::other("builder serial collector failed"))??;
     }
+
     let retained = host::read_json::<RetainedLog>(&directory.join("serial.json"));
     if let Ok(serial) = &retained
         && let Some(failure) = String::from_utf8_lossy(&serial.bytes)
@@ -393,10 +400,12 @@ fn execute(
     {
         return Err(io::Error::other(failure.failure));
     }
+
     execution?;
     if !status.success() {
         return Err(io::Error::other(format!("builder VMM exited: {status}")));
     }
+
     let serial = retained?;
     let serial = String::from_utf8_lossy(&serial.bytes);
     if serial.contains("Kernel panic")
@@ -409,6 +418,7 @@ fn execute(
             "builder did not commit its output",
         )));
     }
+
     let messages = serial
         .lines()
         .filter_map(|line| line.strip_prefix("CELL_BUILDER_RESULT:"))
@@ -423,6 +433,7 @@ fn execute(
     {
         return Err(io::Error::other("builder result has a different identity"));
     }
+
     let selected = selection
         .ok_or_else(|| io::Error::other("builder committed without a source resolution"))?;
     if selected.resolution.manifest != result.resolution.manifest
@@ -432,6 +443,7 @@ fn execute(
             "builder result differs from the pinned source resolution",
         ));
     }
+
     snapshot.state = ExecutionState::Preparing {
         stage: "publishing".to_owned(),
     };
@@ -462,6 +474,7 @@ fn execute(
     {
         return Err(io::Error::other("builder returned an invalid output size"));
     }
+
     // Only shrink after the VMM has exited and its committed result is validated.
     application.set_len(output_bytes)?;
     application.sync_all()?;
@@ -500,6 +513,7 @@ fn execute(
     for (object, source) in objects.iter().zip([kernel, runtime, &application]) {
         publication.publish(object, &source.path)?;
     }
+
     image::import_manifest(root, &id, &manifest, &publication).map_err(io::Error::other)?;
     let image = PreparedRecord {
         id,
@@ -518,8 +532,6 @@ fn execute(
     })
 }
 
-/// Validate and resolve the archive as the builder would, and publish it as a
-/// container image. The worker that runs a container loads it into Docker.
 fn prepare_container(
     root: &Path,
     directory: &Path,
@@ -535,6 +547,7 @@ fn prepare_container(
             "source archive exceeds the source byte limit",
         )));
     }
+
     let layout = directory.join("layout");
     let resolved = cell_image::unpack_transport(File::open(&archive)?, &layout, &limits)
         .and_then(|()| VerifiedImage::load(&layout, config.request.reference.as_deref(), &limits));
@@ -569,6 +582,7 @@ fn prepare_container(
     for object in &objects {
         publication.publish(object, &archive)?;
     }
+
     image::import_manifest(root, &id, &manifest, &publication).map_err(io::Error::other)?;
     Ok(Completed {
         image: PreparedRecord {
@@ -597,6 +611,7 @@ fn negotiate(
         if child.try_wait()?.is_some() {
             return Ok(None);
         }
+
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -634,6 +649,7 @@ fn negotiate(
             "builder resolution has the wrong version or attempt",
         ));
     }
+
     image::process_defaults(&resolution.defaults).map_err(io::Error::other)?;
     let key = ConversionKey::create(&resolution.manifest, &config.assets.fingerprint())?;
     snapshot.resolution = Some(ResolvedSource {
@@ -668,6 +684,7 @@ fn negotiate(
             "cached conversion has different process defaults",
         ));
     }
+
     snapshot.state = ExecutionState::Preparing {
         stage: if cached.is_some() {
             "cache_hit"
@@ -706,6 +723,7 @@ fn wait(child: &mut Child, timeout: Duration) -> io::Result<()> {
                 "image preparation deadline expired",
             ));
         }
+
         thread::sleep(Duration::from_millis(20));
     }
     Ok(())
@@ -727,19 +745,16 @@ fn allocate(path: &Path, mib: u64) -> io::Result<File> {
     Ok(file)
 }
 
-/// Builder disk sizes for one source archive, in MiB.
 #[derive(Debug, PartialEq, Eq)]
 struct Disks {
-    /// The archive, plus ext4 metadata and journal.
     input_mib: u64,
-    /// The unpacked OCI layout and the materialized tree.
+
     work_mib: u64,
-    /// The published application filesystem.
+
     output_mib: u64,
 }
 
 impl Disks {
-    /// Compressed layers typically expand two to three times; allow four.
     const EXPANSION: u64 = 4;
 
     fn for_archive(bytes: u64) -> Self {
@@ -775,6 +790,7 @@ fn format_disk(
     if let Some(source) = source {
         command.arg("-d").arg(source);
     }
+
     command.arg(path).stdin(Stdio::null());
     snapshot.state = ExecutionState::Preparing {
         stage: "formatting".to_owned(),
@@ -819,6 +835,7 @@ fn format_disk(
     if child.try_wait()?.is_none() {
         child.kill()?;
     }
+
     let status = child.wait()?;
     snapshot.formatter = FormatterState::Exited {
         code: status.code(),
@@ -839,7 +856,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builder_disks_grow_with_the_archive_within_the_output_limit() {
+    fn test_builder_disks_grow_with_the_archive_within_the_output_limit() {
         let small = Disks::for_archive(17 * 1024 * 1024);
         assert_eq!(
             small,

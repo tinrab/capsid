@@ -1,3 +1,5 @@
+use std::{error::Error, io::ErrorKind, path::Path};
+
 use super::*;
 use crate::{
     domain::{AttemptId, Instance, InstanceSpec, NodeId, OperationKind, RequestId, Runtime},
@@ -6,7 +8,6 @@ use crate::{
     runs::RunError,
     store::{ControllerStore, StoreError},
 };
-use std::{error::Error, io::ErrorKind, path::Path};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -27,7 +28,7 @@ fn append(data: Value) -> AppendRequest {
 }
 
 #[test]
-fn create_and_remove_replay_and_reject_reused_request_ids() -> Result {
+fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let request = RequestId::new();
@@ -63,7 +64,7 @@ fn create_and_remove_replay_and_reject_reused_request_ids() -> Result {
 }
 
 #[test]
-fn appends_are_dense_ordered_and_replay_their_original_index() -> Result {
+fn test_appends_are_dense_ordered_and_replay_their_original_index() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let ledger = store.create_ledger(RequestId::new(), spec("tasks"))?.id;
@@ -110,7 +111,7 @@ fn appends_are_dense_ordered_and_replay_their_original_index() -> Result {
 }
 
 #[test]
-fn conditional_append_admits_exactly_one_writer_at_a_position() -> Result {
+fn test_conditional_append_admits_exactly_one_writer_at_a_position() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let ledger = store.create_ledger(RequestId::new(), spec("claims"))?.id;
@@ -136,7 +137,7 @@ fn conditional_append_admits_exactly_one_writer_at_a_position() -> Result {
 }
 
 #[test]
-fn full_ledgers_reject_appends_without_partial_commits() -> Result {
+fn test_full_ledgers_reject_appends_without_partial_commits() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let ledger = store
@@ -170,7 +171,7 @@ fn full_ledgers_reject_appends_without_partial_commits() -> Result {
 }
 
 #[test]
-fn reads_are_bounded_and_resume_without_gaps() -> Result {
+fn test_reads_are_bounded_and_resume_without_gaps() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let ledger = store.create_ledger(RequestId::new(), spec("bulk"))?.id;
@@ -231,7 +232,6 @@ fn guest(instance: &Instance, ledger: LedgerId, operation: LedgerOperation) -> G
     }
 }
 
-/// Decide `call` as the guest gateway's authority does.
 fn execute(
     store: &mut ControllerStore,
     node: Option<NodeId>,
@@ -247,7 +247,7 @@ fn execute(
 }
 
 #[test]
-fn guests_append_as_their_current_attempt_within_their_binding() -> Result {
+fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let tasks = store.create_ledger(RequestId::new(), spec("tasks"))?.id;
@@ -348,7 +348,7 @@ fn guests_append_as_their_current_attempt_within_their_binding() -> Result {
 }
 
 #[test]
-fn stale_and_stopped_attempts_cannot_append() -> Result {
+fn test_stale_and_stopped_attempts_cannot_append() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let ledger = store.create_ledger(RequestId::new(), spec("tasks"))?.id;
@@ -384,7 +384,7 @@ fn stale_and_stopped_attempts_cannot_append() -> Result {
 }
 
 #[test]
-fn bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() -> Result {
+fn test_bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     store.create_ledger(RequestId::new(), spec("tasks"))?;
@@ -416,7 +416,7 @@ fn snapshot_request(index: u64, data: Value) -> SnapshotRequest {
 }
 
 #[test]
-fn snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Result {
+fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let ledger = store.create_ledger(RequestId::new(), spec("events"))?.id;
@@ -468,7 +468,7 @@ fn snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Result {
 }
 
 #[test]
-fn a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Result {
+fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let ledger = store.create_ledger(RequestId::new(), spec("leader"))?.id;
@@ -562,7 +562,7 @@ fn a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Result 
 }
 
 #[test]
-fn accepted_appends_signal_their_ledger_including_controller_events() -> Result {
+fn test_accepted_appends_signal_their_ledger_including_controller_events() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let tasks = store.create_ledger(RequestId::new(), spec("tasks"))?.id;

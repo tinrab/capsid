@@ -1,7 +1,4 @@
-//! Exclusive, durable replacement of an explicitly selected transport key.
-
-use std::io;
-use std::os::unix::fs::PermissionsExt as _;
+use std::{io, os::unix::fs::PermissionsExt as _};
 
 use cell_p2p::{Identity, IdentityStore, PeerId};
 

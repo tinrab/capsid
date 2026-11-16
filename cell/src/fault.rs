@@ -1,5 +1,3 @@
-//! Checkpoints present only in the explicit fault-injection test build.
-
 use std::{fmt::Display, io, path::Path};
 #[cfg(feature = "fault-injection")]
 use std::{process, thread, time::Duration};
@@ -11,8 +9,6 @@ use crate::{
     host,
 };
 
-/// Lose a response after its owner has applied the operation.
-/// The caller's operation deadline also bounds an explicitly held response.
 pub(crate) async fn reply(root: &Path, name: &str, binding: &str) -> io::Result<()> {
     #[cfg(feature = "fault-injection")]
     if hold_reply(root, name, binding).await? {
@@ -21,12 +17,12 @@ pub(crate) async fn reply(root: &Path, name: &str, binding: &str) -> io::Result<
             "injected lost response after owner side effect",
         ));
     }
+
     #[cfg(not(feature = "fault-injection"))]
     let _ = (root, name, binding);
     Ok(())
 }
 
-/// Hold a successful response until the operator releases its selected flag.
 #[cfg(feature = "fault-injection")]
 pub(crate) async fn delay_reply(root: &Path, name: &str, binding: &str) -> io::Result<()> {
     hold_reply(root, name, binding).await?;
@@ -40,6 +36,7 @@ async fn hold_reply(root: &Path, name: &str, binding: &str) -> io::Result<bool> 
         if !tokio::fs::try_exists(&flag).await? {
             continue;
         }
+
         let reached = flag.with_extension("reached");
         if !tokio::fs::try_exists(&reached).await? {
             let record = serde_json::json!({
@@ -51,6 +48,7 @@ async fn hold_reply(root: &Path, name: &str, binding: &str) -> io::Result<bool> 
                 .await
                 .map_err(io::Error::other)??;
         }
+
         if tokio::fs::try_exists(flag.with_extension("hold")).await? {
             while tokio::fs::try_exists(&flag).await? {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -66,11 +64,11 @@ pub(crate) fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
     if root.join("faults/restart_fast_backoff").exists() {
         return 10;
     }
+
     let _ = root;
     normal_ms
 }
 
-/// Reject a launch only after the controller has committed its grant.
 #[cfg(feature = "fault-injection")]
 pub(crate) async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> io::Result<()> {
     use tokio::io::AsyncReadExt as _;
@@ -128,6 +126,7 @@ pub(crate) fn admit(root: &Path, attempt: AttemptId) -> io::Result<()> {
             return Err(io::Error::new(kind, reason));
         }
     }
+
     #[cfg(not(feature = "fault-injection"))]
     let _ = (root, attempt);
     Ok(())
@@ -148,12 +147,12 @@ pub(crate) fn restart_capacity(root: &Path, attempt: AttemptId) -> io::Result<()
             ));
         }
     }
+
     #[cfg(not(feature = "fault-injection"))]
     let _ = (root, attempt);
     Ok(())
 }
 
-/// Hold a declared replica before any instance or VM attempt is allocated.
 pub(crate) fn service_capacity(root: &Path, request: RequestId) -> io::Result<()> {
     #[cfg(feature = "fault-injection")]
     {
@@ -169,12 +168,12 @@ pub(crate) fn service_capacity(root: &Path, request: RequestId) -> io::Result<()
             ));
         }
     }
+
     #[cfg(not(feature = "fault-injection"))]
     let _ = (root, request);
     Ok(())
 }
 
-/// Controller checkpoints report readiness without blocking lifecycle requests.
 pub(crate) fn run_blocked(root: &Path, name: &str, request: RequestId) -> io::Result<bool> {
     #[cfg(feature = "fault-injection")]
     for name in [name.to_owned(), format!("{name}-{request}")] {
@@ -190,14 +189,13 @@ pub(crate) fn run_blocked(root: &Path, name: &str, request: RequestId) -> io::Re
             return Ok(true);
         }
     }
+
     #[cfg(not(feature = "fault-injection"))]
     let _ = (root, name, request);
     Ok(false)
 }
 
-/// An owned identity recorded when a named fault seam is reached.
 pub(crate) trait Subject: Display {
-    /// Field name in the reached record.
     const KEY: &'static str;
 }
 
@@ -217,7 +215,6 @@ impl Subject for WorkloadId {
     const KEY: &'static str = "workload";
 }
 
-/// Pause at a named seam, generally and for this subject, until a test releases it.
 pub(crate) fn checkpoint<S: Subject>(root: &Path, name: &str, subject: S) -> io::Result<()> {
     #[cfg(feature = "fault-injection")]
     {
@@ -225,6 +222,7 @@ pub(crate) fn checkpoint<S: Subject>(root: &Path, name: &str, subject: S) -> io:
         wait(root, name, record.clone())?;
         wait(root, &format!("{name}-{subject}"), record)?;
     }
+
     #[cfg(not(feature = "fault-injection"))]
     let _ = (root, name, subject, S::KEY);
     Ok(())

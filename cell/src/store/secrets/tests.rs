@@ -1,6 +1,7 @@
+use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
+
 use super::*;
 use crate::secrets::MAX_SECRET_BYTES;
-use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -16,7 +17,7 @@ fn key(root: &Path, byte: u8) -> std::io::Result<HostKey> {
 }
 
 #[test]
-fn replay_after_update_reopen_and_projection_loss_preserves_original_revisions() -> Result {
+fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisions() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let key = key(root.path(), 7)?;
@@ -74,7 +75,7 @@ fn replay_after_update_reopen_and_projection_loss_preserves_original_revisions()
 }
 
 #[test]
-fn changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue() -> Result {
+fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue() -> Result {
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -147,7 +148,7 @@ fn changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue() -> 
 }
 
 #[test]
-fn wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result {
+fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result {
     let root = tempfile::tempdir()?;
     let correct = key(root.path(), 7)?;
     let wrong = key(root.path(), 8)?;
@@ -182,7 +183,7 @@ fn wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result {
 }
 
 #[test]
-fn accepted_history_and_sqlite_files_never_contain_plaintext_or_host_key() -> Result {
+fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_host_key() -> Result {
     let root = tempfile::tempdir()?;
     let database = root.path().join("state");
     fs::create_dir(&database)?;
@@ -215,7 +216,7 @@ fn accepted_history_and_sqlite_files_never_contain_plaintext_or_host_key() -> Re
 }
 
 #[test]
-fn tampered_ciphertext_and_missing_key_binding_fail_closed() -> Result {
+fn test_tampered_ciphertext_and_missing_key_binding_fail_closed() -> Result {
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -239,7 +240,7 @@ fn tampered_ciphertext_and_missing_key_binding_fail_closed() -> Result {
 }
 
 #[test]
-fn rejected_names_and_oversize_values_leave_no_catalogue_or_key_binding() -> Result {
+fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_key_binding() -> Result {
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -280,7 +281,7 @@ fn rejected_names_and_oversize_values_leave_no_catalogue_or_key_binding() -> Res
 }
 
 #[test]
-fn failed_database_write_rolls_back_key_binding_revision_and_receipt() -> Result {
+fn test_failed_database_write_rolls_back_key_binding_revision_and_receipt() -> Result {
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -319,7 +320,7 @@ fn failed_database_write_rolls_back_key_binding_revision_and_receipt() -> Result
 }
 
 #[test]
-fn metadata_listing_is_sorted_keyless_and_has_only_current_revisions() -> Result {
+fn test_metadata_listing_is_sorted_keyless_and_has_only_current_revisions() -> Result {
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -340,7 +341,8 @@ fn metadata_listing_is_sorted_keyless_and_has_only_current_revisions() -> Result
 }
 
 #[test]
-fn launch_environment_keeps_pinned_values_after_update_and_does_not_change_records() -> Result {
+fn test_launch_environment_keeps_pinned_values_after_update_and_does_not_change_records() -> Result
+{
     use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let state = root.path().join("state");
@@ -384,7 +386,7 @@ fn launch_environment_keeps_pinned_values_after_update_and_does_not_change_recor
 }
 
 #[test]
-fn launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Result {
+fn test_launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Result {
     use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
@@ -425,7 +427,7 @@ fn launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Result {
 }
 
 #[test]
-fn launch_environment_refuses_collisions_invalid_names_and_missing_revisions() -> Result {
+fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revisions() -> Result {
     use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
@@ -483,7 +485,7 @@ fn launch_environment_refuses_collisions_invalid_names_and_missing_revisions() -
 }
 
 #[test]
-fn launch_environment_refuses_binary_nul_and_oversize_values_without_echoing_them() -> Result {
+fn test_launch_environment_refuses_binary_nul_and_oversize_values_without_echoing_them() -> Result {
     use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
@@ -518,7 +520,7 @@ fn launch_environment_refuses_binary_nul_and_oversize_values_without_echoing_the
 }
 
 #[test]
-fn combined_launch_environment_and_json_expansion_obey_guest_frame_limits() -> Result {
+fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits() -> Result {
     use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
@@ -579,7 +581,7 @@ fn combined_launch_environment_and_json_expansion_obey_guest_frame_limits() -> R
 }
 
 #[test]
-fn launch_environment_rejects_invalid_complete_command_and_process_settings() -> Result {
+fn test_launch_environment_rejects_invalid_complete_command_and_process_settings() -> Result {
     use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let store = ControllerStore::open(&root.path().join("controller.db"))?;

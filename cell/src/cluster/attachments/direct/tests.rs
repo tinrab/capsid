@@ -1,3 +1,10 @@
+use std::{
+    error::Error,
+    net::IpAddr,
+    num::NonZeroU64,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
 use super::*;
 use crate::{
     cluster::{Enrollment, Role, attachments::reporting, registry::Registry},
@@ -6,18 +13,12 @@ use crate::{
     versions,
 };
 
-use std::{
-    error::Error,
-    net::IpAddr,
-    num::NonZeroU64,
-    sync::atomic::{AtomicBool, Ordering},
-};
 type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[tokio::test]
-async fn delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result {
+async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let delegation = fixture.delegate(&broker, Box::new(()))?;
     let server = pki::server(&fixture.identity)?;
@@ -94,8 +95,9 @@ struct Fixture {
     identity: cluster::Identity,
     plan: Plan,
 }
+
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         let identity = cluster::initialize(
             root.path(),
@@ -133,6 +135,7 @@ impl Fixture {
             },
         })
     }
+
     fn delegate(&self, broker: &Arc<Broker>, scope: Box<dyn Send>) -> io::Result<Delegation> {
         broker.delegate(
             &self.identity,
@@ -149,6 +152,7 @@ impl Fixture {
             scope,
         )
     }
+
     fn request(&self, value: &Delegation) -> io::Result<Request> {
         let leaf = pki::certificates(&value.certificate)?.remove(0);
         Ok(Request {
@@ -163,13 +167,16 @@ impl Fixture {
         })
     }
 }
+
 fn tag(generation: u64) -> io::Result<AgentTag> {
     Ok(AgentTag {
         id: AgentId::new(),
         generation: NonZeroU64::new(generation).ok_or_else(|| io::Error::other("zero"))?,
     })
 }
+
 struct Scope(Arc<AtomicBool>);
+
 impl Drop for Scope {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
@@ -177,9 +184,9 @@ impl Drop for Scope {
 }
 
 #[tokio::test]
-async fn delegation_certificate_binds_cluster_worker_instance_attempt_ticket_action_and_proxy_without_server_authority()
+async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticket_action_and_proxy_without_server_authority()
 -> Result {
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let value = fixture.delegate(&broker, Box::new(()))?;
     value.validate()?;
@@ -222,8 +229,9 @@ async fn delegation_certificate_binds_cluster_worker_instance_attempt_ticket_act
 }
 
 #[tokio::test]
-async fn direct_tickets_claim_once_and_retain_scope_until_the_closed_response_drains() -> Result {
-    let fixture = Fixture::new()?;
+async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_response_drains() -> Result
+{
+    let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let released = Arc::new(AtomicBool::new(false));
     let value = fixture.delegate(&broker, Box::new(Scope(Arc::clone(&released))))?;
@@ -308,9 +316,9 @@ async fn direct_tickets_claim_once_and_retain_scope_until_the_closed_response_dr
 }
 
 #[tokio::test]
-async fn unclaimed_expiry_and_controller_shutdown_release_management_scopes_without_a_client()
+async fn test_unclaimed_expiry_and_controller_shutdown_release_management_scopes_without_a_client()
 -> Result {
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let expired = Arc::new(AtomicBool::new(false));
     let value = fixture.delegate(&broker, Box::new(Scope(Arc::clone(&expired))))?;
@@ -340,8 +348,9 @@ async fn unclaimed_expiry_and_controller_shutdown_release_management_scopes_with
 }
 
 #[tokio::test]
-async fn direct_and_controller_channels_share_one_global_and_per_worker_capacity_bound() -> Result {
-    let fixture = Fixture::new()?;
+async fn test_direct_and_controller_channels_share_one_global_and_per_worker_capacity_bound()
+-> Result {
+    let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     for _ in 0..super::super::NODE_LIMIT {
         fixture.delegate(&broker, Box::new(()))?;
@@ -378,9 +387,9 @@ async fn direct_and_controller_channels_share_one_global_and_per_worker_capacity
 }
 
 #[tokio::test]
-async fn a_valid_control_check_can_take_five_seconds_without_expiring_its_active_ticket() -> Result
-{
-    let fixture = Fixture::new()?;
+async fn test_a_valid_control_check_can_take_five_seconds_without_expiring_its_active_ticket()
+-> Result {
+    let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let released = Arc::new(AtomicBool::new(false));
     let value = fixture.delegate(&broker, Box::new(Scope(Arc::clone(&released))))?;

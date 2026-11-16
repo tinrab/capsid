@@ -1,5 +1,3 @@
-//! Independent, bounded provisioning of initially empty local disks.
-
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
@@ -26,7 +24,9 @@ use crate::{
 
 pub(crate) trait Catalogue {
     fn volumes(&self) -> io::Result<Vec<Volume>>;
+
     fn observe(&mut self, id: VolumeId, state: VolumeState) -> io::Result<bool>;
+
     fn removable(&self, _id: VolumeId) -> io::Result<bool> {
         Ok(true)
     }
@@ -36,6 +36,7 @@ impl Catalogue for ControllerStore {
     fn volumes(&self) -> io::Result<Vec<Volume>> {
         local_volumes(self)
     }
+
     fn observe(&mut self, id: VolumeId, state: VolumeState) -> io::Result<bool> {
         self.observe_volume(id, state).map_err(io::Error::other)
     }
@@ -45,9 +46,11 @@ impl Catalogue for WorkerJournal {
     fn volumes(&self) -> io::Result<Vec<Volume>> {
         self.worker_volumes()
     }
+
     fn observe(&mut self, id: VolumeId, state: VolumeState) -> io::Result<bool> {
         self.observe_worker_volume(id, state)
     }
+
     fn removable(&self, id: VolumeId) -> io::Result<bool> {
         Ok(!self.execution_instances()?.iter().any(|instance| {
             instance.observed != ObservedState::Removed
@@ -90,8 +93,6 @@ pub(crate) fn directory(root: &Path, id: VolumeId) -> PathBuf {
     root.join("volumes").join(id.to_string())
 }
 
-/// The initial backend requires local persistent Linux filesystems. Shared and
-/// volatile filesystems cannot supply the same ownership and retention contract.
 pub(crate) fn check_backend(path: &Path) -> io::Result<()> {
     match rustix::fs::statfs(path)?.f_type as u64 {
         0xef53 | 0x58465342 | 0x9123683e => Ok(()),
@@ -140,6 +141,7 @@ pub(crate) fn reservation(root: &Path, volume: &Volume) -> io::Result<Reservatio
     if !reserves_resources(root, volume)? {
         return Ok(Reservations::default());
     }
+
     let path = directory(root, volume.id);
     let mut allocated = 0;
     for name in ["data.ext4", "staging.ext4"] {
@@ -193,7 +195,6 @@ fn verify_publication(
     Ok(())
 }
 
-/// Actor-owned bootstrap and result collection. Formatting never runs here.
 pub(crate) struct Jobs {
     root: PathBuf,
     cell: PathBuf,
@@ -238,12 +239,14 @@ impl Jobs {
                 self.poll_docker(store, volume)?;
                 continue;
             }
+
             let path = directory(&self.root, volume.id);
             match &volume.state {
                 VolumeState::Deleting => {
                     if !store.removable(volume.id)? {
                         continue;
                     }
+
                     check_backend(if path.try_exists()? {
                         &path
                     } else {
@@ -252,6 +255,7 @@ impl Jobs {
                     if !dead(&self.root, volume)? {
                         continue;
                     }
+
                     let _guard = match DiskLease::begin_removal(&self.root, Disk::Volume(volume.id))
                     {
                         Ok(guard) => guard,
@@ -262,6 +266,7 @@ impl Jobs {
                     if path.try_exists()? {
                         fs::remove_dir_all(&path)?;
                     }
+
                     File::open(self.root.join("volumes"))?.sync_all()?;
                     store
                         .observe(volume.id, VolumeState::Removed)
@@ -282,9 +287,11 @@ impl Jobs {
                         )?;
                         File::open(self.root.join("volumes"))?.sync_all()?;
                     }
+
                     if !dead(&self.root, volume)? {
                         continue;
                     }
+
                     if path.join("ready.json").try_exists()? {
                         let publication: Publication = host::read_json(&path.join("ready.json"))?;
                         let state = match verify_publication(
@@ -303,6 +310,7 @@ impl Jobs {
                         self.launches.remove(&volume.id);
                         continue;
                     }
+
                     if path.join("failed.json").try_exists()? {
                         let reason: String = host::read_json(&path.join("failed.json"))?;
                         let reason = reason.chars().take(256).collect();
@@ -312,6 +320,7 @@ impl Jobs {
                         self.launches.remove(&volume.id);
                         continue;
                     }
+
                     if path.join("worker.json").try_exists()?
                         && !DiskLease::owner_terminated(
                             &self.root,
@@ -329,6 +338,7 @@ impl Jobs {
                         if !admit(volume, &volumes)? {
                             continue;
                         }
+
                         self.launches.insert(volume.id, Instant::now());
                         let child = Command::new(&self.cell)
                             .args(["internal", "prepare-volume"])
@@ -351,8 +361,6 @@ impl Jobs {
 }
 
 impl Jobs {
-    /// Docker volumes are created and removed through the Engine API, with no
-    /// formatter process or host backing file.
     fn poll_docker(&mut self, store: &mut impl Catalogue, volume: &Volume) -> io::Result<()> {
         let state = match &volume.state {
             VolumeState::Creating => {
@@ -390,8 +398,6 @@ impl Jobs {
     }
 }
 
-/// Bootstrap or resume one unpublished volume. Existing published disks are
-/// never interpreted or reformatted by host tools.
 pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
     for (resource, value) in [
         (
@@ -409,21 +415,25 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
             },
         )?;
     }
+
     let path = directory(root, id);
     check_backend(&path)?;
     let config: Config = host::read_json(&path.join("config.json"))?;
     if config.id != id {
         return Err(io::Error::other("volume configuration identity mismatch"));
     }
+
     config.spec.validate()?;
     if path.join("ready.json").try_exists()? || path.join("failed.json").try_exists()? {
         return Ok(());
     }
+
     let mut claims = DiskClaims::acquire(root, vec![Disk::Volume(id)], config.attempt)?;
     if path.join("ready.json").try_exists()? || path.join("failed.json").try_exists()? {
         claims.release()?;
         return Ok(());
     }
+
     host::detach_supervisor_session()?;
     host::atomic_json(
         &path.join("worker.json"),
@@ -444,9 +454,11 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                     "unpublished volume has no formatting proof; replacement refused",
                 ));
             }
+
             if stage.try_exists()? {
                 fs::remove_file(&stage)?;
             }
+
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -491,6 +503,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                         if count == 0 {
                             break;
                         }
+
                         tail.extend_from_slice(&buffer[..count]);
                         if tail.len() > 4096 {
                             tail.drain(..tail.len() - 4096);
@@ -503,6 +516,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                 if let Some(status) = formatter.try_wait()? {
                     break status;
                 }
+
                 if Instant::now() >= deadline {
                     formatter.kill()?;
                     formatter.wait()?;
@@ -511,6 +525,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                         "volume formatting deadline expired",
                     ));
                 }
+
                 thread::sleep(Duration::from_millis(20));
             };
             let diagnostic = reader
@@ -522,6 +537,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                     String::from_utf8_lossy(&diagnostic).escape_debug()
                 )));
             }
+
             // Some formatter implementations can discard or sparsify the
             // fresh file. Reassert its physical reservation before publication.
             rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, capacity)?;
@@ -532,6 +548,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                     "volume backing did not retain its full physical allocation",
                 ));
             }
+
             host::atomic_json(
                 &proof,
                 &Publication {
@@ -544,11 +561,13 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
             )?;
             fault::checkpoint(root, "volume_prepared", config.attempt)?;
         }
+
         let publication: Publication = host::read_json(&proof)?;
         if !data.try_exists()? {
             fs::rename(&stage, &data)?;
             File::open(&path)?.sync_all()?;
         }
+
         verify_publication(root, id, config.attempt, config.spec.size_mib, &publication)?;
         if config.mode == RuntimeMode::Jailed {
             rustix::fs::chown(
@@ -557,6 +576,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                 Some(rustix::process::Gid::from_raw(65534)),
             )?;
         }
+
         File::open(&data)?.sync_all()?;
         claims.release()?;
         host::atomic_json(&path.join("ready.json"), &publication)?;
@@ -577,7 +597,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn remote_storage_does_not_reserve_or_inspect_controller_disk_paths()
+    fn test_remote_storage_does_not_reserve_or_inspect_controller_disk_paths()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -615,8 +635,8 @@ mod tests {
     }
 
     #[test]
-    fn failed_and_deleting_jobs_reserve_resources_until_the_formatter_terminates() -> io::Result<()>
-    {
+    fn test_failed_and_deleting_jobs_reserve_resources_until_the_formatter_terminates()
+    -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut volume = Volume {
             worker: None,
@@ -674,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn volatile_storage_is_rejected_without_modifying_it() {
+    fn test_volatile_storage_is_rejected_without_modifying_it() {
         let error = check_backend(Path::new("/dev/shm")).err();
         assert!(error.is_some_and(|error| error.kind() == io::ErrorKind::Unsupported));
     }

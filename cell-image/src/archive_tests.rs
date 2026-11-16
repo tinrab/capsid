@@ -36,7 +36,7 @@ fn pax(records: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 #[test]
-fn binary_values_and_overrides_survive_intermediate_gnu_extensions() {
+fn test_binary_values_and_overrides_survive_intermediate_gnu_extensions() {
     for base_size in [0, 1, 5] {
         let mut bytes = Vec::new();
         append(
@@ -84,7 +84,7 @@ fn binary_values_and_overrides_survive_intermediate_gnu_extensions() {
 }
 
 #[test]
-fn malformed_pax_never_resumes_inside_a_value() {
+fn test_malformed_pax_never_resumes_inside_a_value() {
     for bytes in [
         &b"0 x=y\n"[..],
         b"1 x=y\n",
@@ -113,7 +113,7 @@ fn malformed_pax_never_resumes_inside_a_value() {
 }
 
 #[test]
-fn extensions_are_bounded_before_payload_reads() {
+fn test_extensions_are_bounded_before_payload_reads() {
     for kind in *b"xgLK" {
         let bytes = header(kind, MAX_HEADER_BYTES + 1);
         let error = visit(&mut bytes.as_bytes().as_slice(), |_, _| {
@@ -128,7 +128,7 @@ fn extensions_are_bounded_before_payload_reads() {
 }
 
 #[test]
-fn repeated_and_orphaned_extensions_are_rejected() {
+fn test_repeated_and_orphaned_extensions_are_rejected() {
     for kind in *b"xLK" {
         let body = if kind == b'x' {
             pax(&[("path", b"name")])
@@ -153,7 +153,7 @@ fn repeated_and_orphaned_extensions_are_rejected() {
 }
 
 #[test]
-fn partially_read_bodies_are_drained_before_the_next_header() {
+fn test_partially_read_bodies_are_drained_before_the_next_header() {
     let mut bytes = Vec::new();
     append(&mut bytes, b'0', b"first");
     append(&mut bytes, b'0', b"second");
@@ -169,7 +169,7 @@ fn partially_read_bodies_are_drained_before_the_next_header() {
 }
 
 #[test]
-fn truncated_headers_bodies_and_padding_are_rejected() {
+fn test_truncated_headers_bodies_and_padding_are_rejected() {
     let mut complete = Vec::new();
     append(&mut complete, b'0', b"hello");
     for length in [1, 511, 512, 514, 517, 1023] {
@@ -185,7 +185,7 @@ fn truncated_headers_bodies_and_padding_are_rejected() {
 }
 
 #[test]
-fn checksum_errors_and_size_overflow_are_rejected() {
+fn test_checksum_errors_and_size_overflow_are_rejected() {
     let mut bad = header(b'0', 0);
     bad.as_mut_bytes()[0] ^= 1;
     assert!(
@@ -205,11 +205,12 @@ fn checksum_errors_and_size_overflow_are_rejected() {
 }
 
 #[test]
-fn short_and_interrupted_reads_preserve_end_markers_and_trailing_bytes() {
+fn test_short_and_interrupted_reads_preserve_end_markers_and_trailing_bytes() {
     struct Chunks<'a> {
         bytes: &'a [u8],
         interrupt: bool,
     }
+
     impl Read for Chunks<'_> {
         fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
             self.interrupt = !self.interrupt;
@@ -241,7 +242,7 @@ fn short_and_interrupted_reads_preserve_end_markers_and_trailing_bytes() {
 }
 
 #[test]
-fn old_ustar_and_gnu_headers_keep_byte_paths() {
+fn test_old_ustar_and_gnu_headers_keep_byte_paths() {
     for mut header in [
         tar::Header::new_old(),
         tar::Header::new_ustar(),

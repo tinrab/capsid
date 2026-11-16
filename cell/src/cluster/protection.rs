@@ -1,5 +1,3 @@
-//! Only operator-selected role destinations become guest-denied addresses.
-
 use std::{
     collections::BTreeSet,
     io,
@@ -22,18 +20,21 @@ pub(crate) fn protected_addresses(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>>
             add(SocketAddr::from(identity.endpoint).ip());
         }
     }
+
     if present(&root.join("membership.json"))? {
         let membership: Membership = private_read(&root.join("membership.json"))?;
         for endpoint in membership.cluster.controllers {
             add(SocketAddr::from(endpoint).ip());
         }
     }
+
     if present(&root.join("worker-connectivity.json"))?
         && let Connectivity::Direct(endpoint) =
             private_read(&root.join("worker-connectivity.json"))?
     {
         add(SocketAddr::from(endpoint).ip());
     }
+
     if present(&root.join("peer/config.json"))? {
         let config: cell_p2p::Config = private_read(&root.join("peer/config.json"))?;
         config.validate().map_err(io::Error::other)?;
@@ -49,7 +50,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn derives_configured_peers_and_worker_paths_without_publishing_credentials()
+    fn test_derives_configured_peers_and_worker_paths_without_publishing_credentials()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         std::fs::create_dir(root.path().join("peer"))?;

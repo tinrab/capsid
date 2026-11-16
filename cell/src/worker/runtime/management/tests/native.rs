@@ -1,9 +1,3 @@
-//! Explicit real-KVM exercise; ordinary workspace tests never launch a VM.
-
-use super::{
-    AttemptId, CancellationToken, Coordinator, Duration, Instant, Intent, Result, Worker,
-    WorkerJournal, host, image, io, management, protocol,
-};
 use std::{
     error::Error,
     fs,
@@ -13,6 +7,10 @@ use std::{
     thread,
 };
 
+use super::{
+    AttemptId, CancellationToken, Coordinator, Duration, Instant, Intent, Result, Worker,
+    WorkerJournal, host, image, io, management, protocol,
+};
 use crate::{
     cluster::Role,
     domain::{
@@ -35,6 +33,7 @@ struct Owned {
     checks: Vec<&'static str>,
     success: bool,
 }
+
 impl Owned {
     fn record(
         &mut self,
@@ -53,11 +52,13 @@ impl Owned {
         }
         Ok(snapshot)
     }
+
     fn checked(&mut self, label: &'static str) {
         self.checks.push(label);
         println!("PASS: {label}");
     }
 }
+
 impl Drop for Owned {
     fn drop(&mut self) {
         // Inspect actual owned identities even after an assertion or transport failure.
@@ -240,7 +241,7 @@ fn running(journal: &WorkerJournal, id: InstanceId) -> bool {
 
 #[test]
 #[ignore = "requires KVM, CELL_NATIVE_CELL, CELL_NATIVE_ASSETS, and native VMM binaries"]
-fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Result {
+fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Result {
     let root = tempfile::Builder::new()
         .prefix("cell-management-native-")
         .tempdir_in("/var/tmp")?

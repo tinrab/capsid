@@ -1,4 +1,13 @@
-//! Supervision of a running VMM, its files, and captured output.
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    sync::mpsc::{self, RecvTimeoutError, SyncSender},
+    thread,
+    time::{Duration, Instant},
+};
+
+use cell_protocol::{GuestAction, GuestResult, GuestState};
 
 use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, publish_observation, startup};
 use crate::{
@@ -13,17 +22,8 @@ use crate::{
     secrets::LaunchEnvironment,
     versions,
 };
-use cell_protocol::{GuestAction, GuestResult, GuestState};
-use std::{
-    fs,
-    io::{self, Read},
-    path::{Path, PathBuf},
-    sync::mpsc::{self, RecvTimeoutError, SyncSender},
-    thread,
-    time::{Duration, Instant},
-};
 
-pub(super) fn supervise_files(
+pub(crate) fn supervise_files(
     child: &mut Process,
     config: &SupervisorConfig,
     directory: &Path,
@@ -52,6 +52,7 @@ pub(super) fn supervise_files(
             }
             return Ok(());
         }
+
         if stopping.is_none()
             && (directory.join("stop.json").try_exists()? || Instant::now() >= expiry)
         {
@@ -62,12 +63,14 @@ pub(super) fn supervise_files(
             );
             stopping = Some(Instant::now() + Duration::from_secs(2));
         }
+
         if stopping.is_some_and(|deadline| Instant::now() >= deadline) {
             child.kill()?;
             child.wait()?;
             snapshot.observed = ObservedState::Stopped { outcome: None };
             return Ok(());
         }
+
         if stopping.is_none() && !ready {
             if let Ok(GuestResult::State {
                 state: GuestState::Ready,
@@ -105,9 +108,11 @@ pub(super) fn supervise_files(
                 ));
             }
         }
+
         if stopping.is_some() {
             snapshot.observed = ObservedState::Stopped { outcome: None };
         }
+
         thread::sleep(Duration::from_millis(50));
     }
 }
@@ -116,7 +121,7 @@ pub(super) fn supervise_files(
     clippy::too_many_arguments,
     reason = "Keep boot-owned resources and the nonpersistent launch environment explicit."
 )]
-pub(super) fn supervise(
+pub(crate) fn supervise(
     child: &mut Process,
     config: &SupervisorConfig,
     root: &Path,
@@ -168,9 +173,11 @@ pub(super) fn supervise(
                 {
                     return Err(io::Error::other("invalid pool lease deadline owner"));
                 }
+
                 pool_deadline = Some(accepted);
             }
         }
+
         let mut lease_limit = None;
         if let Some(accepted) = &pool_deadline {
             let now = host::boot_time()?;
@@ -191,6 +198,7 @@ pub(super) fn supervise(
                 stop_deadline.get_or_insert_with(Instant::now);
             }
         }
+
         let checkpoint_intent = directory.join("checkpoint.json");
         if launched && stop_deadline.is_none() && checkpoint_intent.try_exists()? {
             let intent: CaptureIntent = host::read_json(&checkpoint_intent)?;
@@ -239,9 +247,11 @@ pub(super) fn supervise(
                     if !resumed {
                         return Err(error);
                     }
+
                     if root.join("checkpoint-stage").try_exists()? {
                         fs::remove_dir_all(root.join("checkpoint-stage"))?;
                     }
+
                     let ports = if config.publisher.is_none() {
                         config.spec.published_ports.as_slice()
                     } else {
@@ -252,9 +262,11 @@ pub(super) fn supervise(
                 }
             }
         }
+
         if let Some(network) = &mut network {
             network.check()?;
         }
+
         publications.check()?;
         if !matches!(
             snapshot.observed,
@@ -262,6 +274,7 @@ pub(super) fn supervise(
         ) {
             publications.disable();
         }
+
         if let Some(status) = child.try_wait()? {
             if !matches!(
                 snapshot.observed,
@@ -283,6 +296,7 @@ pub(super) fn supervise(
             }
             return Ok(());
         }
+
         if stop_deadline.is_none() && directory.join("stop.json").exists() {
             publications.disable();
             let intent: StopIntent = host::read_json(&directory.join("stop.json"))?;
@@ -292,6 +306,7 @@ pub(super) fn supervise(
                 .saturating_sub(host::unix_millis()?.saturating_sub(intent.requested_ms));
             stop_deadline = Some(Instant::now() + Duration::from_millis(remaining));
         }
+
         if let Some(stop_deadline) = stop_deadline
             && Instant::now() >= stop_deadline
         {
@@ -305,6 +320,7 @@ pub(super) fn supervise(
             }
             return Ok(());
         }
+
         let lifecycle_limit = [
             lease_limit,
             stop_deadline,
@@ -324,6 +340,7 @@ pub(super) fn supervise(
         if stop_deadline.is_some() && !stop_sent {
             stop_sent = request("stop", GuestAction::Stop { grace_ms: 1000 }).is_ok();
         }
+
         let response = request("status", GuestAction::Status);
         if let Ok(GuestResult::State { state }) = response {
             match state {
@@ -343,6 +360,7 @@ pub(super) fn supervise(
                         };
                         return Ok(());
                     }
+
                     snapshot.observed = ObservedState::Pending {
                         stage: if config.startup_workspaces.is_empty() {
                             StartupStage::Application
@@ -395,6 +413,7 @@ pub(super) fn supervise(
                     return Ok(());
                 }
             }
+
             if application_attempted
                 && !launched
                 && matches!(snapshot.observed, ObservedState::Pending { .. })
@@ -419,6 +438,7 @@ pub(super) fn supervise(
                         return Ok(());
                     }
                 }
+
                 let result = request(
                     "main-launch",
                     GuestAction::Launch {
@@ -470,9 +490,11 @@ pub(super) fn supervise(
                     _ => {}
                 }
             }
+
             if launched {
                 launch_environment.take();
             }
+
             let log_deadline = Instant::now() + Duration::from_millis(200);
             let mut logs_caught_up = false;
             for _ in 0..32 {
@@ -481,6 +503,7 @@ pub(super) fn supervise(
                 {
                     break;
                 }
+
                 let limit = lifecycle_limit.map_or(log_deadline, |limit| limit.min(log_deadline));
                 match channel.request_timeout(
                     config.attempt,
@@ -498,11 +521,13 @@ pub(super) fn supervise(
                             logs_caught_up = true;
                             break;
                         }
+
                         logs.append(offset, &bytes)?;
                     }
                     _ => break,
                 }
             }
+
             // Quiet polls need no disk allocation. Only advance these cursors
             // after durable publication; changed output and exit facts still
             // have to reach storage before acknowledging the guest.
@@ -510,6 +535,7 @@ pub(super) fn supervise(
                 host::atomic_json(&directory.join("application-log.json"), &logs)?;
                 persisted_log_end = Some(logs.end);
             }
+
             if *snapshot != persisted_snapshot {
                 publish_observation(&status_path, snapshot, publications)?;
                 persisted_snapshot.clone_from(snapshot);
@@ -519,6 +545,7 @@ pub(super) fn supervise(
                 let _ = request("exit-ack", GuestAction::AckExit);
             }
         }
+
         if !launched && Instant::now() >= deadline && terminal_deadline.is_none() {
             child.kill()?;
             child.wait()?;
@@ -542,14 +569,16 @@ pub(super) fn supervise(
             };
             return Ok(());
         }
+
         if terminal_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return Ok(());
         }
+
         thread::sleep(Duration::from_millis(50));
     }
 }
 
-pub(super) fn state_root(attempt: &Path) -> io::Result<&Path> {
+pub(crate) fn state_root(attempt: &Path) -> io::Result<&Path> {
     attempt
         .parent()
         .and_then(Path::parent)
@@ -583,6 +612,7 @@ pub(crate) fn capture(
                 dirty = false;
             }
         }
+
         stdout
             .join()
             .map_err(|_| io::Error::other("serial stdout reader panicked"))??;
@@ -593,7 +623,7 @@ pub(crate) fn capture(
     })
 }
 
-pub(super) fn pipe(
+pub(crate) fn pipe(
     mut reader: impl Read + Send + 'static,
     sender: SyncSender<Vec<u8>>,
 ) -> thread::JoinHandle<io::Result<()>> {
@@ -619,6 +649,7 @@ fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> io::Result
     if config.spec.mounts.is_empty() || matches!(config.runtime, RuntimeConfig::Docker(_)) {
         return Ok(());
     }
+
     let mounts = config
         .spec
         .mounts

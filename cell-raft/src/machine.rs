@@ -1,8 +1,3 @@
-//! The application state machine and its persistent snapshot.
-//!
-//! The machine lives in memory. Durability comes from the latest snapshot plus
-//! the committed log after it, which openraft re-applies on start.
-
 use std::{
     error::Error,
     io::{self, Read, Write},
@@ -10,24 +5,22 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use crate::{
-    BasicNode, NodeId, TypeConfig,
-    log::connect,
-    snapshot::{self, Files},
-};
 use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftSnapshotBuilder, Snapshot, SnapshotMeta,
     StorageError, StorageIOError, StoredMembership, storage::RaftStateMachine,
 };
 
-/// Deterministic application state. Every member applies the same commands in
-/// the same order, so `apply` must depend only on its inputs and current state.
+use crate::{
+    BasicNode, NodeId, TypeConfig,
+    log::connect,
+    snapshot::{self, Files},
+};
+
 pub trait Machine: Send + Sync + 'static {
-    /// Apply one committed command and return the proposer's reply.
     fn apply(&mut self, index: u64, command: &str) -> String;
-    /// Serialize the complete state.
+
     fn snapshot(&self) -> String;
-    /// Replace the complete state with a snapshot.
+
     fn restore(&mut self, snapshot: &str) -> io::Result<()>;
 }
 
@@ -38,7 +31,6 @@ struct Inner<M> {
     built: u64,
 }
 
-/// The member's state machine. Clones share it.
 pub struct MachineStore<M> {
     inner: Arc<Mutex<Inner<M>>>,
     snapshots: Files,
@@ -57,7 +49,6 @@ fn failed(error: impl Error + 'static) -> StorageError<NodeId> {
     StorageIOError::write(&error).into()
 }
 
-/// The rest of a snapshot file: the machine's serialized state.
 fn payload(file: &mut impl Read) -> io::Result<String> {
     let mut data = String::new();
     file.read_to_string(&mut data)?;
@@ -65,7 +56,6 @@ fn payload(file: &mut impl Read) -> io::Result<String> {
 }
 
 impl<M: Machine> MachineStore<M> {
-    /// Restore the machine from the member's latest snapshot, if any.
     pub fn open(path: &Path, mut machine: M) -> io::Result<Self> {
         // The log database holds the entries after the snapshot.
         connect(path)?;
@@ -96,13 +86,10 @@ impl<M: Machine> MachineStore<M> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Read the applied state. Call `Raft::ensure_linearizable` first when the
-    /// read must reflect every write committed before it started.
     pub fn read<R>(&self, read: impl FnOnce(&M) -> R) -> R {
         read(&self.lock().machine)
     }
 
-    /// Index of the last applied entry.
     pub fn applied(&self) -> Option<u64> {
         self.lock().applied.map(|log_id| log_id.index)
     }

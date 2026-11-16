@@ -1,16 +1,13 @@
-//! Bounded data and EOF frames, since SSH process pipes cannot half-close.
-
 use std::{
     io,
     pin::Pin,
     task::{Context, Poll, ready},
 };
+
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 const CHUNK: usize = 16 * 1024;
 
-/// An SSH stdio stream with independent EOF in each direction.
-/// Length-zero frames signal EOF; other frames contain at most 16 KiB.
 pub struct Framed<R, W> {
     reader: R,
     writer: W,
@@ -22,8 +19,8 @@ pub struct Framed<R, W> {
     written: usize,
     write_closed: bool,
 }
+
 impl<R, W> Framed<R, W> {
-    /// Combine separate process-pipe read and write handles.
     pub fn new(reader: R, writer: W) -> Self {
         Self {
             reader,
@@ -38,6 +35,7 @@ impl<R, W> Framed<R, W> {
         }
     }
 }
+
 impl<R: Unpin, W: AsyncWrite + Unpin> Framed<R, W> {
     fn drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         while self.written < self.outgoing.len() {
@@ -46,13 +44,16 @@ impl<R: Unpin, W: AsyncWrite + Unpin> Framed<R, W> {
             if count == 0 {
                 return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
             }
+
             self.written += count;
         }
+
         self.outgoing.clear();
         self.written = 0;
         Poll::Ready(Ok(()))
     }
 }
+
 impl<R: AsyncRead + Unpin, W: Unpin> AsyncRead for Framed<R, W> {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -63,6 +64,7 @@ impl<R: AsyncRead + Unpin, W: Unpin> AsyncRead for Framed<R, W> {
         if this.read_closed || buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
+
         while this.remaining == 0 {
             let mut header = ReadBuf::new(&mut this.header[this.header_read..]);
             ready!(Pin::new(&mut this.reader).poll_read(cx, &mut header))?;
@@ -73,10 +75,12 @@ impl<R: AsyncRead + Unpin, W: Unpin> AsyncRead for Framed<R, W> {
                     "SSH transport ended without an EOF frame",
                 )));
             }
+
             this.header_read += count;
             if this.header_read < 4 {
                 continue;
             }
+
             this.remaining = u32::from_be_bytes(this.header) as usize;
             this.header_read = 0;
             if this.remaining > CHUNK {
@@ -90,6 +94,7 @@ impl<R: AsyncRead + Unpin, W: Unpin> AsyncRead for Framed<R, W> {
                 return Poll::Ready(Ok(()));
             }
         }
+
         let count = this.remaining.min(buf.remaining());
         let mut part = ReadBuf::new(buf.initialize_unfilled_to(count));
         ready!(Pin::new(&mut this.reader).poll_read(cx, &mut part))?;
@@ -100,11 +105,13 @@ impl<R: AsyncRead + Unpin, W: Unpin> AsyncRead for Framed<R, W> {
                 "SSH transport data frame was truncated",
             )));
         }
+
         this.remaining -= count;
         buf.advance(count);
         Poll::Ready(Ok(()))
     }
 }
+
 impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for Framed<R, W> {
     fn poll_write(
         self: Pin<&mut Self>,
@@ -115,21 +122,25 @@ impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for Framed<R, W> {
         if this.write_closed {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
+
         ready!(this.drain(cx))?;
         if bytes.is_empty() {
             return Poll::Ready(Ok(0));
         }
+
         let count = bytes.len().min(CHUNK);
         this.outgoing
             .extend_from_slice(&(count as u32).to_be_bytes());
         this.outgoing.extend_from_slice(&bytes[..count]);
         Poll::Ready(Ok(count))
     }
+
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         ready!(this.drain(cx))?;
         Pin::new(&mut this.writer).poll_flush(cx)
     }
+
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         ready!(this.drain(cx))?;
@@ -137,6 +148,7 @@ impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for Framed<R, W> {
             this.outgoing.extend_from_slice(&0u32.to_be_bytes());
             this.write_closed = true;
         }
+
         ready!(this.drain(cx))?;
         Pin::new(&mut this.writer).poll_flush(cx)
     }
@@ -144,10 +156,12 @@ impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for Framed<R, W> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
     #[tokio::test]
-    async fn eof_is_independent_of_physical_pipe_closure_and_preserves_large_reverse_data()
+    async fn test_eof_is_independent_of_physical_pipe_closure_and_preserves_large_reverse_data()
     -> io::Result<()> {
         let (left, right) = tokio::io::duplex(37);
         let (reader, writer) = tokio::io::split(left);
@@ -178,8 +192,9 @@ mod tests {
         .await
         .map_err(io::Error::other)?
     }
+
     #[tokio::test]
-    async fn physical_disconnect_and_oversized_frames_are_errors() -> io::Result<()> {
+    async fn test_physical_disconnect_and_oversized_frames_are_errors() -> io::Result<()> {
         for bytes in [vec![], vec![0, 0, 0, 5, 1], vec![0xff; 4]] {
             let (mut source, stream) = tokio::io::duplex(32);
             source.write_all(&bytes).await?;

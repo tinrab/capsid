@@ -1,5 +1,6 @@
-use super::*;
 use std::error::Error;
+
+use super::*;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 

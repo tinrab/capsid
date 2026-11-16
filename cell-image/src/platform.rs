@@ -1,10 +1,5 @@
-//! Linux amd64 selection for the current x86_64 guest backend.
-
 use cell_oci_spec::image::{Arch, Descriptor, ImageConfiguration, Os};
 
-/// Whether a descriptor can contain an image for this backend.
-///
-/// An omitted platform permits inspection; the configuration still has to match.
 pub fn descriptor_matches(descriptor: &Descriptor) -> bool {
     descriptor.platform.as_ref().is_none_or(|platform| {
         supported(
@@ -16,8 +11,6 @@ pub fn descriptor_matches(descriptor: &Descriptor) -> bool {
     })
 }
 
-/// Whether an image configuration targets Linux amd64 baseline CPUs without
-/// additional mandatory OS features. An absent variant and `v1` are supported.
 pub fn configuration_matches(config: &ImageConfiguration) -> bool {
     supported(
         &config.os,
@@ -41,11 +34,12 @@ fn supported(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
 
+    use super::*;
+
     #[test]
-    fn profiles_and_oci_platform_field_names() -> Result<(), serde_json::Error> {
+    fn test_profiles_and_oci_platform_field_names() -> Result<(), serde_json::Error> {
         for (changes, expected) in [
             (json!({}), true),
             (json!({"variant":"v1"}), true),

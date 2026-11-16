@@ -1,3 +1,5 @@
+use std::{error::Error, mem, path::Path};
+
 use super::*;
 use crate::{
     cluster::{self, Enrollment, Role, pki, sessions},
@@ -6,7 +8,6 @@ use crate::{
     execution::{self, Command},
     host, versions,
 };
-use std::{error::Error, mem, path::Path};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -216,7 +217,7 @@ impl Fixture {
 }
 
 #[test]
-fn original_owner_cleanup_survives_replacement_on_another_node_without_restoring_authority()
+fn test_original_owner_cleanup_survives_replacement_on_another_node_without_restoring_authority()
 -> Result {
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
@@ -356,7 +357,7 @@ fn original_owner_cleanup_survives_replacement_on_another_node_without_restoring
 }
 
 #[test]
-fn launch_requires_accepted_command_and_recovers_one_grant() -> Result {
+fn test_launch_requires_accepted_command_and_recovers_one_grant() -> Result {
     let mut fixture = Fixture::create()?;
     assert!(fixture.request(fixture.launch()).is_err());
     fixture.accept()?;
@@ -402,7 +403,7 @@ fn launch_requires_accepted_command_and_recovers_one_grant() -> Result {
 }
 
 #[test]
-fn confirmed_termination_fences_a_delayed_launch_even_without_a_grant() -> Result {
+fn test_confirmed_termination_fences_a_delayed_launch_even_without_a_grant() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let owner = Scope {
@@ -434,7 +435,7 @@ fn confirmed_termination_fences_a_delayed_launch_even_without_a_grant() -> Resul
 }
 
 #[test]
-fn termination_fences_a_committed_grant_without_replacing_or_restoring_it() -> Result {
+fn test_termination_fences_a_committed_grant_without_replacing_or_restoring_it() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let handle: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
@@ -460,7 +461,7 @@ fn termination_fences_a_committed_grant_without_replacing_or_restoring_it() -> R
 }
 
 #[test]
-fn replaced_worker_session_cannot_issue_a_grant() -> Result {
+fn test_replaced_worker_session_cannot_issue_a_grant() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
@@ -497,7 +498,7 @@ fn replaced_worker_session_cannot_issue_a_grant() -> Result {
 }
 
 #[test]
-fn controller_restart_keeps_preparation_pending_until_a_fresh_session_heartbeat() -> Result {
+fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heartbeat() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let previous = fixture.epoch;
@@ -579,7 +580,8 @@ fn controller_restart_keeps_preparation_pending_until_a_fresh_session_heartbeat(
 }
 
 #[test]
-fn enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another_request() -> Result {
+fn test_enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another_request() -> Result
+{
     use crate::error::{BoundaryError, Category};
     let mut fixture = Fixture::create()?;
     fixture.accept()?;

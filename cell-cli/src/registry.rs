@@ -1,5 +1,3 @@
-//! Registry logins select a managed secret; the CLI never handles the password.
-
 use std::{
     io::{self, Write},
     process::ExitCode,
@@ -13,7 +11,6 @@ use crate::{output, print_json};
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Pull from REGISTRY as USERNAME, with the password in managed secret SECRET.
     Login {
         registry: String,
         #[arg(long)]
@@ -21,9 +18,11 @@ pub enum Commands {
         #[arg(long)]
         secret: String,
     },
-    /// Pull from REGISTRY anonymously again.
-    Logout { registry: String },
-    /// List registry logins, never passwords.
+
+    Logout {
+        registry: String,
+    },
+
     Ls {
         #[arg(long)]
         json: bool,

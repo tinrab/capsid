@@ -1,3 +1,8 @@
+use std::{collections::BTreeSet, error::Error, fs, future, io, time::Duration};
+
+use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
+
+use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, configure};
 use crate::{
     cluster::{self, Role, Service},
     domain::{NodeId, RequestId},
@@ -7,11 +12,6 @@ use crate::{
     testing::free_address,
     versions,
 };
-use std::{collections::BTreeSet, error::Error, fs, future, io, time::Duration};
-
-use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
-
-use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, configure};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -550,6 +550,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
 async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_outer_peer() -> Result
 {
     use std::sync::Arc;
+
     use tokio::io::AsyncReadExt as _;
 
     let temporary = tempfile::tempdir()?;

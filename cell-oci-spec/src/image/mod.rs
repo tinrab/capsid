@@ -1,25 +1,24 @@
-//! OCI Image 1.1.1 models. Platform selection remains a caller policy.
 mod annotations;
 pub mod legacy;
 mod models;
 mod vocabulary;
-use crate::{
-    Validate, ValidationError,
-    validation::{invalid, timestamp},
-};
+
 pub use annotations::*;
 pub use models::*;
 pub use vocabulary::*;
 
-/// Version of the standard used to maintain these models.
+use crate::{
+    Validate, ValidationError,
+    validation::{invalid, timestamp},
+};
+
 pub const SPEC_VERSION: &str = "1.1.1";
-/// The layout file format has its own version, independent of SPEC_VERSION.
+
 pub const LAYOUT_VERSION: &str = "1.0.0";
-/// Schema version shared by manifests and indexes.
+
 pub const SCHEMA_VERSION: u32 = 2;
 
 impl Descriptor {
-    /// Construct a descriptor with its mandatory content identity.
     pub fn new(media_type: MediaType, digest: crate::Digest, size: crate::DescriptorSize) -> Self {
         Self {
             media_type,
@@ -33,15 +32,15 @@ impl Descriptor {
             extensions: Default::default(),
         }
     }
-    /// Compare the content target, independently of annotations or transport hints.
+
     pub fn same_target(&self, other: &Self) -> bool {
         self.media_type == other.media_type
             && self.digest == other.digest
             && self.size == other.size
     }
 }
+
 impl Platform {
-    /// Construct a platform with no additional CPU or OS requirements.
     pub fn new(os: Os, architecture: Arch) -> Self {
         Self {
             os,
@@ -53,8 +52,8 @@ impl Platform {
         }
     }
 }
+
 impl ImageIndex {
-    /// Construct an OCI index with schema version 2.
     pub fn new(manifests: Vec<Descriptor>) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
@@ -67,8 +66,8 @@ impl ImageIndex {
         }
     }
 }
+
 impl ImageManifest {
-    /// Construct an OCI image manifest with schema version 2.
     pub fn new(config: Descriptor, layers: Vec<Descriptor>) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
@@ -82,8 +81,8 @@ impl ImageManifest {
         }
     }
 }
+
 impl RootFs {
-    /// Construct the standard ordered layer-content list.
     pub fn layers(diff_ids: Vec<crate::Digest>) -> Self {
         Self {
             kind: "layers".into(),
@@ -92,8 +91,8 @@ impl RootFs {
         }
     }
 }
+
 impl ImageConfiguration {
-    /// Construct image metadata without inventing a platform or execution policy.
     pub fn new(os: Os, architecture: Arch, rootfs: RootFs) -> Self {
         Self {
             os,
@@ -110,8 +109,8 @@ impl ImageConfiguration {
         }
     }
 }
+
 impl OciLayout {
-    /// Construct the current layout header.
     pub fn new() -> Self {
         Self {
             version: LAYOUT_VERSION.into(),
@@ -119,11 +118,13 @@ impl OciLayout {
         }
     }
 }
+
 impl Default for OciLayout {
     fn default() -> Self {
         Self::new()
     }
 }
+
 impl Validate for MediaType {
     fn validate(&self) -> Result<(), ValidationError> {
         let value = self.as_ref();
@@ -144,11 +145,13 @@ impl Validate for MediaType {
         Ok(())
     }
 }
+
 impl Validate for Os {
     fn validate(&self) -> Result<(), ValidationError> {
         crate::validation::identifier(&self.to_string())
     }
 }
+
 impl Validate for Arch {
     fn validate(&self) -> Result<(), ValidationError> {
         crate::validation::identifier(&self.to_string())
@@ -165,6 +168,7 @@ fn validate_descriptor(value: &Descriptor) -> Result<(), ValidationError> {
             }
         }
     }
+
     if let Some(data) = &value.data {
         use base64::Engine;
         let decoded = base64::engine::general_purpose::STANDARD
@@ -175,11 +179,13 @@ fn validate_descriptor(value: &Descriptor) -> Result<(), ValidationError> {
         }
         // Cryptographic verification remains the consumer's responsibility.
     }
+
     if let Some(annotations) = &value.annotations {
         annotations_valid(annotations)?;
     }
     Ok(())
 }
+
 fn annotations_valid(
     value: &std::collections::BTreeMap<String, String>,
 ) -> Result<(), ValidationError> {
@@ -188,28 +194,33 @@ fn annotations_valid(
     }
     Ok(())
 }
+
 fn validate_image_configuration(value: &ImageConfiguration) -> Result<(), ValidationError> {
     if let Some(created) = &value.created {
         timestamp(created).map_err(|e| e.at("created"))?;
     }
     Ok(())
 }
+
 fn validate_history(value: &History) -> Result<(), ValidationError> {
     if let Some(created) = &value.created {
         timestamp(created).map_err(|e| e.at("created"))?;
     }
     Ok(())
 }
+
 fn validate_root_fs(value: &RootFs) -> Result<(), ValidationError> {
     if value.kind != "layers" {
         return Err(invalid("rootfs type must be layers").at("type"));
     }
     Ok(())
 }
+
 fn validate_image_index(value: &ImageIndex) -> Result<(), ValidationError> {
     if value.schema_version != SCHEMA_VERSION {
         return Err(invalid("schemaVersion must be 2").at("schemaVersion"));
     }
+
     if value.media_type.as_ref().is_some_and(|media| {
         !matches!(
             media.as_ref(),
@@ -219,15 +230,18 @@ fn validate_image_index(value: &ImageIndex) -> Result<(), ValidationError> {
     }) {
         return Err(invalid("unexpected index media type").at("mediaType"));
     }
+
     if let Some(annotations) = &value.annotations {
         annotations_valid(annotations)?;
     }
     Ok(())
 }
+
 fn validate_image_manifest(value: &ImageManifest) -> Result<(), ValidationError> {
     if value.schema_version != SCHEMA_VERSION {
         return Err(invalid("schemaVersion must be 2").at("schemaVersion"));
     }
+
     if value.media_type.as_ref().is_some_and(|media| {
         !matches!(
             media.as_ref(),
@@ -237,11 +251,13 @@ fn validate_image_manifest(value: &ImageManifest) -> Result<(), ValidationError>
     }) {
         return Err(invalid("unexpected manifest media type").at("mediaType"));
     }
+
     if let Some(annotations) = &value.annotations {
         annotations_valid(annotations)?;
     }
     Ok(())
 }
+
 fn validate_oci_layout(value: &OciLayout) -> Result<(), ValidationError> {
     if value.version != LAYOUT_VERSION {
         return Err(invalid("unsupported image layout version").at("imageLayoutVersion"));

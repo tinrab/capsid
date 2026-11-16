@@ -1,41 +1,41 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    time::Duration,
+};
 
 use libp2p::{Multiaddr, PeerId, StreamProtocol, multiaddr::Protocol};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
-/// Hard resource limits for a peer runtime, including the application interface.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
-    /// Total established direct and relayed connections.
     pub connections: u32,
-    /// Simultaneous application streams, including pending opens.
+
     pub streams: usize,
-    /// Additional stream permits reserved for explicitly configured management protocols.
+
     pub management_streams: usize,
-    /// Management permits unavailable to protocols outside `priority_protocols`.
+
     pub management_reserved: usize,
-    /// Commands waiting for the swarm owner.
+
     pub commands: usize,
-    /// Events retained before a subscriber reports lag.
+
     pub events: usize,
-    /// Maximum bytes in a framed application request or response.
+
     pub frame_bytes: usize,
-    /// Maximum bytes read or written through one raw stream.
+
     pub stream_bytes: u64,
-    /// Shared bytes per second read or written by non-priority streams.
+
     pub bulk_bytes_per_second: u64,
-    /// Absolute stream lifetime, including connection establishment.
+
     pub operation_seconds: u64,
-    /// Maximum bytes in a gossip payload.
+
     pub gossip_bytes: usize,
-    /// Total incoming gossip messages per second, and local publishes per second.
+
     pub gossip_per_second: u32,
-    /// Simultaneous application validation calls.
+
     pub validations: usize,
 }
 
@@ -59,25 +59,21 @@ impl Default for Limits {
     }
 }
 
-/// Circuit Relay v2 server bounds. Only configured peers can connect to the server.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RelayLimits {
-    /// Concurrent reservations across all peers.
     pub reservations: usize,
-    /// Reservation lifetime before renewal is required.
+
     pub reservation_seconds: u64,
-    /// Concurrent relayed circuits.
+
     pub circuits: usize,
-    /// Maximum circuit lifetime, independent of the application deadline.
+
     pub circuit_seconds: u64,
-    /// Maximum total bytes per circuit, including all multiplexed streams.
+
     pub circuit_bytes: u64,
-    /// Shared bytes per second read or written on this relay server's substreams.
-    /// Forwarded bytes consume allowance on both circuit legs.
+
     pub bytes_per_second: u64,
-    /// Close a substream after this many seconds without a successful read or write.
-    /// Traffic in either direction keeps the substream active.
+
     pub idle_seconds: u64,
 }
 
@@ -95,63 +91,57 @@ impl Default for RelayLimits {
     }
 }
 
-/// Explicit permission and addresses for one authenticated peer.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Peer {
-    /// Expected Noise identity. Addresses must contain this identity.
     pub id: PeerId,
-    /// Supported TCP or explicit relay addresses. Empty permits inbound connections only.
+
     pub addresses: Vec<Multiaddr>,
-    /// Application protocol names this peer may open or receive.
+
     pub protocols: BTreeSet<String>,
-    /// Whether this peer may publish application gossip.
+
     pub gossip: bool,
 }
 
-/// Separate management protocol domain. This enables negotiation, never enrollment authority.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Management {
-    /// Cluster identity used to isolate management protocol negotiation.
     pub domain: String,
-    /// Versioned management protocol names. Application peers receive none implicitly.
+
     pub protocols: BTreeSet<String>,
-    /// Management protocols protected from bulk streams and local application calls.
+
     #[serde(default)]
     pub priority_protocols: BTreeSet<String>,
 }
 
-/// Explicit opt-in configuration. Deserialization alone does not open sockets.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Public application network domain, not a credential.
     pub network: String,
-    /// Local TCP listeners. TCP port zero is allowed for standalone use.
+
     pub listen: Vec<Multiaddr>,
-    /// Operator-selected public addresses; never inferred from an untrusted Identify response.
+
     #[serde(default)]
     pub advertise: Vec<Multiaddr>,
-    /// Explicit peer identities and permissions, including relays.
+
     #[serde(default)]
     pub peers: Vec<Peer>,
-    /// Versioned application protocol names, for example `objects-v1`.
+
     #[serde(default)]
     pub protocols: BTreeSet<String>,
-    /// Explicit management domain for an embedding Cell role. Absent for standalone applications.
+
     #[serde(default)]
     pub management: Option<Management>,
-    /// Allowed application topic names. Subscriptions are explicit runtime operations.
+
     #[serde(default)]
     pub topics: BTreeSet<String>,
-    /// Relay addresses ending in the relay's PeerId. Request a reservation on each.
+
     #[serde(default)]
     pub relays: Vec<Multiaddr>,
-    /// Enable an explicitly authorized relay server when present.
+
     #[serde(default)]
     pub relay_server: Option<RelayLimits>,
-    /// Runtime resource budgets.
+
     #[serde(default)]
     pub limits: Limits,
 }
@@ -164,8 +154,6 @@ pub(crate) struct Validated {
 }
 
 impl Config {
-    /// Explicit transport addresses, including relay hops and advertised listeners.
-    /// Identify responses and other remotely learned addresses are excluded.
     pub fn ip_addresses(&self) -> BTreeSet<IpAddr> {
         self.listen
             .iter()
@@ -194,7 +182,6 @@ impl Config {
             .is_some_and(|management| management.priority_protocols.contains(protocol))
     }
 
-    /// Validate all configuration before creating a swarm or opening listeners.
     pub fn validate(&self) -> Result<()> {
         self.clone().validated().map(|_| ())
     }
@@ -210,6 +197,7 @@ impl Config {
         {
             return Err(Error::Configuration("too many configured entries"));
         }
+
         let limits = &self.limits;
         if !(1..=128).contains(&limits.connections)
             || !(1..=256).contains(&limits.streams)
@@ -229,6 +217,7 @@ impl Config {
                 "resource limit outside supported bounds",
             ));
         }
+
         if let Some(relay) = &self.relay_server
             && (!(1..=128).contains(&relay.reservations)
                 || !(10..=3600).contains(&relay.reservation_seconds)
@@ -240,17 +229,21 @@ impl Config {
         {
             return Err(Error::Configuration("relay limit outside supported bounds"));
         }
+
         if self.relay_server.is_some() && self.advertise.is_empty() {
             return Err(Error::Configuration(
                 "relay server requires an advertised reservation address",
             ));
         }
+
         for address in &self.listen {
             tcp_address(address, true)?;
         }
+
         for address in &self.advertise {
             tcp_address(address, false)?;
         }
+
         let management_protocols = if let Some(management) = &self.management {
             name(&management.domain)?;
             if management.protocols.is_empty()
@@ -283,9 +276,11 @@ impl Config {
                     "too many peer addresses or permissions",
                 ));
             }
+
             for address in &peer.addresses {
                 dial_address(address, peer.id)?;
             }
+
             if !peer.protocols.is_subset(&all_protocols) {
                 return Err(Error::Configuration(
                     "peer permission names an unknown protocol",
@@ -295,6 +290,7 @@ impl Config {
                 return Err(Error::Configuration("duplicate peer identity"));
             }
         }
+
         for address in &self.relays {
             let Some(Protocol::P2p(peer)) = address.iter().last() else {
                 return Err(Error::Configuration(
@@ -309,6 +305,7 @@ impl Config {
                 ));
             }
         }
+
         let mut protocols = BTreeMap::new();
         for protocol in &self.protocols {
             name(protocol)?;
@@ -319,6 +316,7 @@ impl Config {
                     .map_err(|_| Error::Configuration("invalid protocol"))?,
             );
         }
+
         if let Some(management) = &self.management {
             for protocol in &management.protocols {
                 name(protocol)?;
@@ -330,6 +328,7 @@ impl Config {
                 );
             }
         }
+
         for topic in &self.topics {
             name(topic)?;
         }
@@ -384,6 +383,7 @@ fn dial_address(address: &Multiaddr, expected: PeerId) -> Result<()> {
             "dial address must end with the expected PeerId",
         ));
     }
+
     if address.iter().last() == Some(Protocol::P2pCircuit) {
         address.pop();
         if !matches!(address.pop(), Some(Protocol::P2p(_))) {

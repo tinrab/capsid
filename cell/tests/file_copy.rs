@@ -1,5 +1,3 @@
-//! Treat the daemon's opaque guest stream as hostile when publishing host files.
-
 use std::{
     fs,
     io::{self, Read, Write},
@@ -15,7 +13,7 @@ use cell_protocol::{
 };
 
 #[tokio::test]
-async fn a_peer_cannot_substitute_a_source_basename_to_overwrite_another_host_file()
+async fn test_a_peer_cannot_substitute_a_source_basename_to_overwrite_another_host_file()
 -> io::Result<()> {
     let state = tempfile::tempdir()?;
     let malicious = state.path().join("malicious");
@@ -62,7 +60,7 @@ async fn a_peer_cannot_substitute_a_source_basename_to_overwrite_another_host_fi
 }
 
 #[tokio::test]
-async fn upload_sender_runs_outside_runtime_threads_and_receives_a_confirmed_result()
+async fn test_upload_sender_runs_outside_runtime_threads_and_receives_a_confirmed_result()
 -> io::Result<()> {
     let state = tempfile::tempdir()?;
     let source = state.path().join("source");
@@ -105,7 +103,7 @@ async fn upload_sender_runs_outside_runtime_threads_and_receives_a_confirmed_res
 }
 
 #[tokio::test]
-async fn receiver_rejection_cancels_a_backpressured_upload_without_hiding_its_diagnostic()
+async fn test_receiver_rejection_cancels_a_backpressured_upload_without_hiding_its_diagnostic()
 -> io::Result<()> {
     let state = tempfile::tempdir()?;
     let source = state.path().join("source");

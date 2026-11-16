@@ -19,11 +19,13 @@ pub(crate) struct Asset {
 
 #[cfg(test)]
 mod install_tests {
-    use super::*;
     use std::os::unix::fs::MetadataExt;
 
+    use super::*;
+
     #[test]
-    fn management_artifacts_copy_across_filesystems_and_reject_changed_bytes() -> io::Result<()> {
+    fn test_management_artifacts_copy_across_filesystems_and_reject_changed_bytes() -> io::Result<()>
+    {
         let input = tempfile::tempdir()?;
         let output = tempfile::tempdir_in("/dev/shm")?;
         assert_ne!(
@@ -51,7 +53,7 @@ pub(crate) struct Assets {
     pub kernel: Asset,
     pub builder: Asset,
     pub runtime: Asset,
-    /// The static guest agent, run as PID 1 of containers.
+
     pub agent: Asset,
 }
 
@@ -86,6 +88,7 @@ impl Assets {
                 "incompatible guest asset bundle; rebuild it with scripts/build_builder.py",
             )));
         }
+
         let asset = |name: &str| -> io::Result<Asset> {
             let mut asset = manifest.artifacts.get(name).cloned().ok_or_else(|| {
                 io::Error::other(format!(
@@ -101,6 +104,7 @@ impl Assets {
                     "invalid guest asset path, size, or identity",
                 ));
             }
+
             asset.verify()?;
             Ok(asset)
         };
@@ -142,6 +146,7 @@ impl Asset {
             Err(error) => Err(error),
         }
     }
+
     pub fn verify(&self) -> io::Result<()> {
         let mut source = File::open(&self.path)?;
         if !source.metadata()?.is_file()

@@ -1,12 +1,12 @@
-//! Bounded synchronous API requests made by the independent VM supervisor.
-
-use super::{TIMEOUT, invalid};
-use serde_json::Value;
 use std::{
     io::{self, BufRead as _, Read as _, Write as _},
     os::unix::net::UnixStream,
     path::Path,
 };
+
+use serde_json::Value;
+
+use super::{TIMEOUT, invalid};
 
 pub(crate) fn request(socket: &Path, method: &str, path: &str, body: &Value) -> io::Result<Value> {
     let bytes = if method == "GET" {
@@ -39,6 +39,7 @@ pub(crate) fn request(socket: &Path, method: &str, path: &str, body: &Value) -> 
         if reader.read_line(&mut line)? == 0 {
             return Err(invalid("incomplete Firecracker API headers"));
         }
+
         if line == "\r\n" {
             break;
         }
@@ -48,14 +49,16 @@ pub(crate) fn request(socket: &Path, method: &str, path: &str, body: &Value) -> 
             length = value.trim().parse::<usize>().map_err(io::Error::other)?;
         }
     }
+
     if length > 32 * 1024 {
         return Err(invalid("oversized Firecracker API response"));
     }
+
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     if !(200..300).contains(&status) {
         return Err(io::Error::other(format!(
-            "Firecracker {method} {path} rejected with status {status}"
+            "the Firecracker API rejected {method} {path} with status {status}"
         )));
     }
     if body.is_empty() {

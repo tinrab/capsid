@@ -1,4 +1,7 @@
-//! Session checkpoints.
+use std::io;
+
+use axum::http::StatusCode;
+use serde_json::Value;
 
 use super::Owners;
 use crate::{
@@ -9,11 +12,8 @@ use crate::{
     supervisor::SupervisorConfig,
     worker::IntentStore,
 };
-use axum::http::StatusCode;
-use serde_json::Value;
-use std::io;
 
-pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
         root,
         worker,
@@ -26,6 +26,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             if let Some(record) = store.checkpoint_create_replay(&request)? {
                 return encode(record);
             }
+
             let instance = store.get(&request.instance)?;
             store.pool_access(instance.id, true)?;
             if management.busy(instance.id) || store.management_busy(instance.id)? {
@@ -55,6 +56,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 let checkpoint = store.restore_checkpoint(&target, request.request_id)?;
                 return encode(serde_json::json!({"checkpoint":checkpoint,"operation":operation}));
             }
+
             if management.busy(instance.id)
                 || store.management_busy(instance.id)?
                 || store.checkpoint_busy(instance.id)?
@@ -64,12 +66,14 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     "instance is owned by another lifecycle operation".into(),
                 ));
             }
+
             if instance.desired != DesiredState::Stopped || !worker.restart_ready(&instance)? {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
                     "restore requires a stopped instance with confirmed VMM termination".into(),
                 ));
             }
+
             let manifest = checkpoint.manifest.as_ref().ok_or_else(|| {
                 ApiError(
                     StatusCode::CONFLICT,

@@ -1,5 +1,3 @@
-//! Session ownership and termination barriers, including same-VM service recovery.
-
 use std::{
     env, fs,
     io::{self, Write as _},
@@ -31,6 +29,7 @@ fn start_ticks(pid: u32) -> io::Result<Option<u64>> {
     if matches!(fields.next(), Some("Z" | "X")) {
         return Ok(None);
     }
+
     let ticks = fields
         .nth(18)
         .ok_or_else(|| io::Error::other("missing process start identity"))?
@@ -39,14 +38,16 @@ fn start_ticks(pid: u32) -> io::Result<Option<u64>> {
     Ok(Some(ticks))
 }
 
-pub(super) fn recover(journal: &Journal, boot: &str) -> io::Result<()> {
+pub(crate) fn recover(journal: &Journal, boot: &str) -> io::Result<()> {
     if journal.boot != boot {
         return Ok(());
     }
+
     for session in journal.sessions.values() {
         if start_ticks(session.pid)? != Some(session.start_ticks) {
             continue;
         }
+
         let pid = Pid::from_raw(session.pid as i32)
             .ok_or_else(|| io::Error::other("invalid session PID"))?;
         let handle = match pidfd_open(pid, PidfdFlags::empty()) {
@@ -62,26 +63,30 @@ pub(super) fn recover(journal: &Journal, boot: &str) -> io::Result<()> {
             }
         }
     }
+
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let mut live = false;
         for session in journal.sessions.values() {
             live |= start_ticks(session.pid)? == Some(session.start_ticks);
         }
+
         if !live {
             return Ok(());
         }
+
         if Instant::now() >= deadline {
             return Err(io::Error::other(
                 "old storage sessions have not confirmed termination",
             ));
         }
+
         thread::sleep(Duration::from_millis(10));
     }
 }
 
 impl Service {
-    pub(super) fn start_session(
+    pub(crate) fn start_session(
         &mut self,
         stream: &mut VsockStream,
         request: DataRequest,
@@ -89,6 +94,7 @@ impl Service {
         if request.version != VERSION || request.storage_attempt != self.attempt {
             return Err(io::Error::other("stale or unsupported data admission"));
         }
+
         let grant = self
             .journal
             .grants
@@ -104,6 +110,7 @@ impl Service {
                 "data grant is stale, closed, busy, or at capacity",
             ));
         }
+
         let workspace = self
             .journal
             .workspaces
@@ -165,16 +172,18 @@ impl Service {
         result
     }
 
-    pub(super) fn reap(&mut self) -> io::Result<()> {
+    pub(crate) fn reap(&mut self) -> io::Result<()> {
         let mut ended = Vec::new();
         for (id, child) in &mut self.children {
             if child.try_wait()?.is_some() {
                 ended.push(id.clone());
             }
         }
+
         if ended.is_empty() {
             return Ok(());
         }
+
         for id in ended {
             self.children.remove(&id);
             self.journal.sessions.remove(&id);
@@ -182,7 +191,7 @@ impl Service {
         self.persist()
     }
 
-    pub(super) fn stop_sessions(&mut self, grant: Option<&str>) -> io::Result<()> {
+    pub(crate) fn stop_sessions(&mut self, grant: Option<&str>) -> io::Result<()> {
         let ids: Vec<_> = self
             .children
             .keys()
@@ -199,6 +208,7 @@ impl Service {
                 child.kill()?;
             }
         }
+
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let mut pending = false;
@@ -212,15 +222,18 @@ impl Service {
                     }
                 }
             }
+
             if !pending {
                 return Ok(());
             }
+
             if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "storage session termination unconfirmed",
                 ));
             }
+
             thread::sleep(Duration::from_millis(10));
         }
     }

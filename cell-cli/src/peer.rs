@@ -1,5 +1,3 @@
-//! Standalone peer commands. Networking and local API behavior live in cell-p2p.
-
 use std::{
     io,
     path::{Path, PathBuf},
@@ -16,40 +14,39 @@ use clap::Subcommand;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
-pub(super) async fn profile(path: &Path) -> io::Result<Config> {
+pub(crate) async fn profile(path: &Path) -> io::Result<Config> {
     serde_json::from_slice(&read(path, 128 * 1024).await?).map_err(io::Error::other)
 }
 
 #[derive(Subcommand)]
-pub(super) enum Commands {
-    /// Explicitly create a persistent private peer identity. Does not start networking.
+pub(crate) enum Commands {
     Init {
         #[arg(long)]
         state_dir: PathBuf,
     },
-    /// Run one optional application peer and its private local socket.
+
     Run {
         #[arg(long)]
         state_dir: PathBuf,
-        /// Strict JSON configuration with explicit peer permissions and limits.
+
         #[arg(long)]
         config: PathBuf,
-        /// Serve binary framed echo on the configured echo-v1 protocol.
+
         #[arg(long)]
         echo: bool,
-        /// Serve a small immutable opaque object on objects-v1, addressed by SHA-256.
+
         #[arg(long = "object")]
         objects: Vec<PathBuf>,
-        /// Accept only 64-byte lowercase SHA-256 announcements through the gossip validator.
+
         #[arg(long)]
         validate_announcements: bool,
     },
-    /// Inspect current identity, connections, budgets, subscriptions, and object digests.
+
     Inspect {
         #[arg(long)]
         state_dir: PathBuf,
     },
-    /// Exchange one binary frame. A dispatched failure has an explicitly uncertain outcome.
+
     Request {
         #[arg(long)]
         state_dir: PathBuf,
@@ -60,14 +57,14 @@ pub(super) enum Commands {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Open an authorized raw byte stream using stdin and stdout, preserving half-close.
+
     Stream {
         #[arg(long)]
         state_dir: PathBuf,
         peer: PeerId,
         protocol: String,
     },
-    /// Publish opaque bytes on an explicitly allowed application topic.
+
     Publish {
         #[arg(long)]
         state_dir: PathBuf,
@@ -75,20 +72,20 @@ pub(super) enum Commands {
         #[arg(long)]
         input: PathBuf,
     },
-    /// Print accepted gossip messages as JSON until interruption, lag, or deadline.
+
     Subscribe {
         #[arg(long)]
         state_dir: PathBuf,
         topic: String,
     },
-    /// Announce the digest of an object served by this peer.
+
     Announce {
         #[arg(long)]
         state_dir: PathBuf,
         topic: String,
         digest: String,
     },
-    /// Fetch an announced object and verify its SHA-256 before writing it locally.
+
     Fetch {
         #[arg(long)]
         state_dir: PathBuf,
@@ -97,7 +94,7 @@ pub(super) enum Commands {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Close a peer's connections and deny new streams until configuration reload.
+
     Revoke {
         #[arg(long)]
         state_dir: PathBuf,
@@ -105,7 +102,7 @@ pub(super) enum Commands {
     },
 }
 
-pub(super) async fn run(command: Commands) -> io::Result<()> {
+pub(crate) async fn run(command: Commands) -> io::Result<()> {
     let (directory, request, output, subscribe, raw) = match command {
         Commands::Init { state_dir } => {
             let identity = Identity::create(&state_dir)?;
@@ -130,6 +127,7 @@ pub(super) async fn run(command: Commands) -> io::Result<()> {
                     "demo handlers require their configured protocol",
                 ));
             }
+
             let objects = Objects::load(&objects, config.limits.frame_bytes).await?;
             let validator: Option<Validator> = validate_announcements.then(|| {
                 Arc::new(|message: cell_p2p::GossipMessage| {
@@ -253,6 +251,7 @@ pub(super) async fn run(command: Commands) -> io::Result<()> {
         reader.unsplit(writer).finish().await?;
         return Ok(());
     }
+
     if let Some(output) = output {
         let bytes: Vec<u8> = serde_json::from_value(
             value
@@ -265,6 +264,7 @@ pub(super) async fn run(command: Commands) -> io::Result<()> {
     } else {
         super::print_json(&value)?;
     }
+
     if subscribe {
         loop {
             tokio::select! {

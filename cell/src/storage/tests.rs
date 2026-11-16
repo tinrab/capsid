@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> io::Result<()> {
+fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
         supervisor::private_directory(&root.path().join(name))?;
@@ -36,7 +36,7 @@ fn cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> io::Result<()> 
 }
 
 #[test]
-fn registry_batch_reserves_every_object_and_keeps_upload_limits() -> io::Result<()> {
+fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> io::Result<()> {
     let temporary = tempfile::tempdir()?;
     fs::create_dir(temporary.path().join("artifacts"))?;
     fs::create_dir(temporary.path().join("images"))?;
@@ -103,7 +103,7 @@ fn registry_batch_reserves_every_object_and_keeps_upload_limits() -> io::Result<
 }
 
 #[test]
-fn receipt_expiry_and_dead_owners_release_reservations_without_reaping_live_builders()
+fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live_builders()
 -> io::Result<()> {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
@@ -161,7 +161,7 @@ fn receipt_expiry_and_dead_owners_release_reservations_without_reaping_live_buil
 }
 
 #[test]
-fn reservations_bound_concurrent_writers_and_publication_preserves_existing_inodes()
+fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing_inodes()
 -> io::Result<()> {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {

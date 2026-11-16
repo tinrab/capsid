@@ -1,5 +1,3 @@
-//! Worker data connectivity and the shared stream bridge for incoming data streams.
-
 use std::{io, path::Path, time::Duration};
 
 use serde::{Deserialize, Serialize};
@@ -8,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::Endpoint;
 
-pub(super) fn configure_socket(socket: &tokio::net::TcpStream) -> io::Result<()> {
+pub(crate) fn configure_socket(socket: &tokio::net::TcpStream) -> io::Result<()> {
     let options = socket2::SockRef::from(socket);
     options.set_tcp_nodelay(true)?;
     options.set_tcp_keepalive(
@@ -22,7 +20,6 @@ pub(super) fn configure_socket(socket: &tokio::net::TcpStream) -> io::Result<()>
     options.set_tcp_user_timeout(Some(Duration::from_secs(8)))
 }
 
-/// How other roles reach this worker's data path, separate from its controller connection.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -31,17 +28,15 @@ pub(super) fn configure_socket(socket: &tokio::net::TcpStream) -> io::Result<()>
     deny_unknown_fields
 )]
 pub enum Connectivity {
-    /// Management and execution control without a data ingress path.
     #[default]
     ControlOnly,
-    /// Bind a private worker listener.
+
     Direct(Endpoint),
-    /// Receive worker data through the explicitly configured host peer runtime.
+
     Libp2p,
 }
 
 impl Connectivity {
-    /// Restore the last operator-selected data path. Absence means control only.
     pub fn load(root: &Path) -> io::Result<Self> {
         match super::private_read(&root.join("worker-connectivity.json")) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::ControlOnly),
@@ -49,12 +44,12 @@ impl Connectivity {
         }
     }
 
-    pub(super) fn ingress(self) -> bool {
+    pub(crate) fn ingress(self) -> bool {
         !matches!(self, Self::ControlOnly)
     }
 }
 
-pub(in crate::cluster) async fn forward<T, F>(
+pub(crate) async fn forward<T, F>(
     mut stream: T,
     serve: impl FnOnce(UnixStream) -> F,
 ) -> io::Result<()>
@@ -107,11 +102,12 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+    use super::*;
+
     #[tokio::test]
-    async fn response_drain_releases_a_peer_that_never_reads() -> io::Result<()> {
+    async fn test_response_drain_releases_a_peer_that_never_reads() -> io::Result<()> {
         let (client, transport) = tokio::io::duplex(32);
         let result = tokio::time::timeout(
             Duration::from_secs(4),
@@ -130,7 +126,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn finished_handler_does_not_wait_for_the_peers_write_half() -> io::Result<()> {
+    async fn test_finished_handler_does_not_wait_for_the_peers_write_half() -> io::Result<()> {
         let (mut client, transport) = tokio::io::duplex(32);
         let server = tokio::time::timeout(
             Duration::from_secs(1),
@@ -150,7 +146,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_handler_releases_an_idle_peer_without_waiting_for_eof() -> io::Result<()> {
+    async fn test_failed_handler_releases_an_idle_peer_without_waiting_for_eof() -> io::Result<()> {
         let (client, transport) = tokio::io::duplex(32);
         let result = tokio::time::timeout(
             Duration::from_secs(1),
@@ -169,7 +165,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn short_response_is_forwarded_after_its_handler_finishes() -> io::Result<()> {
+    async fn test_short_response_is_forwarded_after_its_handler_finishes() -> io::Result<()> {
         let expected = vec![0x5a; 16 * 1024];
         let response = &expected;
         let (mut client, transport) = tokio::io::duplex(32);

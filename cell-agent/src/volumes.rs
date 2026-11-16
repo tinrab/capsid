@@ -6,17 +6,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::platform;
 use cell_protocol::volume::Mount;
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use rustix::fs::{Mode, OFlags};
 
-pub(super) struct Mounted {
+use crate::platform;
+
+pub(crate) struct Mounted {
     pub bindings: Vec<Mount>,
     roots: Vec<fs::File>,
 }
 
-pub(super) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
+pub(crate) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
     Mount::validate_all(&bindings)?;
     let root = rustix::fs::open(
         platform::application_root(),
@@ -31,6 +32,7 @@ pub(super) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
                 Ok(()) | Err(rustix::io::Errno::EXIST) => {}
                 Err(error) => return Err(error.into()),
             }
+
             directory = rustix::fs::openat(
                 &directory,
                 component,
@@ -38,8 +40,10 @@ pub(super) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
                 Mode::empty(),
             )?;
         }
+
         targets.push(directory);
     }
+
     let mut mounted = Vec::<PathBuf>::new();
     let mut roots = Vec::new();
     let result = (|| {
@@ -48,10 +52,12 @@ pub(super) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
             if !fs::symlink_metadata(&device)?.file_type().is_block_device() {
                 return Err(io::Error::other("attached volume is not a block device"));
             }
+
             let mut flags = MsFlags::MS_NODEV | MsFlags::MS_NOSUID;
             if binding.read_only {
                 flags |= MsFlags::MS_RDONLY;
             }
+
             let pinned = PathBuf::from(format!("/proc/self/fd/{}", target.as_raw_fd()));
             mount(
                 Some(device.as_str()),
@@ -81,9 +87,6 @@ pub(super) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
 }
 
 impl Mounted {
-    /// Called only after file services close and all other guest processes are
-    /// killed. Resolve moved mountpoints through pinned roots, then drop those
-    /// descriptors before unmount so they do not make their own mount busy.
     pub fn unmount(&mut self) -> io::Result<()> {
         while let Some(root) = self.roots.pop() {
             let target = fs::read_link(format!("/proc/self/fd/{}", root.as_raw_fd()))?;

@@ -1,19 +1,20 @@
-//! Host-only proxy probe with a journal-backed in-process fixture authority.
-//! This does not attest guest firewall enforcement or enrolled-node authentication.
-
-use std::io::{self, BufRead as _, Write as _};
-use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-
-use cell::domain::{EgressGrantId, InstanceSpec, NodeId, RequestId, ResourceLimits};
-use cell::egress::access::{Definition, Destination, Limits, Operation, Permission, Policy};
-use cell::egress::gateway::{self, Authority, Authorized};
-use cell::egress::grants::{
-    Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope,
+use std::{
+    io::{self, BufRead as _, Write as _},
+    net::{Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::{Arc, Mutex},
 };
-use cell::egress::{EgressPolicy, NetworkOptions};
-use cell::store::ControllerStore;
+
+use cell::{
+    domain::{EgressGrantId, InstanceSpec, NodeId, RequestId, ResourceLimits},
+    egress::{
+        EgressPolicy, NetworkOptions,
+        access::{Definition, Destination, Limits, Operation, Permission, Policy},
+        gateway::{self, Authority, Authorized},
+        grants::{Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
+    },
+    store::ControllerStore,
+};
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
 use tokio_util::sync::CancellationToken;
@@ -68,6 +69,7 @@ fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
             _ => return Err(io::Error::other("unknown network fixture command")),
         }
     }
+
     lease.close()?;
     println!("{{\"event\":\"network_stopped\"}}");
     io::stdout().flush()
@@ -189,6 +191,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
             operation,
         });
     }
+
     let policy = store
         .put_egress(
             RequestId::new(),
@@ -320,6 +323,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
             }
         }
     }
+
     stop.cancel();
     serving.await?;
     print(

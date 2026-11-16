@@ -9,8 +9,6 @@ use rustix::{
     fs::{Dir, Mode, OFlags},
 };
 
-/// Package only OCI metadata and opaque blobs. Directory descriptors prevent
-/// source symlinks or renamed directories from redirecting reads outside the layout.
 pub(crate) fn pack_layout(path: &Path, output: &mut File, limit: u64) -> io::Result<()> {
     let directory = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW;
     let root = rustix::fs::open(path, directory, Mode::empty())?;
@@ -23,15 +21,18 @@ pub(crate) fn pack_layout(path: &Path, output: &mut File, limit: u64) -> io::Res
         if matches!(name, b"." | b"..") {
             continue;
         }
+
         if names.len() as u64 >= cell_image::ImageLimits::default().files - 2 {
             return Err(io::Error::other("OCI layout file count limit exceeded"));
         }
+
         let name = std::str::from_utf8(name).map_err(io::Error::other)?;
         format!("sha256:{name}")
             .parse::<cell_image::ContentDigest>()
             .map_err(io::Error::other)?;
         names.push(name.to_owned());
     }
+
     names.sort_unstable();
     let mut archive = tar::Builder::new(BoundedWriter {
         output,
@@ -47,6 +48,7 @@ pub(crate) fn pack_layout(path: &Path, output: &mut File, limit: u64) -> io::Res
             limit,
         )?;
     }
+
     for name in ["index.json", "oci-layout"] {
         append(&mut archive, &root, name, name, limit)?;
     }
@@ -73,6 +75,7 @@ fn append(
             "OCI layout inputs must be bounded regular files",
         ));
     }
+
     let mut header = tar::Header::new_ustar();
     header.set_entry_type(tar::EntryType::Regular);
     header.set_size(metadata.len());
@@ -96,6 +99,7 @@ impl Write for BoundedWriter<'_> {
                 "OCI layout archive exceeds transfer byte limit",
             ));
         }
+
         let count = self.output.write(bytes)?;
         self.remaining -= count as u64;
         Ok(count)
@@ -108,11 +112,12 @@ impl Write for BoundedWriter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{fs, io::Seek, os::unix::fs::symlink};
 
+    use super::*;
+
     #[test]
-    fn layout_packaging_is_stable_bounded_and_rejects_source_links() -> io::Result<()> {
+    fn test_layout_packaging_is_stable_bounded_and_rejects_source_links() -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path().join("layout");
         fs::create_dir_all(root.join("blobs/sha256"))?;

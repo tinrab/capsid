@@ -1,5 +1,7 @@
-use super::*;
 use std::num::NonZeroU64;
+
+use super::*;
+
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
 fn target() -> Target {
@@ -9,6 +11,7 @@ fn target() -> Target {
         attempt: AttemptId::new(),
     }
 }
+
 fn session(node: NodeId) -> Session {
     Session {
         node,
@@ -41,7 +44,8 @@ async fn queued(
 }
 
 #[tokio::test(start_paused = true)]
-async fn unclaimed_tickets_fail_as_capacity_and_only_claimed_ones_become_uncertain() -> Result {
+async fn test_unclaimed_tickets_fail_as_capacity_and_only_claimed_ones_become_uncertain() -> Result
+{
     let broker = Arc::new(Broker::default());
     let target = target();
     let selected = session(target.node);
@@ -233,7 +237,7 @@ async fn test_workspace_control_is_offered_only_to_a_capable_session() -> Result
 }
 
 #[tokio::test]
-async fn tickets_are_node_session_and_expiry_bound_and_claimed_once() -> Result {
+async fn test_tickets_are_node_session_and_expiry_bound_and_claimed_once() -> Result {
     let broker = Arc::new(Broker::default());
     let target = target();
     let selected = session(target.node);
@@ -321,7 +325,7 @@ async fn tickets_are_node_session_and_expiry_bound_and_claimed_once() -> Result 
 }
 
 #[tokio::test]
-async fn pending_and_active_limits_release_on_cancellation_and_failure_without_affecting_other_nodes()
+async fn test_pending_and_active_limits_release_on_cancellation_and_failure_without_affecting_other_nodes()
 -> Result {
     let broker = Arc::new(Broker::default());
     let one = target();
@@ -385,7 +389,7 @@ async fn pending_and_active_limits_release_on_cancellation_and_failure_without_a
 }
 
 #[test]
-fn authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_stopped_execution()
+fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_stopped_execution()
 -> Result {
     use crate::domain::{InstanceSpec, ObservedState, OperationKind, RequestId};
     let directory = tempfile::tempdir()?;
@@ -481,7 +485,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
 }
 
 #[tokio::test]
-async fn global_capacity_and_command_bytes_are_bounded_before_publication() -> Result {
+async fn test_global_capacity_and_command_bytes_are_bounded_before_publication() -> Result {
     let broker = Arc::new(Broker::default());
     let mut tasks = Vec::new();
     for _ in 0..GLOBAL_LIMIT {
@@ -524,7 +528,7 @@ async fn global_capacity_and_command_bytes_are_bounded_before_publication() -> R
 }
 
 #[tokio::test]
-async fn copy_tickets_are_offered_only_to_workers_that_can_serve_them() -> Result {
+async fn test_copy_tickets_are_offered_only_to_workers_that_can_serve_them() -> Result {
     let broker = Arc::new(Broker::default());
     let target = target();
     let limited = session(target.node);
@@ -572,7 +576,7 @@ async fn copy_tickets_are_offered_only_to_workers_that_can_serve_them() -> Resul
 }
 
 #[tokio::test]
-async fn managed_copy_requires_its_own_capability_before_a_ticket_is_offered() -> Result {
+async fn test_managed_copy_requires_its_own_capability_before_a_ticket_is_offered() -> Result {
     let broker = Arc::new(Broker::default());
     let target = target();
     let selected = session(target.node);
@@ -618,7 +622,7 @@ async fn managed_copy_requires_its_own_capability_before_a_ticket_is_offered() -
 }
 
 #[tokio::test]
-async fn authorization_loss_cancels_a_half_open_relay_and_reclaims_its_slot() -> Result {
+async fn test_authorization_loss_cancels_a_half_open_relay_and_reclaims_its_slot() -> Result {
     let broker = Arc::new(Broker::default());
     let target = target();
     let selected = session(target.node);

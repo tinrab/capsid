@@ -1,19 +1,15 @@
-//! Durable local key activation. Controller authorization remains a separate step.
-
-use crate::{
-    cluster::{self, Role, private_read, worker},
-    domain::{ClusterId, NodeId},
-    host, versions,
-};
 use std::{io, path::Path};
 
 use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
 use super::denied;
+use crate::{
+    cluster::{self, Role, private_read, worker},
+    domain::{ClusterId, NodeId},
+    host, versions,
+};
 
-/// Replace a stopped Cell role's profile after validating its retained identity
-/// and admission cost. Failure preserves the previous profile and reservation.
 pub fn configure_profile(root: &Path, profile: &Config) -> io::Result<cell_p2p::MemoryReservation> {
     let _node = worker::lock(root)?;
     let directory = root.join("peer");
@@ -54,27 +50,22 @@ fn peer_data_selected(root: &Path) -> io::Result<bool> {
     ))
 }
 
-/// Local installation receipt. It grants no controller or operation authority.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Activation {
-    /// Persistent activation intent and receipt format.
     pub version: u32,
-    /// Retained enrolled cluster.
+
     pub cluster: ClusterId,
-    /// Retained enrolled node.
+
     pub node: NodeId,
-    /// Retained enrolled role.
+
     pub role: Role,
-    /// Operator-selected identity that the new key replaces.
+
     pub expected: PeerId,
-    /// Locally installed identity, which still requires controller binding.
+
     pub peer: PeerId,
 }
 
-/// Install an explicitly supplied key while the worker or proxy is stopped.
-/// Repeating the same activation resumes an interrupted commit. Bind the new
-/// identity with the controller before restarting normal operations.
 pub fn activate(
     root: &Path,
     expected: PeerId,
@@ -91,6 +82,7 @@ pub fn activate(
     if peer == expected {
         return Err(denied("peer activation requires a different identity"));
     }
+
     let mut config: Config = private_read(&directory.join("config.json"))?;
     cluster::p2p::validate_profile(&mut config, &membership.cluster, peer, false)?;
     config.memory_reservation().map_err(io::Error::other)?;
@@ -124,6 +116,7 @@ pub fn activate(
             ));
         }
     }
+
     if current == peer {
         if retained.as_ref() != Some(&desired) {
             return Err(denied(
@@ -135,6 +128,7 @@ pub fn activate(
             "retained peer key differs from the expected identity",
         ));
     }
+
     // Persist intent before replacing the single identity file. Startup rejects
     // the old key while this intent is pending. A retry accepts only this pair.
     host::atomic_json(&path, &desired)?;
@@ -142,11 +136,7 @@ pub fn activate(
     Ok(desired)
 }
 
-pub(in crate::cluster) fn check_start(
-    root: &Path,
-    cluster: ClusterId,
-    peer: PeerId,
-) -> io::Result<()> {
+pub(crate) fn check_start(root: &Path, cluster: ClusterId, peer: PeerId) -> io::Result<()> {
     let path = root.join("peer-activation.json");
     if cluster::present(&path)? {
         let activation: Activation = private_read(&path)?;

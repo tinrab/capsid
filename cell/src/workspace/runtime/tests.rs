@@ -9,7 +9,7 @@ use crate::{
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
-pub(super) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
+pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let volume = store.create_volume(

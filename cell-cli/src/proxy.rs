@@ -1,16 +1,15 @@
-//! Proxy commands use the invoking host's private identity and listener state.
-
-use crate::{output::JsonFile, peer};
-use clap::Subcommand;
 use std::{
     io::{self, Write},
     net::SocketAddr,
     path::PathBuf,
 };
 
+use clap::Subcommand;
+
+use crate::{output::JsonFile, peer};
+
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Relay encrypted terminal and file traffic to enrolled workers.
     Relay {
         #[arg(long)]
         state_dir: PathBuf,
@@ -23,68 +22,68 @@ pub enum Commands {
         listen: Option<SocketAddr>,
         #[arg(long, requires = "listen", conflicts_with = "libp2p_ingress")]
         advertise: Option<SocketAddr>,
-        /// Receive encrypted worker traffic through the enrolled peer runtime.
+
         #[arg(long)]
         libp2p_ingress: bool,
     },
-    /// Inspect this host's attachment relay process and control availability.
+
     RelayStatus {
         #[arg(long)]
         state_dir: PathBuf,
     },
-    /// Retain a new local key and export a public request for operator recovery.
+
     RecoveryRequest {
         #[arg(long)]
         state_dir: PathBuf,
         #[arg(long)]
         output: PathBuf,
-        /// Abandon a pending key whose certificate expired or was superseded.
+
         #[arg(long)]
         replace_pending: bool,
     },
-    /// Install an operator-issued certificate for this proxy's retained recovery key.
+
     Recover {
         #[arg(long)]
         state_dir: PathBuf,
         #[arg(long)]
         certificate: PathBuf,
     },
-    /// Confirm listener release after a stopped proxy lost its controller connection.
+
     Release {
         #[arg(long)]
         state_dir: PathBuf,
     },
-    /// Serve a published cluster service through direct authenticated worker connections.
+
     Serve {
         #[arg(long)]
         state_dir: PathBuf,
         #[arg(long)]
         service: String,
-        /// Bind proxy TCP as [IPv4:]HOST_PORT:GUEST_PORT. Guest ports must be declared.
+
         #[arg(long = "publish", required = true)]
         ports: Vec<cell::ports::PublishedPort>,
     },
-    /// Inspect the retained proxy process, route generation, and connections.
+
     Status {
         #[arg(long)]
         state_dir: PathBuf,
     },
-    /// Enroll empty proxy state with a private proxy-role enrollment file.
+
     Join {
         #[arg(long)]
         state_dir: PathBuf,
         #[arg(long)]
         enrollment_file: PathBuf,
-        /// Select the host peer profile before proxy enrollment.
+
         #[arg(long)]
         peer_config: Option<PathBuf>,
     },
-    /// Verify enrolled proxy credentials against their controller over mTLS.
+
     Probe {
         #[arg(long)]
         state_dir: PathBuf,
     },
-    /// Rotate a proxy key and certificate while preserving its identity and role.
+
     Renew {
         #[arg(long)]
         state_dir: PathBuf,

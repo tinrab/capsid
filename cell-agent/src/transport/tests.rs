@@ -9,7 +9,7 @@ use cell_protocol::boot::{guest_socket, host_socket};
 use super::Transport;
 
 #[test]
-fn unix_transport_listens_and_connects_by_port() -> io::Result<()> {
+fn test_unix_transport_listens_and_connects_by_port() -> io::Result<()> {
     let directory = tempfile::tempdir()?;
     let transport = Transport::Unix(directory.path().to_owned());
     let listener = transport.listen(1024)?;
@@ -33,7 +33,7 @@ fn unix_transport_listens_and_connects_by_port() -> io::Result<()> {
 }
 
 #[test]
-fn a_stale_guest_socket_is_replaced() -> io::Result<()> {
+fn test_a_stale_guest_socket_is_replaced() -> io::Result<()> {
     let directory = tempfile::tempdir()?;
     let transport = Transport::Unix(directory.path().to_owned());
     drop(transport.listen(1024)?);

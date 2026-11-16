@@ -1,4 +1,5 @@
-//! Compare execution identities before accepting storage or guest observations.
+use rusqlite::{Connection, TransactionBehavior, params};
+
 use super::{
     ControllerStore, StoreError, accepts_attachment, attachment, attachments, find, instance, save,
     save_attachment,
@@ -9,7 +10,6 @@ use crate::{
     },
     workspace::{Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
 };
-use rusqlite::{Connection, TransactionBehavior, params};
 
 fn current_execution(connection: &Connection, value: &Attachment) -> Result<bool, StoreError> {
     let client = instance(connection, &value.instance.to_string())?;
@@ -35,7 +35,6 @@ fn storage_attempt(grant: &Grant) -> Option<AttemptId> {
 }
 
 impl ControllerStore {
-    /// Apply trusted worker proof of VM termination, never application exit alone.
     pub(crate) fn observe_workspace_termination(
         &mut self,
         id: InstanceId,
@@ -82,11 +81,11 @@ impl ControllerStore {
                 save_attachment(&tx, &value)?;
             }
         }
+
         tx.commit()?;
         Ok(())
     }
 
-    /// A stale RPC failure cannot overwrite a replacement grant's progress.
     pub(crate) fn block_workspace_attachment(
         &mut self,
         id: WorkspaceAttachmentId,
@@ -105,10 +104,11 @@ impl ControllerStore {
                 save_attachment(&tx, &value)?;
             }
         }
+
         tx.commit()?;
         Ok(())
     }
-    /// Retain a bounded reconciliation failure only for the selected allocation state and boot.
+
     pub(crate) fn block_workspace(
         &mut self,
         id: WorkspaceId,
@@ -124,15 +124,17 @@ impl ControllerStore {
         {
             return Ok(());
         }
+
         let message: String = message.chars().take(256).collect();
         if value.blocked.as_ref() != Some(&message) {
             value.blocked = Some(message);
             save(&tx, &value)?;
         }
+
         tx.commit()?;
         Ok(())
     }
-    /// Accept a materialization receipt only from the storage execution that produced it.
+
     pub fn observe_workspace_ready(
         &mut self,
         id: WorkspaceId,
@@ -145,6 +147,7 @@ impl ControllerStore {
         if value.state != State::Creating || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
         }
+
         value.state = State::Ready;
         value.blocked = None;
         save(&tx, &value)?;
@@ -152,7 +155,6 @@ impl ControllerStore {
         Ok(true)
     }
 
-    /// Confirm explicit storage deletion without allowing stale creation receipts to resurrect it.
     pub fn observe_workspace_removed(
         &mut self,
         id: WorkspaceId,
@@ -166,6 +168,7 @@ impl ControllerStore {
         if value.state != (State::Deleting { request }) || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
         }
+
         if attachments(&tx, Some(id), None)?
             .iter()
             .any(Attachment::protects_files)
@@ -174,6 +177,7 @@ impl ControllerStore {
                 "workspace deletion still has protected references",
             ));
         }
+
         value.state = State::Removed { request };
         value.blocked = None;
         save(&tx, &value)?;
@@ -181,7 +185,6 @@ impl ControllerStore {
         Ok(true)
     }
 
-    /// Persist the storage boot before a grant command can have side effects.
     pub fn begin_workspace_grant(
         &mut self,
         id: WorkspaceAttachmentId,
@@ -201,6 +204,7 @@ impl ControllerStore {
         {
             return Ok(false);
         }
+
         value.execution.grant = Grant::Granting {
             storage_attempt: attempt,
         };
@@ -210,9 +214,6 @@ impl ControllerStore {
         Ok(true)
     }
 
-    /// Accept an authenticated storage receipt for the exact grant and storage boot.
-    /// `revoked` requires proof that the service rejects future operations and
-    /// every old server session has terminated, not a guest unmount observation.
     pub fn observe_workspace_grant(
         &mut self,
         id: WorkspaceAttachmentId,
@@ -227,6 +228,7 @@ impl ControllerStore {
         if value.execution.id != grant || storage_attempt(&value.execution.grant) != Some(attempt) {
             return Ok(false);
         }
+
         if revoked {
             value.execution.grant = Grant::Revoked;
             if value.execution.mount == MountState::Pending {
@@ -242,10 +244,12 @@ impl ControllerStore {
             {
                 return Ok(false);
             }
+
             value.execution.grant = Grant::Active {
                 storage_attempt: attempt,
             };
         }
+
         value.blocked = if value.protects_files() {
             Some("waiting for guest attachment reconciliation".into())
         } else {
@@ -256,7 +260,6 @@ impl ControllerStore {
         Ok(true)
     }
 
-    /// Persist mount dispatch before contacting the guest, so lost replies retain ownership.
     pub fn begin_workspace_mount(
         &mut self,
         id: WorkspaceAttachmentId,
@@ -273,6 +276,7 @@ impl ControllerStore {
         {
             return Ok(false);
         }
+
         let Grant::Active { storage_attempt } = value.execution.grant else {
             return Ok(false);
         };
@@ -280,6 +284,7 @@ impl ControllerStore {
         if !current_storage(&tx, &workspace, storage_attempt)? {
             return Ok(false);
         }
+
         value.execution.mount = MountState::Mounting;
         value.blocked = Some("waiting for guest mount confirmation".into());
         save_attachment(&tx, &value)?;
@@ -287,7 +292,6 @@ impl ControllerStore {
         Ok(true)
     }
 
-    /// Record guest mount state without releasing a possibly live storage grant.
     pub fn observe_workspace_mount(
         &mut self,
         id: WorkspaceAttachmentId,
@@ -301,6 +305,7 @@ impl ControllerStore {
                 "workspace diagnostic exceeds its bound".into(),
             ));
         }
+
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -311,17 +316,20 @@ impl ControllerStore {
         {
             return Ok(false);
         }
+
         if mount == MountState::Mounted
             && (!matches!(value.execution.grant, Grant::Active { .. })
                 || value.execution.mount != MountState::Mounting)
         {
             return Ok(false);
         }
+
         // A completed unmount is terminal for this execution's mount. A delayed
         // busy or mounted reply cannot undo the cleanup proof.
         if value.execution.mount == MountState::Detached {
             return Ok(false);
         }
+
         value.execution.mount = mount;
         value.blocked = blocked;
         if value.execution.mount == MountState::Detached
@@ -334,12 +342,12 @@ impl ControllerStore {
                 other => other,
             };
         }
+
         save_attachment(&tx, &value)?;
         tx.commit()?;
         Ok(true)
     }
 
-    /// Begin revocation while retaining writer admission and the logical mount intent.
     pub fn begin_workspace_revocation(
         &mut self,
         id: WorkspaceAttachmentId,
@@ -352,6 +360,7 @@ impl ControllerStore {
         if value.execution.id != grant {
             return Ok(false);
         }
+
         value.execution.grant = match value.execution.grant {
             Grant::Reserved => Grant::Revoked,
             Grant::Granting { storage_attempt } | Grant::Active { storage_attempt } => {
@@ -362,13 +371,13 @@ impl ControllerStore {
         if value.execution.mount == MountState::Pending {
             value.execution.mount = MountState::Detached;
         }
+
         value.blocked = Some("waiting for storage revocation".into());
         save_attachment(&tx, &value)?;
         tx.commit()?;
         Ok(true)
     }
 
-    /// Recover a logical attachment with a fresh grant only after both old endpoints are released.
     pub fn renew_workspace_execution(
         &mut self,
         id: WorkspaceAttachmentId,
@@ -389,6 +398,7 @@ impl ControllerStore {
         {
             return Ok(false);
         }
+
         if value.access == Access::ReadWrite
             && attachments(&tx, Some(value.workspace), None)?
                 .iter()
@@ -400,6 +410,7 @@ impl ControllerStore {
         {
             return Ok(false);
         }
+
         value.execution = Execution {
             // A renewed execution never inherits an old storage credential.
             id: WorkspaceGrantId::new(),

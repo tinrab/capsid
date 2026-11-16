@@ -1,5 +1,3 @@
-//! One bounded HTTP check worker per application VM, independent of management I/O.
-
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
@@ -66,6 +64,7 @@ impl Monitor {
                         if remaining.is_zero() {
                             break;
                         }
+
                         thread::park_timeout(remaining);
                     }
                 }
@@ -82,6 +81,7 @@ impl Monitor {
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return unavailable(CheckResult::WorkerStopped);
         }
+
         let Ok(state) = self.state.lock() else {
             return unavailable(CheckResult::WorkerStopped);
         };
@@ -129,8 +129,10 @@ fn check(port: u16, path: &str, timeout: Duration) -> CheckResult {
             if count == 0 {
                 return Ok(CheckResult::ConnectionFailed);
             }
+
             sent += count;
         }
+
         let mut headers = Vec::with_capacity(1024);
         let mut chunk = [0; 512];
         loop {
@@ -139,6 +141,7 @@ fn check(port: u16, path: &str, timeout: Duration) -> CheckResult {
             if count == 0 {
                 return Ok(CheckResult::InvalidResponse);
             }
+
             headers.extend_from_slice(&chunk[..count]);
             if let Some(result) = parse_headers(&headers) {
                 return Ok(result);
@@ -189,8 +192,9 @@ fn parse_headers(bytes: &[u8]) -> Option<CheckResult> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::net::TcpListener;
+
+    use super::*;
 
     fn server(response: &[u8], trickle: bool) -> io::Result<(u16, JoinHandle<()>)> {
         let response = response.to_owned();
@@ -215,7 +219,8 @@ mod tests {
     }
 
     #[test]
-    fn http_checks_reject_redirects_invalid_headers_and_oversized_responses() -> io::Result<()> {
+    fn test_http_checks_reject_redirects_invalid_headers_and_oversized_responses() -> io::Result<()>
+    {
         for (bytes, expected) in [
             (
                 b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".as_slice(),
@@ -263,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_success_cannot_report_readiness() {
+    fn test_stale_success_cannot_report_readiness() {
         let monitor = Monitor {
             state: Arc::new(Mutex::new((
                 Status::file(true),
@@ -278,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_sleep_does_not_start_checks_before_the_interval() -> io::Result<()> {
+    fn test_interrupted_sleep_does_not_start_checks_before_the_interval() -> io::Result<()> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         let (send, receive) = std::sync::mpsc::channel();
@@ -314,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn slow_trickles_share_one_absolute_deadline() -> io::Result<()> {
+    fn test_slow_trickles_share_one_absolute_deadline() -> io::Result<()> {
         let (port, worker) = server(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true)?;
         let start = Instant::now();
         assert_eq!(

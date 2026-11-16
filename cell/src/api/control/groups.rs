@@ -1,13 +1,12 @@
-//! Finite job groups.
+use serde_json::Value;
 
 use super::Owners;
 use crate::{
     api::{Action, ApiError, encode},
     workload::{Placement, runtime, sources},
 };
-use serde_json::Value;
 
-pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
         root,
         worker,
@@ -36,6 +35,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 {
                     crate::egress::preflight_private()?;
                 }
+
                 if !request.spec.secret_environment.is_empty() {
                     store.check_secret_bindings(
                         secret_key,
@@ -43,6 +43,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                         &request.spec.environment,
                     )?;
                 }
+
                 let source = sources::select_template(root, worker, store, &request.spec)?;
                 store.submit_group_job_with_source(
                     &target,

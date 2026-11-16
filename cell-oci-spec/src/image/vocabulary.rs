@@ -1,50 +1,35 @@
 // Derived from oci-spec-rs 7333834; Apache-2.0. See PROVENANCE.md.
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
-/// Media types used by OCI image format spec. Values MUST comply with RFC 6838,
-/// including the naming requirements in its section 4.2.
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaType {
-    /// MediaType Descriptor specifies the media type for a content descriptor.
     Descriptor,
-    /// MediaType LayoutHeader specifies the media type for the oci-layout.
+
     LayoutHeader,
-    /// MediaType ImageManifest specifies the media type for an image manifest.
+
     ImageManifest,
-    /// MediaType ImageIndex specifies the media type for an image index.
+
     ImageIndex,
-    /// MediaType ImageLayer is the media type used for layers referenced by the
-    /// manifest.
+
     ImageLayer,
-    /// MediaType ImageLayerGzip is the media type used for gzipped layers
-    /// referenced by the manifest.
+
     ImageLayerGzip,
-    /// MediaType ImageLayerZstd is the media type used for zstd compressed
-    /// layers referenced by the manifest.
+
     ImageLayerZstd,
-    /// MediaType ImageLayerNonDistributable is the media type for layers
-    /// referenced by the manifest but with distribution restrictions.
+
     ImageLayerNonDistributable,
-    /// MediaType ImageLayerNonDistributableGzip is the media type for
-    /// gzipped layers referenced by the manifest but with distribution
-    /// restrictions.
+
     ImageLayerNonDistributableGzip,
-    /// MediaType ImageLayerNonDistributableZstd is the media type for zstd
-    /// compressed layers referenced by the manifest but with distribution
-    /// restrictions.
+
     ImageLayerNonDistributableZstd,
-    /// MediaType ImageConfig specifies the media type for the image
-    /// configuration.
+
     ImageConfig,
-    /// MediaType ArtifactManifest specifies the media type used for content addressable
-    /// artifacts to store them along side container images in a registry.
+
     ArtifactManifest,
-    /// MediaType EmptyJSON specifies a descriptor that has no content for the implementation. The
-    /// blob payload is the most minimal content that is still a valid JSON object: {} (size of 2).
-    /// The blob digest of {} is
-    /// sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a.
+
     EmptyJSON,
-    /// MediaType not specified by OCI image format.
+
     Other(String),
 }
 
@@ -134,7 +119,6 @@ impl<'de> Deserialize<'de> for MediaType {
     }
 }
 
-/// Name of the target operating system.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Os {
     AIX,
@@ -231,61 +215,59 @@ impl<'de> Deserialize<'de> for Os {
     }
 }
 
-/// Name of the CPU target architecture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Arch {
-    /// 32 bit x86, little-endian
     #[allow(non_camel_case_types)]
     i386,
-    /// 64 bit x86, little-endian
+
     Amd64,
-    /// 64 bit x86 with 32 bit pointers, little-endian
+
     Amd64p32,
-    /// 32 bit ARM, little-endian
+
     ARM,
-    /// 32 bit ARM, big-endian
+
     ARMbe,
-    /// 64 bit ARM, little-endian
+
     ARM64,
-    /// 64 bit ARM, big-endian
+
     ARM64be,
-    /// 64 bit Loongson RISC CPU, little-endian
+
     LoongArch64,
-    /// 32 bit Mips, big-endian
+
     Mips,
-    /// 32 bit Mips, little-endian
+
     Mipsle,
-    /// 64 bit Mips, big-endian
+
     Mips64,
-    /// 64 bit Mips, little-endian
+
     Mips64le,
-    /// 64 bit Mips with 32 bit pointers, big-endian
+
     Mips64p32,
-    /// 64 bit Mips with 32 bit pointers, little-endian
+
     Mips64p32le,
-    /// 32 bit PowerPC, big endian
+
     PowerPC,
-    /// 64 bit PowerPC, big-endian
+
     PowerPC64,
-    /// 64 bit PowerPC, little-endian
+
     PowerPC64le,
-    /// 32 bit RISC-V, little-endian
+
     RISCV,
-    /// 64 bit RISC-V, little-endian
+
     RISCV64,
-    /// 32 bit IBM System/390, big-endian
+
     #[allow(non_camel_case_types)]
     s390,
-    /// 64 bit IBM System/390, big-endian
+
     #[allow(non_camel_case_types)]
     s390x,
-    /// 32 bit SPARC, big-endian
+
     SPARC,
-    /// 64 bit SPARC, bi-endian
+
     SPARC64,
-    /// 32 bit Web Assembly
+
     Wasm,
-    /// Architecture not specified by OCI image format
+
     Other(String),
 }
 

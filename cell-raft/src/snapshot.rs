@@ -1,9 +1,3 @@
-//! The member's latest snapshot, as one file beside its log.
-//!
-//! A snapshot file starts with its metadata, so publishing one is a single
-//! rename. Building and receiving write a partial file first; nothing holds a
-//! whole snapshot in memory.
-
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -20,14 +14,12 @@ use crate::{BasicNode, NodeId};
 
 type Meta = SnapshotMeta<NodeId, BasicNode>;
 
-/// Upper bound for the metadata header.
 const META_LIMIT: u32 = 16 * 1024 * 1024;
 
-/// Snapshot files of one member.
 #[derive(Clone)]
 pub(crate) struct Files {
     current: PathBuf,
-    /// The partial file a leader is sending, until it is installed.
+
     receiving: Arc<Mutex<Option<PathBuf>>>,
 }
 
@@ -47,7 +39,6 @@ impl Files {
         PathBuf::from(name)
     }
 
-    /// Remove partial files left by an interrupted build or transfer.
     pub(crate) fn clean(&self) -> io::Result<()> {
         let (Some(directory), Some(name)) = (self.current.parent(), self.current.file_name())
         else {
@@ -65,8 +56,6 @@ impl Files {
         Ok(())
     }
 
-    /// Write a new snapshot: its metadata, then `payload`'s bytes. The file
-    /// becomes current only once complete.
     pub(crate) fn build(
         &self,
         meta: &Meta,
@@ -85,7 +74,6 @@ impl Files {
         result
     }
 
-    /// An empty partial file for a snapshot a leader is about to send.
     pub(crate) fn receive(&self) -> io::Result<tokio::fs::File> {
         let partial = self.partial();
         let file = File::options()
@@ -104,8 +92,6 @@ impl Files {
         Ok(tokio::fs::File::from_std(file))
     }
 
-    /// Make a received snapshot current and return it, positioned after its
-    /// metadata, which must match `meta`.
     pub(crate) async fn install(&self, meta: &Meta, mut file: tokio::fs::File) -> io::Result<File> {
         // Writes to a tokio file may still be in flight.
         file.flush().await?;
@@ -127,6 +113,7 @@ impl Files {
                     "received snapshot differs from its metadata",
                 ));
             }
+
             // The data normally arrives in the partial file this member handed
             // out; any other file is copied into it.
             let ours = fs::metadata(&partial)?;
@@ -160,7 +147,6 @@ impl Files {
         Ok(tokio::fs::File::from_std(File::open(&self.current)?))
     }
 
-    /// The current snapshot's metadata and its file from the start.
     pub(crate) fn current(&self) -> io::Result<Option<(Meta, File)>> {
         let mut file = match File::open(&self.current) {
             Ok(file) => file,
@@ -183,7 +169,6 @@ fn write_meta(file: &mut File, meta: &Meta) -> io::Result<()> {
     file.write_all(&meta)
 }
 
-/// Read the metadata header, leaving `file` at the payload.
 pub(crate) fn read_meta(file: &mut impl Read) -> io::Result<Meta> {
     let mut length = [0; 4];
     file.read_exact(&mut length)?;
@@ -194,13 +179,13 @@ pub(crate) fn read_meta(file: &mut impl Read) -> io::Result<Meta> {
             "invalid snapshot metadata",
         ));
     }
+
     let mut meta = vec![0; length as usize];
     file.read_exact(&mut meta)?;
     serde_json::from_slice(&meta)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid snapshot metadata"))
 }
 
-/// A unique suffix without a random number dependency.
 pub(crate) fn unique() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

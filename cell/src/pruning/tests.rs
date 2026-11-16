@@ -1,3 +1,10 @@
+use std::{
+    os::unix::fs::MetadataExt,
+    time::{Duration, Instant},
+};
+
+use cell_image::ContentDigest;
+
 use super::*;
 use crate::{
     domain::{InstanceSpec, ObservedState, Runtime, TransferId},
@@ -5,11 +12,6 @@ use crate::{
     storage::{ObjectSpec, WriterKind},
     supervisor::{self, RuntimeMode},
     worker::DriverPaths,
-};
-use cell_image::ContentDigest;
-use std::{
-    os::unix::fs::MetadataExt,
-    time::{Duration, Instant},
 };
 
 fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {
@@ -67,7 +69,7 @@ fn catalog(root: &Path) -> io::Result<ImageJobs> {
 }
 
 #[test]
-fn retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
+fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
 -> Result<(), Box<dyn std::error::Error>> {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
@@ -186,8 +188,8 @@ fn retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
 }
 
 #[test]
-fn live_transfer_and_conversion_owners_prevent_collection() -> Result<(), Box<dyn std::error::Error>>
-{
+fn test_live_transfer_and_conversion_owners_prevent_collection()
+-> Result<(), Box<dyn std::error::Error>> {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
     let key = crate::preparation::ConversionKey::create(
@@ -283,7 +285,7 @@ fn live_transfer_and_conversion_owners_prevent_collection() -> Result<(), Box<dy
 }
 
 #[test]
-fn restart_resumes_partial_deletion_without_collecting_new_references()
+fn test_restart_resumes_partial_deletion_without_collecting_new_references()
 -> Result<(), Box<dyn std::error::Error>> {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;

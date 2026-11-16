@@ -1,12 +1,12 @@
-//! Bounded complete storage intent, independent of application lifetimes.
+use std::io;
 
-use crate::versions;
+use serde::{Deserialize, Serialize};
+
 use crate::{
     domain::{ClusterId, NodeId},
+    versions,
     volume::Volume,
 };
-use serde::{Deserialize, Serialize};
-use std::io;
 
 // Tombstones remain in the catalogue. Refuse new allocations at the bound;
 // never silently forget an identity merely to reclaim a slot.

@@ -1,3 +1,5 @@
+use std::{error::Error, fs};
+
 use super::*;
 use crate::{
     domain::{
@@ -7,7 +9,6 @@ use crate::{
     volume::{VolumeSpec, VolumeState},
     workload::{Spec, State, UpdatePhase, Workload},
 };
-use std::{error::Error, fs};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -18,7 +19,7 @@ fn instance_spec(name: &str) -> std::result::Result<InstanceSpec, serde_json::Er
 }
 
 #[test]
-fn policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_loss() -> Result {
+fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_loss() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -81,7 +82,7 @@ fn policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_loss(
 }
 
 #[test]
-fn draining_refuses_new_explicit_work_storage_and_starts_but_preserves_receipts() -> Result {
+fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_receipts() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let node = NodeId::new();
@@ -218,7 +219,7 @@ fn bound_workload(
 }
 
 #[test]
-fn job_deadline_is_observational_and_finished_data_requires_operator_cleanup() -> Result {
+fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanup() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let node = NodeId::new();
@@ -281,7 +282,8 @@ fn job_deadline_is_observational_and_finished_data_requires_operator_cleanup() -
 }
 
 #[test]
-fn drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operator_intent() -> Result {
+fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operator_intent() -> Result
+{
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let node = NodeId::new();

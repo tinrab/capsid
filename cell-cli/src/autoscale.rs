@@ -1,12 +1,9 @@
-//! Explicit policy ownership on the selected standalone controller.
-
 use std::{
     fs::File,
     io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
 };
 
-use crate::output;
 use cell::{
     autoscale::{Action, Mutation},
     client::Client,
@@ -15,27 +12,29 @@ use cell::{
 };
 use clap::{Args, Subcommand};
 
+use crate::output;
+
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Give the operator replica-count ownership until explicit resume.
     Pause(Selection),
-    /// Resume the current policy after gathering fresh demand observations.
+
     Resume(Selection),
-    /// Report application queue demand and cooperate with idle retirement.
+
     Queue {
         #[command(subcommand)]
         command: QueueCommands,
     },
 }
+
 #[derive(Subcommand)]
 pub enum QueueCommands {
-    /// Inspect the current reporter and retirement operation as JSON.
     Inspect { target: String },
-    /// Submit a complete report from a JSON file, or standard input with '-'.
+
     Report(QueueFile),
-    /// Submit a registration or acknowledgement mutation with a stable request_id.
+
     Control(QueueFile),
 }
+
 #[derive(Args)]
 pub struct QueueFile {
     target: String,
@@ -55,6 +54,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
     if let Commands::Queue { command } = command {
         return queue(client, command).await;
     }
+
     let (selection, action) = match command {
         Commands::Pause(selection) => (selection, Action::Pause),
         Commands::Resume(selection) => (selection, Action::Resume),
@@ -73,6 +73,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             "autoscale requires a workload name or UUID",
         ));
     }
+
     let mutation = Mutation {
         request_id: selection.request_id.unwrap_or_default(),
         action,
@@ -119,6 +120,7 @@ async fn queue(client: &Client, command: QueueCommands) -> io::Result<()> {
     if bytes.len() > 262_144 {
         return Err(io::Error::other("queue JSON exceeds 256 KiB"));
     }
+
     let path = format!("/v1/workloads/{target}/autoscale/queue");
     let state: cell::autoscale::queue::State = if report {
         let value: cell::autoscale::queue::Report = serde_json::from_slice(&bytes)?;

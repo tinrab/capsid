@@ -1,4 +1,4 @@
-//! Declaration pins and initial attachments share the caller's creation transaction.
+use std::io::Error;
 
 use rusqlite::Connection;
 
@@ -7,9 +7,8 @@ use crate::{
     domain::{Instance, RequestId, WorkloadId, WorkspaceId},
     workspace::{self, Mount, MountRequest},
 };
-use std::io::Error;
 
-pub(in crate::store) fn resolve(
+pub(crate) fn resolve(
     connection: &Connection,
     requests: &[MountRequest],
 ) -> Result<Vec<Mount>, StoreError> {
@@ -32,7 +31,7 @@ pub(in crate::store) fn resolve(
         .collect()
 }
 
-pub(in crate::store) fn validate(
+pub(crate) fn validate(
     connection: &Connection,
     mounts: &[Mount],
     blocks: &[crate::volume::Mount],
@@ -56,10 +55,7 @@ pub(in crate::store) fn validate(
     Ok(())
 }
 
-pub(in crate::store) fn create(
-    connection: &Connection,
-    instance: &mut Instance,
-) -> Result<(), StoreError> {
+pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result<(), StoreError> {
     for mount in &instance.spec.workspaces {
         let value = attach(
             connection,
@@ -83,7 +79,7 @@ pub(in crate::store) fn create(
     Ok(())
 }
 
-pub(in crate::store) fn references(
+pub(crate) fn references(
     connection: &Connection,
     id: WorkspaceId,
 ) -> Result<(Vec<RequestId>, Vec<WorkloadId>), StoreError> {

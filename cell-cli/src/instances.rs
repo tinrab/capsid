@@ -1,10 +1,9 @@
-//! CLI operations for instances.
-
-use super::{
-    Commands, RunArgs, copy, egress, output, parse_environment, print_json, private_network,
-    secret, terminal,
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+    time::{Duration, Instant},
 };
-use crate::{images::wait_run, volumes::volume_path};
+
 use cell::{
     api::{self, CreateRequest, ExecRequest, MutationRequest, RunRequest},
     client::Client,
@@ -16,13 +15,14 @@ use cell::{
     store::Creation,
 };
 use cell_protocol::{ExecState, ExitOutcome, GuestResult};
-use std::{
-    io::{self, Write},
-    process::ExitCode,
-    time::{Duration, Instant},
-};
 
-pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
+use super::{
+    Commands, RunArgs, copy, egress, output, parse_environment, print_json, private_network,
+    secret, terminal,
+};
+use crate::{images::wait_run, volumes::volume_path};
+
+pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
     match command {
         Commands::Run(args) => {
             let RunArgs {
@@ -87,6 +87,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             if let Some(probe) = &readiness {
                 probe.validate()?;
             }
+
             let resources = ResourceLimits {
                 vcpus: cpus,
                 memory_mib,
@@ -100,20 +101,25 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                             "--entrypoint applies to OCI image sources",
                         ));
                     }
+
                     let (image, prepared) = client.import(&path).await?;
                     let mut process = prepared.process;
                     if readiness.is_some() {
                         process.readiness = readiness;
                     }
+
                     if let Some(path) = working_directory {
                         process.working_directory = path;
                     }
+
                     if let Some(user) = user {
                         process.user = user;
                     }
+
                     if let Some(signal) = stop_signal {
                         process.stop_signal = signal;
                     }
+
                     process.validate()?;
                     let mut env = prepared.env;
                     env.retain(|name, _| !secret_environment.contains_key(name));
@@ -213,6 +219,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         "instance was removed; retained logs and application outcome are unavailable",
                     ));
                 }
+
                 let outcome = follow_instance(
                     &client,
                     &creation.instance.id.to_string(),
@@ -280,6 +287,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             if intent.state != RunState::Cancelled {
                 return Err(io::Error::other("run request was not cancelled"));
             }
+
             writeln!(output::stdout(), "{request}")?;
         }
         Commands::Inspect {
@@ -381,6 +389,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             if follow {
                 return follow_instance(&client, &target, offset, serial, false, attempt).await;
             }
+
             let instance: Instance = client.get(&path).await?;
             let path = instance_path(&instance.id.to_string())?;
             let attempt = Some(attempt.unwrap_or(instance.attempt));
@@ -391,6 +400,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 if count == 0 {
                     break;
                 }
+
                 offset = next;
                 read += count;
             }
@@ -451,6 +461,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         ));
                     }
                 }
+
                 let stream = client
                     .attach_exec(&format!(
                         "{path}/exec-sessions/{request_id}/attach?offset={output_offset}{attempt_query}"
@@ -458,9 +469,11 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                     .await?;
                 return terminal.run(stream, output_offset).await.map(exit_code);
             }
+
             if output_offset != 0 {
                 return Err(io::Error::other("--output-offset requires -i or -t"));
             }
+
             let mut result: GuestResult = client
                 .post(
                     &format!("{path}/exec"),
@@ -555,7 +568,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
     Ok(ExitCode::SUCCESS)
 }
 
-pub(super) async fn wait_auto_removed(
+pub(crate) async fn wait_auto_removed(
     client: &Client,
     instance: cell::domain::InstanceId,
 ) -> io::Result<()> {
@@ -565,6 +578,7 @@ pub(super) async fn wait_auto_removed(
         if matches!(current.observed, ObservedState::Removed) {
             return Ok(());
         }
+
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -573,11 +587,12 @@ pub(super) async fn wait_auto_removed(
                 ),
             ));
         }
+
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
-pub(super) async fn resolve_mounts(
+pub(crate) async fn resolve_mounts(
     client: &Client,
     mounts: &[cell::volume::MountRequest],
 ) -> io::Result<Vec<cell::volume::Mount>> {
@@ -612,12 +627,12 @@ async fn resolve_workspaces(
     Ok(selected)
 }
 
-pub(super) fn instance_path(target: &str) -> io::Result<String> {
+pub(crate) fn instance_path(target: &str) -> io::Result<String> {
     cell::domain::validate_instance_selector(target)?;
     Ok(format!("/v1/instances/{target}"))
 }
 
-pub(super) async fn mutate(
+pub(crate) async fn mutate(
     client: &Client,
     target: &str,
     action: &str,
@@ -636,7 +651,7 @@ pub(super) async fn mutate(
     wait_operation(client, operation).await.map(|_| ())
 }
 
-pub(super) async fn wait_operation(
+pub(crate) async fn wait_operation(
     client: &Client,
     mut operation: Operation,
 ) -> io::Result<Operation> {
@@ -662,8 +677,10 @@ pub(super) async fn wait_operation(
                     operation.instance
                 )));
             }
+
             report_pending(&instance, &mut previous);
         }
+
         match operation.state {
             OperationState::Complete => {
                 if operation.action == OperationKind::Create {
@@ -704,6 +721,7 @@ pub(super) async fn wait_operation(
             }
             OperationState::Pending => {}
         }
+
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -713,6 +731,7 @@ pub(super) async fn wait_operation(
                 ),
             ));
         }
+
         tokio::time::sleep(Duration::from_millis(100)).await;
         operation = client
             .get(&format!("/v1/operations/{}", operation.id))
@@ -720,7 +739,7 @@ pub(super) async fn wait_operation(
     }
 }
 
-pub(super) async fn print_logs(
+pub(crate) async fn print_logs(
     client: &Client,
     path: &str,
     offset: u64,
@@ -745,6 +764,7 @@ pub(super) async fn print_logs(
         if truncated {
             eprintln!("log history was truncated before the requested offset");
         }
+
         output::stdout().write_all(&bytes)?;
         output::stdout().flush()?;
         Ok((next_offset, bytes.len()))
@@ -753,7 +773,7 @@ pub(super) async fn print_logs(
     }
 }
 
-pub(super) async fn follow_instance(
+pub(crate) async fn follow_instance(
     client: &Client,
     target: &str,
     mut offset: u64,
@@ -778,6 +798,7 @@ pub(super) async fn follow_instance(
                     if next == offset || count == 0 {
                         break;
                     }
+
                     offset = next;
                 }
                 return Ok(outcome.map(exit_code).unwrap_or(ExitCode::from(125)));
@@ -808,7 +829,7 @@ pub(super) async fn follow_instance(
     }
 }
 
-pub(super) fn report_pending(instance: &Instance, previous: &mut Option<String>) {
+pub(crate) fn report_pending(instance: &Instance, previous: &mut Option<String>) {
     if matches!(instance.observed, ObservedState::Pending { .. }) {
         let message = format!(
             "instance {} attempt {} operation {}: {}",
@@ -821,7 +842,7 @@ pub(super) fn report_pending(instance: &Instance, previous: &mut Option<String>)
     }
 }
 
-pub(super) fn startup_failure(stage: StartupStage, reason: &str) -> String {
+pub(crate) fn startup_failure(stage: StartupStage, reason: &str) -> String {
     match stage {
         StartupStage::Application => format!("application launch failed: {reason}"),
         StartupStage::Boot => format!("guest boot failed: {reason}"),
@@ -837,13 +858,14 @@ fn startup_error(stage: StartupStage, reason: &str, code: Option<Category>) -> i
     .into_io()
 }
 
-pub(super) fn exit_code(outcome: ExitOutcome) -> ExitCode {
+pub(crate) fn exit_code(outcome: ExitOutcome) -> ExitCode {
     match outcome {
         ExitOutcome::Code(code) => ExitCode::from(code.clamp(0, 255) as u8),
         ExitOutcome::Signal(signal) => ExitCode::from((128 + signal).clamp(0, 255) as u8),
     }
 }
-pub(super) fn state_name(state: &ObservedState) -> &'static str {
+
+pub(crate) fn state_name(state: &ObservedState) -> &'static str {
     match state {
         ObservedState::Pending { .. } => "starting",
         ObservedState::Running {

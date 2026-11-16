@@ -1,5 +1,3 @@
-//! Declarative input stays in the client; the daemon receives normalized values.
-
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -8,7 +6,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{instances, output};
 use cell::{
     client::Client,
     domain::{JobRunId, ObservedState, RequestId, RevisionId},
@@ -20,20 +17,21 @@ use cell::{
 };
 use clap::Subcommand;
 
+use crate::{instances, output};
+
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Control local autoscaling and report application queue demand.
     Autoscale {
         #[command(subcommand)]
         command: crate::autoscale::Commands,
     },
-    /// List the retained results of a finite job's operator-requested runs.
+
     Runs {
         target: String,
         #[arg(long)]
         json: bool,
     },
-    /// Wait for a finite job result without launching another attempt.
+
     Wait {
         target: String,
         #[arg(long)]
@@ -41,7 +39,7 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Explicitly run a completed or uncertain job again on its retained disk.
+
     Retry {
         target: String,
         #[arg(long)]
@@ -53,20 +51,22 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// List declarations, including failed and deleting workloads.
+
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect the revision, acquisition progress, and bound instance.
-    Inspect { target: String },
-    /// List immutable definitions available for explicit rollback.
+
+    Inspect {
+        target: String,
+    },
+
     Revisions {
         target: String,
         #[arg(long)]
         json: bool,
     },
-    /// Launch a prior pinned revision as a new instance.
+
     Rollback {
         target: String,
         revision: RevisionId,
@@ -77,7 +77,7 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Cancel acquisition or stop and remove the workload's instance. Named volumes remain.
+
     Rm {
         target: String,
         #[arg(long)]
@@ -87,7 +87,7 @@ pub enum Commands {
     },
 }
 
-pub(super) fn read_spec(path: &Path) -> io::Result<Spec> {
+pub(crate) fn read_spec(path: &Path) -> io::Result<Spec> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(64 * 1024 + 1)
@@ -95,6 +95,7 @@ pub(super) fn read_spec(path: &Path) -> io::Result<Spec> {
     if bytes.len() > 64 * 1024 {
         return Err(io::Error::other("workload definition exceeds 64 KiB"));
     }
+
     let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
     let spec: Spec = toml::from_str(text)
         .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
@@ -114,16 +115,19 @@ pub async fn deploy(
     if let Some(selector) = egress_policy {
         spec.egress = crate::egress::selection(client, selector).await?;
     }
+
     let request_id = request_id.unwrap_or_default();
     if !json {
         eprintln!("Deploy request: {request_id}");
     }
+
     let inspection: Inspection = client
         .post("/v1/workloads", &DeployRequest { request_id, spec })
         .await?;
     if inspection.job_submission.is_some() {
         return job_submission(client, inspection, detach, json).await;
     }
+
     let inspection = if detach {
         inspection
     } else {
@@ -144,10 +148,12 @@ pub async fn scale(
     if replicas > cell::workload::MAX_REPLICAS {
         return Err(io::Error::other("service replicas must be 0..16"));
     }
+
     let request_id = request_id.unwrap_or_default();
     if !json {
         eprintln!("Scale request: {request_id}");
     }
+
     let inspection: Inspection = client
         .post(
             &format!("{}/scale", path(target)?),
@@ -177,6 +183,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if json {
                 return super::print_json(&runs).map(|()| ExitCode::SUCCESS);
             }
+
             writeln!(output::stdout(), "RUN\tATTEMPTS\tSTATE")?;
             for run in runs {
                 writeln!(
@@ -209,6 +216,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if !json {
                 eprintln!("Job retry request: {request_id}");
             }
+
             let inspection: Inspection = client
                 .post(
                     &format!("{}/retry", path(&target)?),
@@ -226,6 +234,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if json {
                 return super::print_json(&values).map(|()| ExitCode::SUCCESS);
             }
+
             writeln!(output::stdout(), "REVISION\tSOURCE\tPINNED_TEMPLATE")?;
             for value in values {
                 let pinned = match value.source.state {
@@ -255,6 +264,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if !json {
                 eprintln!("Rollback request: {request_id}");
             }
+
             let inspection: Inspection = client
                 .post(
                     &format!("{}/rollback", path(&target)?),
@@ -276,6 +286,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if json {
                 return super::print_json(&workloads).map(|()| ExitCode::SUCCESS);
             }
+
             writeln!(output::stdout(), "NAME\tID\tREVISION\tSTATE")?;
             for workload in workloads {
                 writeln!(
@@ -302,6 +313,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if !json {
                 eprintln!("Workload removal request: {request_id}");
             }
+
             let inspection: Inspection = client
                 .post(
                     &format!("{}/remove", path(&target)?),
@@ -328,6 +340,7 @@ async fn job_submission(
         display(&inspection, json)?;
         return Ok(ExitCode::SUCCESS);
     }
+
     let result = wait_job(client, &inspection.workload.id.to_string(), selected.id).await?;
     inspection = client
         .get(&format!("/v1/workloads/{}", inspection.workload.id))
@@ -348,6 +361,7 @@ async fn wait_job(client: &Client, target: &str, id: JobRunId) -> io::Result<Job
         ) {
             return Ok(run);
         }
+
         if matches!(run.state, JobState::Pending | JobState::Preparing { .. }) {
             let inspection: Inspection = client.get(&path(target)?).await?;
             if let JobState::Preparing { attempt } = &run.state
@@ -362,6 +376,7 @@ async fn wait_job(client: &Client, target: &str, id: JobRunId) -> io::Result<Job
                 previous = Some(message);
             }
         }
+
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -370,6 +385,7 @@ async fn wait_job(client: &Client, target: &str, id: JobRunId) -> io::Result<Job
                 ),
             ));
         }
+
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -378,6 +394,7 @@ fn pending_placement(run: &JobRun, workload: &Workload) -> Option<String> {
     if workload.job != Some(run.id) || !matches!(run.state, JobState::Pending) {
         return None;
     }
+
     let replica = workload
         .replicas
         .iter()
@@ -486,9 +503,11 @@ async fn wait(
         if inspection.workload.state == Lifecycle::Removed {
             return Ok(inspection);
         }
+
         if !removing && inspection.workload.state == Lifecycle::Deleting {
             return Err(io::Error::other("workload removal is in progress"));
         }
+
         if !removing {
             if let Some(selected) = &submission {
                 let current = selected.generation == inspection.workload.generation
@@ -500,6 +519,7 @@ async fn wait(
                     return Ok(inspection);
                 }
             }
+
             let active = inspection
                 .replicas
                 .iter()
@@ -524,6 +544,7 @@ async fn wait(
                     pending = true;
                     continue;
                 }
+
                 if let Some(rollout) = &entry.replica.rollout
                     && rollout.generation == inspection.workload.template_generation
                 {
@@ -581,6 +602,7 @@ async fn wait(
                 return Ok(inspection);
             }
         }
+
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -590,6 +612,7 @@ async fn wait(
                 ),
             ));
         }
+
         tokio::time::sleep(Duration::from_millis(100)).await;
         inspection = client
             .get(&format!("/v1/workloads/{}", inspection.workload.id))
@@ -602,6 +625,7 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
     if json {
         return super::print_json(inspection);
     }
+
     writeln!(
         output::stdout(),
         "{}\t{}\t{}",
@@ -623,6 +647,7 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
             http.policy_generation
         )?;
     }
+
     if let Some(autoscale) = &inspection.autoscale {
         if let Some(lifecycle) = &autoscale.http_lifecycle {
             writeln!(
@@ -631,12 +656,14 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
                 serde_json::to_string(lifecycle).map_err(io::Error::other)?
             )?;
         }
+
         writeln!(
             output::stdout(),
             "autoscale\t{}",
             serde_json::to_string(&autoscale.control.progress).map_err(io::Error::other)?
         )?;
     }
+
     for entry in &inspection.replicas {
         writeln!(
             output::stdout(),
@@ -662,6 +689,7 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
             )?;
         }
     }
+
     if let Some(run) = inspection
         .job_submission
         .as_ref()
@@ -669,6 +697,7 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
     {
         show_job(run, false)?;
     }
+
     if let Some(selected) = &inspection.submission {
         writeln!(
             output::stdout(),
@@ -690,6 +719,7 @@ fn workload_state_name(workload: &Workload) -> &'static str {
         Lifecycle::Deleting => return "deleting",
         Lifecycle::Active => {}
     }
+
     if workload
         .replicas
         .iter()
@@ -697,9 +727,11 @@ fn workload_state_name(workload: &Workload) -> &'static str {
     {
         return "scaling-down";
     }
+
     if workload.desired_replicas == 0 {
         return "scaled-to-zero";
     }
+
     for replica in &workload.replicas {
         if let Some(rollout) = &replica.rollout {
             match &rollout.phase {
@@ -752,7 +784,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn example_definitions_parse_and_validate() -> Result<(), Box<dyn std::error::Error>> {
+    fn test_example_definitions_parse_and_validate() -> Result<(), Box<dyn std::error::Error>> {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
         let mut checked = 0;
         for directory in std::fs::read_dir(examples)? {
@@ -812,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    fn replica_counts_are_outside_template_equality_and_flat_parsing_remains_strict()
+    fn test_replica_counts_are_outside_template_equality_and_flat_parsing_remains_strict()
     -> Result<(), Box<dyn std::error::Error>> {
         let first: Spec =
             serde_json::from_str(r#"{"name":"web","kind":"service","image":"app","replicas":3}"#)?;
@@ -841,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn definitions_normalize_defaults_quantities_and_port_spellings()
+    fn test_definitions_normalize_defaults_quantities_and_port_spellings()
     -> Result<(), Box<dyn std::error::Error>> {
         let first: Spec = toml::from_str(
             "name='web'\nkind='service'\nimage='hello'\npublish=['8080:80']\n[resources]\nmemory='1GiB'",
@@ -854,7 +886,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_fields_policies_kinds_and_resource_values_fail_before_submission()
+    fn test_unsupported_fields_policies_kinds_and_resource_values_fail_before_submission()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("workload.toml");

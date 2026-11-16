@@ -1,4 +1,12 @@
-//! The guest socket's routes: identity, ledgers, children, and brokers.
+use std::{collections::BTreeMap, io, time::Duration};
+
+use axum::http::{Method, Request};
+use cell_protocol::guest::{REQUEST_HEADER, VERSION};
+use http_body_util::{BodyExt, Limited};
+use hyper::body::Incoming;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::{
     ATTACH_INTERVAL, ChildOperation, Context, GuestOperation, GuestReply, LEASE_HEADER,
@@ -13,16 +21,8 @@ use crate::{
     },
     workload::Spec,
 };
-use axum::http::{Method, Request};
-use cell_protocol::guest::{REQUEST_HEADER, VERSION};
-use http_body_util::{BodyExt, Limited};
-use hyper::body::Incoming;
-use serde::Deserialize;
-use serde_json::{Value, json};
-use std::{collections::BTreeMap, io, time::Duration};
-use tokio::time::Instant;
 
-pub(super) async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Value> {
+pub(crate) async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Value> {
     let Some(path) = request
         .uri()
         .path()
@@ -76,6 +76,7 @@ pub(super) async fn route(context: &Context, request: Request<Incoming>) -> io::
                 if finished(&value) || Instant::now() >= deadline {
                     return Ok(value);
                 }
+
                 tokio::time::sleep(ATTACH_INTERVAL).await;
             }
         }
@@ -94,6 +95,7 @@ pub(super) async fn route(context: &Context, request: Request<Incoming>) -> io::
                 if value["text"] != "" || Instant::now() >= deadline {
                     return Ok(value);
                 }
+
                 tokio::time::sleep(ATTACH_INTERVAL).await;
             }
         }
@@ -105,6 +107,7 @@ pub(super) async fn route(context: &Context, request: Request<Incoming>) -> io::
             if command.argv.is_empty() {
                 return Err(invalid("command needs at least an executable"));
             }
+
             let deadline = Instant::now() + wait(&query, MAX_READ_WAIT)?;
             let started = child(
                 context,
@@ -161,7 +164,6 @@ pub(super) async fn route(context: &Context, request: Request<Incoming>) -> io::
     }
 }
 
-/// A command for a child, from the request body.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Command {
@@ -170,8 +172,6 @@ struct Command {
     replica: u16,
 }
 
-/// Poll a child command until it exits or `deadline` passes. The reply names
-/// the command and the attempt it runs in, so a caller can query it later.
 async fn command_result(
     context: &Context,
     name: &str,
@@ -196,6 +196,7 @@ async fn command_result(
         )
         .await?;
     }
+
     value["request"] = json!(request);
     Ok(value)
 }
@@ -216,7 +217,6 @@ fn attempt(query: &BTreeMap<String, String>) -> io::Result<Option<AttemptId>> {
         .map_err(|_| invalid("attempt must be an attempt id"))
 }
 
-/// The `wait_millis` query, bounded by `MAX_READ_WAIT`.
 fn wait(query: &BTreeMap<String, String>, default: Duration) -> io::Result<Duration> {
     Ok(number(query, "wait_millis")?
         .map_or(default, Duration::from_millis)
@@ -233,7 +233,6 @@ fn bindings(context: &Context) -> Vec<Value> {
         .collect()
 }
 
-/// The sandbox's identity, from its host's record of the instance.
 fn identity(context: &Context) -> Value {
     let instance = &context.instance;
     let environment = &instance.spec.env;
@@ -254,7 +253,6 @@ fn identity(context: &Context) -> Value {
     })
 }
 
-/// Whether a child job has a final result.
 fn finished(child: &Value) -> bool {
     child["job"]["state"]["kind"] == "finished"
 }

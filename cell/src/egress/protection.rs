@@ -1,6 +1,3 @@
-//! Role-owned destination protection shared with networking helpers.
-
-use crate::{cluster, host, versions};
 use std::{
     collections::BTreeSet,
     fs::{File, OpenOptions},
@@ -12,6 +9,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::{cluster, host, versions};
+
 const MAX_ADDRESSES: usize = 1024;
 const SNAPSHOT: &str = "network-protected.json";
 
@@ -22,7 +21,7 @@ struct Snapshot {
     addresses: BTreeSet<Ipv4Addr>,
 }
 
-pub(super) fn read(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>> {
+pub(crate) fn read(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>> {
     let snapshot: Snapshot = cluster::private_read(&root.join(SNAPSHOT))?;
     if snapshot.version != versions::STATE || snapshot.addresses.len() > MAX_ADDRESSES {
         return Err(io::Error::new(
@@ -33,14 +32,14 @@ pub(super) fn read(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>> {
     Ok(snapshot.addresses)
 }
 
-pub(super) fn read_optional(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>> {
+pub(crate) fn read_optional(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>> {
     match read(root) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeSet::new()),
         result => result,
     }
 }
 
-pub(super) fn lock(root: &Path) -> io::Result<File> {
+pub(crate) fn lock(root: &Path) -> io::Result<File> {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -54,12 +53,11 @@ pub(super) fn lock(root: &Path) -> io::Result<File> {
             "node protection lock must be a regular file",
         ));
     }
+
     lock.try_lock().map_err(io::Error::other)?;
     Ok(lock)
 }
 
-/// Publish before updating live rules. Listeners may open only after this succeeds.
-/// A failed firewall update leaves the stricter snapshot available for retry.
 pub(crate) fn publish(
     root: &Path,
     extra: impl IntoIterator<Item = Ipv4Addr>,
@@ -75,6 +73,7 @@ pub(crate) fn publish(
             "too many protected destinations or DNS upstream is protected",
         ));
     }
+
     super::linux::protection::apply_existing(root, &addresses, false)?;
     host::atomic_json(
         &root.join(SNAPSHOT),
@@ -90,11 +89,12 @@ pub(crate) fn publish(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
+    use super::*;
+
     #[test]
-    fn snapshot_retains_old_addresses_and_rejects_dns_conflicts() -> io::Result<()> {
+    fn test_snapshot_retains_old_addresses_and_rejects_dns_conflicts() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let first = Ipv4Addr::new(1, 2, 3, 4);
         let second = Ipv4Addr::new(5, 6, 7, 8);
@@ -107,7 +107,8 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files() -> io::Result<()> {
+    fn test_snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files()
+    -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join(SNAPSHOT);
         assert!(read(root.path()).is_err());

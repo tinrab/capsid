@@ -1,5 +1,3 @@
-//! Local CLI, daemon entry point, and independent VM supervisor entry point.
-
 use std::{
     collections::BTreeMap,
     fs,
@@ -22,7 +20,9 @@ use cell_protocol::ExitOutcome;
 use clap::Parser;
 
 mod args;
+
 use args::*;
+
 mod images;
 mod installation;
 mod instances;
@@ -31,7 +31,9 @@ mod local_service;
 mod private_network;
 mod volumes;
 mod workspace;
+
 use instances::*;
+
 mod autoscale;
 mod checkpoint;
 mod cluster;
@@ -167,6 +169,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                     return Err(io::Error::other(format!("duplicate worker label: {key}")));
                 }
             }
+
             let connectivity = match ingress_endpoint {
                 Some(endpoint) => Connectivity::Direct(endpoint),
                 None if libp2p_ingress => Connectivity::Libp2p,
@@ -349,6 +352,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
         }
         _ => {}
     }
+
     let local_host = matches!(cli.command, Commands::Daemon { .. });
     let selected = if local_host {
         context::Selected {
@@ -368,6 +372,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
     if remote {
         eprintln!("Using {label}");
     }
+
     let client = selected.endpoint.client()?;
     let leader = client.leader_notice();
     let result = run_selected(cli.command, client, cli.socket).await;
@@ -427,6 +432,7 @@ fn host_ssh(
             "choose either an SSH destination or --context, not both",
         ));
     }
+
     let endpoint = if let Some(destination) = destination {
         cell::client::ssh::Endpoint {
             destination: if destination.starts_with("ssh://") {
@@ -453,6 +459,7 @@ fn host_ssh(
     if let Some(config) = endpoint.config {
         command.arg("-F").arg(config);
     }
+
     let status = command
         .arg("--")
         .arg(endpoint.destination)
@@ -587,10 +594,12 @@ async fn run_selected(
     Ok(ExitCode::SUCCESS)
 }
 
-fn key_value(assignment: &str) -> Result<(String, String), String> {
-    let (key, value) = assignment.split_once('=').ok_or("expected KEY=VALUE")?;
+fn key_value(assignment: &str) -> io::Result<(String, String)> {
+    let (key, value) = assignment
+        .split_once('=')
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected KEY=VALUE"))?;
     let labels = BTreeMap::from([(key.to_owned(), value.to_owned())]);
-    cell::node::validate_labels(&labels).map_err(|error| error.to_string())?;
+    cell::node::validate_labels(&labels)?;
     Ok((key.to_owned(), value.to_owned()))
 }
 
@@ -608,6 +617,7 @@ fn parse_environment(assignments: Vec<String>) -> io::Result<BTreeMap<String, St
 fn print_json(value: &impl serde::Serialize) -> io::Result<()> {
     output::json(&mut output::stdout().lock(), value, true)
 }
+
 fn executable(name: &str) -> io::Result<PathBuf> {
     if let Some(installed) = installation::current()? {
         let bundled = installed.release.join("bin").join(name);
@@ -615,6 +625,7 @@ fn executable(name: &str) -> io::Result<PathBuf> {
             return Ok(bundled);
         }
     }
+
     let path = std::env::var_os("PATH").unwrap_or_default();
     for directory in std::env::split_paths(&path) {
         let path = directory.join(name);
@@ -628,7 +639,6 @@ fn executable(name: &str) -> io::Result<PathBuf> {
     ))
 }
 
-/// The host's Firecracker binaries, optional on a worker that runs Docker.
 fn firecracker_paths(docker: bool) -> io::Result<Option<Firecracker>> {
     match (executable("firecracker"), executable("jailer")) {
         (Ok(firecracker), Ok(jailer)) => Ok(Some(Firecracker {
@@ -656,6 +666,7 @@ fn doctor(options: DoctorOptions, json: bool) -> io::Result<ExitCode> {
                 writeln!(stdout, "  {remedy}")?;
             }
         }
+
         writeln!(
             stdout,
             "Checks apply to this process. Full host qualification also requires the jailed boot test."

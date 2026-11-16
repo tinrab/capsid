@@ -1,15 +1,15 @@
-//! Current enrollment authority leases for Cell role data streams.
+use std::{io, path::Path, time::Duration};
+
+use cell_p2p::PeerId;
 
 use crate::cluster::{self, peers};
-use cell_p2p::PeerId;
-use std::{io, path::Path, time::Duration};
 
 struct Authority {
     local_generation: u64,
     remote: Option<peers::Binding>,
 }
 
-pub(in crate::cluster) async fn with_authority<F: Future<Output = io::Result<()>>>(
+pub(crate) async fn with_authority<F: Future<Output = io::Result<()>>>(
     root: &Path,
     role: cluster::Role,
     peer: PeerId,
@@ -53,15 +53,14 @@ async fn authorize(root: &Path, role: cluster::Role, remote: PeerId) -> io::Resu
     .map_err(io::Error::other)?
 }
 
-/// The authenticated outer peer, captured before the inner TLS handshake.
-/// Absence of a member binding here identifies the pinned controller.
-pub(in crate::cluster) struct Origin(Option<peers::Binding>);
+pub(crate) struct Origin(Option<peers::Binding>);
 
 impl Origin {
     #[cfg(test)]
-    pub(in crate::cluster) fn from_test_binding(binding: peers::Binding) -> Self {
+    pub(crate) fn from_test_binding(binding: peers::Binding) -> Self {
         Self(Some(binding))
     }
+
     pub fn attachment(
         &self,
         certificate: &[u8],
@@ -113,8 +112,10 @@ fn denied() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{ClusterId, NodeId};
-    use crate::versions;
+    use crate::{
+        domain::{ClusterId, NodeId},
+        versions,
+    };
 
     fn member(role: cluster::Role) -> Origin {
         Origin(Some(peers::Binding {

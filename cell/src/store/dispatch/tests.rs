@@ -1,3 +1,5 @@
+use std::{error::Error, fs, path::Path};
+
 use super::*;
 use crate::{
     domain::{
@@ -7,12 +9,11 @@ use crate::{
     execution::{ACTIVE_CAPACITY, Completion},
     logs::RetainedLog,
 };
-use std::{error::Error, fs, path::Path};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
-fn secret_release_requires_current_assignment_acknowledgement_and_running_attempt() -> Result {
+fn test_secret_release_requires_current_assignment_acknowledgement_and_running_attempt() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let mut selected = spec()?;
@@ -92,8 +93,8 @@ fn secret_release_requires_current_assignment_acknowledgement_and_running_attemp
 }
 
 #[test]
-fn recovery_ownership_requires_exact_worker_instance_and_attempt_but_retains_collection() -> Result
-{
+fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retains_collection()
+-> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let instance = store
@@ -154,6 +155,7 @@ fn spec() -> std::result::Result<InstanceSpec, serde_json::Error> {
         serde_json::json!({"name":"remote","image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )
 }
+
 fn observation(
     command: &Command,
     sequence: u64,
@@ -182,7 +184,7 @@ fn observation(
 }
 
 #[test]
-fn command_retries_and_controller_recovery_preserve_the_original_pending_payload() -> Result {
+fn test_command_retries_and_controller_recovery_preserve_the_original_pending_payload() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -221,7 +223,7 @@ fn command_retries_and_controller_recovery_preserve_the_original_pending_payload
 }
 
 #[test]
-fn observations_require_command_acceptance_and_terminal_proof_and_reject_conflicting_retries()
+fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_conflicting_retries()
 -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
@@ -305,7 +307,7 @@ fn observations_require_command_acceptance_and_terminal_proof_and_reject_conflic
 }
 
 #[test]
-fn completion_logs_cause_authoritative_removal_only_after_termination_proof() -> Result {
+fn test_completion_logs_cause_authoritative_removal_only_after_termination_proof() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let mut spec = spec()?;
@@ -351,7 +353,7 @@ fn completion_logs_cause_authoritative_removal_only_after_termination_proof() ->
 }
 
 #[test]
-fn controller_capacity_admission_prevents_an_unacceptable_command_from_blocking_node_control()
+fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_blocking_node_control()
 -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();

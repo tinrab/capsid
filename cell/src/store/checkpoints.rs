@@ -1,4 +1,6 @@
-//! Checkpoint acceptance shares the instance lifecycle transaction and authority journal.
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
+use uuid::Uuid;
 
 use super::{
     ControllerStore, Resource, StoreError, find_instance, request_in_transaction, workloads,
@@ -12,9 +14,6 @@ use crate::{
     },
     restart::{Origin, Phase},
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::Serialize;
-use uuid::Uuid;
 
 #[derive(Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -36,7 +35,7 @@ enum Receipt {
     },
 }
 
-pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
+pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch("CREATE TABLE IF NOT EXISTS checkpoints(id TEXT PRIMARY KEY,name TEXT UNIQUE,instance TEXT NOT NULL REFERENCES instances(id),record TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS checkpoints_instance ON checkpoints(instance);")?;
     Ok(())
@@ -53,6 +52,7 @@ fn lookup(connection: &Connection, target: &str) -> Result<Record, StoreError> {
     serde_json::from_str(&value.ok_or_else(|| StoreError::not_found(Resource::Checkpoint, target))?)
         .map_err(StoreError::from)
 }
+
 fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt>, StoreError> {
     connection
         .query_row(
@@ -64,6 +64,7 @@ fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt
         .map(|text| serde_json::from_str(&text).map_err(StoreError::from))
         .transpose()
 }
+
 fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
     let name = if matches!(record.state, State::Deleted) {
         None
@@ -91,6 +92,7 @@ enum MutationKind {
     Restore,
     Remove,
 }
+
 fn mutation_target(
     connection: &Connection,
     target: &str,
@@ -121,6 +123,7 @@ fn mutation_target(
         )),
     }
 }
+
 fn save_receipt(
     connection: &Connection,
     request: RequestId,
@@ -132,7 +135,8 @@ fn save_receipt(
     )?;
     Ok(())
 }
-pub(super) fn pins_instance(
+
+pub(crate) fn pins_instance(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<bool, StoreError> {
@@ -144,7 +148,7 @@ pub(super) fn pins_instance(
     )?)
 }
 
-pub(super) fn operation_busy(
+pub(crate) fn operation_busy(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<bool, StoreError> {
@@ -165,6 +169,7 @@ impl ControllerStore {
     ) -> Result<Record, StoreError> {
         mutation_target(&self.connection, target, request, MutationKind::Restore)
     }
+
     pub(crate) fn checkpoint_remove_target(
         &self,
         target: &str,
@@ -172,6 +177,7 @@ impl ControllerStore {
     ) -> Result<Record, StoreError> {
         mutation_target(&self.connection, target, request, MutationKind::Remove)
     }
+
     pub(crate) fn checkpoint_create_replay(
         &self,
         request: &CreateRequest,
@@ -191,7 +197,7 @@ impl ControllerStore {
             )),
         }
     }
-    /// List retained checkpoint records, including deletion receipts.
+
     pub fn checkpoints(&self) -> Result<Vec<Record>, StoreError> {
         self.connection
             .prepare("SELECT record FROM checkpoints ORDER BY rowid")?
@@ -199,21 +205,21 @@ impl ControllerStore {
             .map(|row| Ok(serde_json::from_str(&row?)?))
             .collect()
     }
-    /// Resolve a checkpoint by its immutable identity or operator-selected name.
+
     pub fn checkpoint(&self, target: &str) -> Result<Record, StoreError> {
         lookup(&self.connection, target)
     }
-    /// Report instance operations whose checkpoint transition has not finished.
+
     pub fn checkpoint_busy(&self, instance: InstanceId) -> Result<bool, StoreError> {
         operation_busy(&self.connection, instance)
     }
-    /// Retained source metadata is needed for verification and recovery.
+
     pub(crate) fn checkpoint_pins_attempt(&self, attempt: AttemptId) -> Result<bool, StoreError> {
         Ok(self.checkpoints()?.iter().any(|record| {
             record.source_attempt == attempt && !matches!(record.state, State::Deleted)
         }))
     }
-    /// Return an accepted restore source for exactly one current attempt.
+
     pub(crate) fn checkpoint_restore(
         &self,
         instance: InstanceId,
@@ -228,17 +234,19 @@ impl ControllerStore {
                 source_attempt: record.source_attempt,
             }))
     }
-    /// Atomically accept capture and stopped desired state, disabling automatic restart.
+
     pub fn create_checkpoint(&mut self, request: &CreateRequest) -> Result<Record, StoreError> {
         if let Some(record) = self.checkpoint_create_replay(request)? {
             return Ok(record);
         }
+
         let instance = self.get(&request.instance)?;
         if request.request_id.is_internal() {
             return Err(StoreError::Conflict(
                 "checkpoint requires an operator request identity".into(),
             ));
         }
+
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -257,6 +265,7 @@ impl ControllerStore {
                 )),
             };
         }
+
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM operations WHERE request=?1)",
             [request.request_id.to_string()],
@@ -266,6 +275,7 @@ impl ControllerStore {
                 "request ID belongs to an existing instance operation".into(),
             ));
         }
+
         if request.name.as_ref().is_some_and(|name| {
             name.is_empty()
                 || name.len() > 63
@@ -279,6 +289,7 @@ impl ControllerStore {
                     .into(),
             ));
         }
+
         if instance.worker.is_some()
             || workloads::owner(&tx, instance.id)?.is_some()
             || instance.job_group.is_some()
@@ -288,37 +299,44 @@ impl ControllerStore {
                 "checkpoints require a standalone local instance".into(),
             ));
         }
+
         if instance.spec.auto_remove {
             return Err(StoreError::Conflict(
                 "automatic-removal instances cannot retain checkpoints".into(),
             ));
         }
+
         if workspaces::protects_instance(&tx, instance.id)? {
             return Err(StoreError::Conflict(
                 "checkpoint requires shared workspace attachments and their cleanup to be released"
                     .into(),
             ));
         }
+
         if !instance.spec.mounts.is_empty() {
             return Err(StoreError::Conflict(
                 "checkpoints with named volumes are not supported".into(),
             ));
         }
+
         if !instance.spec.workspaces.is_empty() || !instance.startup_workspaces.is_empty() {
             return Err(StoreError::Conflict(
                 "checkpoints with shared workspaces are not supported".into(),
             ));
         }
+
         if instance.spec.private_network.is_some() {
             return Err(StoreError::Conflict(
                 "checkpoints with private-network attachments are not supported".into(),
             ));
         }
+
         if !instance.spec.secret_environment.is_empty() {
             return Err(StoreError::Conflict(
                 "checkpoints with managed-secret references are not supported".into(),
             ));
         }
+
         if instance.desired != DesiredState::Running
             || !matches!(instance.observed, ObservedState::Running { .. })
         {
@@ -326,11 +344,13 @@ impl ControllerStore {
                 "checkpoint requires a running instance".into(),
             ));
         }
+
         if catalog_busy(&tx)? {
             return Err(StoreError::Busy(
                 "another checkpoint operation is still in progress",
             ));
         }
+
         request_in_transaction(
             &tx,
             instance.id,
@@ -371,7 +391,7 @@ impl ControllerStore {
         tx.commit()?;
         Ok(record)
     }
-    /// Atomically allocate one restore attempt after the caller proves termination and admission.
+
     pub(crate) fn restore_checkpoint(
         &mut self,
         target: &str,
@@ -389,6 +409,7 @@ impl ControllerStore {
                 )),
             };
         }
+
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM operations WHERE request=?1)",
             [request.to_string()],
@@ -398,16 +419,19 @@ impl ControllerStore {
                 "request ID belongs to an existing instance operation".into(),
             ));
         }
+
         if !matches!(record.state, State::Ready) {
             return Err(StoreError::Conflict(
                 "checkpoint is not ready for restore".into(),
             ));
         }
+
         if catalog_busy(&tx)? {
             return Err(StoreError::Busy(
                 "another checkpoint operation is still in progress",
             ));
         }
+
         let operation = request_in_transaction(
             &tx,
             record.instance,
@@ -421,6 +445,7 @@ impl ControllerStore {
                 "restore operation belongs to another instance".into(),
             ));
         }
+
         record.restores.push(instance.attempt);
         record.state = State::Restoring {
             request_id: request,
@@ -439,7 +464,7 @@ impl ControllerStore {
         tx.commit()?;
         Ok(record)
     }
-    /// Accept deletion after the caller proves that no VMM still needs its files.
+
     pub(crate) fn remove_checkpoint(
         &mut self,
         target: &str,
@@ -457,20 +482,24 @@ impl ControllerStore {
                 )),
             };
         }
+
         if record.state.busy() {
             return Err(StoreError::Conflict(
                 "checkpoint operation still owns its files".into(),
             ));
         }
+
         if catalog_busy(&tx)? {
             return Err(StoreError::Busy(
                 "another checkpoint operation is still in progress",
             ));
         }
+
         if !matches!(record.state, State::Deleted) {
             record.state = State::Deleting;
             save(&tx, &record)?;
         }
+
         save_receipt(
             &tx,
             request,
@@ -482,7 +511,7 @@ impl ControllerStore {
         tx.commit()?;
         Ok(record)
     }
-    /// Publish an owner-checked checkpoint observation from the control-state actor.
+
     pub(crate) fn observe_checkpoint(&mut self, record: &Record) -> Result<(), StoreError> {
         let tx = self
             .connection
@@ -497,6 +526,7 @@ impl ControllerStore {
                 "checkpoint observation changed its accepted owner".into(),
             ));
         }
+
         save(&tx, record)?;
         if let State::Failed { error, .. } = &record.state {
             let value: String = tx.query_row(
@@ -514,6 +544,7 @@ impl ControllerStore {
                 params![serde_json::to_string(&operation)?, operation.id.to_string()],
             )?;
         }
+
         if let State::Failed {
             source_running: true,
             ..
@@ -537,6 +568,7 @@ impl ControllerStore {
                 )?;
             }
         }
+
         if let State::Restoring {
             attempt,
             request_id,
@@ -568,6 +600,7 @@ impl ControllerStore {
                 )?;
             }
         }
+
         tx.commit()?;
         Ok(())
     }
@@ -576,10 +609,11 @@ impl ControllerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::Runtime;
-    use crate::restart::Policy;
-    use crate::store::Instance;
-    use crate::store::InstanceSpec;
+    use crate::{
+        domain::Runtime,
+        restart::Policy,
+        store::{Instance, InstanceSpec},
+    };
 
     fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {
         let spec = InstanceSpec {
@@ -613,6 +647,7 @@ mod tests {
         )?;
         store.get(&instance.id.to_string())
     }
+
     fn complete_capture(
         store: &mut ControllerStore,
         mut record: Record,

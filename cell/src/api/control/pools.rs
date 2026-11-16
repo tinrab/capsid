@@ -1,4 +1,4 @@
-//! Warm sandbox pools.
+use serde_json::Value;
 
 use super::Owners;
 use crate::{
@@ -7,9 +7,8 @@ use crate::{
     pool::{End, State, runtime},
     template::files,
 };
-use serde_json::Value;
 
-pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
         root,
         worker,
@@ -21,6 +20,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             if let Some(record) = store.pool_create_replay(&request)? {
                 return encode(store.inspect_pool(&record.id.to_string())?);
             }
+
             request.spec.validate()?;
             let run = request.spec.run();
             let template = store.template(&request.spec.template)?;

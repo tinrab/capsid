@@ -1,10 +1,3 @@
-//! Streaming archive framing for Cell's supported OCI inputs.
-//!
-//! Fixed headers and writers come from the published `tar` crate. Extension
-//! records stay here so binary values and allocation bounds do not depend on
-//! that crate's high-level archive iterator. Filesystem extraction belongs to
-//! umoci in the builder guest.
-
 use std::{
     borrow::Cow,
     collections::BTreeSet,
@@ -41,8 +34,6 @@ impl Pending {
     }
 }
 
-/// Visit each member with a bounded body reader. No I/O happens in Drop, and
-/// callbacks cannot consume the next member's bytes. Unread bodies are drained.
 pub(crate) fn visit(
     source: &mut impl Read,
     mut member: impl FnMut(&Entry<'_>, &mut dyn Read) -> Result<(), ImageError>,
@@ -59,6 +50,7 @@ pub(crate) fn visit(
                 Err(invalid("tar extensions have no following member"))
             };
         }
+
         let checksum: u32 = header.as_bytes()[..148]
             .iter()
             .chain(&header.as_bytes()[156..])
@@ -68,12 +60,14 @@ pub(crate) fn visit(
         if checksum != header.cksum().map_err(input_error)? {
             return Err(invalid("archive header checksum mismatch"));
         }
+
         let kind = header.entry_type();
         let extension = matches!(kind.as_byte(), b'x' | b'g' | b'L' | b'K');
         let mut size = header.entry_size().map_err(input_error)?;
         if extension && size > MAX_HEADER_BYTES {
             return Err(invalid("tar extension header exceeds metadata byte limit"));
         }
+
         let recognized = header.as_ustar().is_some() || header.as_gnu().is_some();
         let slot = if recognized {
             match kind.as_byte() {
@@ -89,6 +83,7 @@ pub(crate) fn visit(
             if slot.is_some() {
                 return Err(invalid("duplicate tar extension header"));
             }
+
             // The ceiling is checked before allocating or reading the payload.
             let mut bytes = vec![0; size as usize];
             source.read_exact(&mut bytes).map_err(input_error)?;
@@ -109,6 +104,7 @@ pub(crate) fn visit(
                 }
             }
         }
+
         offset = next_offset(offset, size)?;
         let path = pending
             .name
@@ -151,6 +147,7 @@ fn read_header(source: &mut impl Read, bytes: &mut [u8; 512]) -> Result<bool, Im
             Err(error) => return Err(input_error(error)),
         }
     }
+
     source.read_exact(&mut bytes[1..]).map_err(input_error)?;
     Ok(true)
 }
@@ -187,6 +184,7 @@ fn parse_pax(mut bytes: &[u8]) -> Result<Vec<Pax<'_>>, ImageError> {
         if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
             return Err(malformed());
         }
+
         let length = digits
             .iter()
             .try_fold(0_usize, |length, digit| {
@@ -208,9 +206,11 @@ fn parse_pax(mut bytes: &[u8]) -> Result<Vec<Pax<'_>>, ImageError> {
         if key.is_empty() || key.contains(&0) {
             return Err(malformed());
         }
+
         if !keys.insert(key) {
             return Err(invalid("duplicate OCI PAX metadata key"));
         }
+
         records.push(Pax {
             key,
             value: &pair[equals + 1..],

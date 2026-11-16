@@ -1,3 +1,7 @@
+use std::error::Error;
+
+use rcgen::KeyPair;
+
 use super::*;
 use crate::{
     cluster::{self, Enrollment, pki},
@@ -7,8 +11,6 @@ use crate::{
     testing::free_address,
     versions,
 };
-use rcgen::KeyPair;
-use std::error::Error;
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -23,8 +25,9 @@ struct Fixture {
     route: Route,
     ports: Vec<PublishedPort>,
 }
+
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         let endpoint = free_address()?.try_into()?;
         let identity = cluster::initialize(
@@ -79,6 +82,7 @@ impl Fixture {
             ports: vec!["127.0.0.1:9000:8080".parse()?],
         })
     }
+
     fn poll(&self) -> Poll {
         Poll {
             version: versions::CLUSTER,
@@ -93,6 +97,7 @@ impl Fixture {
             observation: Observation::Pending,
         }
     }
+
     fn send(&mut self, poll: &Poll) -> io::Result<Snapshot> {
         let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
         let bytes = execute(
@@ -106,6 +111,7 @@ impl Fixture {
         )?;
         serde_json::from_slice(&bytes).map_err(io::Error::other)
     }
+
     fn publication(&self) -> io::Result<Publication> {
         let mut publication = Publication {
             sampled_at: None,
@@ -120,6 +126,7 @@ impl Fixture {
         merge(self.root.path(), self.workload, &mut publication)?;
         Ok(publication)
     }
+
     fn close(&mut self, poll: &Poll) -> io::Result<()> {
         let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
         close(
@@ -136,8 +143,8 @@ impl Fixture {
 }
 
 #[test]
-fn proxy_ownership_fences_route_changes_and_retains_captured_connection_counts() -> Result {
-    let mut fixture = Fixture::new()?;
+fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_counts() -> Result {
+    let mut fixture = Fixture::create()?;
     let mut poll = fixture.poll();
     fixture.send(&poll)?;
     assert!(!fixture.publication()?.bound);
@@ -181,8 +188,9 @@ fn proxy_ownership_fences_route_changes_and_retains_captured_connection_counts()
 }
 
 #[test]
-fn proxy_and_controller_incarnations_reject_stale_messages_without_releasing_ownership() -> Result {
-    let mut fixture = Fixture::new()?;
+fn test_proxy_and_controller_incarnations_reject_stale_messages_without_releasing_ownership()
+-> Result {
+    let mut fixture = Fixture::create()?;
     let mut first = fixture.poll();
     fixture.send(&first)?;
     let mut next: Poll = serde_json::from_slice(&serde_json::to_vec(&first)?)?;
@@ -229,8 +237,8 @@ fn proxy_and_controller_incarnations_reject_stale_messages_without_releasing_own
 }
 
 #[test]
-fn revocation_denies_new_routes_but_preserves_idempotent_listener_release_proof() -> Result {
-    let mut fixture = Fixture::new()?;
+fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_proof() -> Result {
+    let mut fixture = Fixture::create()?;
     let poll = fixture.poll();
     fixture.send(&poll)?;
     fixture
@@ -264,8 +272,8 @@ fn revocation_denies_new_routes_but_preserves_idempotent_listener_release_proof(
 }
 
 #[test]
-fn proxy_bindings_and_guest_ports_cannot_change_an_accepted_assignment() -> Result {
-    let mut fixture = Fixture::new()?;
+fn test_proxy_bindings_and_guest_ports_cannot_change_an_accepted_assignment() -> Result {
+    let mut fixture = Fixture::create()?;
     let mut poll = fixture.poll();
     poll.ports = vec!["127.0.0.1:9000:8081".parse()?];
     assert_eq!(
@@ -297,8 +305,8 @@ fn proxy_bindings_and_guest_ports_cannot_change_an_accepted_assignment() -> Resu
 }
 
 #[test]
-fn a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() -> Result {
-    let mut fixture = Fixture::new()?;
+fn test_a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() -> Result {
+    let mut fixture = Fixture::create()?;
     let poll = fixture.poll();
     // The server commits ownership; the client never publishes the returned workload ID.
     let _ = fixture.send(&poll)?;
@@ -321,9 +329,9 @@ fn a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() -> Resu
 }
 
 #[test]
-fn a_newer_stopped_actor_can_release_older_ownership_but_cannot_reopen_its_close_receipt() -> Result
-{
-    let mut fixture = Fixture::new()?;
+fn test_a_newer_stopped_actor_can_release_older_ownership_but_cannot_reopen_its_close_receipt()
+-> Result {
+    let mut fixture = Fixture::create()?;
     let first = fixture.poll();
     fixture.send(&first)?;
     let mut restarted = fixture.poll();
@@ -351,8 +359,8 @@ fn fencing_request(snapshot: &fencing::Ownership) -> fencing::FenceRequest {
 }
 
 #[test]
-fn external_fencing_releases_only_the_inspected_actor_and_persists_exact_replay() -> Result {
-    let mut fixture = Fixture::new()?;
+fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_replay() -> Result {
+    let mut fixture = Fixture::create()?;
     let identity: Identity = private_read(&fixture.root.path().join("cluster/identity.json"))?;
     let mut poll = fixture.poll();
     fixture.send(&poll)?;
@@ -406,9 +414,9 @@ fn external_fencing_releases_only_the_inspected_actor_and_persists_exact_replay(
 }
 
 #[test]
-fn external_fencing_validation_and_failed_receipt_commit_leave_authority_and_ownership_unchanged()
+fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_and_ownership_unchanged()
 -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     let identity: Identity = private_read(&fixture.root.path().join("cluster/identity.json"))?;
     let poll = fixture.poll();
     fixture.send(&poll)?;
@@ -455,8 +463,9 @@ fn external_fencing_validation_and_failed_receipt_commit_leave_authority_and_own
 }
 
 #[test]
-fn external_fencing_never_releases_workers_unassigned_proxies_or_already_closed_actors() -> Result {
-    let mut fixture = Fixture::new()?;
+fn test_external_fencing_never_releases_workers_unassigned_proxies_or_already_closed_actors()
+-> Result {
+    let mut fixture = Fixture::create()?;
     let identity: Identity = private_read(&fixture.root.path().join("cluster/identity.json"))?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &identity)?;
     assert!(fencing::inspect(&mut registry, fixture.node).is_err());
@@ -481,8 +490,9 @@ fn external_fencing_never_releases_workers_unassigned_proxies_or_already_closed_
 }
 
 #[test]
-fn a_proxy_identity_cannot_change_between_service_and_attachment_relay_assignments() -> Result {
-    let mut fixture = Fixture::new()?;
+fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assignments() -> Result
+{
+    let mut fixture = Fixture::create()?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     let relay = cluster::proxy::relay::Poll {
         version: versions::CLUSTER,
@@ -502,7 +512,7 @@ fn a_proxy_identity_cannot_change_between_service_and_attachment_relay_assignmen
     )?;
     drop(registry);
     assert!(fixture.send(&fixture.poll()).is_err());
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.send(&fixture.poll())?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     assert!(

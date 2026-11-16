@@ -1,5 +1,6 @@
-//! Reconcile disposable pool members through ordinary local launches and removal.
+use std::{io, path::Path};
 
+use super::{ClaimState, Deadline, End, MemberState, State};
 use crate::{
     domain::{DesiredState, Instance, ObservedState, RunState},
     fault, host,
@@ -10,9 +11,6 @@ use crate::{
     worker::Worker,
     workload::updates,
 };
-use std::{io, path::Path};
-
-use super::{ClaimState, Deadline, End, MemberState, State};
 
 pub(crate) const DEADLINE_FILE: &str = "pool-lease.json";
 
@@ -20,6 +18,7 @@ pub(crate) fn ready(root: &Path, instance: &Instance) -> io::Result<bool> {
     if instance.desired != DesiredState::Running {
         return Ok(false);
     }
+
     let status = root
         .join("attempts")
         .join(instance.attempt.to_string())
@@ -49,6 +48,7 @@ fn arm(root: &Path, claim: &super::Claim, selection: &super::Selection) -> io::R
             "pool deadline owner does not match supervisor",
         ));
     }
+
     let deadline = Deadline {
         version: versions::STATE,
         lease: claim.id,
@@ -67,7 +67,6 @@ fn arm(root: &Path, claim: &super::Claim, selection: &super::Selection) -> io::R
     }
 }
 
-/// Arm a reserved claim before publishing it as usable. Retries preserve its deadline.
 pub(crate) fn commit_claim(
     root: &Path,
     store: &mut ControllerStore,
@@ -78,13 +77,16 @@ pub(crate) fn commit_claim(
         if selection.deadline.boot_id != now.boot_id || selection.deadline.reached_by(&now) {
             return Ok(store.end_pool_claim(&claim.id.to_string(), End::Expired, None)?);
         }
+
         let instance = store.get(&selection.instance.to_string())?;
         if instance.attempt != selection.attempt || !ready(root, &instance)? {
             return Ok(store.end_pool_claim(&claim.id.to_string(), End::Exited, None)?);
         }
+
         if fault::run_blocked(root, "pool_claim_reserved", claim.request.request_id)? {
             return Ok(claim);
         }
+
         arm(root, &claim, selection)?;
         return Ok(store.activate_pool_claim(claim.request.request_id)?);
     }
@@ -132,6 +134,7 @@ pub(crate) fn poll(
                             if member.state != MemberState::Ready {
                                 store.observe_pool_member(member, MemberState::Ready)?;
                             }
+
                             let current = store.pool(&record.id.to_string())?;
                             if member.state != MemberState::Ready
                                 && (current.failures != 0
@@ -144,8 +147,10 @@ pub(crate) fn poll(
                                 next.retry_at = None;
                                 store.observe_pool(&current, &next)?;
                             }
+
                             continue;
                         }
+
                         let now = host::boot_time()?;
                         if member.ready_deadline.is_none() {
                             *member = store.pool_readiness_deadline(
@@ -153,6 +158,7 @@ pub(crate) fn poll(
                                 now.after(record.spec.ready_timeout_ms),
                             )?;
                         }
+
                         let expired = member.ready_deadline.as_ref().is_some_and(|deadline| {
                             deadline.boot_id != now.boot_id || deadline.reached_by(&now)
                         });
@@ -191,6 +197,7 @@ pub(crate) fn poll(
                 MemberState::Assigned { .. } | MemberState::Removed => {}
             }
         }
+
         for claim in store.pool_claims(record.id)? {
             let now = host::boot_time()?;
             match claim.state.clone() {
@@ -242,6 +249,7 @@ pub(crate) fn poll(
                 ClaimState::Ended { .. } => {}
             }
         }
+
         let current = store.pool(&record.id.to_string())?;
         if current.state == State::Removing
             && store

@@ -1,6 +1,7 @@
+use std::num::NonZeroU16;
+
 use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec, workspace};
 use crate::{domain::ResourceLimits, job_group::Spec, workload::State};
-use std::num::NonZeroU16;
 
 fn requested(access: Access) -> workspace::MountRequest {
     workspace::MountRequest {

@@ -1,5 +1,3 @@
-//! Disk-ownership probe for the repository's real-VM acceptance driver.
-
 use std::{io, path::Path};
 
 use cell::{
@@ -17,6 +15,7 @@ fn main() -> io::Result<()> {
             start_ticks: start_ticks.parse().map_err(io::Error::other)?,
         });
     }
+
     let [operation, root, id] = arguments.as_slice() else {
         return Err(io::Error::other(
             "use claim|remove ROOT INSTANCE or claim-volume|remove-volume ROOT VOLUME",

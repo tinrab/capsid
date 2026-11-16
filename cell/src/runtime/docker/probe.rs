@@ -1,10 +1,3 @@
-//! Prove that a Docker runtime can run Cell containers before reporting it.
-//!
-//! A throwaway container runs the agent's `container-probe` twice. Its root
-//! filesystem must keep a marker across the restart, and its channel must work
-//! in both directions. gVisor needs `--host-uds=all` and `--overlay2=none` for
-//! that, and its defaults fail both checks.
-
 use std::{
     collections::HashMap,
     fs, io,
@@ -39,8 +32,6 @@ const IMAGE: &str = "cell-probe:1";
 const LABEL: &str = "cell.probe";
 const DEADLINE: Duration = Duration::from_secs(30);
 
-/// Check `runtime` with a container whose channel lives in `directory`. With
-/// `gpu`, the container also gets one of Docker's GPUs and must see it.
 pub(crate) fn probe(
     directory: &Path,
     docker: &Docker,
@@ -54,6 +45,7 @@ pub(crate) fn probe(
             fs::remove_file(entry.path())?;
         }
     }
+
     let directory = directory.to_owned();
     let agent = docker.agent.clone();
     let runtime = runtime.to_owned();
@@ -65,6 +57,7 @@ pub(crate) fn probe(
                 "docker has no runtime named {runtime}"
             )));
         }
+
         let owner = directory.to_string_lossy().into_owned();
         let stale = client
             .list_containers(Some(ListContainersOptions {
@@ -82,9 +75,11 @@ pub(crate) fn probe(
                 remove(&client, &id).await?;
             }
         }
+
         if client.inspect_image(IMAGE).await.is_err() {
             create_image(&client).await?;
         }
+
         let name = format!("cell-probe-{}", Uuid::new_v4());
         let bind = |source: &Path, target: &str, read_only: bool| Mount {
             target: Some(target.to_owned()),
@@ -140,6 +135,7 @@ pub(crate) fn probe(
                 break;
             }
         }
+
         remove(&client, &name).await?;
         result
     })
@@ -190,6 +186,7 @@ async fn exchange(
             )));
         }
     }
+
     let mut answer = String::new();
     let reached = time::timeout(DEADLINE, async {
         let mut stream = UnixStream::connect(guest_socket(directory, PROBE_PORT)).await?;
@@ -201,6 +198,7 @@ async fn exchange(
             "the host cannot reach the container over its channel; the runtime needs --host-uds=all",
         ));
     }
+
     while inspect(client, name)
         .await?
         .is_some_and(|state| state.running)
@@ -208,12 +206,12 @@ async fn exchange(
         if Instant::now() >= deadline {
             return Err(io::Error::other("the probe container did not exit"));
         }
+
         time::sleep(POLL).await;
     }
     Ok(())
 }
 
-/// The probe container's last output line, if Docker kept any.
 async fn output(client: &Client, name: &str) -> String {
     let mut logs = client.logs(
         name,

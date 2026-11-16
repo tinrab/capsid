@@ -1,4 +1,13 @@
-//! Enrollment and renewal retain their keys before contacting the controller.
+use std::{
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+};
+
+use axum::http::Method;
+use cell_p2p::{Config, Identity};
+use rcgen::KeyPair;
+use serde::{Deserialize, Serialize};
 
 use super::{
     Certificate, Endpoint, Enrollment, Grant, Info, MemberInfo, Renewal, Role, digest, pki,
@@ -10,15 +19,6 @@ use crate::{
     store::WorkerJournal,
     supervisor,
 };
-use axum::http::Method;
-use cell_p2p::{Config, Identity};
-use rcgen::KeyPair;
-use serde::{Deserialize, Serialize};
-use std::{
-    fs::{self, File},
-    io,
-    path::{Path, PathBuf},
-};
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
@@ -27,38 +27,38 @@ struct Pending {
     key: String,
     csr: Vec<u8>,
 }
+
 #[derive(Serialize, Deserialize)]
-pub(super) struct Membership {
-    pub(super) cluster: Info,
-    pub(super) key: String,
-    pub(super) certificate: Certificate,
+pub(crate) struct Membership {
+    pub(crate) cluster: Info,
+    pub(crate) key: String,
+    pub(crate) certificate: Certificate,
 }
+
 #[derive(Serialize, Deserialize)]
 struct PendingRenewal {
     request: Renewal,
     key: String,
 }
 
-pub(super) fn pending_authority(root: &Path) -> io::Result<Option<(Info, Role)>> {
+pub(crate) fn pending_authority(root: &Path) -> io::Result<Option<(Info, Role)>> {
     let path = root.join("enrollment.pending.json");
     if !present(&path)? {
         return Ok(None);
     }
+
     let pending: Pending = private_read(&path)?;
     pending.grant.cluster.validate()?;
     Ok(Some((pending.grant.cluster, pending.grant.role)))
 }
 
-pub(super) fn load_membership(root: &Path) -> io::Result<Membership> {
+pub(crate) fn load_membership(root: &Path) -> io::Result<Membership> {
     load_membership_as(root, Role::Worker)
 }
 
-/// Controllers learned from heartbeat acknowledgements. Kept beside the
-/// membership so a write cannot race a certificate renewal.
 const CONTROLLERS: &str = "controllers.json";
 
-/// Remember the controller list from an acknowledgement.
-pub(super) fn save_controllers(root: &Path, controllers: &[Endpoint]) -> io::Result<()> {
+pub(crate) fn save_controllers(root: &Path, controllers: &[Endpoint]) -> io::Result<()> {
     let path = root.join(CONTROLLERS);
     match private_read::<Vec<Endpoint>>(&path) {
         Ok(old) if old == controllers => Ok(()),
@@ -70,7 +70,7 @@ pub(super) fn save_controllers(root: &Path, controllers: &[Endpoint]) -> io::Res
     }
 }
 
-pub(super) fn load_membership_as(root: &Path, role: Role) -> io::Result<Membership> {
+pub(crate) fn load_membership_as(root: &Path, role: Role) -> io::Result<Membership> {
     let mut member: Membership = private_read(&root.join("membership.json"))?;
     match private_read::<Vec<Endpoint>>(&root.join(CONTROLLERS)) {
         Ok(controllers) if !controllers.is_empty() => member.cluster.controllers = controllers,
@@ -78,10 +78,12 @@ pub(super) fn load_membership_as(root: &Path, role: Role) -> io::Result<Membersh
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+
     member.cluster = member.cluster.with_local_peer(root)?;
     if member.certificate.member.role != role {
         return Err(io::Error::other("node credentials have a different role"));
     }
+
     crate::store::check_worker_cluster(
         root,
         member.certificate.member.node,
@@ -93,7 +95,7 @@ pub(super) fn load_membership_as(root: &Path, role: Role) -> io::Result<Membersh
     Ok(member)
 }
 
-pub(super) struct EnrollmentLock {
+pub(crate) struct EnrollmentLock {
     file: File,
 }
 
@@ -107,7 +109,7 @@ impl Drop for EnrollmentLock {
     }
 }
 
-pub(super) fn lock(root: &Path) -> io::Result<EnrollmentLock> {
+pub(crate) fn lock(root: &Path) -> io::Result<EnrollmentLock> {
     supervisor::private_directory(root)?;
     let lock = File::options()
         .read(true)
@@ -121,7 +123,7 @@ pub(super) fn lock(root: &Path) -> io::Result<EnrollmentLock> {
     Ok(EnrollmentLock { file: lock })
 }
 
-pub(super) fn remove_synced(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_synced(path: &Path) -> io::Result<()> {
     fs::remove_file(path)?;
     File::open(
         path.parent()
@@ -130,7 +132,7 @@ pub(super) fn remove_synced(path: &Path) -> io::Result<()> {
     .sync_all()
 }
 
-pub(super) async fn verify_as(membership: &Membership, role: Role) -> io::Result<MemberInfo> {
+pub(crate) async fn verify_as(membership: &Membership, role: Role) -> io::Result<MemberInfo> {
     let actual: MemberInfo = transport::request(
         &membership.cluster,
         Some((&membership.certificate.certificate, &membership.key)),
@@ -160,8 +162,6 @@ pub(super) async fn verify_as(membership: &Membership, role: Role) -> io::Result
     Ok(actual)
 }
 
-/// Enroll an empty worker using a private enrollment file and a locally generated key.
-/// Retries retain the same identity, key, CSR, and accepted certificate receipt.
 pub async fn join(
     root: &Path,
     grant_file: &Path,
@@ -170,7 +170,7 @@ pub async fn join(
     join_as(root, grant_file, profile, Role::Worker).await
 }
 
-pub(super) async fn join_as(
+pub(crate) async fn join_as(
     root: &Path,
     grant_file: &Path,
     profile: Option<&Config>,
@@ -183,6 +183,7 @@ pub(super) async fn join_as(
             "enrollment requires a valid credential for the selected node role",
         ));
     }
+
     let _lock = lock(root)?;
     let root = fs::canonicalize(root)?;
     prepare_enrollment(&root, &grant, profile, role)?;
@@ -207,6 +208,7 @@ fn prepare_enrollment(
                 "node already belongs to a different cluster authority",
             ));
         }
+
         match grant.cluster.libp2p {
             Some(_) => {
                 let identity = Identity::load(&root.join("peer"))?;
@@ -256,6 +258,7 @@ fn prepare_enrollment(
             ));
         }
     }
+
     crate::store::check_controller_binding(root).map_err(io::Error::other)?;
     crate::store::check_enrollment_state(
         root,
@@ -298,6 +301,7 @@ fn prepare_enrollment(
                     "enrolled node cannot reuse the controller peer identity",
                 ));
             }
+
             let profile = match supplied {
                 Some(profile) => profile.clone(),
                 None => private_read(&directory.join("config.json")).map_err(|error| {
@@ -331,15 +335,18 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
                 "worker already belongs to a different cluster",
             ));
         }
+
         if member.cluster.libp2p.is_some() {
             super::peers::bind_locked(&root, role).await?;
         }
+
         let result = verify_as(&member, role).await?;
         if present(&root.join("enrollment.pending.json"))? {
             remove_synced(&root.join("enrollment.pending.json"))?;
         }
         return Ok(result);
     }
+
     for entry in fs::read_dir(&root)? {
         let name = entry?.file_name();
         if !(name == "peer" && grant.cluster.libp2p.is_some())
@@ -361,11 +368,13 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
             ));
         }
     }
+
     crate::store::check_controller_binding(&root).map_err(io::Error::other)?;
     let mut journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
     if !journal.list().map_err(io::Error::other)?.is_empty() {
         return Err(io::Error::other("worker execution journal is not empty"));
     }
+
     let node = journal.node_id().map_err(io::Error::other)?;
     journal
         .join_cluster(
@@ -422,6 +431,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
             "enrollment certificate does not match the worker request",
         ));
     }
+
     let membership = Membership {
         cluster: pending.grant.cluster,
         key: pending.key,
@@ -431,18 +441,18 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
         host::atomic_json(&root.join("membership.json"), &membership)?;
         super::peers::bind_locked(&root, role).await?;
     }
+
     let result = verify_as(&membership, role).await?;
     host::atomic_json(&root.join("membership.json"), &membership)?;
     remove_synced(&pending_path)?;
     Ok(result)
 }
 
-/// Verify retained node credentials and, when enabled, its current peer binding.
 pub async fn probe(root: &Path) -> io::Result<MemberInfo> {
     probe_as(root, Role::Worker).await
 }
 
-pub(super) async fn probe_as(root: &Path, role: Role) -> io::Result<MemberInfo> {
+pub(crate) async fn probe_as(root: &Path, role: Role) -> io::Result<MemberInfo> {
     let membership = load_membership_as(root, role)?;
     let network = super::p2p::Network::client(root, &membership.cluster).await?;
     let result = async {
@@ -456,7 +466,6 @@ pub(super) async fn probe_as(root: &Path, role: Role) -> io::Result<MemberInfo> 
     super::p2p::Network::finish(network, result).await
 }
 
-/// Rotate the worker key and certificate, retaining a replayable renewal request.
 pub async fn renew(root: &Path) -> io::Result<MemberInfo> {
     let _lock = lock(root)?;
     let membership = load_membership(root)?;
@@ -465,16 +474,17 @@ pub async fn renew(root: &Path) -> io::Result<MemberInfo> {
     super::p2p::Network::finish(network, result).await
 }
 
-pub(super) async fn renew_locked(root: &Path) -> io::Result<MemberInfo> {
+pub(crate) async fn renew_locked(root: &Path) -> io::Result<MemberInfo> {
     renew_as_locked(root, Role::Worker).await
 }
 
-pub(super) async fn renew_as_locked(root: &Path, role: Role) -> io::Result<MemberInfo> {
+pub(crate) async fn renew_as_locked(root: &Path, role: Role) -> io::Result<MemberInfo> {
     if present(&root.join("recovery.pending.json"))? {
         return Err(io::Error::other(
             "finish pending credential recovery before renewing",
         ));
     }
+
     let mut membership = load_membership_as(root, role)?;
     let path = root.join("renewal.pending.json");
     let pending = if present(&path)? {
@@ -515,12 +525,14 @@ pub(super) async fn renew_as_locked(root: &Path, role: Role) -> io::Result<Membe
             "renewal certificate does not match the enrolled worker",
         ));
     }
+
     membership.key = pending.key;
     membership.certificate = certificate;
     if membership.cluster.libp2p.is_some() {
         host::atomic_json(&root.join("membership.json"), &membership)?;
         super::peers::bind_locked(root, role).await?;
     }
+
     let result = verify_as(&membership, role).await?;
     host::atomic_json(&root.join("membership.json"), &membership)?;
     remove_synced(&path)?;
@@ -532,7 +544,7 @@ mod lock_tests {
     use super::*;
 
     #[test]
-    fn releasing_enrollment_lock_releases_inherited_descriptor_ownership() -> io::Result<()> {
+    fn test_releasing_enrollment_lock_releases_inherited_descriptor_ownership() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let directory = root.path().join("worker");
         let owner = lock(&directory)?;

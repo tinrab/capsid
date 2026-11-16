@@ -13,7 +13,7 @@ use super::{Channel, DeadlineStream};
 use crate::domain::AttemptId;
 
 #[test]
-fn partial_progress_does_not_extend_a_guest_operation_deadline() -> io::Result<()> {
+fn test_partial_progress_does_not_extend_a_guest_operation_deadline() -> io::Result<()> {
     let (stream, mut peer) = UnixStream::pair()?;
     let writer = thread::spawn(move || {
         for _ in 0..10 {
@@ -42,7 +42,7 @@ fn partial_progress_does_not_extend_a_guest_operation_deadline() -> io::Result<(
 }
 
 #[test]
-fn full_unix_socket_backlog_cannot_block_guest_rpc_setup() -> io::Result<()> {
+fn test_full_unix_socket_backlog_cannot_block_guest_rpc_setup() -> io::Result<()> {
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().join("blocked.sock");
     let address = SockAddr::unix(&path)?;
@@ -81,7 +81,7 @@ fn full_unix_socket_backlog_cannot_block_guest_rpc_setup() -> io::Result<()> {
 }
 
 #[test]
-fn the_length_check_covers_the_longest_vmm_port_listener() {
+fn test_the_length_check_covers_the_longest_vmm_port_listener() {
     let fits = Channel::in_directory(Path::new(&format!("/{}", "s".repeat(89))));
     assert_eq!(fits.listener(65535).as_os_str().len(), 107);
     assert!(fits.check().is_ok());

@@ -1,4 +1,11 @@
-//! Launch validation, preparation, and supervisor creation.
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    net::Shutdown,
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 use super::Worker;
 use crate::{
@@ -17,17 +24,8 @@ use crate::{
     volume_jobs,
     worker::IntentStore,
 };
-use std::{
-    fs::{self, File},
-    io::{self, Write},
-    net::Shutdown,
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
 
 impl Worker {
-    /// Validate a resolved specification at the API boundary before durable creation.
     pub(crate) fn validate_egress(&self, policy: EgressPolicy) -> io::Result<()> {
         if policy.policy().is_some()
             && !self.egress_authority
@@ -39,13 +37,13 @@ impl Worker {
                 "restricted egress requires an authenticated network authority adapter",
             ));
         }
+
         if policy != EgressPolicy::None {
             egress::preflight()?;
         }
         Ok(())
     }
 
-    /// Validate a resolved specification at the API boundary before durable creation.
     pub fn validate(&self, spec: &InstanceSpec) -> io::Result<()> {
         self.validate_image(spec)?;
         if spec.isolation == Isolation::Gvisor && !self.paths.gvisor() {
@@ -54,6 +52,7 @@ impl Worker {
                 "this worker has no working gvisor runtime",
             ));
         }
+
         if usize::from(spec.resources.gpus) > self.paths.gpus().len() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -63,6 +62,7 @@ impl Worker {
                 ),
             ));
         }
+
         if spec.isolation == Isolation::Gvisor
             && spec.resources.gpus > 0
             && self
@@ -76,6 +76,7 @@ impl Worker {
                 "this worker has no working gvisor GPU runtime",
             ));
         }
+
         if spec.runtime == Runtime::Docker && spec.isolation < self.paths.minimum_isolation() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -85,6 +86,7 @@ impl Worker {
                 ),
             ));
         }
+
         for mount in &spec.mounts {
             if spec.runtime == Runtime::Docker {
                 if !docker::volume_exists(&self.paths.docker()?.socket, mount.volume)? {
@@ -92,8 +94,10 @@ impl Worker {
                         "volume is missing or is not a docker volume",
                     ));
                 }
+
                 continue;
             }
+
             let backing = volume_jobs::directory(&self.root, mount.volume).join("data.ext4");
             volume_jobs::check_backend(&backing)?;
             if !fs::symlink_metadata(backing)?.is_file() {
@@ -102,13 +106,13 @@ impl Worker {
                 ));
             }
         }
+
         if spec.private_network.is_some() {
             egress::preflight_private()?;
         }
         self.validate_egress(spec.egress)
     }
 
-    /// Validate image and process input without assuming execution is on this host.
     pub(crate) fn validate_image(&self, spec: &InstanceSpec) -> io::Result<()> {
         spec.runtime.validate(spec)?;
         secrets::validate_bindings(&spec.secret_environment, &spec.env)?;
@@ -118,6 +122,7 @@ impl Worker {
                 "managed secret environments currently require the diagnostic direct supervisor",
             ));
         }
+
         crate::restart::validate(spec.restart, spec.auto_remove)?;
         spec.validate_storage()?;
         domain::validate_launch_input(&spec.name, &spec.resources, &spec.argv, &spec.env)?;
@@ -126,9 +131,11 @@ impl Worker {
         if let Some(attachment) = &spec.private_network {
             attachment.validate()?;
         }
+
         if !image::valid_content_id(&spec.image) {
             return Err(io::Error::other("invalid imported image identity"));
         }
+
         spec.process.validate()?;
         image::check_prepared(&self.root, &spec.image, spec.runtime)?;
         let request = cell_protocol::GuestRequest {
@@ -152,7 +159,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn prepare_and_launch(
+    pub(crate) fn prepare_and_launch(
         &mut self,
         instance: &Instance,
         store: &mut impl IntentStore,
@@ -173,6 +180,7 @@ impl Worker {
             Proxied::Brokers => validation.configure_broker(address),
             Proxied::Nothing => {}
         }
+
         validation.validate_launch(
             &instance.spec.argv,
             &instance.spec.process,
@@ -255,7 +263,7 @@ impl Worker {
         self.spawn_supervisor(instance, environment.as_ref())
     }
 
-    pub(super) fn retry_bootstrap(
+    pub(crate) fn retry_bootstrap(
         &mut self,
         instance: &Instance,
         store: &impl IntentStore,
@@ -285,7 +293,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn spawn_supervisor(
+    pub(crate) fn spawn_supervisor(
         &mut self,
         instance: &Instance,
         environment: Option<&LaunchEnvironment>,
@@ -307,7 +315,7 @@ impl Worker {
         self.launch_supervisor_input(attempt, spec, None)
     }
 
-    pub(super) fn launch_supervisor_input(
+    pub(crate) fn launch_supervisor_input(
         &mut self,
         attempt: AttemptId,
         spec: &InstanceSpec,
@@ -340,6 +348,7 @@ impl Worker {
         } else {
             command = Command::new(&self.paths.cell);
         }
+
         command
             .args(["internal", "supervise"])
             .arg("--state-dir")
@@ -356,11 +365,13 @@ impl Worker {
                     "managed secret handoff requires a direct supervisor",
                 ));
             }
+
             let (sender, receiver) = UnixStream::pair()?;
             sender.set_write_timeout(Some(Duration::from_secs(2)))?;
             command.stdin(Stdio::from(OwnedFd::from(receiver)));
             handoff = Some(sender);
         }
+
         if self.mode == RuntimeMode::Jailed {
             if !command.status()?.success() {
                 return Err(io::Error::other("systemd supervisor launch failed"));
@@ -368,6 +379,7 @@ impl Worker {
         } else {
             self.children.push(command.spawn()?);
         }
+
         if let (Some(mut handoff), Some((instance, environment))) = (handoff, environment) {
             secrets::send_launch_environment(&mut handoff, instance, attempt, environment)?;
             handoff.shutdown(Shutdown::Write)?;

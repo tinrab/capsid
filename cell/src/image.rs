@@ -1,5 +1,3 @@
-//! Validation of trusted, locally prepared development artifacts.
-
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -7,24 +5,18 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use crate::domain::{InstanceSpec, RunSpec, Runtime};
 use cell_image::{ARCHITECTURE, ContentDigest, FIRECRACKER_VERSION};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-/// Failure at the manifest or artifact boundary, before VM allocation.
+use crate::domain::{InstanceSpec, RunSpec, Runtime};
+
 #[derive(Debug, Error)]
 pub enum ImageError {
-    /// Manifest or artifact could not be read.
     #[error("{path}: {source}")]
-    Io {
-        /// File involved in the failure.
-        path: PathBuf,
-        /// Underlying filesystem error.
-        source: io::Error,
-    },
-    /// Input is not a supported, complete manifest.
+    Io { path: PathBuf, source: io::Error },
+
     #[error("invalid prepared image: {0}")]
     Invalid(String),
 }
@@ -37,7 +29,6 @@ struct Artifact {
     size_bytes: u64,
 }
 
-/// Version of the prepared image manifest format.
 const MANIFEST_SCHEMA: u32 = 2;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -55,17 +46,13 @@ struct Manifest {
     process: cell_protocol::ProcessSettings,
 }
 
-/// One artifact a transfer manifest names by content.
 #[derive(Debug, Clone)]
 pub struct Content {
-    /// Hex SHA-256, also the artifact's content ID.
     pub sha256: String,
-    /// Exact size.
+
     pub size_bytes: u64,
 }
 
-/// Encode a transfer manifest for a kernel, runtime, and application named
-/// by content, with the application's launch defaults.
 pub fn transfer_manifest(
     [kernel, runtime, application]: [Content; 3],
     argv: Vec<String>,
@@ -92,8 +79,6 @@ pub fn transfer_manifest(
     .map_err(|e| ImageError::Invalid(e.to_string()))
 }
 
-/// A manifest naming one artifact, at `path`, as kernel, runtime, and
-/// application, launching `argv`.
 #[cfg(test)]
 pub(crate) fn test_manifest(path: &str, sha256: &str, size_bytes: u64, argv: &str) -> Vec<u8> {
     let artifact = || Artifact {
@@ -116,7 +101,6 @@ pub(crate) fn test_manifest(path: &str, sha256: &str, size_bytes: u64, argv: &st
     .unwrap_or_default()
 }
 
-/// A checksum-verified artifact within the prepared image directory.
 #[derive(Debug, Clone)]
 pub struct VerifiedArtifact {
     path: PathBuf,
@@ -125,34 +109,31 @@ pub struct VerifiedArtifact {
 }
 
 impl VerifiedArtifact {
-    /// Canonical local input path. Copy and reverify it before boot to avoid input races.
     pub fn path(&self) -> &Path {
         &self.path
     }
-    /// Expected content checksum.
+
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
-    /// Expected size, also checked before hashing.
+
     pub fn size_bytes(&self) -> u64 {
         self.size_bytes
     }
 }
 
-/// A validated local image. This type does not imply that its contents are untrusted-safe.
 #[derive(Debug, Clone)]
 pub struct PreparedImage {
-    /// Cell-compatible guest kernel.
     pub kernel: VerifiedArtifact,
-    /// Guest management runtime, mounted read-only.
+
     pub runtime: VerifiedArtifact,
-    /// Application filesystem, mounted read-only below a private overlay.
+
     pub application: VerifiedArtifact,
-    /// Default application arguments.
+
     pub argv: Vec<String>,
-    /// Default application environment.
+
     pub env: BTreeMap<String, String>,
-    /// Default image-local process settings.
+
     pub process: cell_protocol::ProcessSettings,
 }
 
@@ -172,7 +153,7 @@ impl PreparedImage {
         image.runtime = artifact(&runtime.runtime);
         image
     }
-    /// Export a transport manifest referring to artifact content IDs, never client paths.
+
     pub fn transfer_manifest(&self) -> Result<Vec<u8>, ImageError> {
         let content = |value: &VerifiedArtifact| Content {
             sha256: value.sha256.clone(),
@@ -189,7 +170,7 @@ impl PreparedImage {
             self.process.clone(),
         )
     }
-    /// Verify schema, compatibility, paths, sizes, and all artifact checksums.
+
     pub fn load(path: &Path) -> Result<Self, ImageError> {
         let manifest = read_manifest(path)?;
         let parent = path
@@ -211,12 +192,8 @@ impl PreparedImage {
     }
 }
 
-/// Version of the container image manifest format.
 const CONTAINER_SCHEMA: u32 = 1;
 
-/// A prepared image for containers: the OCI archive a worker loads into
-/// Docker, and the manifest Docker reports once it has loaded it. It is
-/// stored and transferred as `prepared.json`, like a VM image manifest.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ContainerManifest {
@@ -226,7 +203,6 @@ struct ContainerManifest {
     archive: Artifact,
 }
 
-/// Encode a container image manifest for an OCI archive named by content.
 pub(crate) fn container_manifest(
     manifest: &ContentDigest,
     archive: Content,
@@ -244,15 +220,12 @@ pub(crate) fn container_manifest(
     .map_err(|e| ImageError::Invalid(e.to_string()))
 }
 
-/// A prepared container image on this node.
 pub(crate) struct ContainerImage {
-    /// The OCI manifest digest, which Docker reports as the loaded image ID.
     pub manifest: ContentDigest,
-    /// The OCI archive to load into Docker.
+
     pub archive: PathBuf,
 }
 
-/// The prepared manifest of either runtime.
 enum Prepared {
     Vm(Box<Manifest>),
     Container(ContainerManifest),
@@ -307,11 +280,11 @@ fn read_prepared(path: &Path) -> Result<Prepared, ImageError> {
     Prepared::parse(&bytes)
 }
 
-/// Check a prepared image before admitting an instance of `runtime` that uses it.
 pub(crate) fn check_prepared(state: &Path, id: &str, runtime: Runtime) -> io::Result<()> {
     if !valid_content_id(id) {
         return Err(io::Error::other("invalid prepared image identity"));
     }
+
     let prepared = read_prepared(&state.join("images").join(id).join("prepared.json"))
         .map_err(io::Error::other)?;
     if prepared.runtime() != runtime {
@@ -323,11 +296,11 @@ pub(crate) fn check_prepared(state: &Path, id: &str, runtime: Runtime) -> io::Re
     Ok(())
 }
 
-/// A prepared container image and its archive on this node.
 pub(crate) fn container_image(state: &Path, id: &str) -> io::Result<ContainerImage> {
     if !valid_content_id(id) {
         return Err(io::Error::other("invalid prepared image identity"));
     }
+
     let directory = state.join("images").join(id);
     match read_prepared(&directory.join("prepared.json")).map_err(io::Error::other)? {
         Prepared::Container(container) => Ok(ContainerImage {
@@ -338,7 +311,6 @@ pub(crate) fn container_image(state: &Path, id: &str) -> io::Result<ContainerIma
     }
 }
 
-/// Read declared CAS identities from bounded metadata without hashing artifact data.
 pub(crate) fn cache_objects(path: &Path) -> Result<Vec<crate::storage::ObjectSpec>, ImageError> {
     let manifest = read_manifest(path)?;
     [manifest.kernel, manifest.runtime, manifest.application]
@@ -361,8 +333,6 @@ fn cache_object(artifact: Artifact) -> Result<crate::storage::ObjectSpec, ImageE
     })
 }
 
-/// Read cached runtime metadata without bulk artifact reads. The independent
-/// supervisor verifies the bytes before copying or booting any artifact.
 #[cfg(target_os = "linux")]
 pub(crate) fn management_runtime(
     root: &Path,
@@ -385,6 +355,7 @@ pub(crate) fn management_runtime(
                 "management artifact symlink escapes its cached directory".into(),
             ));
         }
+
         let metadata = fs::metadata(&path).map_err(|source| ImageError::Io {
             path: path.clone(),
             source,
@@ -437,6 +408,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
             "unsupported manifest, architecture, runtime, or Firecracker version".to_owned(),
         ));
     }
+
     if manifest.argv.len() > 128
         || manifest.argv.first().is_some_and(|value| value.is_empty())
         || manifest
@@ -456,6 +428,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
             "invalid application arguments or environment".to_owned(),
         ));
     }
+
     manifest
         .process
         .validate()
@@ -463,7 +436,6 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
     Ok(manifest)
 }
 
-/// Resolve preserved OCI process defaults into the supported guest launch contract.
 pub fn process_defaults(
     defaults: &cell_image::ImageDefaults,
 ) -> Result<cell_protocol::ProcessSettings, ImageError> {
@@ -482,7 +454,6 @@ pub fn process_defaults(
     Ok(settings)
 }
 
-/// Resolve named-image overrides once, before the controller commits creation.
 pub fn resolve_run(
     input: &RunSpec,
     prepared: &str,
@@ -493,12 +464,15 @@ pub fn resolve_run(
     if let Some(value) = &input.user {
         process.user.clone_from(value);
     }
+
     if let Some(value) = &input.working_directory {
         process.working_directory.clone_from(value);
     }
+
     if let Some(signal) = input.stop_signal {
         process.stop_signal = signal;
     }
+
     process
         .validate()
         .map_err(|error| ImageError::Invalid(error.to_string()))?;
@@ -529,7 +503,6 @@ pub fn resolve_run(
     })
 }
 
-/// Verify a network content ID before using it as an owned filename.
 pub fn valid_content_id(value: &str) -> bool {
     value.len() == 64
         && value
@@ -537,7 +510,6 @@ pub fn valid_content_id(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Validate the local image alias grammar, independently of registry references.
 pub fn validate_alias(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name.len() > 128
@@ -554,12 +526,10 @@ pub fn validate_alias(name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Compute the immutable identity of a small manifest payload.
 pub fn content_id(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// Parse a content-identified prepared transport manifest into reserved objects.
 #[cfg(target_os = "linux")]
 pub(crate) fn transfer_objects(
     id: &str,
@@ -581,7 +551,6 @@ pub(crate) fn transfer_objects(
     Ok(objects.into_values().collect())
 }
 
-/// Import a manifest against previously uploaded, checksum-verified artifacts.
 #[cfg(target_os = "linux")]
 pub fn import_manifest(
     root: &Path,
@@ -613,6 +582,7 @@ pub fn import_manifest(
         }
         return verify_prepared(&manifest, &destination);
     }
+
     let staging = publication
         .staging()
         .map_err(|source| ImageError::Io {
@@ -628,6 +598,7 @@ pub fn import_manifest(
                 fs::hard_link(root.join("artifacts").join(&artifact.sha256), target)?;
             }
         }
+
         let path = staging.join("prepared.json");
         fs::write(&path, bytes)?;
         use std::os::unix::fs::PermissionsExt;
@@ -646,6 +617,7 @@ pub fn import_manifest(
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
     }
+
     publication
         .publish_manifest(id, &staging)
         .map_err(|source| ImageError::Io {
@@ -655,7 +627,6 @@ pub fn import_manifest(
     verify_prepared(&manifest, &destination)
 }
 
-/// Verify every artifact a prepared directory names.
 fn verify_prepared(manifest: &Prepared, directory: &Path) -> Result<(), ImageError> {
     match manifest {
         Prepared::Vm(_) => PreparedImage::load(&directory.join("prepared.json")).map(drop),
@@ -683,6 +654,7 @@ fn transport_manifest(id: &str, bytes: &[u8]) -> Result<Prepared, ImageError> {
             "manifest content ID does not match".to_owned(),
         ));
     }
+
     let manifest = Prepared::parse(bytes)?;
     for artifact in manifest.artifacts() {
         if !valid_content_id(&artifact.sha256) || artifact.path != Path::new(&artifact.sha256) {
@@ -694,7 +666,6 @@ fn transport_manifest(id: &str, bytes: &[u8]) -> Result<Prepared, ImageError> {
     Ok(manifest)
 }
 
-/// Determine cache pins and publication bounds without reading artifact contents.
 #[cfg(target_os = "linux")]
 pub(crate) fn manifest_requirements(
     id: &str,
@@ -742,6 +713,7 @@ fn verify_artifact(root: &Path, artifact: Artifact) -> Result<VerifiedArtifact, 
             "artifact paths must stay within the prepared directory".to_owned(),
         ));
     }
+
     let input = root.join(&artifact.path);
     let path = fs::canonicalize(&input).map_err(|source| ImageError::Io {
         path: input,
@@ -752,6 +724,7 @@ fn verify_artifact(root: &Path, artifact: Artifact) -> Result<VerifiedArtifact, 
             "artifact symlink escapes the prepared directory".to_owned(),
         ));
     }
+
     let metadata = path.metadata().map_err(|source| ImageError::Io {
         path: path.clone(),
         source,
@@ -762,11 +735,13 @@ fn verify_artifact(root: &Path, artifact: Artifact) -> Result<VerifiedArtifact, 
             path.display()
         )));
     }
+
     if !cell_protocol::digest::is_sha256_hex_case_insensitive(&artifact.sha256) {
         return Err(ImageError::Invalid(
             "artifact checksum must be a SHA-256 hex digest".to_owned(),
         ));
     }
+
     let actual = checksum(&path)?;
     if actual != artifact.sha256.to_ascii_lowercase() {
         return Err(ImageError::Invalid(format!(
@@ -781,7 +756,6 @@ fn verify_artifact(root: &Path, artifact: Artifact) -> Result<VerifiedArtifact, 
     })
 }
 
-/// Hash a regular artifact without loading an entire disk image into memory.
 pub fn checksum(path: &Path) -> Result<String, ImageError> {
     let result = (|| -> io::Result<String> {
         let mut input = File::open(path)?;
@@ -792,6 +766,7 @@ pub fn checksum(path: &Path) -> Result<String, ImageError> {
             if count == 0 {
                 break;
             }
+
             hash.update(&buffer[..count]);
         }
         Ok(format!("{:x}", hash.finalize()))
@@ -833,7 +808,7 @@ mod tests {
     }
 
     #[test]
-    fn transport_objects_keep_sha256_identities_and_deduplicate_shared_content()
+    fn test_transport_objects_keep_sha256_identities_and_deduplicate_shared_content()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
@@ -849,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn container_manifests_transfer_only_their_archive_and_name_their_runtime()
+    fn test_container_manifests_transfer_only_their_archive_and_name_their_runtime()
     -> Result<(), Box<dyn std::error::Error>> {
         let manifest: ContentDigest = format!("sha256:{}", "a".repeat(64)).parse()?;
         let bytes = container_manifest(
@@ -875,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_check_does_not_open_artifacts_but_full_loading_still_requires_them()
+    fn test_manifest_check_does_not_open_artifacts_but_full_loading_still_requires_them()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
@@ -890,7 +865,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn management_admission_reads_metadata_and_boot_still_rejects_corrupt_bytes()
+    fn test_management_admission_reads_metadata_and_boot_still_rejects_corrupt_bytes()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
@@ -915,7 +890,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn management_metadata_refuses_artifact_symlinks_outside_its_cached_directory()
+    fn test_management_metadata_refuses_artifact_symlinks_outside_its_cached_directory()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let outside = tempfile::tempdir()?;
@@ -936,7 +911,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn management_metadata_rejects_paths_outside_the_named_content_identity()
+    fn test_management_metadata_rejects_paths_outside_the_named_content_identity()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
@@ -953,7 +928,7 @@ mod tests {
     }
 
     #[test]
-    fn modified_artifact_is_rejected_before_use() -> Result<(), Box<dyn std::error::Error>> {
+    fn test_modified_artifact_is_rejected_before_use() -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
         PreparedImage::load(&path)?;
@@ -965,7 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn path_traversal_is_rejected_even_for_an_existing_file()
+    fn test_path_traversal_is_rejected_even_for_an_existing_file()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;

@@ -1,9 +1,11 @@
+use std::{collections::BTreeSet, net::SocketAddr};
+
 use super::{
     super::{Endpoint, Enrollment, Role, Service, pki, registry::Registry, worker::Membership},
     *,
 };
 use crate::{domain::Runtime as InstanceRuntime, node::Capacity, testing::free_address};
-use std::{collections::BTreeSet, net::SocketAddr};
+
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
 async fn fixture(
@@ -82,7 +84,7 @@ async fn fixture(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn worker_admission_uses_current_execution_capability() -> Result {
+async fn test_worker_admission_uses_current_execution_capability() -> Result {
     let (root, service, worker, mut report) = fixture(1800).await?;
     report.scheduling = Some(crate::node::Scheduling {
         labels: Default::default(),
@@ -101,7 +103,7 @@ async fn worker_admission_uses_current_execution_capability() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn heartbeats_teach_a_worker_controllers_that_joined_after_its_enrollment() -> Result {
+async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enrollment() -> Result {
     let (root, service, worker, report) = fixture(1800).await?;
     let identity = transport::identity(root.path())?;
     let joined: SocketAddr = "127.0.0.1:9".parse()?;
@@ -123,7 +125,8 @@ async fn heartbeats_teach_a_worker_controllers_that_joined_after_its_enrollment(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_incarnation() -> Result {
+async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_incarnation() -> Result
+{
     let (root, service, worker, report) = fixture(24 * 3600 - 1800).await?;
     let before = load_membership(&worker)?;
     let old_key = super::super::digest(before.key.as_bytes());
@@ -182,7 +185,8 @@ async fn real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_incarnat
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn agent_resumes_an_accepted_pending_renewal_before_the_regular_renewal_window() -> Result {
+async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renewal_window() -> Result
+{
     let (root, service, worker, report) = fixture(0).await?;
     let before = load_membership(&worker)?;
     let key = rcgen::KeyPair::generate()?;
@@ -222,8 +226,8 @@ async fn agent_resumes_an_accepted_pending_renewal_before_the_regular_renewal_wi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn expired_worker_credentials_are_fenced_without_reenrollment_or_session_creation() -> Result
-{
+async fn test_expired_worker_credentials_are_fenced_without_reenrollment_or_session_creation()
+-> Result {
     let (root, service, worker, report) = fixture(2 * 24 * 3600).await?;
     let original = fs::read(worker.join("membership.json"))?;
     let mut client = ClientState::open(&worker)?;

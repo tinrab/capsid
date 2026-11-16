@@ -1,10 +1,11 @@
-//! Offline checks against pinned OCI schemas.
 #![allow(clippy::unwrap_used)]
 #![cfg(any(feature = "image", feature = "runtime"))]
-use serde_json::Value;
 use std::{collections::BTreeMap, path::PathBuf};
 
+use serde_json::Value;
+
 struct LocalSchemas(BTreeMap<String, Value>);
+
 impl jsonschema::Retrieve for LocalSchemas {
     fn retrieve(
         &self,
@@ -20,6 +21,7 @@ impl jsonschema::Retrieve for LocalSchemas {
         })
     }
 }
+
 fn validate(group: &str, file: &str, value: &Value) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/spec")
@@ -65,8 +67,9 @@ fn validate(group: &str, file: &str, value: &Value) {
         .collect();
     assert!(errors.is_empty(), "{group}/{file}: {errors:#?}");
 }
+
 #[test]
-fn emitted_documents_match_pinned_schemas_offline() {
+fn test_emitted_documents_match_pinned_schemas_offline() {
     let cases: Value = serde_json::from_str(include_str!("wire-cases.json")).unwrap();
     #[cfg(feature = "image")]
     for (model, file) in [

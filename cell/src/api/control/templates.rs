@@ -1,4 +1,6 @@
-//! Filesystem templates.
+use std::io;
+
+use serde_json::Value;
 
 use super::Owners;
 use crate::{
@@ -9,10 +11,8 @@ use crate::{
     template::{State, files},
     worker::IntentStore,
 };
-use serde_json::Value;
-use std::io;
 
-pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
         root,
         worker,
@@ -25,6 +25,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             if let Some(record) = store.template_create_replay(&request)? {
                 return encode(store.inspect_template(&record.id.to_string())?);
             }
+
             let instance = store.get(&request.instance)?;
             store.pool_access(instance.id, true)?;
             if instance.worker.is_some()
@@ -37,12 +38,15 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 )
                 .into());
             }
+
             if management.busy(instance.id) || store.management_busy(instance.id)? {
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "template source still has a file-management owner; wait for its operation to finish").into());
             }
+
             if !worker.restart_ready(&instance)? {
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "template source application termination is not confirmed; stop it and wait for cleanup").into());
             }
+
             let _cache = ArtifactCache::open(root).try_lock()?;
             let reservation = files::reservation(root, &instance.spec)?;
             let reserved = worker.reservations(&store.list()?, None)?

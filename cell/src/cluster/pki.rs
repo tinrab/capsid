@@ -1,6 +1,5 @@
-//! Only the issuer chooses certificate identities and privileges.
+use std::{io, sync::Arc};
 
-use crate::versions;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
     DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
@@ -9,12 +8,14 @@ use rustls::{
     RootCertStore,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
-use std::{io, sync::Arc};
 
 use super::{CERT_SECONDS, Certificate, Endpoint, Identity, Info, MemberInfo, Role, digest, now};
-use crate::domain::{ClusterId, NodeId};
+use crate::{
+    domain::{ClusterId, NodeId},
+    versions,
+};
 
-pub(super) fn bootstrap(node: NodeId, endpoint: Endpoint) -> io::Result<Identity> {
+pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> io::Result<Identity> {
     let key = KeyPair::generate().map_err(io::Error::other)?;
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
@@ -39,7 +40,7 @@ pub(super) fn bootstrap(node: NodeId, endpoint: Endpoint) -> io::Result<Identity
     })
 }
 
-pub(super) fn issuer(identity: &Identity) -> io::Result<Issuer<'static, KeyPair>> {
+pub(crate) fn issuer(identity: &Identity) -> io::Result<Issuer<'static, KeyPair>> {
     Issuer::from_ca_cert_pem(
         &identity.info.ca_certificate,
         KeyPair::from_pem(&identity.ca_key).map_err(io::Error::other)?,
@@ -47,7 +48,7 @@ pub(super) fn issuer(identity: &Identity) -> io::Result<Issuer<'static, KeyPair>
     .map_err(io::Error::other)
 }
 
-pub(super) fn csr(key: &KeyPair) -> io::Result<Vec<u8>> {
+pub(crate) fn csr(key: &KeyPair) -> io::Result<Vec<u8>> {
     Ok(CertificateParams::default()
         .serialize_request(key)
         .map_err(io::Error::other)?
@@ -55,7 +56,7 @@ pub(super) fn csr(key: &KeyPair) -> io::Result<Vec<u8>> {
         .to_vec())
 }
 
-pub(super) fn sign(
+pub(crate) fn sign(
     identity: &Identity,
     node: NodeId,
     role: Role,
@@ -113,35 +114,37 @@ pub(super) fn sign(
     })
 }
 
-pub(super) fn certificates(pem: &str) -> io::Result<Vec<CertificateDer<'static>>> {
+pub(crate) fn certificates(pem: &str) -> io::Result<Vec<CertificateDer<'static>>> {
     CertificateDer::pem_slice_iter(pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(io::Error::other)
 }
-pub(super) fn roots(pem: &str) -> io::Result<RootCertStore> {
+
+pub(crate) fn roots(pem: &str) -> io::Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
     for certificate in certificates(pem)? {
         roots.add(certificate).map_err(io::Error::other)?;
     }
     Ok(roots)
 }
-pub(super) fn key(pem: &str) -> io::Result<PrivateKeyDer<'static>> {
+
+pub(crate) fn key(pem: &str) -> io::Result<PrivateKeyDer<'static>> {
     PrivateKeyDer::from_pem_slice(pem.as_bytes()).map_err(io::Error::other)
 }
 
-pub(super) fn worker_name(node: NodeId) -> String {
+pub(crate) fn worker_name(node: NodeId) -> String {
     format!("worker-{node}.cell.invalid")
 }
 
-pub(super) fn proxy_name(node: NodeId) -> String {
+pub(crate) fn proxy_name(node: NodeId) -> String {
     format!("proxy-{node}.cell.invalid")
 }
 
-pub(super) fn controller_name(node: NodeId) -> String {
+pub(crate) fn controller_name(node: NodeId) -> String {
     format!("controller-{node}.cell.invalid")
 }
 
-pub(super) fn node_server(
+pub(crate) fn node_server(
     info: &Info,
     certificate: &str,
     private_key: &str,
@@ -164,7 +167,7 @@ pub(super) fn node_server(
     Ok(config)
 }
 
-pub(super) fn server(identity: &Identity) -> io::Result<rustls::ServerConfig> {
+pub(crate) fn server(identity: &Identity) -> io::Result<rustls::ServerConfig> {
     let key = KeyPair::generate().map_err(io::Error::other)?;
     let mut params = CertificateParams::default();
     params.subject_alt_names = vec![SanType::IpAddress(identity.endpoint.0.ip())];
@@ -202,7 +205,7 @@ pub(super) fn server(identity: &Identity) -> io::Result<rustls::ServerConfig> {
     .map_err(io::Error::other)
 }
 
-pub(super) fn client(
+pub(crate) fn client(
     info: &Info,
     credentials: Option<(&str, &str)>,
 ) -> io::Result<rustls::ClientConfig> {

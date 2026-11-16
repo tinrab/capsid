@@ -1,4 +1,13 @@
-//! Listener setup, actor ownership, reconciliation, and shutdown.
+use std::{
+    collections::HashSet,
+    env,
+    fs::{self, File},
+    future, io,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+};
 
 use axum::{
     Json, Router,
@@ -8,6 +17,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
+use rustix::fs::{FileTypeExt, MetadataExt};
+use tokio::{signal::unix::SignalKind, sync::Semaphore};
 
 use super::{
     ApiState, DaemonOptions, ExecutionHandle, Message, PeerSocket, UPLOAD_CONCURRENCY, VERSION,
@@ -41,20 +52,7 @@ use crate::{
     template,
     worker::{DriverPaths, Worker},
 };
-use rustix::fs::{FileTypeExt, MetadataExt};
-use std::{
-    collections::HashSet,
-    env,
-    fs::{self, File},
-    future, io,
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
-    thread,
-};
-use tokio::{signal::unix::SignalKind, sync::Semaphore};
 
-/// Serve a protected Unix socket; shutdown leaves independent VMs running.
 pub async fn serve(
     root: PathBuf,
     socket: PathBuf,
@@ -144,6 +142,7 @@ pub async fn serve(
     if let Some(parent) = socket.parent() {
         supervisor::private_directory(parent)?;
     }
+
     if socket.exists() {
         let metadata = fs::symlink_metadata(&socket)?;
         if !metadata.file_type().is_socket()
@@ -153,13 +152,16 @@ pub async fn serve(
                 "API path already exists and is not an owned Unix socket",
             ));
         }
+
         if tokio::net::UnixStream::connect(&socket).await.is_ok() {
             return Err(io::Error::other(
                 "the requested API socket is already served",
             ));
         }
+
         fs::remove_file(&socket)?;
     }
+
     let listener = tokio::net::UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     cluster.resume(&root, worker.inspect_node()?.id).await?;
@@ -234,7 +236,6 @@ pub async fn serve(
     result
 }
 
-/// Every route of the local API.
 fn router(state: ApiState, leadership: Leadership) -> Router {
     Router::new()
         .route("/v1/peer-data/{node}/{peer}", get(peer::data))
@@ -426,7 +427,6 @@ fn router(state: ApiState, leadership: Leadership) -> Router {
         .with_state(state)
 }
 
-/// Resolves on Ctrl-C or SIGTERM.
 async fn shutdown_signal() {
     let mut terminate = tokio::signal::unix::signal(SignalKind::terminate()).ok();
     let terminated = async {
@@ -443,8 +443,6 @@ async fn shutdown_signal() {
     }
 }
 
-/// Tell callers when this controller follows: its reads may be stale and it
-/// refuses changes. The value names the leader when known.
 async fn mark_follower(leadership: Leadership, request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     if leadership.follows()
@@ -455,7 +453,6 @@ async fn mark_follower(leadership: Leadership, request: Request, next: Next) -> 
     response
 }
 
-/// Reject callers built against a different API. Internal callers may omit the header.
 async fn require_version(request: Request, next: Next) -> Response {
     let version = request.headers().get(VERSION_HEADER);
     if version.is_some_and(|value| value.to_str().ok() != Some(&VERSION.to_string())) {

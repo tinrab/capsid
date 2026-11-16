@@ -1,7 +1,6 @@
-//! Admission promises derived from the same limits used by network owners.
+use serde::{Deserialize, Serialize};
 
 use crate::{Config, Result, local::LOCAL_FRAME_BYTES};
-use serde::{Deserialize, Serialize};
 
 pub(crate) const MIB: u64 = 1024 * 1024;
 pub(crate) const INTERNAL_STREAMS: usize = 16;
@@ -9,19 +8,15 @@ pub(crate) const STREAM_WINDOW_BYTES: usize = 256 * 1024;
 pub(crate) const GOSSIP_CONTROL_BYTES: usize = 16 * 1024;
 const RUNTIME_MIB: u64 = 64;
 
-/// Host memory promised to one running peer runtime from its configured limits.
-/// The runtime uses the embedding process and starts no helper process or VM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryReservation {
-    /// Resource calculation contract.
     pub version: u32,
-    /// Total reserved host memory, rounded up to MiB.
+
     pub memory_mib: u64,
 }
 
 impl MemoryReservation {
-    /// Reject unsupported or impossible capacity observations at a host boundary.
     pub fn validate(self, total_mib: u64) -> bool {
         self.version == crate::MEMORY_RESERVATION_VERSION
             && (RUNTIME_MIB..=total_mib).contains(&self.memory_mib)
@@ -29,8 +24,6 @@ impl MemoryReservation {
 }
 
 impl Config {
-    /// Reserve connection windows, frame handling, local clients, queues and gossip.
-    /// Includes runtime overhead; callers still retain their ordinary host headroom.
     pub fn memory_reservation(&self) -> Result<MemoryReservation> {
         self.validate()?;
         Ok(reservation(self))

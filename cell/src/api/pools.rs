@@ -1,4 +1,12 @@
-//! Local pool operations share the existing authenticated administrative boundary.
+use std::collections::HashMap;
+
+use axum::{
+    Json,
+    extract::{Path, State},
+};
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::sync::oneshot;
 
 use super::{Action, ApiError, ApiState};
 use crate::{
@@ -6,31 +14,26 @@ use crate::{
     pool::{ClaimRequest, ClaimState, CreateRequest, End, MutationRequest},
     store::{ControllerStore, StoreError},
 };
-use axum::{
-    Json,
-    extract::{Path, State},
-};
-use serde::Deserialize;
-use serde_json::Value;
-use std::collections::HashMap;
-use tokio::sync::oneshot;
 
-pub(super) async fn create(
+pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::PoolCreate(request)).await
 }
-pub(super) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     state.call(Action::Pools).await
 }
-pub(super) async fn inspect(
+
+pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::Pool(target)).await
 }
-pub(super) async fn mutate(
+
+pub(crate) async fn mutate(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<MutationRequest>,
@@ -38,7 +41,7 @@ pub(super) async fn mutate(
     state.call(Action::PoolMutate(target, request)).await
 }
 
-pub(super) async fn claim(
+pub(crate) async fn claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<ClaimRequest>,
@@ -47,20 +50,20 @@ pub(super) async fn claim(
 }
 
 type Reply = oneshot::Sender<Result<Value, ApiError>>;
+
 const MAX_PENDING_REPLIES: usize = 128;
 
-/// The actor owns claim replies until commit or cancellation. Closed receivers
-/// remain observable even when no message can enter the full control queue.
 #[derive(Default)]
-pub(super) struct Pending {
+pub(crate) struct Pending {
     replies: HashMap<RequestId, Vec<Reply>>,
 }
+
 impl Pending {
-    pub(super) fn full(&self) -> bool {
+    pub(crate) fn full(&self) -> bool {
         self.replies.values().map(Vec::len).sum::<usize>() >= MAX_PENDING_REPLIES
     }
 
-    pub(super) fn hold(&mut self, request: RequestId, reply: Reply) {
+    pub(crate) fn hold(&mut self, request: RequestId, reply: Reply) {
         self.replies.entry(request).or_default().push(reply);
     }
 
@@ -73,7 +76,7 @@ impl Pending {
             .collect()
     }
 
-    pub(super) fn cancel_disconnected(
+    pub(crate) fn cancel_disconnected(
         &mut self,
         store: &mut ControllerStore,
     ) -> Result<(), StoreError> {
@@ -81,13 +84,14 @@ impl Pending {
             store.end_pool_claim(&request.to_string(), End::Cancelled, None)?;
             self.replies.remove(&request);
         }
+
         for replies in self.replies.values_mut() {
             replies.retain(|reply| !reply.is_closed());
         }
         Ok(())
     }
 
-    pub(super) fn finish(&mut self, store: &ControllerStore) -> Result<(), StoreError> {
+    pub(crate) fn finish(&mut self, store: &ControllerStore) -> Result<(), StoreError> {
         let requests: Vec<_> = self.replies.keys().copied().collect();
         for request in requests {
             let claim = store.pool_claim(&request.to_string())?;
@@ -97,6 +101,7 @@ impl Pending {
             ) {
                 continue;
             }
+
             let value = serde_json::to_value(&claim)?;
             if let Some(replies) = self.replies.remove(&request) {
                 for reply in replies {
@@ -139,26 +144,27 @@ mod tests {
     }
 }
 
-pub(super) async fn inspect_claim(
+pub(crate) async fn inspect_claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::PoolClaimLookup(target)).await
 }
-pub(super) async fn cancel_claim(
+
+pub(crate) async fn cancel_claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::PoolClaimCancel(target)).await
 }
 
-/// Release is fenced by the captured boot, even after the original lease ended.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Release {
+pub(crate) struct Release {
     expected_attempt: AttemptId,
 }
-pub(super) async fn release(
+
+pub(crate) async fn release(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<Release>,

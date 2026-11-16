@@ -12,7 +12,6 @@ use super::*;
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
-/// Appends every command; replies with the new length.
 #[derive(Default)]
 struct Journal(Vec<String>);
 
@@ -21,9 +20,11 @@ impl Machine for Journal {
         self.0.push(command.to_owned());
         self.0.len().to_string()
     }
+
     fn snapshot(&self) -> String {
         serde_json::to_string(&self.0).unwrap_or_default()
     }
+
     fn restore(&mut self, snapshot: &str) -> io::Result<()> {
         self.0 = serde_json::from_str(snapshot).map_err(io::Error::other)?;
         Ok(())
@@ -36,7 +37,6 @@ struct Shared {
     isolated: BTreeSet<NodeId>,
 }
 
-/// In-process transport with controllable partitions.
 #[derive(Clone)]
 struct Router {
     from: NodeId,
@@ -85,7 +85,7 @@ struct Cluster {
 }
 
 impl Cluster {
-    fn new(timing: Timing) -> std::result::Result<Self, Box<dyn Error>> {
+    fn create(timing: Timing) -> std::result::Result<Self, Box<dyn Error>> {
         Ok(Self {
             root: tempfile::tempdir()?,
             shared: Arc::default(),
@@ -152,7 +152,6 @@ impl Cluster {
         self.stores[&id].read(|journal| journal.0.clone())
     }
 
-    /// The leader seen by a majority of the reachable members in `among`.
     async fn leader(&self, among: &[NodeId]) -> std::result::Result<NodeId, Box<dyn Error>> {
         wait(|| {
             let shared = self.shared.lock().ok()?;
@@ -208,8 +207,8 @@ async fn propose_all(raft: &Raft, commands: &[String]) -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_single_member_commits_locally_and_recovers_from_its_database() -> Result {
-    let mut cluster = Cluster::new(TIMING)?;
+async fn test_a_single_member_commits_locally_and_recovers_from_its_database() -> Result {
+    let mut cluster = Cluster::create(TIMING)?;
     let raft = cluster.start(1).await?;
     initialize(&raft, voters(&[1])).await?;
     cluster.leader(&[1]).await?;
@@ -230,8 +229,8 @@ async fn a_single_member_commits_locally_and_recovers_from_its_database() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn three_members_replicate_and_survive_leader_loss() -> Result {
-    let mut cluster = Cluster::new(TIMING)?;
+async fn test_three_members_replicate_and_survive_leader_loss() -> Result {
+    let mut cluster = Cluster::create(TIMING)?;
     for id in 1..=3 {
         cluster.start(id).await?;
     }
@@ -253,8 +252,8 @@ async fn three_members_replicate_and_survive_leader_loss() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_partitioned_leader_cannot_commit_and_rejoins_without_its_stale_write() -> Result {
-    let mut cluster = Cluster::new(TIMING)?;
+async fn test_a_partitioned_leader_cannot_commit_and_rejoins_without_its_stale_write() -> Result {
+    let mut cluster = Cluster::create(TIMING)?;
     for id in 1..=3 {
         cluster.start(id).await?;
     }
@@ -277,8 +276,8 @@ async fn a_partitioned_leader_cannot_commit_and_rejoins_without_its_stale_write(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lagging_member_catches_up_from_a_snapshot_after_the_log_is_purged() -> Result {
-    let mut cluster = Cluster::new(Timing {
+async fn test_a_lagging_member_catches_up_from_a_snapshot_after_the_log_is_purged() -> Result {
+    let mut cluster = Cluster::create(Timing {
         snapshot_entries: 5,
         ..TIMING
     })?;
@@ -309,8 +308,8 @@ async fn a_lagging_member_catches_up_from_a_snapshot_after_the_log_is_purged() -
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_group_grows_to_five_through_learners_and_shrinks_again() -> Result {
-    let mut cluster = Cluster::new(TIMING)?;
+async fn test_a_group_grows_to_five_through_learners_and_shrinks_again() -> Result {
+    let mut cluster = Cluster::create(TIMING)?;
     let first = cluster.start(1).await?;
     initialize(&first, voters(&[1])).await?;
     cluster.leader(&[1]).await?;
@@ -344,7 +343,7 @@ async fn a_group_grows_to_five_through_learners_and_shrinks_again() -> Result {
 }
 
 #[test]
-fn snapshots_survive_reopening_the_machine() -> Result {
+fn test_snapshots_survive_reopening_the_machine() -> Result {
     let root = tempfile::tempdir()?;
     let path: &Path = &root.path().join("member.db");
     let store = MachineStore::open(path, Journal(vec!["a".into()]))?;
@@ -379,7 +378,7 @@ impl openraft::testing::StoreBuilder<TypeConfig, LogStore, MachineStore<Journal>
 }
 
 #[test]
-fn storage_passes_the_openraft_conformance_suite() -> Result {
+fn test_storage_passes_the_openraft_conformance_suite() -> Result {
     openraft::testing::Suite::test_all(Builder)?;
     Ok(())
 }

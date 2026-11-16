@@ -1,9 +1,3 @@
-//! Per-user target selection. A failed target never selects a different daemon.
-
-use crate::{installation, output};
-use cell::client::{Client, ssh};
-use clap::Subcommand;
-use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     env,
@@ -13,6 +7,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cell::client::{Client, ssh};
+use clap::Subcommand;
+use serde::{Deserialize, Serialize};
+
+use crate::{installation, output};
+
 pub const DEFAULT_SOCKET: &str = "/run/cell/api.sock";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,16 +21,18 @@ pub enum Endpoint {
     Unix { socket: PathBuf },
     Ssh { endpoint: ssh::Endpoint },
 }
+
 impl Endpoint {
     fn validate(&self) -> io::Result<()> {
         match self {
             Self::Unix { socket } if socket.is_absolute() => Ok(()),
             Self::Unix { .. } => Err(io::Error::other(
-                "Unix endpoint requires an absolute socket path",
+                "a Unix endpoint requires an absolute socket path",
             )),
             Self::Ssh { endpoint } => endpoint.validate(),
         }
     }
+
     pub fn description(&self) -> String {
         match self {
             Self::Unix { socket } => format!("unix://{}", socket.display()),
@@ -39,6 +41,7 @@ impl Endpoint {
             }
         }
     }
+
     pub fn client(&self) -> io::Result<Client> {
         match self {
             Self::Unix { socket } => Ok(Client::new(socket.clone())),
@@ -49,7 +52,6 @@ impl Endpoint {
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Save a target without connecting or installing anything on it.
     Add {
         name: String,
         #[arg(long)]
@@ -61,17 +63,23 @@ pub enum Commands {
         #[arg(long)]
         ssh_config: Option<PathBuf>,
     },
-    /// Select the default target for subsequent API commands.
-    Use { name: String },
-    /// List saved targets and the active default.
+
+    Use {
+        name: String,
+    },
+
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Show one saved target, or the active default.
-    Inspect { name: Option<String> },
-    /// Remove an inactive saved target.
-    Rm { name: String },
+
+    Inspect {
+        name: Option<String>,
+    },
+
+    Rm {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +89,7 @@ struct Config {
     active: String,
     contexts: BTreeMap<String, Endpoint>,
 }
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -104,6 +113,7 @@ fn name(value: &str) -> io::Result<()> {
     }
     Ok(())
 }
+
 fn directory() -> io::Result<PathBuf> {
     let value = if let Some(path) = env::var_os("CELL_CONFIG_DIR") {
         PathBuf::from(path)
@@ -131,6 +141,7 @@ fn read(directory: &Path) -> io::Result<Config> {
     if bytes.len() > 256 * 1024 {
         return Err(io::Error::other("context configuration exceeds 256 KiB"));
     }
+
     let config: Config = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
     if config.version != 1 {
         return Err(io::Error::other(format!(
@@ -138,14 +149,17 @@ fn read(directory: &Path) -> io::Result<Config> {
             config.version
         )));
     }
+
     name(&config.active)?;
     for (key, endpoint) in &config.contexts {
         name(key)?;
         if key == "local" {
             return Err(io::Error::other("'local' is a built-in context"));
         }
+
         endpoint.validate()?;
     }
+
     lookup(&config, &config.active)?;
     Ok(config)
 }
@@ -169,6 +183,7 @@ fn change(directory: &Path, update: impl FnOnce(&mut Config) -> io::Result<()>) 
     if bytes.len() > 256 * 1024 {
         return Err(io::Error::other("context configuration exceeds 256 KiB"));
     }
+
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.write_all(&bytes)?;
     file.write_all(b"\n")?;
@@ -195,6 +210,7 @@ pub struct Selected {
     pub name: String,
     pub endpoint: Endpoint,
 }
+
 impl Selected {
     pub fn label(&self) -> String {
         format!("context '{}' ({})", self.name, self.endpoint.description())
@@ -210,6 +226,7 @@ pub fn select(explicit: Option<&str>, socket: Option<&Path>) -> io::Result<Selec
             },
         });
     }
+
     let config = read(&directory()?)?;
     let selected = explicit.unwrap_or(&config.active);
     Ok(Selected {
@@ -234,6 +251,7 @@ pub fn execute(command: Commands) -> io::Result<()> {
                     "'local' is built in; choose a different context name",
                 ));
             }
+
             let endpoint = if endpoint.starts_with("ssh://") {
                 Endpoint::Ssh {
                     endpoint: ssh::Endpoint {
@@ -284,6 +302,7 @@ pub fn execute(command: Commands) -> io::Result<()> {
                     "cannot remove the built-in or active context; select another context first",
                 ));
             }
+
             config
                 .contexts
                 .remove(&key)
@@ -311,6 +330,7 @@ pub fn execute(command: Commands) -> io::Result<()> {
                     &serde_json::json!({"active":config.active,"contexts":values}),
                 );
             }
+
             writeln!(output::stdout(), "NAME\tACTIVE\tENDPOINT")?;
             for (key, endpoint) in values {
                 writeln!(
@@ -328,8 +348,9 @@ pub fn execute(command: Commands) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn concurrent_context_writers_preserve_each_others_updates() -> io::Result<()> {
+    fn test_concurrent_context_writers_preserve_each_others_updates() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         std::thread::scope(|scope| -> io::Result<()> {
             let mut handles = Vec::new();
@@ -357,8 +378,9 @@ mod tests {
         assert_eq!(read(root.path())?.contexts.len(), 12);
         Ok(())
     }
+
     #[test]
-    fn malformed_configuration_never_becomes_an_empty_local_default() -> io::Result<()> {
+    fn test_malformed_configuration_never_becomes_an_empty_local_default() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         fs::write(root.path().join("contexts.json"), "{}")?;
         assert!(read(root.path()).is_err());

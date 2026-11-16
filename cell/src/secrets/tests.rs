@@ -1,5 +1,3 @@
-use super::*;
-use crate::domain::{AttemptId, InstanceId, InstanceSpec};
 use std::{
     collections::HashSet,
     fs,
@@ -11,6 +9,9 @@ use std::{
     },
     path::PathBuf,
 };
+
+use super::*;
+use crate::domain::{AttemptId, InstanceId, InstanceSpec};
 
 fn context() -> io::Result<Context> {
     Context::create(Uuid::from_u128(1), Uuid::from_u128(2), 1)
@@ -35,7 +36,7 @@ fn key_file() -> io::Result<(tempfile::TempDir, PathBuf)> {
 }
 
 #[test]
-fn loaded_key_decrypts_after_independent_reload() -> io::Result<()> {
+fn test_loaded_key_decrypts_after_independent_reload() -> io::Result<()> {
     let (_directory, path) = key_file()?;
     let envelope = HostKey::load(&path)?.seal(context()?, b"database-password")?;
     assert_eq!(
@@ -51,7 +52,7 @@ fn loaded_key_decrypts_after_independent_reload() -> io::Result<()> {
 }
 
 #[test]
-fn every_changed_envelope_byte_is_rejected() -> io::Result<()> {
+fn test_every_changed_envelope_byte_is_rejected() -> io::Result<()> {
     let key = key()?;
     let envelope = key.seal(context()?, b"credential")?;
     for index in 0..envelope.len() {
@@ -63,7 +64,7 @@ fn every_changed_envelope_byte_is_rejected() -> io::Result<()> {
 }
 
 #[test]
-fn authority_secret_and_revision_are_authenticated_independently() -> io::Result<()> {
+fn test_authority_secret_and_revision_are_authenticated_independently() -> io::Result<()> {
     let key = key()?;
     let envelope = key.seal(context()?, b"credential")?;
     for changed in [
@@ -77,7 +78,7 @@ fn authority_secret_and_revision_are_authenticated_independently() -> io::Result
 }
 
 #[test]
-fn different_key_cannot_decrypt_and_error_contains_no_value() -> io::Result<()> {
+fn test_different_key_cannot_decrypt_and_error_contains_no_value() -> io::Result<()> {
     let envelope = key()?.seal(context()?, b"sensitive-value")?;
     let error = HostKey::from_bytes(&[8; 32])?
         .open(context()?, &envelope)
@@ -88,7 +89,7 @@ fn different_key_cannot_decrypt_and_error_contains_no_value() -> io::Result<()> 
 }
 
 #[test]
-fn repeated_sealing_uses_distinct_nonces() -> io::Result<()> {
+fn test_repeated_sealing_uses_distinct_nonces() -> io::Result<()> {
     let key = key()?;
     let mut nonces = HashSet::new();
     for _ in 0..128 {
@@ -100,7 +101,7 @@ fn repeated_sealing_uses_distinct_nonces() -> io::Result<()> {
 }
 
 #[test]
-fn empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected() -> io::Result<()> {
+fn test_empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected() -> io::Result<()> {
     let key = key()?;
     for plaintext in [vec![], vec![0xff; MAX_SECRET_BYTES]] {
         let envelope = key.seal(context()?, &plaintext)?;
@@ -121,7 +122,7 @@ fn empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected() -> io::
 }
 
 #[test]
-fn zero_context_identities_and_revision_are_rejected() -> io::Result<()> {
+fn test_zero_context_identities_and_revision_are_rejected() -> io::Result<()> {
     assert!(Context::create(Uuid::nil(), Uuid::from_u128(2), 1).is_err());
     assert!(Context::create(Uuid::from_u128(1), Uuid::nil(), 1).is_err());
     assert!(Context::create(Uuid::from_u128(1), Uuid::from_u128(2), 0).is_err());
@@ -129,7 +130,7 @@ fn zero_context_identities_and_revision_are_rejected() -> io::Result<()> {
 }
 
 #[test]
-fn debug_output_redacts_key_and_plaintext() -> io::Result<()> {
+fn test_debug_output_redacts_key_and_plaintext() -> io::Result<()> {
     let key = key()?;
     let envelope = key.seal(context()?, b"do-not-log")?;
     assert_eq!(format!("{key:?}"), "HostKey([redacted])");
@@ -141,7 +142,7 @@ fn debug_output_redacts_key_and_plaintext() -> io::Result<()> {
 }
 
 #[test]
-fn insecure_permissions_and_writable_parent_are_rejected() -> io::Result<()> {
+fn test_insecure_permissions_and_writable_parent_are_rejected() -> io::Result<()> {
     let (directory, path) = key_file()?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
     assert!(HostKey::load(&path).is_err());
@@ -152,7 +153,7 @@ fn insecure_permissions_and_writable_parent_are_rejected() -> io::Result<()> {
 }
 
 #[test]
-fn file_links_and_parent_symlinks_are_rejected() -> io::Result<()> {
+fn test_file_links_and_parent_symlinks_are_rejected() -> io::Result<()> {
     let (directory, path) = key_file()?;
     let alias = directory.path().join("alias");
     symlink(&path, &alias)?;
@@ -167,7 +168,7 @@ fn file_links_and_parent_symlinks_are_rejected() -> io::Result<()> {
 }
 
 #[test]
-fn missing_truncated_and_oversize_keys_are_never_replaced() -> io::Result<()> {
+fn test_missing_truncated_and_oversize_keys_are_never_replaced() -> io::Result<()> {
     let (_directory, path) = key_file()?;
     for bytes in [vec![], vec![7; 31], vec![7; 33]] {
         fs::write(&path, &bytes)?;
@@ -181,7 +182,7 @@ fn missing_truncated_and_oversize_keys_are_never_replaced() -> io::Result<()> {
 }
 
 #[test]
-fn special_file_is_rejected_without_waiting_for_a_writer() -> io::Result<()> {
+fn test_special_file_is_rejected_without_waiting_for_a_writer() -> io::Result<()> {
     let (_directory, path) = key_file()?;
     fs::remove_file(&path)?;
     rustix::fs::mknodat(
@@ -196,7 +197,8 @@ fn special_file_is_rejected_without_waiting_for_a_writer() -> io::Result<()> {
 }
 
 #[test]
-fn explicit_key_creation_is_private_random_and_never_replaces_existing_paths() -> io::Result<()> {
+fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_paths() -> io::Result<()>
+{
     let root = tempfile::tempdir()?;
     let first = root.path().join("first.key");
     let second = root.path().join("second.key");
@@ -219,7 +221,8 @@ fn explicit_key_creation_is_private_random_and_never_replaces_existing_paths() -
 }
 
 #[test]
-fn reference_text_round_trips_and_rejects_invalid_or_unsupported_selections() -> io::Result<()> {
+fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections() -> io::Result<()>
+{
     let reference = Reference {
         id: Uuid::from_u128(4),
         revision: NonZeroU64::MIN,
@@ -238,7 +241,7 @@ fn reference_text_round_trips_and_rejects_invalid_or_unsupported_selections() ->
 }
 
 #[test]
-fn input_preserves_binary_bytes_and_rejects_excess_data() -> io::Result<()> {
+fn test_input_preserves_binary_bytes_and_rejects_excess_data() -> io::Result<()> {
     let input = b"password\0\xff\n";
     assert_eq!(Value::read_from(input.as_slice())?.expose(), input);
     assert_eq!(
@@ -270,7 +273,7 @@ fn handoff_fixture() -> io::Result<(InstanceSpec, LaunchEnvironment)> {
 }
 
 #[test]
-fn inherited_socket_handoff_preserves_exact_values_and_scope() -> io::Result<()> {
+fn test_inherited_socket_handoff_preserves_exact_values_and_scope() -> io::Result<()> {
     let (spec, environment) = handoff_fixture()?;
     let instance = InstanceId::new();
     let attempt = AttemptId::new();
@@ -289,7 +292,7 @@ fn inherited_socket_handoff_preserves_exact_values_and_scope() -> io::Result<()>
 }
 
 #[test]
-fn inherited_handoff_rejects_wrong_attempt_or_instance() -> io::Result<()> {
+fn test_inherited_handoff_rejects_wrong_attempt_or_instance() -> io::Result<()> {
     let (spec, environment) = handoff_fixture()?;
     let instance = InstanceId::new();
     let attempt = AttemptId::new();
@@ -305,7 +308,7 @@ fn inherited_handoff_rejects_wrong_attempt_or_instance() -> io::Result<()> {
 }
 
 #[test]
-fn inherited_handoff_cannot_change_ordinary_values_or_add_unbound_names() -> io::Result<()> {
+fn test_inherited_handoff_cannot_change_ordinary_values_or_add_unbound_names() -> io::Result<()> {
     let (spec, mut environment) = handoff_fixture()?;
     let instance = InstanceId::new();
     let attempt = AttemptId::new();
@@ -323,7 +326,7 @@ fn inherited_handoff_cannot_change_ordinary_values_or_add_unbound_names() -> io:
 }
 
 #[test]
-fn malformed_or_extra_handoff_data_fails_without_echoing_values() -> io::Result<()> {
+fn test_malformed_or_extra_handoff_data_fails_without_echoing_values() -> io::Result<()> {
     use std::io::Write;
     let (spec, environment) = handoff_fixture()?;
     let instance = InstanceId::new();
@@ -347,7 +350,7 @@ fn malformed_or_extra_handoff_data_fails_without_echoing_values() -> io::Result<
 }
 
 #[test]
-fn remote_secret_envelope_is_bounded_and_matches_exact_launch_identity_and_environment()
+fn test_remote_secret_envelope_is_bounded_and_matches_exact_launch_identity_and_environment()
 -> io::Result<()> {
     let (spec, environment) = handoff_fixture()?;
     let instance = InstanceId::new();

@@ -1,16 +1,18 @@
-//! Actual relay circuits share a transit budget and expire on wire inactivity.
-
-use std::collections::BTreeSet;
-use std::io;
-use std::net::{Ipv4Addr, TcpListener};
-use std::time::Duration;
+use std::{
+    collections::BTreeSet,
+    io,
+    net::{Ipv4Addr, TcpListener},
+    time::Duration,
+};
 
 use cell_p2p::{Config, Identity, Incoming, Limits, Multiaddr, Peer, PeerId, RelayLimits, Runtime};
 use libp2p::multiaddr::Protocol;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::sync::mpsc;
-use tokio::task::JoinSet;
-use tokio::time::Instant;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    sync::mpsc,
+    task::JoinSet,
+    time::Instant,
+};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 

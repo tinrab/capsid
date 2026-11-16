@@ -1,5 +1,3 @@
-//! HTTP observations use publisher ownership and ordinary fenced service draining.
-
 use std::{cmp::Ordering, io, path::Path};
 
 use crate::{
@@ -10,7 +8,7 @@ use crate::{
     workload::Workload,
 };
 
-pub(super) fn observe(
+pub(crate) fn observe(
     root: &Path,
     store: &ControllerStore,
     workload: &Workload,
@@ -29,6 +27,7 @@ pub(super) fn observe(
             "waiting for owned HTTP worker termination and disk cleanup",
         ));
     }
+
     let sample = publication::connection_sample(root, workload.id, &floor, now)?;
     if sample.targets.len() != targets.len()
         || !sample.targets.iter().all(|target| targets.contains(target))
@@ -37,6 +36,7 @@ pub(super) fn observe(
             "HTTP observation does not cover current ready attempts",
         ));
     }
+
     let http = sample
         .http
         .ok_or_else(|| io::Error::other("publisher does not supply HTTP accounting"))?;
@@ -45,6 +45,7 @@ pub(super) fn observe(
             "publisher has not acknowledged the current HTTP policy",
         ));
     }
+
     let active = http
         .active
         .values()
@@ -74,6 +75,7 @@ pub(super) fn observe(
     }) {
         control.window = None;
     }
+
     let Source::Http {
         concurrency_per_replica,
     } = control.policy.source
@@ -119,9 +121,7 @@ pub(super) fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::RequestId;
-    use crate::versions;
-    use crate::workload::Spec;
+    use crate::{domain::RequestId, versions, workload::Spec};
 
     #[test]
     fn test_http_activation_requires_current_fresh_policy_samples_and_reuses_pending_launch()

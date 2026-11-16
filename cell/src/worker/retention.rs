@@ -1,4 +1,7 @@
-//! Old attempts remain discoverable until filesystem cleanup is durable.
+use std::{
+    fs::{self, File},
+    io,
+};
 
 use super::Worker;
 use crate::{
@@ -9,13 +12,8 @@ use crate::{
     supervisor::{ProcessState, Snapshot},
     versions,
 };
-use std::{
-    fs::{self, File},
-    io,
-};
 
 impl Worker {
-    /// Collect bounded old histories without touching current disks or VM attempts.
     pub(crate) fn collect_history(&mut self, store: &mut ControllerStore) -> io::Result<()> {
         // Finish a crash between the controller commit and journal deletion.
         for record in self.journal.list().map_err(io::Error::other)? {
@@ -29,6 +27,7 @@ impl Worker {
                     .map_err(io::Error::other)?;
             }
         }
+
         for attempt in store
             .history_candidates(self.history_cursor)
             .map_err(io::Error::other)?
@@ -40,6 +39,7 @@ impl Worker {
             {
                 continue;
             }
+
             if store
                 .get(&attempt.instance.to_string())
                 .map_err(io::Error::other)?
@@ -96,6 +96,7 @@ impl Worker {
         if record.cleanup == CleanupState::ResourcesRemoved {
             return Ok(record);
         }
+
         let directory = self.root.join("attempts").join(attempt.id.to_string());
         match host::read_json::<Snapshot>(&directory.join("status.json")) {
             Ok(snapshot) => {
@@ -120,6 +121,7 @@ impl Worker {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
+
         fault::checkpoint(&self.root, "history_collecting", attempt.id)?;
         disk::collect_attempt(&self.root, attempt.id)?;
         for parent in [
@@ -138,6 +140,7 @@ impl Worker {
                 Err(error) => return Err(error),
             }
         }
+
         record.cleanup = CleanupState::ResourcesRemoved;
         self.journal.save(&record).map_err(io::Error::other)?;
         fault::checkpoint(&self.root, "history_files_removed", attempt.id)?;
@@ -147,17 +150,18 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::domain::ObservedState;
-    use crate::domain::{InstanceSpec, OperationKind, ProcessIdentity, RequestId};
-    use crate::{runtime::Firecracker, supervisor};
-
-    use crate::worker::DriverPaths;
-    use crate::worker::RuntimeMode;
     use std::process::Command;
 
+    use super::*;
+    use crate::{
+        domain::{InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId},
+        runtime::Firecracker,
+        supervisor,
+        worker::{DriverPaths, RuntimeMode},
+    };
+
     #[test]
-    fn collection_requires_journal_proof_and_actual_process_death_and_preserves_current_files()
+    fn test_collection_requires_journal_proof_and_actual_process_death_and_preserves_current_files()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let state = directory.path().join("state");

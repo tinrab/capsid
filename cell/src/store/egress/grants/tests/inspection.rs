@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::{
     ControllerStore, Definition, EgressGrantId, Fixture, Handle, Issue, Limits, OperationState,
     Outcome, RequestId, Result, Scope, Usage, fixture, fixture_with_requests, params, target,
@@ -10,10 +12,9 @@ use crate::{
         grants::{Allowance, Authorization, OperationFilter},
     },
 };
-use std::path::Path;
 
 #[test]
-fn inspection_preserves_pins_balances_and_cleanup_ownership_after_revocation() -> Result {
+fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocation() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let Fixture {
@@ -95,7 +96,7 @@ fn inspection_preserves_pins_balances_and_cleanup_ownership_after_revocation() -
 }
 
 #[test]
-fn operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
+fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
     let Fixture {
         mut store,
         handle,
@@ -217,9 +218,8 @@ fn operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> Result {
-    use crate::egress::access::BrokerRoute;
-    use crate::secrets::HostKey;
+fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> Result {
+    use crate::{egress::access::BrokerRoute, secrets::HostKey};
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..

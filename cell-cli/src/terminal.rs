@@ -1,5 +1,3 @@
-//! Local terminal ownership and bounded streaming exec transport.
-
 use std::{
     collections::BTreeSet,
     fs::File,
@@ -11,7 +9,6 @@ use std::{
     },
 };
 
-use crate::output;
 use cell_protocol::{
     ExitOutcome, MAX_FRAME_BYTES,
     session::{CHUNK, Event, Input, Size},
@@ -26,10 +23,13 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
+use crate::output;
+
 enum Source {
     Regular(File),
     Pollable(AsyncFd<File>),
 }
+
 impl Source {
     async fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         match self {
@@ -50,6 +50,7 @@ struct Console {
     original: Termios,
     raw: bool,
 }
+
 impl Console {
     fn size(&self) -> io::Result<Size> {
         let dimensions = termios::tcgetwinsize(&self.file)?;
@@ -60,6 +61,7 @@ impl Console {
         size.validate()?;
         Ok(size)
     }
+
     fn raw(&mut self) -> io::Result<()> {
         let mut settings = self.original.clone();
         settings.make_raw();
@@ -68,6 +70,7 @@ impl Console {
         Ok(())
     }
 }
+
 impl Drop for Console {
     fn drop(&mut self) {
         if self.raw {
@@ -77,6 +80,7 @@ impl Drop for Console {
 }
 
 struct ReaderTask(tokio::task::JoinHandle<()>);
+
 impl Drop for ReaderTask {
     fn drop(&mut self) {
         self.0.abort();
@@ -87,11 +91,12 @@ pub(crate) struct Terminal {
     input: Option<Source>,
     console: Option<Console>,
 }
+
 impl Terminal {
     pub fn size(&self) -> io::Result<Option<Size>> {
         self.console.as_ref().map(Console::size).transpose()
     }
-    /// Validate local terminal and polling support before creating a guest process.
+
     #[expect(
         unsafe_code,
         reason = "AsyncFd owns a stable descriptor until deregistration, with no raw descriptor replacement"
@@ -104,6 +109,7 @@ impl Terminal {
                     "-t requires a terminal on stdin and stdout; use -i for pipes",
                 ));
             }
+
             let file = File::from(stdin.as_fd().try_clone_to_owned()?);
             let console = Console {
                 original: termios::tcgetattr(&file)?,
@@ -188,6 +194,7 @@ impl Terminal {
                 console.raw()?;
             }
         }
+
         let (events, mut incoming) = tokio::sync::mpsc::channel(2);
         let _reader = ReaderTask(tokio::spawn(async move {
             loop {
@@ -284,6 +291,7 @@ async fn send(writer: &mut (impl AsyncWrite + Unpin), value: &impl Serialize) ->
     if bytes.len() > MAX_FRAME_BYTES {
         return Err(io::Error::other("input frame too large"));
     }
+
     writer
         .write_all(&(bytes.len() as u32).to_be_bytes())
         .await?;
@@ -296,6 +304,7 @@ async fn receive(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Event> {
     if size == 0 || size > MAX_FRAME_BYTES {
         return Err(io::Error::other("invalid output frame size"));
     }
+
     let mut bytes = vec![0; size];
     reader.read_exact(&mut bytes).await?;
     serde_json::from_slice(&bytes).map_err(io::Error::other)

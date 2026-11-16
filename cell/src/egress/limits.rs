@@ -1,5 +1,3 @@
-//! Build-time network budgets shared by enforcement, admission, and probes.
-
 use std::io;
 
 #[derive(Debug, serde::Deserialize)]

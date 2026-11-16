@@ -1,6 +1,3 @@
-//! Cell-owned OCI data models. Editable wire structs implement [`Validate`];
-//! [`json::from_slice`] applies semantic validation at ingestion boundaries.
-//! Serde alone checks structural shape and checked primitive types.
 #![doc = include_str!("../README.md")]
 
 mod digest;
@@ -11,14 +8,11 @@ pub(crate) mod validation;
 pub use digest::{DescriptorSize, Digest, DigestAlgorithm, Sha256Digest};
 pub use error::{Error, ValidationError, ValidationKind};
 
-/// Additional wire properties. These are preserved, never used as runtime policy.
 pub type Extensions = std::collections::BTreeMap<String, serde_json::Value>;
-/// The empty objects used in image configuration port and volume maps.
+
 pub type EmptyObject = std::collections::BTreeMap<String, serde_json::Value>;
 
-/// Intrinsic document constraints, independent of a host or Cell's policy.
 pub trait Validate {
-    /// Validate the current value after editing.
     fn validate(&self) -> Result<(), ValidationError>;
 }
 
@@ -31,11 +25,11 @@ macro_rules! string_enum {
         #[derive(Clone, Debug, PartialEq, Eq, Hash)]
         pub enum $name {
             $(#[doc = $wire] $variant,)*
-            /// An extension value, retained without implying runtime support.
+
             Other(String),
         }
         impl $name {
-            /// Exact wire spelling.
+
             pub fn as_str(&self) -> &str {
                 match self { $(Self::$variant => $wire,)* Self::Other(value) => value }
             }
@@ -65,6 +59,7 @@ macro_rules! string_enum {
         }
     };
 }
+
 #[cfg(any(feature = "runtime", feature = "distribution"))]
 pub(crate) use string_enum;
 

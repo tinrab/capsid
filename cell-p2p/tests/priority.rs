@@ -1,8 +1,4 @@
-//! Protected protocol admission over actual TCP/Noise/Yamux and private sockets.
-
-use std::collections::BTreeSet;
-use std::io;
-use std::time::Duration;
+use std::{collections::BTreeSet, io, time::Duration};
 
 use cell_p2p::{Config, Identity, Limits, Management, Multiaddr, Peer, PeerId, Runtime, local};
 use libp2p::multiaddr::Protocol;

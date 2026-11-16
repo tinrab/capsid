@@ -1,5 +1,3 @@
-//! Boot-relative boundaries for measuring the actual cold-start path.
-
 use std::{io, path::Path};
 
 use serde::{Deserialize, Serialize};
@@ -17,14 +15,14 @@ struct Timeline {
     management_ready: Option<BootTime>,
 }
 
-pub(super) enum Boundary {
+pub(crate) enum Boundary {
     Preparation,
     FilesReady,
     VmmStarted,
     ManagementReady,
 }
 
-pub(super) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -> io::Result<()> {
+pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -> io::Result<()> {
     let now = host::boot_time()?;
     let path = directory.join("startup.json");
     let mut timeline = if matches!(boundary, Boundary::Preparation) {
@@ -47,6 +45,7 @@ pub(super) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
             "startup timing ownership or host boot changed",
         ));
     }
+
     match boundary {
         Boundary::Preparation => {}
         Boundary::FilesReady => timeline.files_ready = Some(now),
@@ -55,6 +54,7 @@ pub(super) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
             if timeline.management_ready.is_some() {
                 return Ok(());
             }
+
             timeline.management_ready = Some(now);
         }
     }

@@ -1,12 +1,9 @@
-//! Schema of the replicated cluster registry. Every controller creates it, so
-//! only rows travel through the controller log.
-
 use rusqlite::Connection;
 
 use super::StoreError;
 use crate::versions;
 
-pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
+pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS identity(id INTEGER PRIMARY KEY CHECK(id=1),cluster TEXT NOT NULL,ca TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY,role TEXT NOT NULL,expires INTEGER NOT NULL,node TEXT,csr_hash TEXT,certificate TEXT);

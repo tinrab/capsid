@@ -1,5 +1,3 @@
-//! One trusted client process owns SSHFS and a bounded, nonblocking byte pump.
-
 use std::{
     fs, io,
     os::fd::{AsFd, OwnedFd},
@@ -8,25 +6,26 @@ use std::{
     time::Duration,
 };
 
+use cell_protocol::{
+    boot::BootConfig,
+    workspace::{self, ClientRequest, DataResponse},
+};
 use rustix::{
     event::{PollFd, PollFlags, Timespec},
     fs::OFlags,
 };
 
 use crate::transport::{Stream, Transport};
-use cell_protocol::{
-    boot::BootConfig,
-    workspace::{self, ClientRequest, DataResponse},
-};
 
 const BUFFER_BYTES: usize = 16 * 1024;
 
-pub(super) fn run(args: &[String]) -> io::Result<()> {
+pub(crate) fn run(args: &[String]) -> io::Result<()> {
     if args.len() != 6 || !super::canonical_id(&args[0]) || !super::canonical_id(&args[1]) {
         return Err(io::Error::other(
             "invalid internal workspace client arguments",
         ));
     }
+
     if nix::unistd::getppid().as_raw() != 1
         || !super::canonical_id(&args[2])
         || BootConfig::from_kernel_command_line(&fs::read_to_string("/proc/cmdline")?)?.attempt
@@ -36,11 +35,13 @@ pub(super) fn run(args: &[String]) -> io::Result<()> {
             "workspace client requires its owning guest init",
         ));
     }
+
     let uid = args[3].parse::<u32>().map_err(io::Error::other)?;
     let gid = args[4].parse::<u32>().map_err(io::Error::other)?;
     if !matches!(args[5].as_str(), "ro" | "rw") {
         return Err(io::Error::other("invalid workspace client access hint"));
     }
+
     let target = Path::new("/run/cell-workspaces/sessions").join(&args[0]);
     let mut stream = Transport::Vsock.connect(workspace::CLIENT_PORT)?;
     stream.set_read_timeout(Some(Duration::from_secs(8)))?;
@@ -57,6 +58,7 @@ pub(super) fn run(args: &[String]) -> io::Result<()> {
         DataResponse::Connected { grant } if grant == args[0] => {}
         _ => return Err(io::Error::other("workspace data admission failed")),
     }
+
     stream.set_nonblocking(true)?;
     let mut child = Command::new(super::CLIENT)
         .arg("unused:/data").arg(&target).arg("-f").arg("-o")
@@ -82,6 +84,7 @@ pub(super) fn run(args: &[String]) -> io::Result<()> {
     if child.try_wait()?.is_none() {
         child.kill()?;
     }
+
     child.wait()?;
     drop(input);
     result
@@ -104,6 +107,7 @@ impl Pending {
         if !self.bytes.is_empty() {
             return Ok(());
         }
+
         let mut buffer = [0; BUFFER_BYTES];
         match source.read(&mut buffer) {
             Ok(0) => Err(io::Error::new(
@@ -163,11 +167,13 @@ fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child)
         if child.try_wait()?.is_some() {
             return Err(io::Error::other("workspace SSHFS client ended"));
         }
+
         let events = |read: bool, write: bool| {
             let mut flags = PollFlags::RDHUP;
             if read {
                 flags |= PollFlags::IN;
             }
+
             if write {
                 flags |= PollFlags::OUT;
             }
@@ -194,12 +200,15 @@ fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child)
         }) {
             return Err(io::Error::other("workspace transport disconnected"));
         }
+
         if poll[0].revents().contains(PollFlags::IN) {
             to_client.read(stream)?;
         }
+
         if poll[1].revents().contains(PollFlags::OUT) {
             to_client.write(input)?;
         }
+
         if poll[2].revents().contains(PollFlags::IN) {
             to_storage.read(output)?;
         }
@@ -216,12 +225,14 @@ mod tests {
     #[test]
     fn test_pump_preserves_bytes_across_short_writes() -> io::Result<()> {
         struct ShortWriter(Vec<u8>);
+
         impl io::Write for ShortWriter {
             fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
                 let length = bytes.len().min(3);
                 self.0.extend_from_slice(&bytes[..length]);
                 Ok(length)
             }
+
             fn flush(&mut self) -> io::Result<()> {
                 Ok(())
             }

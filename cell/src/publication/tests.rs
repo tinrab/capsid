@@ -10,7 +10,7 @@ fn target() -> PublicationTarget {
 }
 
 #[test]
-fn route_generations_reject_backwards_and_same_generation_target_changes() {
+fn test_route_generations_reject_backwards_and_same_generation_target_changes() {
     let current = Route {
         version: versions::STATE,
         generation: 4,
@@ -49,7 +49,6 @@ fn route_generations_reject_backwards_and_same_generation_target_changes() {
     );
 }
 
-/// Publish `targets` as the next route, as the leader's store does.
 fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -> io::Result<()> {
     let old = Route::read(&directory(root, id).join("route.json")).ok();
     if old.as_ref().is_some_and(|old| old.targets == targets) {
@@ -112,8 +111,8 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
 }
 
 #[test]
-fn acknowledgement_requires_current_generation_complete_membership_and_no_error() -> io::Result<()>
-{
+fn test_acknowledgement_requires_current_generation_complete_membership_and_no_error()
+-> io::Result<()> {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
     supervisor::private_directory(&directory(root.path(), id))?;
@@ -163,7 +162,7 @@ fn acknowledgement_requires_current_generation_complete_membership_and_no_error(
 }
 
 #[test]
-fn withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> io::Result<()> {
+fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
     let removed = target();
@@ -199,7 +198,8 @@ fn withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> io::Result<()
 }
 
 #[test]
-fn dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner() -> io::Result<()> {
+fn test_dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner() -> io::Result<()>
+{
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
     let removed = target();
@@ -220,7 +220,7 @@ fn dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner() ->
 }
 
 #[test]
-fn unpublished_bootstrap_lock_prevents_premature_removal() -> io::Result<()> {
+fn test_unpublished_bootstrap_lock_prevents_premature_removal() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
     supervisor::private_directory(&directory(root.path(), id))?;

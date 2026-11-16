@@ -1,5 +1,3 @@
-use super::*;
-
 use std::{
     error::Error,
     sync::{
@@ -8,8 +6,10 @@ use std::{
     },
     time::Duration,
 };
+
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use super::*;
 use crate::{
     domain::EgressGrantId,
     egress::{
@@ -83,11 +83,11 @@ fn fixture(limit: u64) -> io::Result<Arc<Fixture>> {
 }
 
 #[tokio::test]
-async fn read_and_write_share_one_credit_pool_and_cannot_forward_an_extra_byte() -> Result {
+async fn test_read_and_write_share_one_credit_pool_and_cannot_forward_an_extra_byte() -> Result {
     let authority = fixture(5)?;
     let (inner, mut peer) = tokio::io::duplex(64);
     let (activity, _) = watch::channel(Instant::now());
-    let mut stream = Metered::new(
+    let mut stream = Metered::create(
         inner,
         Arc::clone(&authority),
         &authority.reservation,
@@ -123,7 +123,7 @@ async fn read_and_write_share_one_credit_pool_and_cannot_forward_an_extra_byte()
 }
 
 #[tokio::test]
-async fn expired_or_unavailable_authority_does_not_write_to_the_underlying_stream() -> Result {
+async fn test_expired_or_unavailable_authority_does_not_write_to_the_underlying_stream() -> Result {
     for expired in [false, true] {
         let authority = fixture(4096)?;
         authority.unavailable.store(true, Ordering::Relaxed);
@@ -134,7 +134,7 @@ async fn expired_or_unavailable_authority_does_not_write_to_the_underlying_strea
         } else {
             Instant::now() + Duration::from_secs(30)
         };
-        let mut stream = Metered::new(
+        let mut stream = Metered::create(
             inner,
             Arc::clone(&authority),
             &authority.reservation,
@@ -157,7 +157,7 @@ async fn expired_or_unavailable_authority_does_not_write_to_the_underlying_strea
 }
 
 #[test]
-fn network_latency_consumes_deadline_without_relying_on_worker_wall_clock() -> Result {
+fn test_network_latency_consumes_deadline_without_relying_on_worker_wall_clock() -> Result {
     let fixture = fixture(4096)?;
     let authorized = Authorized {
         sent_at: Instant::now() - Duration::from_secs(2),

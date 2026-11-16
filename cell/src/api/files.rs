@@ -1,17 +1,18 @@
-//! Standalone control adapter for the shared staged management transfer.
-use super::{ApiState, CopyRequest};
-use crate::{domain::AttemptId, error::Category, management, runtime::Channel};
-use hyper_util::rt::TokioIo;
 use std::{io, path::PathBuf, time::Duration};
+
+use hyper_util::rt::TokioIo;
 use tokio_util::sync::CancellationToken;
 
-pub(super) async fn abandon(state: &ApiState, id: AttemptId) {
+use super::{ApiState, CopyRequest};
+use crate::{domain::AttemptId, error::Category, management, runtime::Channel};
+
+pub(crate) async fn abandon(state: &ApiState, id: AttemptId) {
     if let Err(error) = state.management_close(id, true).await {
         eprintln!("management copy cleanup: {}", error.1);
     }
 }
 
-pub(super) async fn relay(
+pub(crate) async fn relay(
     state: ApiState,
     id: AttemptId,
     staging: PathBuf,
@@ -52,10 +53,12 @@ struct Local {
     id: AttemptId,
     handle: tokio::runtime::Handle,
 }
+
 impl management::transfer::Control for Local {
     fn ready(&self) -> io::Result<Channel> {
         self.handle.block_on(wait_ready(&self.state, self.id))
     }
+
     fn finish(&self, _receipt: Option<&cell_protocol::copy::Receipt>) -> io::Result<()> {
         self.handle.block_on(close_and_wait(&self.state, self.id))
     }
@@ -75,12 +78,14 @@ async fn wait_ready(state: &ApiState, id: AttemptId) -> io::Result<Channel> {
             }
             management::State::Pending => {}
         }
+
         if tokio::time::Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "file-management startup timed out",
             ));
         }
+
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -100,12 +105,14 @@ async fn close_and_wait(state: &ApiState, id: AttemptId) -> io::Result<()> {
             } => return Err(io::Error::other(message)),
             _ => {}
         }
+
         if tokio::time::Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "file-management termination is not confirmed",
             ));
         }
+
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }

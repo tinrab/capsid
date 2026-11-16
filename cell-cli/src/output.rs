@@ -1,6 +1,3 @@
-//! Only an actual closed stdout is a successful early consumer exit. Transport
-//! and filesystem BrokenPipe errors must retain their failure status.
-
 use std::{
     error::Error,
     fmt,
@@ -11,23 +8,27 @@ use std::{
 
 #[derive(Debug)]
 struct ClosedStdout;
+
 impl fmt::Display for ClosedStdout {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("stdout closed")
     }
 }
+
 impl Error for ClosedStdout {}
 
 pub(crate) struct Output<W>(W);
+
 pub(crate) fn stdout() -> Output<io::Stdout> {
     Output(io::stdout())
 }
-/// Reserve an exchange file before changing credentials. Drop removes incomplete output.
+
 pub(crate) struct JsonFile {
     path: PathBuf,
     file: File,
     published: bool,
 }
+
 impl JsonFile {
     pub fn create(path: &Path) -> io::Result<Self> {
         use std::os::unix::fs::OpenOptionsExt;
@@ -42,6 +43,7 @@ impl JsonFile {
             published: false,
         })
     }
+
     pub fn publish(mut self, value: &impl serde::Serialize) -> io::Result<()> {
         json(&mut self.file, value, true)?;
         self.file.sync_all()?;
@@ -56,6 +58,7 @@ impl JsonFile {
         Ok(())
     }
 }
+
 impl Drop for JsonFile {
     fn drop(&mut self) {
         if !self.published {
@@ -63,6 +66,7 @@ impl Drop for JsonFile {
         }
     }
 }
+
 pub(crate) fn json(
     writer: &mut impl Write,
     value: &impl serde::Serialize,
@@ -79,19 +83,23 @@ pub(crate) fn json(
     writer.write_all(&bytes)?;
     writeln!(writer)
 }
+
 impl Output<io::Stdout> {
     pub fn lock(self) -> Output<io::StdoutLock<'static>> {
         Output(self.0.lock())
     }
 }
+
 impl<W: Write> Write for Output<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0.write(bytes).map_err(classify)
     }
+
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush().map_err(classify)
     }
 }
+
 fn classify(error: io::Error) -> io::Error {
     if error.kind() == io::ErrorKind::BrokenPipe {
         io::Error::new(io::ErrorKind::BrokenPipe, ClosedStdout)
@@ -99,10 +107,12 @@ fn classify(error: io::Error) -> io::Error {
         error
     }
 }
+
 pub(crate) fn closed(error: &(dyn Error + 'static)) -> bool {
     if error.is::<ClosedStdout>() {
         return true;
     }
+
     if let Some(error) = error.downcast_ref::<io::Error>()
         && let Some(inner) = error.get_ref()
     {
@@ -113,11 +123,12 @@ pub(crate) fn closed(error: &(dyn Error + 'static)) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::os::unix::net::UnixStream;
 
+    use super::*;
+
     #[test]
-    fn transport_failure_is_not_a_successful_stdout_close() -> io::Result<()> {
+    fn test_transport_failure_is_not_a_successful_stdout_close() -> io::Result<()> {
         let (mut stream, peer) = UnixStream::pair()?;
         drop(peer);
         let error = stream
@@ -135,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn json_output_does_not_erase_the_stdout_close_marker() -> io::Result<()> {
+    fn test_json_output_does_not_erase_the_stdout_close_marker() -> io::Result<()> {
         let (stream, peer) = UnixStream::pair()?;
         drop(peer);
         let error = json(&mut Output(stream), &vec![1, 2, 3], false)

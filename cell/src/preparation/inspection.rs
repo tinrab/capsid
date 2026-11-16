@@ -1,5 +1,3 @@
-//! Bounded image inspection without reading application disk contents.
-
 use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 
 use serde::Serialize;
@@ -7,79 +5,57 @@ use serde::Serialize;
 use super::{CatalogEntry, PreparationState};
 use crate::image;
 
-/// Catalog history and current, per-image cache observations.
 #[derive(Debug, Serialize)]
 pub struct ImageInspection {
-    /// Existing name and preparation fields retain their JSON locations.
     #[serde(flatten)]
     pub entry: CatalogEntry,
-    /// Normalized registry input or selected OCI layout annotation, when known.
+
     pub source_reference: Option<String>,
-    /// Supported backend selection; pending input may not match it.
+
     pub target_platform: &'static str,
-    /// Platform established by guest-side image resolution, absent before it.
+
     pub platform: Option<&'static str>,
-    /// Cache file lengths, separate from instance writable disks and quota headroom.
+
     pub cache: ImageCacheInspection,
 }
 
-/// File presence and referenced usage observed without checking disk hashes.
 #[derive(Debug, Serialize)]
 pub struct ImageCacheInspection {
-    /// Uploaded source archive on the selected node.
     pub source_archive: CachedSource,
-    /// Prepared result referenced by this catalog operation.
+
     pub prepared: CachedPreparation,
-    /// Present referenced files, deduplicated by inode; absent if metadata is incomplete.
+
     pub footprint: Option<CacheFootprint>,
 }
 
-/// Source transfer cache observation, independent of historical preparation success.
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CachedSource {
-    /// A regular source archive is present.
-    Present {
-        /// File length in bytes.
-        bytes: u64,
-    },
-    /// Collection or external removal left no source archive.
+    Present { bytes: u64 },
+
     Missing,
-    /// Inspection cannot safely establish the source file's usage.
-    Unavailable {
-        /// Metadata diagnostic.
-        reason: String,
-    },
+
+    Unavailable { reason: String },
 }
 
-/// Prepared metadata and file presence, separate from catalog history.
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CachedPreparation {
-    /// This operation has no completed prepared result in its catalog record.
     NoResult,
-    /// All declared regular files are present with their declared lengths.
-    Present {
-        /// Prepared manifest and artifact usage, excluding the source archive.
-        footprint: CacheFootprint,
-    },
-    /// The prepared result directory is absent.
+
+    Present { footprint: CacheFootprint },
+
     Missing,
-    /// Metadata is invalid, incomplete, or unreadable.
-    Unavailable {
-        /// Metadata diagnostic.
-        reason: String,
-    },
+
+    Unavailable { reason: String },
 }
 
-/// File lengths use the same 4 KiB rounding as node cache accounting.
 #[derive(Debug, Serialize)]
 pub struct CacheFootprint {
-    /// Total logical lengths of distinct file inodes.
     pub bytes: u64,
-    /// Logical file lengths rounded individually to 4 KiB.
+
     pub charged_bytes: u64,
-    /// Distinct regular file inodes.
+
     pub objects: usize,
 }
 
@@ -92,6 +68,7 @@ impl Files {
         if !metadata.is_file() {
             return Err(io::Error::other("cached object is not a regular file"));
         }
+
         self.0
             .insert((metadata.dev(), metadata.ino()), metadata.len());
         Ok(metadata.len())
@@ -111,7 +88,7 @@ impl Files {
     }
 }
 
-pub(super) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
+pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
     let job = &entry.preparation;
     let source_reference = [&entry.name, &job.request.name]
         .into_iter()
@@ -156,6 +133,7 @@ fn prepared(root: &Path, id: &str, files: &mut Files) -> CachedPreparation {
             reason: "invalid prepared image identity".to_owned(),
         };
     }
+
     let directory = root.join("images").join(id);
     match fs::symlink_metadata(&directory) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return CachedPreparation::Missing,
@@ -171,6 +149,7 @@ fn prepared(root: &Path, id: &str, files: &mut Files) -> CachedPreparation {
         }
         Ok(_) => {}
     }
+
     let mut prepared = Files::default();
     let result = (|| -> io::Result<()> {
         let manifest = directory.join("prepared.json");

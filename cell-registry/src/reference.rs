@@ -5,33 +5,33 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
-/// A validated, normalized registry reference. Schemes and credentials are absent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RegistryReference(Reference);
 
 impl RegistryReference {
-    /// Registry host and optional port, before Docker Hub's API-host mapping.
     pub fn registry(&self) -> &str {
         self.0
             .registry()
             .map(|registry| registry.as_str())
             .unwrap_or("docker.io")
     }
-    /// Repository path within the registry.
+
     pub fn repository(&self) -> &str {
         self.0.repository().as_str()
     }
-    /// Optional immutable digest. A digest takes precedence over a decorative tag.
+
     pub fn digest(&self) -> Option<&str> {
         self.0.digest().map(|digest| digest.as_str())
     }
+
     pub(crate) fn host(&self) -> &str {
         match self.registry() {
             "docker.io" => "index.docker.io",
             registry => registry,
         }
     }
+
     pub(crate) fn selector(&self) -> &str {
         self.digest()
             .or_else(|| self.0.tag().map(|tag| tag.as_str()))
@@ -57,6 +57,7 @@ impl fmt::Display for RegistryReference {
 
 impl FromStr for RegistryReference {
     type Err = Error;
+
     fn from_str(value: &str) -> Result<Self> {
         if value.is_empty()
             || value.len() > 512
@@ -68,6 +69,7 @@ impl FromStr for RegistryReference {
         {
             return Err(Error::Invalid("invalid registry reference"));
         }
+
         let reference = value
             .parse::<Reference>()
             .map_err(|_| Error::Invalid("invalid registry reference"))?;
@@ -77,6 +79,7 @@ impl FromStr for RegistryReference {
                 .parse::<cell_image::ContentDigest>()
                 .map_err(|_| Error::Invalid("registry references require a SHA-256 digest"))?;
         }
+
         let registry = reference
             .registry()
             .map(|registry| registry.as_str())
@@ -125,10 +128,12 @@ impl FromStr for RegistryReference {
 
 impl TryFrom<String> for RegistryReference {
     type Error = Error;
+
     fn try_from(value: String) -> Result<Self> {
         value.parse()
     }
 }
+
 impl From<RegistryReference> for String {
     fn from(value: RegistryReference) -> Self {
         value.to_string()
@@ -138,8 +143,9 @@ impl From<RegistryReference> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn normalized_reference_limit_preserves_persisted_round_trips() -> Result<()> {
+    fn test_normalized_reference_limit_preserves_persisted_round_trips() -> Result<()> {
         let labels: [String; 4] = std::array::from_fn(|_| "a".repeat(63));
         let registry = labels.join(".");
         let maximum = format!("{registry}/{}", "b".repeat(249)).parse::<RegistryReference>()?;
@@ -160,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn normalization_preserves_explicit_registry_and_digest_selection() -> Result<()> {
+    fn test_normalization_preserves_explicit_registry_and_digest_selection() -> Result<()> {
         assert_eq!(
             "alpine".parse::<RegistryReference>()?.to_string(),
             "docker.io/library/alpine:latest"

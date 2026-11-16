@@ -1,4 +1,13 @@
-//! Select immutable attachment identities in the actor, then perform network I/O outside it.
+use std::{io, os::fd::OwnedFd, path::Path, sync::Arc, time::Duration};
+
+use axum::{
+    Json,
+    body::Body,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 
 use super::{Action, ApiError, ApiState, CopyRequest, Message, client_disconnected, proxy_session};
 use crate::{
@@ -10,20 +19,10 @@ use crate::{
     store::{ControllerStore, StoreError},
     supervisor::SupervisorConfig,
 };
-use axum::{
-    Json,
-    body::Body,
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
-};
-use serde::{Deserialize, Serialize};
-use std::{io, os::fd::OwnedFd, path::Path, sync::Arc, time::Duration};
-use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Selection {
-    /// A VM on this host. `channel` is absent before its supervisor exists.
     Local {
         channel: Option<Channel>,
         attempt: AttemptId,
@@ -36,7 +35,8 @@ pub(crate) enum Selection {
         result: cell_protocol::GuestResult,
     },
 }
-pub(super) fn check_expected(
+
+pub(crate) fn check_expected(
     instance: &Instance,
     expected: Option<AttemptId>,
 ) -> Result<(), ApiError> {
@@ -49,17 +49,13 @@ pub(super) fn check_expected(
     Ok(())
 }
 
-/// What a caller needs from an instance's VM.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Purpose {
-    /// Read application or serial output from `offset`.
     Logs { offset: u64, serial: bool },
-    /// Send a command to the running VM.
+
     Command,
 }
 
-/// Select where to read `target`'s logs or send it a command. Called in the
-/// state actor; the caller performs the selected I/O outside it.
 pub(crate) fn select(
     store: &ControllerStore,
     root: &Path,
@@ -77,8 +73,6 @@ pub(crate) fn select(
     }
 }
 
-/// Retained logs when the attempt finished, its worker for a remote attempt,
-/// or this host's attempt files.
 fn select_logs(
     store: &ControllerStore,
     root: &Path,
@@ -95,6 +89,7 @@ fn select_logs(
             result: log.chunk(offset),
         });
     }
+
     store.attempt(&instance.id.to_string(), attempt)?;
     if instance
         .completion
@@ -106,6 +101,7 @@ fn select_logs(
             result: log.chunk(offset),
         });
     }
+
     if let Some(node) = instance.worker {
         transport::require_capability(root, node)?;
         return Ok(Selection::Remote {
@@ -123,7 +119,6 @@ fn select_logs(
     })
 }
 
-/// The running VM of the instance's current attempt, which must be `expected`.
 fn select_command(
     store: &ControllerStore,
     root: &Path,
@@ -136,6 +131,7 @@ fn select_command(
         )
         .into());
     }
+
     if let Some(node) = instance.worker {
         if expected.is_none() {
             return Err(StoreError::Conflict(
@@ -143,6 +139,7 @@ fn select_command(
             )
             .into());
         }
+
         let target = Target {
             node,
             instance: instance.id,
@@ -152,12 +149,14 @@ fn select_command(
         transport::require_capability(root, node)?;
         return Ok(Selection::Remote { target });
     }
+
     if store.checkpoint_busy(instance.id)? || store.template_busy(instance.id)? {
         return Err(StoreError::Conflict(
             "instance is owned by an active checkpoint or template capture".into(),
         )
         .into());
     }
+
     let channel = match host::read_json::<SupervisorConfig>(
         &root
             .join("attempts")
@@ -176,7 +175,7 @@ fn select_command(
 }
 
 impl ApiState {
-    pub(super) async fn attachment_target(
+    pub(crate) async fn attachment_target(
         &self,
         target: String,
         attempt: Option<AttemptId>,
@@ -190,7 +189,8 @@ impl ApiState {
         })
         .await
     }
-    pub(super) async fn remote_control(
+
+    pub(crate) async fn remote_control(
         &self,
         target: Target,
         request_id: String,
@@ -215,6 +215,7 @@ impl ApiState {
                 .await?;
             return Ok(delegated(value));
         }
+
         let mut channel = self
             .cluster
             .attachments
@@ -234,9 +235,7 @@ impl ApiState {
 }
 
 impl ApiState {
-    /// Send one guest control request to the selected VM, local or remote,
-    /// without occupying the control-state actor during guest I/O.
-    pub(super) async fn guest_control(
+    pub(crate) async fn guest_control(
         &self,
         selection: Selection,
         request_id: String,
@@ -267,12 +266,13 @@ impl ApiState {
     }
 }
 
-pub(super) fn accepts_proxy(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_proxy(headers: &HeaderMap) -> bool {
     headers
         .get(transport::direct::HEADER)
         .is_some_and(|v| v == "1")
 }
-pub(super) fn delegated(value: transport::direct::Delegation) -> Response {
+
+pub(crate) fn delegated(value: transport::direct::Delegation) -> Response {
     (
         StatusCode::ACCEPTED,
         [
@@ -284,7 +284,7 @@ pub(super) fn delegated(value: transport::direct::Delegation) -> Response {
         .into_response()
 }
 
-pub(super) async fn attached(channel: &mut transport::Channel) -> io::Result<()> {
+pub(crate) async fn attached(channel: &mut transport::Channel) -> io::Result<()> {
     use cell_protocol::session::{Event, Rejection};
     let event = tokio::time::timeout(Duration::from_secs(2), transport::read(channel))
         .await
@@ -318,7 +318,7 @@ pub(super) async fn attached(channel: &mut transport::Channel) -> io::Result<()>
     }
 }
 
-pub(super) async fn copy(
+pub(crate) async fn copy(
     state: ApiState,
     target: Target,
     request: CopyRequest,
@@ -346,6 +346,7 @@ pub(super) async fn copy(
             if receipt.request_id != request.request_id.to_string() {
                 return Err(io::Error::other("remote copy receipt identity mismatch").into());
             }
+
             let mut bytes = Vec::new();
             cell_protocol::write_frame(
                 &mut bytes,
@@ -376,6 +377,7 @@ pub(super) async fn copy(
             return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(response)).into_response());
         }
     }
+
     tokio::spawn(async move {
         let _permit = permit;
         if let Ok(Ok(upgraded)) = tokio::time::timeout(Duration::from_secs(5), upgrade).await {
@@ -394,10 +396,11 @@ pub(super) async fn copy(
         .map_err(|error| io::Error::other(error).into())
 }
 
-pub(super) struct ManagementScope {
+pub(crate) struct ManagementScope {
     state: ApiState,
     id: AttemptId,
 }
+
 impl Drop for ManagementScope {
     fn drop(&mut self) {
         let (reply, _) = oneshot::channel();
@@ -418,7 +421,7 @@ impl Drop for ManagementScope {
     }
 }
 
-pub(super) fn management_scope(
+pub(crate) fn management_scope(
     state: ApiState,
     id: AttemptId,
 ) -> Result<ManagementScope, ApiError> {
@@ -436,7 +439,7 @@ pub(super) fn management_scope(
     })
 }
 
-pub(super) fn managed_copy(
+pub(crate) fn managed_copy(
     state: ApiState,
     target: Target,
     request: CopyRequest,
@@ -468,14 +471,17 @@ pub(super) fn managed_copy(
                     if accepted {
                         break;
                     }
+
                     if tokio::time::Instant::now() >= deadline {
                         return Err(io::Error::new(
                             io::ErrorKind::TimedOut,
                             "worker has not accepted management ownership",
                         ));
                     }
+
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
+
                 let mut channel = state
                     .cluster
                     .attachments

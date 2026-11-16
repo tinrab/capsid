@@ -1,6 +1,3 @@
-//! The state actor: the one thread that owns controller state, handles API
-//! messages, and reconciles between them.
-
 use std::{
     fmt::Display,
     io,
@@ -35,11 +32,9 @@ use crate::{
     workload, workspace,
 };
 
-/// How often the actor reconciles, between handling messages.
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Everything the actor owns. Only its thread touches controller state.
-pub(super) struct Actor {
+pub(crate) struct Actor {
     pub root: PathBuf,
     pub worker: Worker,
     pub store: ControllerStore,
@@ -51,16 +46,15 @@ pub(super) struct Actor {
     pub pruner: Pruner,
     pub workspaces: workspace::runtime::Jobs,
     pub secret_key: Option<Arc<HostKey>>,
-    /// Whether the managed secret key was checked against the cluster's.
+
     pub key_checked: bool,
     pub autoscale: Runtime,
     pub templates: template::runtime::Jobs,
     pub pool_claims: pools::Pending,
-    /// Whether this controller led during the last pass.
+
     pub leading: bool,
 }
 
-/// Report a failed reconciliation step; the next pass retries it.
 fn report<T, E: Display>(step: &str, result: Result<T, E>) {
     if let Err(error) = result {
         eprintln!("{step}: {error}");
@@ -68,9 +62,6 @@ fn report<T, E: Display>(step: &str, result: Result<T, E>) {
 }
 
 impl Actor {
-    /// Handle messages until every sender is gone, reconciling at most every
-    /// `RECONCILE_INTERVAL`: under load one pass costs tens of milliseconds,
-    /// which every waiting call would otherwise pay.
     pub fn run(mut self, receiver: mpsc::Receiver<Message>) {
         let mut reconciled = Instant::now();
         loop {
@@ -138,8 +129,6 @@ impl Actor {
         }
     }
 
-    /// Dispatch one API action. A pool claim that must wait for capacity
-    /// keeps its reply until the claim is reserved or cancelled.
     fn api(
         &mut self,
         action: Action,
@@ -153,6 +142,7 @@ impl Actor {
             // No claim was accepted before this connection disappeared.
             return;
         }
+
         if claim.is_some() && self.pool_claims.full() {
             let _ = reply.send(Err(ApiError(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -160,6 +150,7 @@ impl Actor {
             )));
             return;
         }
+
         let result = dispatch(
             action,
             &self.root,
@@ -187,8 +178,6 @@ impl Actor {
         }
     }
 
-    /// One reconciliation pass. Only the leading controller reconciles; a
-    /// follower applies the leader's changes and would only fail to write.
     fn reconcile(&mut self) {
         self.check_secret_key();
         if !self.store.is_leader() {
@@ -196,23 +185,25 @@ impl Actor {
             report("service publications", self.publishers.withdraw());
             return;
         }
+
         if !self.leading {
             // Waiters accepted under an earlier leader resume here.
             if let Err(error) = self.store.recover_pool_waiters() {
                 eprintln!("pool waiter recovery: {error}");
                 return;
             }
+
             self.leading = true;
         }
+
         self.lead();
     }
 
-    /// A joining controller verifies its secret key once the replicated
-    /// binding arrives; a mismatched key can never decrypt.
     fn check_secret_key(&mut self) {
         if self.key_checked {
             return;
         }
+
         let Some(key) = &self.secret_key else {
             return;
         };
@@ -261,6 +252,7 @@ impl Actor {
         if let Err(error) = &instances {
             eprintln!("registry admission: {error}");
         }
+
         report(
             "registry acquisition",
             pulls.poll(images, worker, instances.as_deref().ok(), &|reference| {
@@ -271,6 +263,7 @@ impl Actor {
         if let Err(error) = &helpers {
             eprintln!("shared resource reservations: {error}");
         }
+
         report(
             "run acquisition",
             runs::poll(root, worker, store, images, pulls),
@@ -320,6 +313,7 @@ impl Actor {
                 report("sandbox pool replies", pool_claims.finish(store));
             }
         }
+
         report("service publications", publishers.poll(store));
         report("attempt history collection", worker.collect_history(store));
         report("autoscale reconciliation", autoscale.poll(root, store));

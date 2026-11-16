@@ -1,6 +1,7 @@
+use std::error::Error;
+
 use super::*;
 use crate::domain::{AgentId, AgentTag, CleanupState, NodeId, ObservedState, PendingReason};
-use std::error::Error;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -84,7 +85,7 @@ impl Fixture {
 }
 
 #[test]
-fn explicit_launch_rejections_preserve_categories_without_remote_diagnostic_text() -> Result {
+fn test_explicit_launch_rejections_preserve_categories_without_remote_diagnostic_text() -> Result {
     for code in [
         Category::PermissionDenied,
         Category::InvalidInput,
@@ -112,7 +113,7 @@ fn explicit_launch_rejections_preserve_categories_without_remote_diagnostic_text
 }
 
 #[test]
-fn temporary_launch_errors_recover_the_same_request_after_backoff() -> Result {
+fn test_temporary_launch_errors_recover_the_same_request_after_backoff() -> Result {
     for code in [
         Category::Busy,
         Category::TimedOut,
@@ -153,7 +154,7 @@ fn temporary_launch_errors_recover_the_same_request_after_backoff() -> Result {
 }
 
 #[test]
-fn cleanup_rejection_retains_work_until_positive_acknowledgement() -> Result {
+fn test_cleanup_rejection_retains_work_until_positive_acknowledgement() -> Result {
     let mut fixture = Fixture::new();
     let key = fixture.work(false).key();
     fixture.inject(
@@ -181,7 +182,7 @@ fn cleanup_rejection_retains_work_until_positive_acknowledgement() -> Result {
 }
 
 #[test]
-fn termination_cancels_inflight_launches_without_cancelling_a_newer_attempt() -> Result {
+fn test_termination_cancels_inflight_launches_without_cancelling_a_newer_attempt() -> Result {
     let mut fixture = Fixture::new();
     let current_attempt = AttemptId::new();
     let newer = || Work::Launch {
@@ -227,7 +228,8 @@ fn termination_cancels_inflight_launches_without_cancelling_a_newer_attempt() ->
 }
 
 #[test]
-fn termination_discards_ready_launch_replies_and_retry_backoff_even_without_a_session() -> Result {
+fn test_termination_discards_ready_launch_replies_and_retry_backoff_even_without_a_session()
+-> Result {
     let fixture = Fixture::new();
     fixture.inject(true, Ok(b"ready grant".to_vec()))?;
     {
@@ -270,7 +272,7 @@ fn termination_discards_ready_launch_replies_and_retry_backoff_even_without_a_se
 }
 
 #[test]
-fn unclassified_transport_errors_and_lost_responses_remain_pending() -> Result {
+fn test_unclassified_transport_errors_and_lost_responses_remain_pending() -> Result {
     let fixture = Fixture::new();
     fixture.inject(
         true,

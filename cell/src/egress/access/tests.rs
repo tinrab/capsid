@@ -11,7 +11,7 @@ pub(crate) fn limits() -> Limits {
 }
 
 #[test]
-fn authorities_reject_aliases_and_non_dns_targets() {
+fn test_authorities_reject_aliases_and_non_dns_targets() {
     for authority in [
         "localhost:80",
         "127.0.0.1:80",
@@ -41,7 +41,7 @@ fn authorities_reject_aliases_and_non_dns_targets() {
 }
 
 #[test]
-fn forward_requests_require_matching_canonical_authority() -> io::Result<()> {
+fn test_forward_requests_require_matching_canonical_authority() -> io::Result<()> {
     let target = Destination::http_target("http://EXAMPLE.com/a?b=c", "example.com:80")?;
     assert_eq!(target, Destination::authority("example.com:80", None)?);
     for (uri, host) in [
@@ -61,13 +61,13 @@ fn forward_requests_require_matching_canonical_authority() -> io::Result<()> {
 }
 
 #[test]
-fn deserialization_validates_hostname_before_policy_matching() {
+fn test_deserialization_validates_hostname_before_policy_matching() {
     let value = serde_json::json!({"host":"127.0.0.1","port":80});
     assert!(serde_json::from_value::<Destination>(value).is_err());
 }
 
 #[test]
-fn permissions_are_exact_and_operation_specific() -> io::Result<()> {
+fn test_permissions_are_exact_and_operation_specific() -> io::Result<()> {
     let destination = Destination::authority("example.com:443", None)?;
     let permission = Permission {
         destination: destination.clone(),
@@ -91,7 +91,7 @@ fn permissions_are_exact_and_operation_specific() -> io::Result<()> {
 }
 
 #[test]
-fn limits_reject_unbounded_and_inconsistent_allowances() {
+fn test_limits_reject_unbounded_and_inconsistent_allowances() {
     let valid = limits();
     for invalid_limits in [
         Limits {
@@ -120,7 +120,7 @@ fn limits_reject_unbounded_and_inconsistent_allowances() {
 }
 
 #[test]
-fn broker_routes_reject_path_aliases_and_header_injection() -> io::Result<()> {
+fn test_broker_routes_reject_path_aliases_and_header_injection() -> io::Result<()> {
     let route = BrokerRoute {
         upstream: Destination::authority("api.example.com:443", None)?,
         methods: vec!["POST".into()],

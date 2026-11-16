@@ -10,6 +10,7 @@ fn spec() -> Result<Spec, serde_json::Error> {
         serde_json::json!({"name":"web","kind":"service","image":"fixture","egress":"none","publish":["8080:80"],"autoscale":{}}),
     )
 }
+
 fn demand() -> Demand {
     Demand::Connections(ConnectionDemand {
         publisher: ProcessIdentity {

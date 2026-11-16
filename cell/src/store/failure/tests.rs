@@ -1,10 +1,11 @@
+use std::{error::Error, fs, slice};
+
 use super::*;
 use crate::{
     cluster::{Availability, Node},
     domain::{DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind},
     workload::{FailoverPolicy, MAX_OWNED_REPLICAS, Spec, State, Workload},
 };
-use std::{error::Error, fs, slice};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -22,7 +23,7 @@ fn time(boot: &str, millis: u64) -> BootTime {
 }
 
 #[test]
-fn loss_requires_continuous_grace_and_a_new_controller_or_boot_restarts_suspicion() -> Result {
+fn test_loss_requires_continuous_grace_and_a_new_controller_or_boot_restarts_suspicion() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let id = NodeId::new();
@@ -97,7 +98,8 @@ fn bind(
 }
 
 #[test]
-fn repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cleanup_debt() -> Result {
+fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cleanup_debt()
+-> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let spec: Spec = serde_json::from_value(
@@ -136,7 +138,7 @@ fn repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cleanup
 }
 
 #[test]
-fn replacement_restores_multiple_replica_slots_without_forgetting_old_ownership() -> Result {
+fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_ownership() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -205,7 +207,7 @@ fn replacement_restores_multiple_replica_slots_without_forgetting_old_ownership(
 }
 
 #[test]
-fn volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution() -> Result {
+fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let id = NodeId::new();
@@ -261,7 +263,7 @@ fn volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution() -> 
 }
 
 #[test]
-fn default_service_retains_its_execution_through_loss_reopen_and_reconnect() -> Result {
+fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -315,7 +317,7 @@ fn default_service_retains_its_execution_through_loss_reopen_and_reconnect() -> 
 }
 
 #[test]
-fn replacement_policy_requires_a_cluster_service_and_rejects_unknown_choices() -> Result {
+fn test_replacement_policy_requires_a_cluster_service_and_rejects_unknown_choices() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     for (kind, placement) in [
@@ -338,7 +340,7 @@ fn replacement_policy_requires_a_cluster_service_and_rejects_unknown_choices() -
 }
 
 #[test]
-fn failover_policy_changes_preserve_the_template_and_do_not_reassert_old_receipts() -> Result {
+fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_receipts() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let id = NodeId::new();

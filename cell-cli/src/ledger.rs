@@ -1,11 +1,8 @@
-//! Ordered application ledgers: catalogue, operator appends, and reads.
-
 use std::{
     io::{self, Read, Write},
     process::ExitCode,
 };
 
-use crate::output;
 use cell::{
     client::Client,
     domain::{LedgerId, RequestId},
@@ -16,18 +13,18 @@ use cell::{
 };
 use clap::Subcommand;
 
-/// Long-poll interval for `read --follow`.
+use crate::output;
+
 const FOLLOW_WAIT_MILLIS: u64 = 10_000;
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Create an empty ledger.
     Create {
         name: String,
-        /// Maximum retained entries.
+
         #[arg(long)]
         max_entries: Option<u64>,
-        /// Maximum retained entry bytes.
+
         #[arg(long)]
         max_bytes: Option<u64>,
         #[arg(long)]
@@ -35,45 +32,47 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// List ledgers and their positions.
+
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Show one ledger.
-    Inspect { target: String },
-    /// Delete a ledger's entries and release its name.
+
+    Inspect {
+        target: String,
+    },
+
     Rm {
         target: String,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// Append one JSON value, from the argument or stdin.
+
     Append {
         target: String,
         data: Option<String>,
-        /// Append only if the ledger's next index equals this value.
+
         #[arg(long)]
         expect_next: Option<u64>,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// Store a snapshot covering entries up to INDEX and delete those entries.
+
     Snapshot {
         target: String,
         #[arg(long)]
         index: u64,
-        /// Snapshot JSON; read from stdin when omitted.
+
         data: Option<String>,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// Print entries as JSON lines; a snapshot covering earlier entries comes first.
+
     Read {
         target: String,
         #[arg(long, default_value_t = 1)]
         from: u64,
-        /// Keep waiting for new entries.
+
         #[arg(long)]
         follow: bool,
     },
@@ -219,9 +218,11 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                 if let Some(snapshot) = &page.snapshot {
                     output::json(&mut stdout, snapshot, false)?;
                 }
+
                 for entry in &page.entries {
                     output::json(&mut stdout, entry, false)?;
                 }
+
                 stdout.flush()?;
                 from = page.next;
                 if !follow && page.next >= page.tail {

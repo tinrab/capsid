@@ -1,5 +1,3 @@
-//! Secret management selects the existing local or SSH daemon without printing values.
-
 use std::{
     io::{self, IsTerminal, Write},
     path::PathBuf,
@@ -15,12 +13,11 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Create a host key on this machine. The protected parent directory must exist.
     Keygen {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Read exact bytes from stdin. Updates require --expect UUID:REVISION.
+
     Put {
         name: String,
         #[arg(long)]
@@ -30,13 +27,15 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// List names and current immutable references, never values.
+
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect a name and its current immutable reference, never its value.
-    Inspect { name: String },
+
+    Inspect {
+        name: String,
+    },
 }
 
 pub fn keygen(output: PathBuf) -> io::Result<ExitCode> {
@@ -69,11 +68,13 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     "selected daemon requires --secret-key-file before accepting secrets",
                 ));
             }
+
             if io::stdin().is_terminal() {
                 return Err(io::Error::other(
                     "pipe the secret value to stdin; terminal input is refused to prevent echoing credentials",
                 ));
             }
+
             let value = Value::read_from(io::stdin().lock())?;
             let request = request_id.unwrap_or_default();
             eprintln!("secret request {request}");
@@ -121,6 +122,7 @@ pub fn parse_bindings(values: Vec<String>) -> io::Result<cell::secrets::Bindings
             return Err(io::Error::other("duplicate secret environment name"));
         }
     }
+
     cell::secrets::validate_bindings(&bindings, &Default::default())?;
     Ok(bindings)
 }

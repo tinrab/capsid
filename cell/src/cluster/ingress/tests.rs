@@ -1,3 +1,5 @@
+use std::{error::Error, fs, net::TcpListener, slice, time::Instant};
+
 use super::*;
 use crate::{
     cluster::{ControlTransport, Role, initialize},
@@ -5,13 +7,12 @@ use crate::{
     versions,
     workload::PublicationTarget,
 };
-use std::{error::Error, fs, net::TcpListener, slice, time::Instant};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[tokio::test]
-async fn traffic_in_either_direction_resets_activity_and_abandoned_channels_become_idle() -> Result
-{
+async fn test_traffic_in_either_direction_resets_activity_and_abandoned_channels_become_idle()
+-> Result {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (local, mut peer) = tokio::io::duplex(64);
     let last = Arc::new(Mutex::new(Instant::now() - IDLE - Duration::from_secs(1)));
@@ -38,7 +39,8 @@ async fn traffic_in_either_direction_resets_activity_and_abandoned_channels_beco
 }
 
 #[test]
-fn withdrawn_targets_release_private_credentials_while_current_routes_remain_usable() -> Result {
+fn test_withdrawn_targets_release_private_credentials_while_current_routes_remain_usable() -> Result
+{
     let (root, config) = fixture()?;
     let mut next = config.target.clone();
     let abandoned = path(root.path(), config.workload, config.target.attempt)
@@ -95,8 +97,8 @@ fn fixture() -> std::result::Result<(tempfile::TempDir, Configuration), Box<dyn 
 }
 
 #[test]
-fn prepared_route_credentials_are_private_idempotent_and_cover_exactly_the_declared_port() -> Result
-{
+fn test_prepared_route_credentials_are_private_idempotent_and_cover_exactly_the_declared_port()
+-> Result {
     use std::os::unix::fs::PermissionsExt;
     let (root, config) = fixture()?;
     config.validate()?;
@@ -118,8 +120,8 @@ fn prepared_route_credentials_are_private_idempotent_and_cover_exactly_the_decla
 }
 
 #[test]
-fn changing_any_cached_route_identity_cannot_reuse_a_certificate_for_a_different_target() -> Result
-{
+fn test_changing_any_cached_route_identity_cannot_reuse_a_certificate_for_a_different_target()
+-> Result {
     let (_root, config) = fixture()?;
     for index in 0..8 {
         let mut changed = config.clone();
@@ -148,7 +150,7 @@ fn changing_any_cached_route_identity_cannot_reuse_a_certificate_for_a_different
 }
 
 #[test]
-fn ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped_certificates_are_not_servers()
+fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped_certificates_are_not_servers()
 -> Result {
     let (root, config) = fixture()?;
     let identity: Identity = private_read(&root.path().join("cluster/identity.json"))?;

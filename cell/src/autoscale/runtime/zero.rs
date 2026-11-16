@@ -1,4 +1,4 @@
-//! Controller-level zero activation, recovery, cancellation, and termination fences.
+use std::{error::Error, path::Path, slice};
 
 use super::Runtime;
 use crate::{
@@ -13,7 +13,6 @@ use crate::{
     store::ControllerStore,
     workload::{PublicationTarget, Spec, State},
 };
-use std::{error::Error, path::Path, slice};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 

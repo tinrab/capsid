@@ -1,5 +1,3 @@
-//! Fixed failure categories with saturating, payload-free counters.
-
 use std::{
     array,
     collections::BTreeMap,
@@ -11,28 +9,26 @@ use serde::Serialize;
 
 use crate::Error;
 
-/// Stable failure categories for admission, transport, and owned protocol work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(usize)]
 pub enum FailureKind {
-    /// A peer, protocol, or local operation lacks permission.
     Authorization,
-    /// A bounded pool, queue, or rate allowance rejects new work.
+
     Capacity,
-    /// An operation expires before application dispatch.
+
     Timeout,
-    /// A connection or runtime closes, or socket I/O fails.
+
     Connection,
-    /// Configuration, framing, or protocol negotiation is invalid.
+
     Protocol,
-    /// A dispatched request fails without a conclusive response.
+
     Uncertain,
-    /// Gossip validation or its bounded admission rejects a message.
+
     Validation,
-    /// A configured relay listener or reservation fails.
+
     Relay,
-    /// An owned task stops unexpectedly.
+
     Task,
 }
 

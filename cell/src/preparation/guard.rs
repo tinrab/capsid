@@ -1,5 +1,3 @@
-//! Independent lifetime authority for the complete preparation worker tree.
-
 use std::{
     collections::BTreeSet,
     env,
@@ -84,7 +82,6 @@ fn failure(category: FailureCategory, reason: &str) -> Outcome {
     }
 }
 
-/// Run the controller-independent preparation lifetime guard.
 pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
     let deadline_uptime_ms = uptime_ms()?
         .checked_add(PIPELINE_SECONDS * 1000)
@@ -108,9 +105,11 @@ pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
             "preparation guard identity is stale or already claimed",
         ));
     }
+
     if config.mode == RuntimeMode::DiagnosticUnjailed {
         host::detach_supervisor_session()?;
     }
+
     // This process owns only this worker tree. Orphaned grandchildren become
     // waitable children here, including descendants that leave the worker group.
     rustix::process::set_child_subreaper(Some(rustix::process::getpid()))?;
@@ -156,6 +155,7 @@ pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
         if uptime_ms()? >= record.deadline_uptime_ms {
             return Ok(true);
         }
+
         child
             .stdin
             .take()
@@ -165,6 +165,7 @@ pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
             if uptime_ms()? >= record.deadline_uptime_ms {
                 return Ok(true);
             }
+
             // Observe exit without reaping: the worker PID must remain owned
             // until its private process group has been signalled.
             if rustix::process::waitid(
@@ -175,6 +176,7 @@ pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
             {
                 return Ok(false);
             }
+
             thread::sleep(Duration::from_millis(20));
         }
     })();
@@ -214,9 +216,11 @@ fn terminate_tree(worker: Pid) -> io::Result<Option<i32>> {
                 children.insert(value.parse::<u32>().map_err(io::Error::other)?);
             }
         }
+
         for child in children {
             signal(rustix::process::kill_process(pid(child)?, Signal::KILL))?;
         }
+
         loop {
             match rustix::process::wait(WaitOptions::NOHANG) {
                 Ok(Some((child, status))) => {
@@ -230,11 +234,11 @@ fn terminate_tree(worker: Pid) -> io::Result<Option<i32>> {
                 Err(error) => return Err(error.into()),
             }
         }
+
         thread::sleep(Duration::from_millis(20));
     }
 }
 
-/// Establish the worker session and wait for the guard's durable authorization.
 pub(crate) fn authorize_worker(
     root: &Path,
     id: PreparationId,
@@ -246,6 +250,7 @@ pub(crate) fn authorize_worker(
     {
         return Err(io::Error::other("preparation lifetime guard changed"));
     }
+
     host::detach_supervisor_session()?;
     let mut token = [0];
     io::stdin().read_exact(&mut token)?;
@@ -307,11 +312,13 @@ pub(crate) fn observe(
             ),
         }));
     }
+
     if host::process_is_live(&record.owner)? {
         return Ok(Some(Observation::Active {
             snapshot: read_snapshot()?,
         }));
     }
+
     // A dead sole writer cannot publish another receipt. Read its final value
     // after proving death rather than acting on a potentially stale snapshot.
     let final_record = read()?;
@@ -320,6 +327,7 @@ pub(crate) fn observe(
             "preparation lifetime receipt changed owners",
         ));
     }
+
     record = final_record;
     validate(&record)?;
     let snapshot = read_snapshot()?;
@@ -330,9 +338,11 @@ pub(crate) fn observe(
             "preparation guard and worker identities disagree",
         ));
     }
+
     if let Some(outcome) = record.outcome {
         return Ok(Some(Observation::Terminated { snapshot, outcome }));
     }
+
     if let Some(worker) = &record.worker {
         host::terminate_process(worker)?;
         if !host::process_is_live(worker)? {
@@ -341,6 +351,7 @@ pub(crate) fn observe(
                 if latest.supervisor != *worker {
                     return Err(io::Error::other("preparation worker changed"));
                 }
+
                 if let FormatterState::Running { process } = &latest.formatter {
                     host::terminate_process(process)?;
                 }
@@ -357,7 +368,6 @@ pub(crate) fn observe(
     }))
 }
 
-/// Passive inspection: unlike reconciliation's observe(), this never signals a process.
 pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, String)>> {
     let mut blocked = Vec::new();
     let boot = host::boot_id()?;
@@ -366,6 +376,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, S
         if !metadata.is_dir() {
             return Err(io::Error::other("preparation path is not a directory"));
         }
+
         let id = directory
             .file_name()
             .and_then(|name| name.to_str())
@@ -377,6 +388,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, S
             blocked.push((id, "preparation has no lifetime receipt".to_owned()));
             continue;
         }
+
         recovery::regular(&path)?;
         let mut record: Record = host::read_json(&path)?;
         if record.schema_version != 1 || record.id != id {
@@ -384,13 +396,16 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, S
                 "preparation receipt identity or version mismatch",
             ));
         }
+
         if record.host_boot_id != boot {
             continue;
         }
+
         if host::process_is_live(&record.owner)? {
             blocked.push((id, "preparation guard is alive".to_owned()));
             continue;
         }
+
         let final_record: Record = host::read_json(&path)?;
         if final_record.schema_version != 1
             || final_record.id != id
@@ -402,6 +417,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, S
                 "preparation receipt changed owners during inspection",
             ));
         }
+
         record = final_record;
         if record.outcome.is_none() {
             blocked.push((

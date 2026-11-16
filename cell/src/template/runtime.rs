@@ -1,5 +1,3 @@
-//! One bounded capture thread. The controller retains all lifecycle authority.
-
 use std::{
     io,
     path::{Path, PathBuf},
@@ -19,6 +17,7 @@ pub(crate) struct Jobs {
     active: Option<Work>,
     last_start: Option<Instant>,
 }
+
 impl Jobs {
     pub(crate) fn new() -> Self {
         Self {
@@ -67,11 +66,13 @@ impl Jobs {
                         next.blocked = None;
                     }
                 }
+
                 store
                     .observe_template(&current, &next)
                     .map_err(io::Error::other)?;
             }
         }
+
         for record in store.template_operations().map_err(io::Error::other)? {
             if self
                 .active
@@ -96,6 +97,7 @@ impl Jobs {
                     {
                         continue;
                     }
+
                     let capture_root = PathBuf::from(root);
                     let captured = record.clone();
                     self.active = Some(Work {

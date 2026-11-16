@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use super::PreparedRecord;
 use crate::{host, image::PreparedImage, supervisor};
 
-/// Canonical identity of a preparation recipe applied to one OCI manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ConversionKey(ContentDigest);
@@ -33,14 +32,11 @@ impl ConversionKey {
         )?))
     }
 
-    /// Validated content ID suitable for a cache directory name.
     pub fn hex(&self) -> &str {
         self.0.hex()
     }
 }
 
-/// Only the lock owner may materialize or publish this canonical conversion.
-/// The guard also protects a verified cache hit until its operation is durable.
 pub(crate) struct Conversion {
     directory: PathBuf,
     _lock: File,
@@ -81,12 +77,14 @@ impl Conversion {
         {
             return Err(io::Error::other("cached conversion identity is corrupt"));
         }
+
         let manifest = root.join("images").join(&record.id).join("prepared.json");
         if ContentDigest::read(File::open(&manifest)?.take(64 * 1024 + 1))?.hex() != record.id {
             return Err(io::Error::other(
                 "cached prepared manifest checksum mismatch",
             ));
         }
+
         PreparedImage::load(&manifest).map_err(io::Error::other)?;
         Ok(Some(record))
     }
@@ -101,7 +99,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn conversion_identity_pins_manifest_assets_and_materialization_recipe() -> io::Result<()> {
+    fn test_conversion_identity_pins_manifest_assets_and_materialization_recipe() -> io::Result<()>
+    {
         let a = ContentDigest::read(b"manifest-a".as_slice())?;
         let b = ContentDigest::read(b"manifest-b".as_slice())?;
         assert_eq!(
@@ -120,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn conversion_ownership_is_exclusive_and_released_with_the_guard() -> io::Result<()> {
+    fn test_conversion_ownership_is_exclusive_and_released_with_the_guard() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let key = ConversionKey::create(&ContentDigest::read(b"manifest".as_slice())?, "assets")?;
         let first = Conversion::claim(root.path(), &key)?;
@@ -131,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_prepared_manifest_bytes_must_match_their_content_identity()
+    fn test_cached_prepared_manifest_bytes_must_match_their_content_identity()
     -> Result<(), Box<dyn std::error::Error>> {
         use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
         let root = tempfile::tempdir()?;

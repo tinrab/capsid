@@ -1,22 +1,27 @@
-//! Root-owned workspace layout. Application-writable files stay beneath data/.
+use std::{
+    fs::{self, File},
+    io,
+    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
+    path::Path,
+};
 
-use std::fs::{self, File};
-use std::io;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-use std::path::Path;
-
-use nix::sys::quota::{self, Dqblk, QuotaType, QuotaValidFlags};
-use nix::sys::stat::{Mode, SFlag, makedev, mknod};
-use nix::unistd::{Gid, Uid, chown};
+use nix::{
+    sys::{
+        quota::{self, Dqblk, QuotaType, QuotaValidFlags},
+        stat::{Mode, SFlag, makedev, mknod},
+    },
+    unistd::{Gid, Uid, chown},
+};
 
 use super::Service;
 
-pub(super) fn directory(path: &Path, mode: u32) -> io::Result<()> {
+pub(crate) fn directory(path: &Path, mode: u32) -> io::Result<()> {
     match fs::create_dir(path) {
         Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(mode))?,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
+
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o777 != mode {
         return Err(io::Error::other(
@@ -33,7 +38,7 @@ fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
 }
 
 impl Service {
-    pub(super) fn materialize(&self, id: &str) -> io::Result<()> {
+    pub(crate) fn materialize(&self, id: &str) -> io::Result<()> {
         let item = self
             .journal
             .workspaces
@@ -44,6 +49,7 @@ impl Service {
         for name in ["bin", "etc", "dev"] {
             directory(&root.join(name), 0o755)?;
         }
+
         let server = root.join("bin/sftp-server");
         fs::copy(&self.sftp, &server)?;
         fs::set_permissions(&server, fs::Permissions::from_mode(0o555))?;
@@ -73,6 +79,7 @@ impl Service {
             }
             Err(error) => return Err(error),
         }
+
         let mut limit = Dqblk::default();
         limit.set_blocks_hard_limit(item.quota.bytes.div_ceil(1024));
         limit.set_inodes_hard_limit(item.quota.inodes);
@@ -89,9 +96,11 @@ impl Service {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
+
         if !fs::symlink_metadata(&data)?.is_dir() {
             return Err(io::Error::other("workspace data target is not a directory"));
         }
+
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700))?;
         chown(
             &data,
@@ -111,7 +120,7 @@ impl Service {
         Ok(())
     }
 
-    pub(super) fn remove_files(&self, id: &str) -> io::Result<()> {
+    pub(crate) fn remove_files(&self, id: &str) -> io::Result<()> {
         match fs::remove_dir_all(self.root.join("workspaces").join(id)) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

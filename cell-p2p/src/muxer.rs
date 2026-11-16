@@ -18,12 +18,15 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-//! Standard Yamux with an explicit receive window instead of the wrapper's 1 GiB default.
-
-use crate::{
-    memory::{INTERNAL_STREAMS, STREAM_WINDOW_BYTES},
-    relay::{Budget, Io},
+use std::{
+    collections::VecDeque,
+    future::{self, Ready},
+    io, iter,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll, Waker},
 };
+
 use futures_util::{
     io::{AsyncRead, AsyncWrite},
     ready,
@@ -32,13 +35,10 @@ use libp2p::core::{
     muxing::{StreamMuxer, StreamMuxerEvent},
     upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade, UpgradeInfo},
 };
-use std::{
-    collections::VecDeque,
-    future::{self, Ready},
-    io, iter,
-    pin::Pin,
-    sync::Arc,
-    task::{Context, Poll, Waker},
+
+use crate::{
+    memory::{INTERNAL_STREAMS, STREAM_WINDOW_BYTES},
+    relay::{Budget, Io},
 };
 
 #[derive(Clone)]
@@ -75,7 +75,9 @@ impl Config {
 
 impl UpgradeInfo for Config {
     type Info = &'static str;
+
     type InfoIter = iter::Once<Self::Info>;
+
     fn protocol_info(&self) -> Self::InfoIter {
         iter::once("/yamux/1.0.0")
     }
@@ -83,8 +85,11 @@ impl UpgradeInfo for Config {
 
 impl<C: AsyncRead + AsyncWrite + Unpin> InboundConnectionUpgrade<C> for Config {
     type Output = Muxer<C>;
+
     type Error = io::Error;
+
     type Future = Ready<io::Result<Self::Output>>;
+
     fn upgrade_inbound(self, socket: C, _: Self::Info) -> Self::Future {
         future::ready(Ok(self.connection(socket, yamux::Mode::Server)))
     }
@@ -92,8 +97,11 @@ impl<C: AsyncRead + AsyncWrite + Unpin> InboundConnectionUpgrade<C> for Config {
 
 impl<C: AsyncRead + AsyncWrite + Unpin> OutboundConnectionUpgrade<C> for Config {
     type Output = Muxer<C>;
+
     type Error = io::Error;
+
     type Future = Ready<io::Result<Self::Output>>;
+
     fn upgrade_outbound(self, socket: C, _: Self::Info) -> Self::Future {
         future::ready(Ok(self.connection(socket, yamux::Mode::Client)))
     }
@@ -119,6 +127,7 @@ impl<C: AsyncRead + AsyncWrite + Unpin> Muxer<C> {
 
 impl<C: AsyncRead + AsyncWrite + Unpin> StreamMuxer for Muxer<C> {
     type Substream = Io<yamux::Stream>;
+
     type Error = io::Error;
 
     fn poll_inbound(
@@ -128,9 +137,11 @@ impl<C: AsyncRead + AsyncWrite + Unpin> StreamMuxer for Muxer<C> {
         if let Some(stream) = self.incoming.pop_front() {
             return Poll::Ready(Io::create(stream, self.relay.clone()));
         }
+
         if let Poll::Ready(result) = self.inbound(cx) {
             return Poll::Ready(result.and_then(|stream| Io::create(stream, self.relay.clone())));
         }
+
         self.waker = Some(cx.waker().clone());
         Poll::Pending
     }
@@ -158,6 +169,7 @@ impl<C: AsyncRead + AsyncWrite + Unpin> StreamMuxer for Muxer<C> {
                 waker.wake();
             }
         }
+
         cx.waker().wake_by_ref();
         Poll::Pending
     }

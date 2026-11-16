@@ -37,6 +37,7 @@ impl Reader {
             if buffer.filled().is_empty() {
                 return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
             }
+
             self.header_read += buffer.filled().len();
             if self.header_read == 5 {
                 let length = u32::from_be_bytes([
@@ -57,17 +58,21 @@ impl Reader {
                         "invalid local stream frame",
                     )));
                 }
+
                 self.bytes = vec![0; length];
             }
         }
+
         while self.read < self.bytes.len() {
             let mut buffer = ReadBuf::new(&mut self.bytes[self.read..]);
             ready!(Pin::new(&mut *io).poll_read(cx, &mut buffer))?;
             if buffer.filled().is_empty() {
                 return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
             }
+
             self.read += buffer.filled().len();
         }
+
         let packet = Packet {
             kind: self.header[0],
             bytes: mem::take(&mut self.bytes),
@@ -78,11 +83,6 @@ impl Reader {
     }
 }
 
-/// Framed private stream transport that preserves binary data, half-close, and I/O errors.
-///
-/// This codec is only used between local processes after an `Open` reply. Remote
-/// application bytes remain unchanged. Call `finish` when a raw CLI exchange ends
-/// to distinguish successful bidirectional completion from a late transport failure.
 pub struct Tunnel<T> {
     io: T,
     reader: Reader,
@@ -97,7 +97,6 @@ pub struct Tunnel<T> {
 }
 
 impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
-    /// Wrap a private stream immediately after the successful local `Open` response.
     pub fn new(io: T) -> Self {
         Self {
             io,
@@ -113,8 +112,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
         }
     }
 
-    /// Observe the terminal status after both byte directions have finished.
-    /// A remote read half-close alone is not proof of successful bidirectional completion.
     pub async fn finish(&mut self) -> io::Result<()> {
         if !self.read_closed || !self.write_closed {
             return Err(io::Error::new(
@@ -122,9 +119,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
                 "local stream directions are still open",
             ));
         }
+
         if self.terminal {
             return Ok(());
         }
+
         let packet = future::poll_fn(|cx| self.reader.poll(&mut self.io, cx)).await?;
         match packet.kind {
             COMPLETE => {
@@ -155,8 +154,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
             if count == 0 {
                 return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
             }
+
             self.written += count;
         }
+
         self.write_bytes.clear();
         self.written = 0;
         Poll::Ready(Ok(()))
@@ -173,6 +174,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tunnel<T> {
         if buffer.remaining() == 0 || this.read_closed {
             return Poll::Ready(Ok(()));
         }
+
         if this.read_offset == this.read_bytes.len() {
             let packet = ready!(this.reader.poll(&mut this.io, cx))?;
             match packet.kind {
@@ -193,6 +195,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tunnel<T> {
                 }
             }
         }
+
         let count = buffer
             .remaining()
             .min(this.read_bytes.len() - this.read_offset);
@@ -215,10 +218,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
                 "peer stream write direction is closed",
             )));
         }
+
         ready!(this.poll_pending(cx))?;
         if bytes.is_empty() {
             return Poll::Ready(Ok(0));
         }
+
         let count = bytes.len().min(CHUNK);
         this.queue(DATA, &bytes[..count]);
         Poll::Ready(Ok(count))
@@ -235,11 +240,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
         if this.write_closed {
             return Poll::Ready(Ok(()));
         }
+
         ready!(this.poll_pending(cx))?;
         if !this.fin_queued {
             this.queue(FIN, &[]);
             this.fin_queued = true;
         }
+
         ready!(this.poll_pending(cx))?;
         ready!(Pin::new(&mut this.io).poll_flush(cx)).map_err(|_| failed())?;
         ready!(Pin::new(&mut this.io).poll_shutdown(cx)).map_err(|_| failed())?;
@@ -262,7 +269,7 @@ async fn send(writer: &mut (impl AsyncWrite + Unpin), kind: u8, bytes: &[u8]) ->
     writer.flush().await
 }
 
-pub(super) async fn serve<L, R>(local: &mut L, remote: &mut R) -> io::Result<()>
+pub(crate) async fn serve<L, R>(local: &mut L, remote: &mut R) -> io::Result<()>
 where
     L: AsyncRead + AsyncWrite + Unpin,
     R: AsyncRead + AsyncWrite + Unpin,
@@ -284,6 +291,7 @@ where
                         ));
                     }
                 }
+
                 remote_write.flush().await?;
             }
         };
@@ -294,6 +302,7 @@ where
                 if count == 0 {
                     return send(&mut local_write, FIN, &[]).await;
                 }
+
                 send(&mut local_write, DATA, &bytes[..count]).await?;
             }
         };
@@ -345,6 +354,7 @@ mod tests {
     }
 
     struct FailedPeer;
+
     impl AsyncRead for FailedPeer {
         fn poll_read(
             self: Pin<&mut Self>,
@@ -354,6 +364,7 @@ mod tests {
             Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
         }
     }
+
     impl AsyncWrite for FailedPeer {
         fn poll_write(
             self: Pin<&mut Self>,
@@ -362,9 +373,11 @@ mod tests {
         ) -> Poll<io::Result<usize>> {
             Poll::Ready(Ok(bytes.len()))
         }
+
         fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
             Poll::Ready(Ok(()))
         }
+
         fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
             Poll::Ready(Ok(()))
         }

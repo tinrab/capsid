@@ -1,6 +1,3 @@
-//! File transfers stay in the guest. Durable upload receipts live outside the
-//! application overlay so a lost connection cannot silently repeat publication.
-
 use std::{
     collections::BTreeSet,
     ffi::CStr,
@@ -16,7 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{platform, transport::Transport};
 use cell_files::{Owner, Root, Snapshot};
 use cell_protocol::{
     copy::{self, Ack, Action, Receipt, Request, Response},
@@ -25,6 +21,8 @@ use cell_protocol::{
 };
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
+
+use crate::{platform, transport::Transport};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +60,7 @@ impl Disk {
             if matches!(name.to_bytes(), b"." | b"..") {
                 continue;
             }
+
             if !name.to_bytes().starts_with(b"cell-copy-")
                 || !name
                     .to_bytes()
@@ -70,6 +69,7 @@ impl Disk {
             {
                 return Err(io::Error::other("unrecognized private copy scratch entry"));
             }
+
             let directory = Root::open(&PathBuf::from(format!(
                 "/proc/self/fd/{}/{}",
                 scratch.as_raw_fd(),
@@ -82,6 +82,7 @@ impl Disk {
                 if matches!(name.to_bytes(), b"." | b"..") {
                     continue;
                 }
+
                 let stat = fs::statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
                 if !name.to_bytes().iter().all(u8::is_ascii_digit)
                     || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
@@ -90,11 +91,14 @@ impl Disk {
                         "unrecognized copy scratch payload; collection refused",
                     ));
                 }
+
                 files.push(name.to_owned());
             }
+
             for name in files {
                 fs::unlinkat(&directory, name, AtFlags::empty())?;
             }
+
             fs::unlinkat(&scratch, name, AtFlags::REMOVEDIR)?;
         }
         Ok(Self { journal, scratch })
@@ -108,19 +112,23 @@ impl Disk {
             if matches!(name.to_bytes(), b"." | b"..") {
                 continue;
             }
+
             let stat = fs::statat(&self.journal, name, AtFlags::SYMLINK_NOFOLLOW)?;
             if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
                 return Err(io::Error::other(
                     "invalid copy journal ownership or entry type",
                 ));
             }
+
             if name.to_bytes().starts_with(b".tmp-") {
                 fs::unlinkat(&self.journal, name, AtFlags::empty())?;
                 continue;
             }
+
             if !name.to_bytes().ends_with(b".json") {
                 return Err(io::Error::other("invalid copy journal name"));
             }
+
             count += 1;
             if count > copy::MAX_HISTORY {
                 return Err(io::Error::other("copy journal exceeds its history limit"));
@@ -144,6 +152,7 @@ impl Disk {
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
             return Err(io::Error::other("invalid copy journal record"));
         }
+
         let mut bytes = Vec::new();
         File::from(fd)
             .take(cell_protocol::MAX_FRAME_BYTES as u64 + 1)
@@ -151,6 +160,7 @@ impl Disk {
         if bytes.len() > cell_protocol::MAX_FRAME_BYTES {
             return Err(io::Error::other("copy journal record exceeds its limit"));
         }
+
         let record: Record = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         if record.version != copy::VERSION {
             return Err(io::Error::other("unsupported copy journal version"));
@@ -163,6 +173,7 @@ impl Disk {
         if bytes.len() > cell_protocol::MAX_FRAME_BYTES {
             return Err(io::Error::other("copy journal record exceeds its limit"));
         }
+
         let temporary = format!(".tmp-{}", uuid::Uuid::new_v4());
         let result = (|| -> io::Result<()> {
             let mut file = File::from(fs::openat(
@@ -194,6 +205,7 @@ fn private_directory(parent: &Root, name: &CStr) -> io::Result<Root> {
         Ok(()) | Err(rustix::io::Errno::EXIST) => {}
         Err(error) => return Err(error.into()),
     }
+
     let directory = Root::open(&PathBuf::from(format!(
         "/proc/self/fd/{}/{}",
         parent.as_raw_fd(),
@@ -213,10 +225,12 @@ struct Live {
     active: BTreeSet<String>,
     history: usize,
 }
+
 struct Slot {
     live: Arc<Mutex<Live>>,
     id: String,
 }
+
 impl Drop for Slot {
     fn drop(&mut self) {
         if let Ok(mut live) = self.live.lock() {
@@ -230,6 +244,7 @@ struct Wire {
     deadline: Instant,
     stop: Arc<AtomicBool>,
 }
+
 impl Wire {
     fn budget(&self) -> io::Result<Duration> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
@@ -239,6 +254,7 @@ impl Wire {
         Ok(remaining.min(Duration::from_millis(100)))
     }
 }
+
 impl Read for Wire {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         loop {
@@ -259,6 +275,7 @@ impl Read for Wire {
         }
     }
 }
+
 impl Write for Wire {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         loop {
@@ -278,6 +295,7 @@ impl Write for Wire {
             }
         }
     }
+
     fn flush(&mut self) -> io::Result<()> {
         self.socket.flush()
     }
@@ -344,6 +362,7 @@ fn transfer(
             },
         );
     }
+
     {
         let mut live = live
             .lock()
@@ -358,6 +377,7 @@ fn transfer(
             );
         }
     }
+
     let _slot = Slot {
         live: Arc::clone(&live),
         id: request.request_id.clone(),
@@ -400,6 +420,7 @@ fn transfer(
                     },
                 );
             }
+
             let mut record = match disk.read(&request.request_id)? {
                 Some(record) if record.action != request.action => return write_frame(&mut wire, &Response::Rejected { message: "copy request ID was already used with different contents or destination".into() }),
                 Some(record) => record,
@@ -416,6 +437,7 @@ fn transfer(
                 State::Publishing | State::Uncertain { .. } => return write_frame(&mut wire, &Response::Uncertain { message: "copy publication may have changed files; inspect the destination before starting a new request".into() }),
                 State::Receiving => {},
             }
+
             write_frame(&mut wire, &Response::Ready)?;
             let snapshot = match Snapshot::receive(&mut wire, &scratch) {
                 Ok(snapshot) => snapshot,
@@ -436,6 +458,7 @@ fn transfer(
                     },
                 );
             }
+
             record.state = State::Publishing;
             disk.save(&request.request_id, &record)?;
             let publication = match snapshot.publish(&root, path, owner) {
@@ -469,6 +492,7 @@ pub(crate) struct Service {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
+
 impl Service {
     pub fn start(transport: &Transport, attempt: String) -> io::Result<Self> {
         let disk = Arc::new(Disk::open()?);
@@ -519,6 +543,7 @@ impl Service {
             worker: Some(worker),
         })
     }
+
     pub fn set_owner(&self, owner: Option<Owner>) -> io::Result<()> {
         *self
             .owner
@@ -526,6 +551,7 @@ impl Service {
             .map_err(|_| io::Error::other("copy context lock poisoned"))? = owner;
         Ok(())
     }
+
     pub fn check(&mut self) -> io::Result<()> {
         if self
             .worker
@@ -545,6 +571,7 @@ impl Service {
         Ok(())
     }
 }
+
 impl Drop for Service {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);

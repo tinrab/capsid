@@ -1,5 +1,3 @@
-//! Durable Raft log and vote in SQLite. Every write commits before returning.
-
 use std::{
     error::Error,
     fmt::Debug,
@@ -18,7 +16,6 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{NodeId, TypeConfig};
 
-/// The member's log. Clones share one connection.
 #[derive(Clone)]
 pub struct LogStore {
     connection: Arc<Mutex<Connection>>,
@@ -79,7 +76,6 @@ pub(crate) fn write_meta<T: Serialize>(
 }
 
 impl LogStore {
-    /// Open or create the log in the member's database.
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
             connection: Arc::new(Mutex::new(connect(path)?)),
@@ -92,7 +88,6 @@ impl LogStore {
         self
     }
 
-    /// Index of the last retained or purged entry.
     pub fn last_index(&self) -> io::Result<Option<u64>> {
         let connection = self.lock();
         let last: Option<i64> = connection
@@ -105,13 +100,11 @@ impl LogStore {
             .or(purged.map(|log_id| log_id.index)))
     }
 
-    /// Read an application label kept beside the log, such as a history identity.
     pub fn label(&self, key: &str) -> io::Result<Option<String>> {
         read_meta(&self.lock(), &format!("label:{key}"))
             .map_err(|error| io::Error::other(error.to_string()))
     }
 
-    /// Remove an application label.
     pub fn remove_label(&self, key: &str) -> io::Result<()> {
         self.lock()
             .execute(
@@ -122,7 +115,6 @@ impl LogStore {
         Ok(())
     }
 
-    /// Write an application label kept beside the log.
     pub fn set_label(&self, key: &str, value: &str) -> io::Result<()> {
         write_meta(&self.lock(), &format!("label:{key}"), &value)
             .map_err(|error| io::Error::other(error.to_string()))
@@ -241,8 +233,10 @@ impl RaftLogStorage<TypeConfig> for LogStore {
                     )
                     .map_err(failed)?;
             }
+
             transaction.commit().map_err(failed)?;
         }
+
         // The transaction committed with `synchronous=FULL`, so it is durable.
         callback.log_io_completed(Ok(()));
         Ok(())

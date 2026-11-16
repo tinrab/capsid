@@ -1,7 +1,7 @@
 use super::*;
-use crate::node::Capability;
 use crate::{
     domain::{Instance, OperationKind},
+    node::Capability,
     workload::Spec,
 };
 
@@ -20,7 +20,7 @@ fn capacity(node: crate::domain::NodeId, cpu: usize, memory: u64) -> Result<Vec<
 }
 
 #[test]
-fn dormant_group_retry_reacquires_capacity_without_spending_attempts() -> Result {
+fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> Result {
     for (axis, cpu, memory, prior_attempts) in [
         ("cpu", 1, 4096, 0),
         ("memory", 4, 800, 1),
@@ -225,7 +225,8 @@ fn setup_on(
 }
 
 #[test]
-fn grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_cancellation() -> Result {
+fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_cancellation()
+-> Result {
     let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
     let (_, _, instance) = setup_job(&mut store, true)?;
     assert!(
@@ -289,8 +290,8 @@ fn grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_cancell
 }
 
 #[test]
-fn group_cancellation_suppresses_an_already_accepted_retry_without_replacing_its_attempt() -> Result
-{
+fn test_group_cancellation_suppresses_an_already_accepted_retry_without_replacing_its_attempt()
+-> Result {
     let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
     let (_, initial, instance) = setup_job(&mut store, true)?;
     let now = crate::host::boot_time()?;
@@ -327,7 +328,7 @@ fn group_cancellation_suppresses_an_already_accepted_retry_without_replacing_its
 }
 
 #[test]
-fn admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt() -> Result {
+fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt() -> Result {
     let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
     let node = crate::domain::NodeId::new();
     let (_, _, instance) = setup_on(&mut store, true, Some(node))?;
@@ -365,7 +366,7 @@ fn admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt() ->
 }
 
 #[test]
-fn grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts() -> Result {
+fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts() -> Result {
     let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
     let (deploy, initial, instance) = setup_job(&mut store, true)?;
     let now = crate::host::boot_time()?;
@@ -408,7 +409,7 @@ fn grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts() -> R
 }
 
 #[test]
-fn retry_is_atomic_and_original_deploy_receipt_keeps_its_run() -> Result {
+fn test_retry_is_atomic_and_original_deploy_receipt_keeps_its_run() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let (deploy, workload, instance) = setup(&mut store)?;
@@ -450,7 +451,7 @@ fn retry_is_atomic_and_original_deploy_receipt_keeps_its_run() -> Result {
 }
 
 #[test]
-fn an_old_manual_stop_allows_explicit_retry_but_a_later_stop_cancels_it() -> Result {
+fn test_an_old_manual_stop_allows_explicit_retry_but_a_later_stop_cancels_it() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let (_, _, instance) = setup(&mut store)?;
@@ -474,7 +475,7 @@ fn an_old_manual_stop_allows_explicit_retry_but_a_later_stop_cancels_it() -> Res
 }
 
 #[test]
-fn uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Result {
+fn test_uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let (_, workload, instance) = setup(&mut store)?;
@@ -508,7 +509,7 @@ fn uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Result {
 }
 
 #[test]
-fn removing_a_job_preserves_an_observed_result_but_cancels_a_pending_retry() -> Result {
+fn test_removing_a_job_preserves_an_observed_result_but_cancels_a_pending_retry() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let (_, workload, instance) = setup(&mut store)?;
@@ -546,7 +547,7 @@ fn removing_a_job_preserves_an_observed_result_but_cancels_a_pending_retry() -> 
 }
 
 #[test]
-fn deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
+fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let (_, _, instance) = setup(&mut store)?;

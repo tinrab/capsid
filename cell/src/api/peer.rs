@@ -1,16 +1,16 @@
-//! Peer bytes use the selected daemon's identity while TLS remains end to end.
+use std::{io, sync::Arc};
 
-use super::{ApiError, ApiState};
-use crate::{client::PEER_DATA_UPGRADE, domain::NodeId};
 use axum::{
     body::Body,
     extract::{Path, State},
     http::StatusCode,
     response::Response,
 };
-use std::{io, sync::Arc};
 
-pub(super) async fn data(
+use super::{ApiError, ApiState};
+use crate::{client::PEER_DATA_UPGRADE, domain::NodeId};
+
+pub(crate) async fn data(
     State(state): State<ApiState>,
     Path((node, peer)): Path<(NodeId, cell_p2p::PeerId)>,
     mut request: axum::extract::Request,
@@ -34,6 +34,7 @@ pub(super) async fn data(
             "peer data requires its versioned HTTP upgrade".into(),
         ));
     }
+
     let permit = Arc::clone(&state.sessions)
         .try_acquire_owned()
         .map_err(|_| {

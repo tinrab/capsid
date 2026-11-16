@@ -1,4 +1,12 @@
-//! Ledger resource boundary. Operators append as `Writer::Operator`.
+use std::{io, time::Duration};
+
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use serde_json::Value;
 
 use super::{Action, ApiError, ApiState};
 use crate::{
@@ -8,16 +16,8 @@ use crate::{
         SnapshotRequest,
     },
 };
-use axum::{
-    Json,
-    extract::{Path, Query, State},
-    http::StatusCode,
-};
-use serde::Deserialize;
-use serde_json::Value;
-use std::{io, time::Duration};
 
-pub(super) async fn create(
+pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Value>, ApiError> {
@@ -25,18 +25,18 @@ pub(super) async fn create(
     state.call(Action::LedgerCreate(request)).await
 }
 
-pub(super) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     state.call(Action::Ledgers).await
 }
 
-pub(super) async fn inspect(
+pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::Ledger(target)).await
 }
 
-pub(super) async fn remove(
+pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<RemoveRequest>,
@@ -46,7 +46,7 @@ pub(super) async fn remove(
         .await
 }
 
-pub(super) async fn append(
+pub(crate) async fn append(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<AppendRequest>,
@@ -57,14 +57,14 @@ pub(super) async fn append(
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct ReadParams {
+pub(crate) struct ReadParams {
     from: Option<u64>,
     limit: Option<usize>,
-    /// Wait up to this long for entries at `from` when none are committed yet.
+
     wait_millis: u64,
 }
 
-pub(super) async fn read(
+pub(crate) async fn read(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Query(params): Query<ReadParams>,
@@ -86,11 +86,12 @@ pub(super) async fn read(
         if !page.entries.is_empty() || tokio::time::Instant::now() >= deadline {
             return Ok(reply);
         }
+
         let _ = tokio::time::timeout_at(deadline, appended.changed()).await;
     }
 }
 
-pub(super) async fn snapshot(
+pub(crate) async fn snapshot(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<SnapshotRequest>,
@@ -99,8 +100,7 @@ pub(super) async fn snapshot(
     state.call(Action::LedgerSnapshot(target, request)).await
 }
 
-/// Guest calls relayed by this daemon's guest gateway.
-pub(super) async fn guest(
+pub(crate) async fn guest(
     State(state): State<ApiState>,
     Json(call): Json<GuestCall>,
 ) -> Result<Json<Value>, ApiError> {

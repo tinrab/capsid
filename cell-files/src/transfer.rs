@@ -42,8 +42,6 @@ enum Packet {
 }
 
 impl Snapshot {
-    /// Report a source-side failure in the snapshot stream, without publishing
-    /// any received entries. Diagnostics are bounded independently of paths.
     pub fn send_failure(output: &mut impl Write, message: &str) -> io::Result<()> {
         write_frame(
             output,
@@ -52,8 +50,7 @@ impl Snapshot {
             },
         )
     }
-    /// Send bounded typed metadata followed by opaque, numbered file payloads.
-    /// No caller path or archive member is interpreted by the transport.
+
     pub fn send(&self, output: &mut impl Write) -> io::Result<()> {
         let identity = self.tree.identity()?;
         write_frame(
@@ -74,6 +71,7 @@ impl Snapshot {
                 },
             )?;
         }
+
         for (index, entry) in self.tree.entries.iter().enumerate() {
             if let crate::Node::File {
                 bytes: length,
@@ -90,10 +88,12 @@ impl Snapshot {
                     if count == 0 {
                         break;
                     }
+
                     sent += count as u64;
                     if sent > *length {
                         return Err(invalid("copy payload changed before sending"));
                     }
+
                     digest.update(&bytes[..count]);
                     write_frame(
                         output,
@@ -103,18 +103,19 @@ impl Snapshot {
                         },
                     )?;
                 }
+
                 if sent != *length || format!("{:x}", digest.finalize()) != *sha256 {
                     return Err(invalid("copy payload changed before sending"));
                 }
+
                 write_frame(output, &Packet::EndFile { index })?;
             }
         }
+
         write_frame(output, &Packet::Complete { identity })?;
         output.flush()
     }
 
-    /// Receive and verify a complete snapshot in caller-owned scratch storage.
-    /// Failed, truncated, or malicious streams never change the destination.
     pub fn receive(input: &mut impl Read, scratch: &Path) -> io::Result<Self> {
         let Packet::Header {
             version,
@@ -129,6 +130,7 @@ impl Snapshot {
         if version != VERSION || count == 0 || count > MAX_ENTRIES || identity.len() != 64 {
             return Err(invalid("unsupported copy version or invalid header limits"));
         }
+
         component(&name)?;
         let mut entries = Vec::with_capacity(count);
         let mut metadata = 0_usize;
@@ -139,12 +141,14 @@ impl Snapshot {
             if entry.path.len() > MAX_PATH {
                 return Err(invalid("copy path exceeds its limit"));
             }
+
             metadata += entry.path.len();
             match &entry.node {
                 crate::Node::Symlink { target } => {
                     if target.len() > MAX_PATH {
                         return Err(invalid("copy link exceeds its limit"));
                     }
+
                     metadata += target.len();
                 }
                 crate::Node::File { sha256, .. } if sha256.len() != 64 => {
@@ -152,11 +156,14 @@ impl Snapshot {
                 }
                 _ => {}
             }
+
             if metadata > MAX_METADATA {
                 return Err(invalid("copy metadata exceeds its limit"));
             }
+
             entries.push(entry);
         }
+
         let tree = Tree {
             name,
             contents,
@@ -166,6 +173,7 @@ impl Snapshot {
         if tree.identity()? != identity {
             return Err(invalid("copy manifest checksum mismatch"));
         }
+
         let storage = tempfile::Builder::new()
             .prefix("cell-copy-")
             .tempdir_in(scratch)?;
@@ -197,6 +205,7 @@ impl Snapshot {
                             if received > *length {
                                 return Err(invalid("copy payload exceeds declared length"));
                             }
+
                             digest.update(&bytes);
                             output.write_all(&bytes)?;
                         }

@@ -1,4 +1,19 @@
-//! HTTP handlers for instances.
+use std::{
+    io,
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    sync::Arc,
+    time::Duration,
+};
+
+use axum::{
+    Json,
+    body::{Body, Bytes},
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use serde::Deserialize;
+use serde_json::Value;
 
 use super::{
     Action, ApiError, ApiState, CopyRequest, CopyTarget, CreateRequest, ExecRequest,
@@ -17,23 +32,8 @@ use crate::{
     storage::WriterKind,
     workload::{DeployRequest, RollbackRequest, ScaleRequest},
 };
-use axum::{
-    Json,
-    body::{Body, Bytes},
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
-};
-use serde::Deserialize;
-use serde_json::Value;
-use std::{
-    io,
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    sync::Arc,
-    time::Duration,
-};
 
-pub(super) async fn health(State(state): State<ApiState>) -> Json<Value> {
+pub(crate) async fn health(State(state): State<ApiState>) -> Json<Value> {
     Json(serde_json::json!({
         "api_version": VERSION,
         "mode": state.mode,
@@ -44,22 +44,26 @@ pub(super) async fn health(State(state): State<ApiState>) -> Json<Value> {
         "historical_attempt_capacity": HISTORY_CAPACITY,
     }))
 }
-pub(super) async fn volume_create(
+
+pub(crate) async fn volume_create(
     State(s): State<ApiState>,
     Json(request): Json<crate::volume::CreateRequest>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::VolumeCreate(request)).await
 }
-pub(super) async fn volume_list(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
+
+pub(crate) async fn volume_list(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
     s.call(Action::Volumes).await
 }
-pub(super) async fn volume_inspect(
+
+pub(crate) async fn volume_inspect(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Volume(target)).await
 }
-pub(super) async fn volume_remove(
+
+pub(crate) async fn volume_remove(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<crate::volume::RemoveRequest>,
@@ -67,7 +71,8 @@ pub(super) async fn volume_remove(
     s.call(Action::VolumeRemove(target, request.request_id))
         .await
 }
-pub(super) async fn create(
+
+pub(crate) async fn create(
     State(s): State<ApiState>,
     headers: HeaderMap,
     Json(v): Json<CreateRequest>,
@@ -75,46 +80,50 @@ pub(super) async fn create(
     s.call(Action::Create(v, transfer(&headers)?)).await
 }
 
-pub(super) async fn run_status(
+pub(crate) async fn run_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::RunStatus(id)).await
 }
 
-pub(super) async fn cancel_run(
+pub(crate) async fn cancel_run(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::CancelRun(id)).await
 }
 
-pub(super) async fn run(
+pub(crate) async fn run(
     State(state): State<ApiState>,
     Json(request): Json<RunRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::Run(request)).await
 }
-pub(super) async fn list(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
+
+pub(crate) async fn list(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
     s.call(Action::List).await
 }
 
-pub(super) async fn deploy_workload(
+pub(crate) async fn deploy_workload(
     State(s): State<ApiState>,
     Json(request): Json<DeployRequest>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Deploy(request)).await
 }
-pub(super) async fn workload_list(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
+
+pub(crate) async fn workload_list(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
     s.call(Action::Workloads).await
 }
-pub(super) async fn workload_inspect(
+
+pub(crate) async fn workload_inspect(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Workload(target)).await
 }
-pub(super) async fn workload_remove(
+
+pub(crate) async fn workload_remove(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<crate::workload::RemoveRequest>,
@@ -122,26 +131,28 @@ pub(super) async fn workload_remove(
     s.call(Action::WorkloadRemove(target, request)).await
 }
 
-pub(super) async fn workload_revisions(
+pub(crate) async fn workload_revisions(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::WorkloadRevisions(target)).await
 }
 
-pub(super) async fn job_runs(
+pub(crate) async fn job_runs(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::JobRuns(target)).await
 }
-pub(super) async fn job_run(
+
+pub(crate) async fn job_run(
     State(s): State<ApiState>,
     Path((target, run)): Path<(String, JobRunId)>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::JobRun(target, run)).await
 }
-pub(super) async fn job_retry(
+
+pub(crate) async fn job_retry(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<RetryRequest>,
@@ -149,14 +160,15 @@ pub(super) async fn job_retry(
     s.call(Action::JobRetry(target, request)).await
 }
 
-pub(super) async fn workload_rollback(
+pub(crate) async fn workload_rollback(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<RollbackRequest>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::WorkloadRollback(target, request)).await
 }
-pub(super) async fn workload_scale(
+
+pub(crate) async fn workload_scale(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<ScaleRequest>,
@@ -164,20 +176,22 @@ pub(super) async fn workload_scale(
     s.call(Action::WorkloadScale(target, request)).await
 }
 
-pub(super) async fn workload_autoscale(
+pub(crate) async fn workload_autoscale(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<crate::autoscale::Mutation>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Autoscale(target, request)).await
 }
-pub(super) async fn autoscale_queue(
+
+pub(crate) async fn autoscale_queue(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::AutoscaleQueue(target)).await
 }
-pub(super) async fn autoscale_queue_mutation(
+
+pub(crate) async fn autoscale_queue_mutation(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<crate::autoscale::queue::Mutation>,
@@ -185,33 +199,38 @@ pub(super) async fn autoscale_queue_mutation(
     s.call(Action::AutoscaleQueueMutation(target, request))
         .await
 }
-pub(super) async fn autoscale_queue_report(
+
+pub(crate) async fn autoscale_queue_report(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(report): Json<Report>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::AutoscaleQueueReport(target, report)).await
 }
-pub(super) async fn inspect(
+
+pub(crate) async fn inspect(
     State(s): State<ApiState>,
     Path(v): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Get(v)).await
 }
-pub(super) async fn operation(
+
+pub(crate) async fn operation(
     State(s): State<ApiState>,
     Path(v): Path<OperationId>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Operation(v)).await
 }
-pub(super) async fn stop(
+
+pub(crate) async fn stop(
     State(s): State<ApiState>,
     Path(v): Path<String>,
     Json(r): Json<MutationRequest>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Mutation(v, r, OperationKind::Stop)).await
 }
-pub(super) async fn start(
+
+pub(crate) async fn start(
     State(s): State<ApiState>,
     Path(mut target): Path<String>,
     Json(request): Json<MutationRequest>,
@@ -225,35 +244,41 @@ pub(super) async fn start(
             StartReply::Accepted { operation } => return encode(operation).map(Json),
             StartReply::Waiting { instance } => target = instance.to_string(),
         }
+
         if tokio::time::Instant::now() >= deadline {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "previous attempt cleanup is pending; retry the original start request".into(),
             ));
         }
+
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
-pub(super) async fn attempts(
+
+pub(crate) async fn attempts(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Attempts(target, None)).await
 }
-pub(super) async fn attempt(
+
+pub(crate) async fn attempt(
     State(s): State<ApiState>,
     Path((target, attempt)): Path<(String, AttemptId)>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Attempts(target, Some(attempt))).await
 }
-pub(super) async fn remove(
+
+pub(crate) async fn remove(
     State(s): State<ApiState>,
     Path(v): Path<String>,
     Json(r): Json<MutationRequest>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Mutation(v, r, OperationKind::Remove)).await
 }
-pub(super) async fn exec(
+
+pub(crate) async fn exec(
     State(s): State<ApiState>,
     Path(v): Path<String>,
     headers: HeaderMap,
@@ -274,7 +299,8 @@ pub(super) async fn exec(
     )
     .await
 }
-pub(super) async fn exec_session(
+
+pub(crate) async fn exec_session(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     headers: HeaderMap,
@@ -311,13 +337,13 @@ fn reject_internal(request: RequestId) -> Result<(), ApiError> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SessionQuery {
+pub(crate) struct SessionQuery {
     attempt: Option<AttemptId>,
     #[serde(default)]
     offset: u64,
 }
 
-pub(super) async fn session_attach(
+pub(crate) async fn session_attach(
     State(state): State<ApiState>,
     axum::extract::ConnectInfo(PeerSocket(peer)): axum::extract::ConnectInfo<PeerSocket>,
     Path((target, id)): Path<(String, RequestId)>,
@@ -350,6 +376,7 @@ pub(super) async fn session_attach(
             "streaming exec requires a cell-exec-v1 HTTP upgrade".into(),
         ));
     }
+
     let permit = Arc::clone(&state.sessions)
         .try_acquire_owned()
         .map_err(|_| {
@@ -383,6 +410,7 @@ pub(super) async fn session_attach(
                 .await?;
             return Ok(attachments::delegated(value));
         }
+
         let mut channel = state
             .cluster
             .attachments
@@ -449,6 +477,7 @@ pub(super) async fn session_attach(
                 }
                 _ => return Err(io::Error::other("unexpected guest attachment response")),
             }
+
             let socket: UnixStream = wire.into_socket().into();
             socket.set_read_timeout(None)?;
             socket.set_write_timeout(None)?;
@@ -476,7 +505,7 @@ pub(super) async fn session_attach(
         .map_err(|error| io::Error::other(error).into())
 }
 
-pub(super) async fn copy_files(
+pub(crate) async fn copy_files(
     State(state): State<ApiState>,
     axum::extract::ConnectInfo(PeerSocket(peer)): axum::extract::ConnectInfo<PeerSocket>,
     Path(target): Path<String>,
@@ -510,6 +539,7 @@ pub(super) async fn copy_files(
             "file copy requires a cell-files-v1 HTTP upgrade".into(),
         ));
     }
+
     let permit = Arc::clone(&state.copies).try_acquire_owned().map_err(|_| {
         ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -606,6 +636,7 @@ pub(super) async fn copy_files(
                         "application VM termination is still pending; copy has not started".into(),
                     ));
                 }
+
                 // Pin the first resolved instance while waiting. Name reuse
                 // cannot redirect a delayed copy into another instance.
                 selected = instance.to_string();
@@ -653,6 +684,7 @@ pub(super) async fn copy_files(
                 if receipt.request_id != endpoint.request_id {
                     return Err(io::Error::other("copy receipt identity mismatch"));
                 }
+
                 cell_protocol::write_frame(
                     &mut wire,
                     &Ack {
@@ -701,13 +733,14 @@ pub(super) async fn copy_files(
         .map_err(|error| io::Error::other(error).into())
 }
 
-pub(super) trait AttachmentStream:
+pub(crate) trait AttachmentStream:
     tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
 {
 }
+
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AttachmentStream for T {}
 
-pub(super) async fn proxy_session(
+pub(crate) async fn proxy_session(
     upgraded: hyper::upgrade::Upgraded,
     mut guest: impl AttachmentStream,
     descriptor: Arc<OwnedFd>,
@@ -721,7 +754,7 @@ pub(super) async fn proxy_session(
     tokio::select! { result = relay => result, result = client_disconnected(descriptor) => result }
 }
 
-pub(super) async fn exec_status(
+pub(crate) async fn exec_status(
     State(s): State<ApiState>,
     Path((v, id)): Path<(String, RequestId)>,
     headers: HeaderMap,
@@ -768,15 +801,17 @@ pub(super) async fn exec_status(
         }
     }
 }
+
 #[derive(Deserialize)]
-pub(super) struct LogQuery {
+pub(crate) struct LogQuery {
     #[serde(default)]
     offset: u64,
     #[serde(default)]
     serial: bool,
     attempt: Option<AttemptId>,
 }
-pub(super) async fn logs(
+
+pub(crate) async fn logs(
     State(s): State<ApiState>,
     Path(v): Path<String>,
     headers: HeaderMap,
@@ -818,6 +853,7 @@ pub(super) async fn logs(
                     .await?;
                 return Ok(attachments::delegated(value));
             }
+
             let mut channel = s
                 .cluster
                 .attachments
@@ -850,7 +886,8 @@ pub(super) async fn logs(
         }
     }
 }
-pub(super) async fn import(
+
+pub(crate) async fn import(
     State(s): State<ApiState>,
     Path(v): Path<String>,
     headers: HeaderMap,

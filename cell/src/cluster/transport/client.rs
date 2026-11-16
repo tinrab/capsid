@@ -1,4 +1,13 @@
-//! Bounded authenticated client requests and attachment handshakes.
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+
+use axum::{
+    body::Bytes,
+    http::{Method, Request, StatusCode},
+};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper_util::rt::TokioIo;
+use serde::{Serialize, de::DeserializeOwned};
+use tokio_rustls::TlsConnector;
 
 use super::{
     BODY_LIMIT, Endpoint, Info, REQUEST_TIMEOUT, Task, artifacts, bulk_path, connect, connect_bulk,
@@ -12,18 +21,8 @@ use crate::{
     error::BoundaryError,
     store::NOT_LEADER,
 };
-use axum::{
-    body::Bytes,
-    http::{Method, Request, StatusCode},
-};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper_util::rt::TokioIo;
-use serde::{Serialize, de::DeserializeOwned};
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
-use tokio_rustls::TlsConnector;
 
-/// Open a worker attachment through the first controller that accepts it.
-pub(in crate::cluster) async fn attachment_connect(
+pub(crate) async fn attachment_connect(
     info: &Info,
     credentials: (&str, &str),
     claim: &Claim,
@@ -80,6 +79,7 @@ async fn attachment_once(
                 "worker attachment was rejected",
             ));
         }
+
         let upgraded = hyper::upgrade::on(&mut response)
             .await
             .map_err(io::Error::other)?;
@@ -95,7 +95,7 @@ async fn attachment_once(
     })?
 }
 
-pub(in crate::cluster) async fn request<T: DeserializeOwned>(
+pub(crate) async fn request<T: DeserializeOwned>(
     info: &Info,
     credentials: Option<(&str, &str)>,
     method: Method,
@@ -106,10 +106,7 @@ pub(in crate::cluster) async fn request<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| io::Error::other("invalid cluster response"))
 }
 
-/// Send to the known controllers in order, going first to a leader one of
-/// them names. A request is retried elsewhere only when it certainly did not
-/// run: the connection was refused or the controller said it follows.
-pub(in crate::cluster) async fn request_bytes(
+pub(crate) async fn request_bytes(
     info: &Info,
     credentials: Option<(&str, &str)>,
     method: Method,
@@ -130,6 +127,7 @@ pub(in crate::cluster) async fn request_bytes(
         if tried.contains(&endpoint) {
             continue;
         }
+
         tried.push(endpoint);
         match request_once(info, endpoint, credentials, method.clone(), path, body).await {
             Err(error) if not_executed(&error) && tried.len() < 8 => {
@@ -138,6 +136,7 @@ pub(in crate::cluster) async fn request_bytes(
                 {
                     pending.push(leader);
                 }
+
                 last = Some(error);
             }
             result => return result,
@@ -157,8 +156,7 @@ fn leader_hint(error: &io::Error) -> Option<Endpoint> {
     Endpoint::try_from(address).ok()
 }
 
-/// Prefix of the leader address in a follower's refusal.
-pub(in crate::cluster) const LEADER_HINT: &str = "; leader ";
+pub(crate) const LEADER_HINT: &str = "; leader ";
 
 async fn request_once(
     info: &Info,
@@ -190,6 +188,7 @@ async fn request_once(
     if body.len() > limit {
         return Err(io::Error::other("cluster request exceeds its size limit"));
     }
+
     let config = Arc::new(pki::client(info, credentials)?);
     tokio::time::timeout(REQUEST_TIMEOUT, async {
         let stream = if bulk_path(path) {
@@ -232,6 +231,7 @@ async fn request_once(
             {
                 return Err(io::Error::other("invalid enrolled credential response"));
             }
+
             let response_limit = if egress {
                 if path == super::super::egress::CREDENTIAL_PATH {
                     4096

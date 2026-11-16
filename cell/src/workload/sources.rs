@@ -1,5 +1,3 @@
-//! Acquire a revision once; replica creation consumes its immutable selection.
-
 use std::{collections::BTreeMap, io, path::Path};
 
 use crate::{
@@ -19,7 +17,6 @@ use crate::{
 
 use super::{Acquisition, AcquisitionState, Lifecycle, Revision};
 
-/// Preflight a reusable source before transactional declaration acceptance.
 pub(crate) fn select_template(
     root: &Path,
     worker: &Worker,
@@ -57,10 +54,12 @@ pub(crate) fn poll(
         ) {
             continue;
         }
+
         let revision = store.workload_revision(source.revision)?;
         if store.workload(&revision.workload.to_string())?.state != Lifecycle::Active {
             continue;
         }
+
         if !store.group_launch_admitted(revision.workload)? {
             continue;
         }
@@ -162,6 +161,7 @@ fn advance(
                     if revision.spec.pull == PullPolicy::Never {
                         return Err(io::Error::other("image is not cached and pull policy is never; use cell pull or --pull missing").into());
                     }
+
                     images.require_assets()?;
                     RunSource::Registry {
                         reference: image.parse().map_err(io::Error::other)?,
@@ -260,7 +260,6 @@ fn advance(
     }
 }
 
-/// Parent reconciliation retains creation authority after acquisition completes.
 pub(crate) fn launch(
     root: &Path,
     worker: &mut Worker,
@@ -285,6 +284,7 @@ pub(crate) fn launch(
     if let Some(creation) = store.creation_for_run(request, &run)? {
         return Ok(Some(creation));
     }
+
     let source = store.request_revision_source(revision.id)?;
     let AcquisitionState::Ready {
         template,
@@ -300,6 +300,7 @@ pub(crate) fn launch(
     if fault::run_blocked(root, "run_prepared", request)? {
         return Ok(None);
     }
+
     let _guard = ArtifactCache::open(root).try_lock()?;
     let mut spec = *resolved;
     spec.name.clone_from(&run.name);
@@ -310,6 +311,7 @@ pub(crate) fn launch(
             if replacement || template.is_some() {
                 fault::service_capacity(root, request)?;
             }
+
             worker.admit_replacement(
                 &spec.resources,
                 spec.egress,
@@ -357,6 +359,7 @@ pub(crate) fn cache_roots(
                 if !path.exists() {
                     continue;
                 }
+
                 let connection = rusqlite::Connection::open_with_flags(
                     path,
                     rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,

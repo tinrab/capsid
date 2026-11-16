@@ -1,5 +1,3 @@
-//! Exercise diagnostic failure reporting through the actual CLI boundary.
-
 #![cfg(target_os = "linux")]
 
 use std::{error::Error, path::Path, process::Command};
@@ -7,7 +5,7 @@ use std::{error::Error, path::Path, process::Command};
 use serde_json::Value;
 
 #[test]
-fn missing_storage_fails_without_creating_the_directory() -> Result<(), Box<dyn Error>> {
+fn test_missing_storage_fails_without_creating_the_directory() -> Result<(), Box<dyn Error>> {
     let path = std::env::temp_dir().join(format!(
         "cell-doctor-absent-{}-{}",
         std::process::id(),
@@ -38,7 +36,7 @@ fn missing_storage_fails_without_creating_the_directory() -> Result<(), Box<dyn 
 }
 
 #[test]
-fn missing_binaries_have_independent_actionable_failures() -> Result<(), Box<dyn Error>> {
+fn test_missing_binaries_have_independent_actionable_failures() -> Result<(), Box<dyn Error>> {
     let output = Command::new(env!("CARGO_BIN_EXE_cell"))
         .args(["doctor", "--json"])
         .env("PATH", "")

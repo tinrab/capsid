@@ -1,3 +1,5 @@
+use std::{error::Error, path::Path, sync::atomic::AtomicUsize};
+
 use super::{
     Action, Arc, AtomicBool, Authority, Duration, Grant, Instant, Mutex, Ordering, Pending,
     RequestId, Target, collect_cleanup, io, lock, monitor, watch,
@@ -13,7 +15,6 @@ use crate::{
     error::BoundaryError,
     store::ControllerStore,
 };
-use std::{error::Error, path::Path, sync::atomic::AtomicUsize};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -113,7 +114,8 @@ fn fixture() -> Result<Fixture> {
 }
 
 #[tokio::test]
-async fn revoked_authority_still_collects_pending_cleanup_without_restoring_allowances() -> Result {
+async fn test_revoked_authority_still_collects_pending_cleanup_without_restoring_allowances()
+-> Result {
     let Fixture {
         authority,
         grant,
@@ -157,12 +159,13 @@ async fn revoked_authority_still_collects_pending_cleanup_without_restoring_allo
 }
 
 #[tokio::test]
-async fn slow_cleanup_does_not_delay_revocation_of_active_streams() -> Result {
+async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams() -> Result {
     struct SlowCleanup {
         authority: Arc<AuthorityStore>,
         started: AtomicBool,
         release: tokio::sync::Notify,
     }
+
     impl Authority for SlowCleanup {
         async fn request(&self, action: Action) -> io::Result<Authorized> {
             if matches!(action, Action::Close { .. } | Action::Cancel { .. }) {

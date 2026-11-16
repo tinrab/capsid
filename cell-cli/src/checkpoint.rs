@@ -1,6 +1,8 @@
-//! Explicit session suspension and restore through the selected Cell daemon.
+use std::{
+    io::{self, Write as _},
+    time::{Duration, Instant},
+};
 
-use crate::output;
 use cell::{
     checkpoint::{CreateRequest, MutationRequest, Record, State},
     client::Client,
@@ -8,14 +10,11 @@ use cell::{
     error::{BoundaryError, Category},
 };
 use clap::Subcommand;
-use std::{
-    io::{self, Write as _},
-    time::{Duration, Instant},
-};
+
+use crate::output;
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Save memory and private disk, then suspend the instance and release its VM.
     Create {
         instance: String,
         #[arg(long)]
@@ -24,22 +23,22 @@ pub enum Commands {
         request_id: Option<RequestId>,
         #[arg(long)]
         json: bool,
-        /// Return the accepted operation before capture finishes.
+
         #[arg(short = 'd', long)]
         detach: bool,
     },
-    /// List checkpoints retained by this daemon.
+
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect source attempt, file sizes, compatibility, and operation state.
+
     Inspect {
         target: String,
         #[arg(long)]
         json: bool,
     },
-    /// Delete an unused checkpoint while retaining its lifecycle receipt.
+
     Rm {
         target: String,
         #[arg(long)]
@@ -73,6 +72,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
                     .get(&format!("/v1/checkpoints/{}", record.id))
                     .await?;
             }
+
             show(&record, json)?;
             if let State::Failed { error, .. } = record.state {
                 return Err(io::Error::other(error));
@@ -84,6 +84,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             if json {
                 return crate::print_json(&records);
             }
+
             for record in records {
                 show(&record, false)?;
             }
@@ -151,6 +152,7 @@ pub async fn restore(
             }
             _ => {}
         }
+
         pending(deadline, request.request_id)?;
         tokio::time::sleep(Duration::from_millis(100)).await;
         reply.checkpoint = client
@@ -176,6 +178,7 @@ pub async fn restore(
         )
     }
 }
+
 fn pending(deadline: Instant, request: RequestId) -> io::Result<()> {
     if Instant::now() >= deadline {
         return Err(io::Error::new(
@@ -185,6 +188,7 @@ fn pending(deadline: Instant, request: RequestId) -> io::Result<()> {
     }
     Ok(())
 }
+
 fn path(target: &str) -> io::Result<String> {
     if target.is_empty()
         || target.len() > 63
@@ -199,10 +203,12 @@ fn path(target: &str) -> io::Result<String> {
     }
     Ok(format!("/v1/checkpoints/{target}"))
 }
+
 fn show(record: &Record, json: bool) -> io::Result<()> {
     if json {
         return crate::print_json(record);
     }
+
     let state = match record.state {
         State::Creating => "creating",
         State::Captured => "cleanup",

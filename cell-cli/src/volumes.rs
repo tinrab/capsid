@@ -1,13 +1,14 @@
-//! CLI operations for volumes.
-use super::{Commands, VolumeCommands, output, print_json};
-use cell::client::Client;
 use std::{
     io::{self, Write},
     process::ExitCode,
     time::{Duration, Instant},
 };
 
-pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
+use cell::client::Client;
+
+use super::{Commands, VolumeCommands, output, print_json};
+
+pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
     match command {
         Commands::Volume { command } => match command {
             VolumeCommands::Create {
@@ -94,12 +95,12 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
     Ok(ExitCode::SUCCESS)
 }
 
-pub(super) fn volume_path(target: &str) -> io::Result<String> {
+pub(crate) fn volume_path(target: &str) -> io::Result<String> {
     cell::volume::validate_selector(target)?;
     Ok(format!("/v1/volumes/{target}"))
 }
 
-pub(super) async fn wait_volume(
+pub(crate) async fn wait_volume(
     client: &Client,
     mut volume: cell::volume::Volume,
     removing: bool,
@@ -119,12 +120,14 @@ pub(super) async fn wait_volume(
             }
             _ => {}
         }
+
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "volume operation remains pending; inspect the volume and retry the original request ID",
             ));
         }
+
         tokio::time::sleep(Duration::from_millis(100)).await;
         let inspection: cell::volume::Inspection =
             client.get(&volume_path(&volume.id.to_string())?).await?;
@@ -136,6 +139,7 @@ pub(super) async fn wait_volume(
                 "volume ownership is uncertain after an unobserved spawn; the disk remains fenced until a host reboot proves that the child terminated; inspect the volume before retrying",
             ));
         }
+
         volume = inspection.volume;
     }
 }

@@ -1,10 +1,5 @@
-//! Workspace mutations use the protected controller management channel.
+use std::{io, sync::Arc, time::Duration};
 
-use super::{Action, ApiError, ApiState};
-use crate::{
-    domain::WorkspaceAttachmentId,
-    workspace::{AttachRequest, CreateRequest, DetachRequest, RemoveRequest, data::Source},
-};
 use axum::{
     Json,
     body::Body,
@@ -13,27 +8,32 @@ use axum::{
     response::Response,
 };
 use serde_json::Value;
-use std::{io, sync::Arc, time::Duration};
 
-pub(super) async fn create(
+use super::{Action, ApiError, ApiState};
+use crate::{
+    domain::WorkspaceAttachmentId,
+    workspace::{AttachRequest, CreateRequest, DetachRequest, RemoveRequest, data::Source},
+};
+
+pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(input): Json<CreateRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::WorkspaceCreate(input)).await
 }
 
-pub(super) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     state.call(Action::Workspaces).await
 }
 
-pub(super) async fn inspect(
+pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::Workspace(target)).await
 }
 
-pub(super) async fn attach(
+pub(crate) async fn attach(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(input): Json<AttachRequest>,
@@ -41,14 +41,14 @@ pub(super) async fn attach(
     state.call(Action::WorkspaceAttach(target, input)).await
 }
 
-pub(super) async fn attachment(
+pub(crate) async fn attachment(
     State(state): State<ApiState>,
     Path(id): Path<WorkspaceAttachmentId>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::WorkspaceAttachment(id)).await
 }
 
-pub(super) async fn detach(
+pub(crate) async fn detach(
     State(state): State<ApiState>,
     Path(id): Path<WorkspaceAttachmentId>,
     Json(input): Json<DetachRequest>,
@@ -56,7 +56,7 @@ pub(super) async fn detach(
     state.call(Action::WorkspaceDetach(id, input)).await
 }
 
-pub(super) async fn remove(
+pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(input): Json<RemoveRequest>,
@@ -66,7 +66,7 @@ pub(super) async fn remove(
         .await
 }
 
-pub(super) async fn data(
+pub(crate) async fn data(
     State(state): State<ApiState>,
     mut request: axum::extract::Request,
 ) -> Result<Response, ApiError> {
@@ -94,6 +94,7 @@ pub(super) async fn data(
                 if let Err(error) = state.call(Action::WorkspaceDataCheck(source)).await {
                     break Err::<(), ApiError>(error);
                 }
+
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         };

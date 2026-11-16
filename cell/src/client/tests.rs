@@ -1,9 +1,11 @@
-use super::*;
 use std::error::Error;
+
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use super::*;
+
 #[tokio::test]
-async fn complete_control_reply_does_not_wait_for_a_peer_that_keeps_its_write_half_open()
+async fn test_complete_control_reply_does_not_wait_for_a_peer_that_keeps_its_write_half_open()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let socket = root.path().join("api.sock");

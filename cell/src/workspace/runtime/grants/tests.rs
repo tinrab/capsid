@@ -1,10 +1,11 @@
+use std::error::Error;
+
 use super::*;
 use crate::{
     domain::{RequestId, WorkspaceGrantId},
     runtime::Channel,
     workspace::{Access, AttachRequest},
 };
-use std::error::Error;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 

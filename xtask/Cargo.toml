@@ -1,0 +1,23 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license-file.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "^1.0.104"
+cargo_metadata = "^0.23.1"
+globset = "^0.4.20"
+proc-macro2 = { version = "^1.0.107", features = ["span-locations"] }
+ra-ap-rustc_lexer = "^0.125.0"
+serde.workspace = true
+serde_json.workspace = true
+similar = { version = "^3.2", default-features = false, features = ["text"] }
+syn = { version = "^3.0.9", features = ["full", "visit"] }
+walkdir = "^2.5.0"
+
+[lints]
+workspace = true

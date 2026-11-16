@@ -1,3 +1,5 @@
+use std::{error::Error, fs, num::NonZeroU64, path::Path};
+
 use super::*;
 use crate::{
     domain::{
@@ -6,7 +8,6 @@ use crate::{
     execution::{Observation, command_receipt},
     logs::COMPLETION_RETENTION,
 };
-use std::{error::Error, fs, num::NonZeroU64, path::Path};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -15,6 +16,7 @@ fn spec(name: &str) -> std::result::Result<InstanceSpec, serde_json::Error> {
         serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )
 }
+
 fn completion(text: &str) -> std::io::Result<Completion> {
     let mut application = RetainedLog::default();
     application.append(0, text.as_bytes())?;
@@ -25,7 +27,7 @@ fn completion(text: &str) -> std::io::Result<Completion> {
 }
 
 #[test]
-fn terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_replace_new_output()
+fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_replace_new_output()
 -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
@@ -140,7 +142,7 @@ fn terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_replac
 }
 
 #[test]
-fn tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> Result {
+fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let first = store
         .create_on(RequestId::new(), spec("one")?, Some(NodeId::new()))?

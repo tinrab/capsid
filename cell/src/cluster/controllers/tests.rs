@@ -1,10 +1,3 @@
-use crate::{
-    cluster::Service,
-    domain::{InstanceSpec, RequestId},
-    ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
-    store::{ControllerStore, NOT_LEADER, StoreError},
-    testing::free_address,
-};
 use std::{
     error::Error,
     net::SocketAddr,
@@ -12,8 +5,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::*;
 use serde_json::json;
+
+use super::*;
+use crate::{
+    cluster::Service,
+    domain::{InstanceSpec, RequestId},
+    ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
+    store::{ControllerStore, NOT_LEADER, StoreError},
+    testing::free_address,
+};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -21,7 +22,6 @@ fn address() -> io::Result<SocketAddr> {
     free_address()
 }
 
-/// One controller as the daemon runs it: its store and its cluster service.
 struct Controller {
     root: tempfile::TempDir,
     store: Option<ControllerStore>,
@@ -86,7 +86,10 @@ async fn wait(mut probe: impl FnMut() -> Result<bool>) -> Result {
     Err("condition was not reached within 15 seconds".into())
 }
 
-fn append(store: &mut ControllerStore, data: serde_json::Value) -> Result<u64> {
+fn append(
+    store: &mut ControllerStore,
+    data: serde_json::Value,
+) -> std::result::Result<u64, StoreError> {
     let ledger = store.ledger("tasks")?.id;
     let request = AppendRequest {
         request_id: RequestId::new(),
@@ -99,7 +102,6 @@ fn append(store: &mut ControllerStore, data: serde_json::Value) -> Result<u64> {
         .index)
 }
 
-/// Append under the lease `token` with a caller-chosen request ID.
 fn append_leased(
     store: &mut ControllerStore,
     request_id: RequestId,
@@ -129,7 +131,8 @@ fn entries(store: &ControllerStore) -> Result<Vec<serde_json::Value>> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn three_controllers_replicate_and_keep_ledger_fencing_after_the_leader_stops() -> Result {
+async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_leader_stops() -> Result
+{
     let mut a = first().await?;
     a.store.as_mut().ok_or("stopped")?.create_ledger(
         RequestId::new(),
@@ -232,7 +235,7 @@ fn identity(controller: &Controller) -> Result<Identity> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_removed_controller_leaves_the_group_endpoints_and_peer_authority() -> Result {
+async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority() -> Result {
     let mut a = first().await?;
     let mut b = join(&a).await?;
     let mut c = join(&a).await?;
@@ -278,7 +281,7 @@ fn local_spec() -> Result<InstanceSpec> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn local_execution_and_more_controllers_exclude_each_other() -> Result {
+async fn test_local_execution_and_more_controllers_exclude_each_other() -> Result {
     let mut a = first().await?;
     // A local instance runs on this host, which another leader cannot reach.
     a.store
@@ -302,19 +305,17 @@ async fn local_execution_and_more_controllers_exclude_each_other() -> Result {
     Ok(())
 }
 
-/// Append from `writers` threads, each with its own store on `path`, and
-/// return the total time and the slowest single append.
 fn load(path: &Path, writers: usize, each: usize) -> Result<(Duration, Duration)> {
     let started = Instant::now();
     let threads: Vec<_> = (0..writers)
         .map(|_| {
             let path = path.to_owned();
-            thread::spawn(move || -> std::result::Result<Duration, String> {
-                let mut store = ControllerStore::open(&path).map_err(|e| e.to_string())?;
+            thread::spawn(move || -> std::result::Result<Duration, StoreError> {
+                let mut store = ControllerStore::open(&path)?;
                 let mut slowest = Duration::ZERO;
                 for index in 0..each {
                     let started = Instant::now();
-                    append(&mut store, json!(index)).map_err(|e| e.to_string())?;
+                    append(&mut store, json!(index))?;
                     slowest = slowest.max(started.elapsed());
                 }
                 Ok(slowest)
@@ -328,10 +329,9 @@ fn load(path: &Path, writers: usize, each: usize) -> Result<(Duration, Duration)
     Ok((started.elapsed(), slowest))
 }
 
-/// Measures commit latency; run with `--ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "measurement, not a check"]
-async fn commit_latency_with_one_and_three_controllers() -> Result {
+async fn test_commit_latency_with_one_and_three_controllers() -> Result {
     let (writers, each) = (8, 50);
     let mut a = first().await?;
     a.store.as_mut().ok_or("stopped")?.create_ledger(

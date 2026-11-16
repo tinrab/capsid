@@ -1,5 +1,3 @@
-//! Fetch launch values on demand without retaining them in the worker journal.
-
 use std::{
     io,
     num::NonZeroU64,
@@ -20,7 +18,7 @@ use crate::{
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Request {
+pub(crate) struct Request {
     pub session: Session,
     pub instance: InstanceId,
     pub attempt: AttemptId,
@@ -79,6 +77,7 @@ impl Source {
             {
                 state.delivery = None;
             }
+
             state.session = session;
         }
     }
@@ -91,6 +90,7 @@ impl Source {
         if instance.spec.secret_environment.is_empty() {
             return Ok(None);
         }
+
         let mut state = self
             .state
             .lock()
@@ -136,9 +136,11 @@ impl Source {
                 }
             }
         }
+
         if Instant::now() < state.next_request {
             return Err(pending("secret launch is waiting to retry delivery"));
         }
+
         let source = self.clone();
         let selected = instance.clone();
         let (reply, response) = tokio::sync::oneshot::channel();
@@ -170,6 +172,7 @@ impl Source {
         if instance.worker != Some(session.node) {
             return Err(pending("secret launch belongs to another worker"));
         }
+
         let root = self.root.clone();
         let selected = instance.clone();
         let (command, membership) = tokio::task::spawn_blocking(move || {

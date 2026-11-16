@@ -18,7 +18,7 @@ fn ready(revision: &Revision) -> Result<AcquisitionState, Box<dyn std::error::Er
 }
 
 #[test]
-fn ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its_cache_root()
+fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its_cache_root()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
@@ -53,7 +53,7 @@ fn ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its_cach
 }
 
 #[test]
-fn deletion_fences_creation_and_late_source_progress_in_the_acceptance_transaction()
+fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_transaction()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -86,7 +86,7 @@ fn deletion_fences_creation_and_late_source_progress_in_the_acceptance_transacti
 }
 
 #[test]
-fn pending_source_limit_preserves_existing_progress_and_rejected_identity()
+fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;

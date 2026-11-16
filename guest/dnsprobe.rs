@@ -1,4 +1,4 @@
-//! Trusted acceptance client, packaged as an application in the DNS OCI fixture.
+
 
 use std::{
     collections::BTreeSet,

@@ -1,5 +1,3 @@
-//! Host-owned per-VM vsock listeners derive the source from the live VMM peer.
-
 use std::{
     collections::BTreeMap,
     fs::Permissions,
@@ -28,6 +26,7 @@ use crate::{
 
 #[derive(Clone)]
 pub(crate) struct Handle(watch::Sender<Vec<Instance>>);
+
 impl Handle {
     pub(crate) fn update(&self, instances: &[Instance], node: NodeId) {
         let selected: Vec<_> = instances
@@ -59,6 +58,7 @@ struct Listener {
     stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
+
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stop.cancel();
@@ -87,6 +87,7 @@ impl Service {
                     if listeners.contains_key(&instance.attempt) || listeners.len() >= 128 {
                         continue;
                     }
+
                     let directory = root.clone();
                     let value = instance.clone();
                     let result = tokio::task::spawn_blocking(move || {
@@ -140,6 +141,7 @@ impl Service {
                                 _ = connections.join_next(), if !connections.is_empty() => {},
                             }
                         }
+
                         connections.abort_all();
                         while connections.join_next().await.is_some() {}
                         let _ = std::fs::remove_file(path);
@@ -159,17 +161,21 @@ impl Service {
             task,
         }
     }
+
     pub(crate) fn handle(&self) -> Handle {
         self.handle.clone()
     }
+
     pub(crate) fn update(&self, session: Option<Session>) {
         self.session.send_replace(session);
     }
+
     pub(crate) async fn shutdown(mut self) {
         self.stop.cancel();
         let _ = (&mut self.task).await;
     }
 }
+
 impl Drop for Service {
     fn drop(&mut self) {
         self.stop.cancel();
@@ -185,8 +191,10 @@ fn bind(path: &Path, uid: u32) -> io::Result<UnixListener> {
                 "workspace gateway path is not an owned socket",
             ));
         }
+
         std::fs::remove_file(path)?;
     }
+
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, Permissions::from_mode(0o600))?;
     if uid != rustix::process::geteuid().as_raw() {
@@ -216,17 +224,20 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
             "workspace source is not the owned VMM",
         ));
     }
+
     let opened = tokio::time::timeout(Duration::from_secs(8), async {
         let count = guest.read_u32().await? as usize;
         if count == 0 || count > 4096 {
             return Err(io::Error::other("invalid workspace source frame"));
         }
+
         let mut bytes = vec![0; count];
         guest.read_exact(&mut bytes).await?;
         let request: ClientRequest = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         if request.version != cell_protocol::VERSION {
             return Err(io::Error::other("unsupported workspace source protocol"));
         }
+
         let source = Source {
             instance: context.instance.id,
             attempt: context.instance.attempt,
@@ -239,6 +250,7 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
         if process != context.process {
             return Err(io::Error::other("workspace source VM changed"));
         }
+
         let stream = match &context.endpoint {
             Endpoint::Local(path) => {
                 super::data::http_open(

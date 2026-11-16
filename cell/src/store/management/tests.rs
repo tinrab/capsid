@@ -1,3 +1,5 @@
+use std::{collections::BTreeSet, error::Error, fs, slice};
+
 use super::*;
 use crate::{
     domain::{CleanupState, ClusterId, OperationKind, RequestId, Runtime, WorkerRecord},
@@ -5,7 +7,6 @@ use crate::{
     node::{Capability, Capacity, Scheduling},
     placement::{self, Candidate},
 };
-use std::{collections::BTreeSet, error::Error, fs, slice};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -18,7 +19,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         let mut source = ControllerStore::open(&root.path().join("controller.db"))?;
         let mut worker = WorkerJournal::open(&root.path().join("worker.db"))?;
@@ -157,8 +158,8 @@ impl Fixture {
 }
 
 #[test]
-fn offline_recovery_requires_management_release_after_vm_termination() -> Result {
-    let mut f = Fixture::new()?;
+fn test_offline_recovery_requires_management_release_after_vm_termination() -> Result {
+    let mut f = Fixture::create()?;
     fs::write(f.root.path().join("daemon.lock"), b"")?;
     let images = Connection::open(f.root.path().join("images.db"))?;
     images.execute_batch(
@@ -192,8 +193,9 @@ fn offline_recovery_requires_management_release_after_vm_termination() -> Result
 }
 
 #[test]
-fn management_grant_replay_blocks_lifecycle_until_termination_and_preserves_app_result() -> Result {
-    let mut f = Fixture::new()?;
+fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves_app_result()
+-> Result {
+    let mut f = Fixture::create()?;
     let request = f.request();
     let lease = f.source.begin_management(&request, &f.report)?;
     let mut retry = request.clone();
@@ -257,8 +259,8 @@ fn management_grant_replay_blocks_lifecycle_until_termination_and_preserves_app_
 }
 
 #[test]
-fn malformed_batch_cannot_partially_release_source_disk_or_change_parent_facts() -> Result {
-    let mut f = Fixture::new()?;
+fn test_malformed_batch_cannot_partially_release_source_disk_or_change_parent_facts() -> Result {
+    let mut f = Fixture::create()?;
     let (_, lease) = f.grant()?;
     f.worker.observe_management(&Observation {
         id: lease.intent.id,
@@ -293,8 +295,8 @@ fn malformed_batch_cannot_partially_release_source_disk_or_change_parent_facts()
 }
 
 #[test]
-fn source_reconstruction_and_worker_reopen_preserve_close_and_unproven_ownership() -> Result {
-    let mut f = Fixture::new()?;
+fn test_source_reconstruction_and_worker_reopen_preserve_close_and_unproven_ownership() -> Result {
+    let mut f = Fixture::create()?;
     let (request, lease) = f.grant()?;
     f.source.close_management(lease.intent.id)?;
     f.deliver()?;
@@ -327,8 +329,8 @@ fn source_reconstruction_and_worker_reopen_preserve_close_and_unproven_ownership
 }
 
 #[test]
-fn worker_refuses_reopen_mutation_dropped_ownership_and_application_id_collision() -> Result {
-    let mut f = Fixture::new()?;
+fn test_worker_refuses_reopen_mutation_dropped_ownership_and_application_id_collision() -> Result {
+    let mut f = Fixture::create()?;
     let (_, lease) = f.grant()?;
     let original = f.delivery.clone();
     for mutation in 0..4 {
@@ -357,8 +359,8 @@ fn worker_refuses_reopen_mutation_dropped_ownership_and_application_id_collision
 }
 
 #[test]
-fn receipt_becomes_replayable_only_with_matching_termination_proof_and_exact_ack() -> Result {
-    let mut f = Fixture::new()?;
+fn test_receipt_becomes_replayable_only_with_matching_termination_proof_and_exact_ack() -> Result {
+    let mut f = Fixture::create()?;
     let (request, lease) = f.grant()?;
     let receipt = cell_protocol::copy::Receipt {
         request_id: request.request.to_string(),
@@ -440,8 +442,8 @@ fn receipt_becomes_replayable_only_with_matching_termination_proof_and_exact_ack
 }
 
 #[test]
-fn released_helper_is_retired_and_cannot_reappear_as_helper_or_application() -> Result {
-    let mut f = Fixture::new()?;
+fn test_released_helper_is_retired_and_cannot_reappear_as_helper_or_application() -> Result {
+    let mut f = Fixture::create()?;
     let (_, lease) = f.grant()?;
     f.worker.observe_management(&Observation {
         id: lease.intent.id,
@@ -481,9 +483,9 @@ fn released_helper_is_retired_and_cannot_reappear_as_helper_or_application() -> 
 }
 
 #[test]
-fn expiration_closes_without_releasing_disk_and_missing_worker_projection_is_not_recreated()
+fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_is_not_recreated()
 -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let (_, lease) = f.grant()?;
     f.source.expire_management(lease.intent.expires_ms)?;
     f.source.expire_management(lease.intent.expires_ms + 1)?;
@@ -507,8 +509,8 @@ fn expiration_closes_without_releasing_disk_and_missing_worker_projection_is_not
 }
 
 #[test]
-fn old_capability_insufficient_memory_and_disk_refuse_before_upload_binding() -> Result {
-    let mut f = Fixture::new()?;
+fn test_old_capability_insufficient_memory_and_disk_refuse_before_upload_binding() -> Result {
+    let mut f = Fixture::create()?;
     let request = f.request();
     for failure in 0..3 {
         let mut report = f.report.clone();
@@ -535,8 +537,8 @@ fn old_capability_insufficient_memory_and_disk_refuse_before_upload_binding() ->
 }
 
 #[test]
-fn failed_cleanup_never_becomes_a_successful_cached_upload() -> Result {
-    let mut f = Fixture::new()?;
+fn test_failed_cleanup_never_becomes_a_successful_cached_upload() -> Result {
+    let mut f = Fixture::create()?;
     let (request, lease) = f.grant()?;
     let receipt = cell_protocol::copy::Receipt {
         request_id: request.request.to_string(),
@@ -563,8 +565,8 @@ fn failed_cleanup_never_becomes_a_successful_cached_upload() -> Result {
 }
 
 #[test]
-fn empty_management_fields_preserve_existing_wire_bytes_and_command_fingerprint() -> Result {
-    let mut f = Fixture::new()?;
+fn test_empty_management_fields_preserve_existing_wire_bytes_and_command_fingerprint() -> Result {
+    let mut f = Fixture::create()?;
     let command = &f.delivery.command;
     let bytes = serde_json::to_vec(command)?;
     let mut legacy = serde_json::to_value(command)?;
@@ -598,8 +600,9 @@ fn empty_management_fields_preserve_existing_wire_bytes_and_command_fingerprint(
 }
 
 #[test]
-fn scratch_slots_survive_termination_and_released_slot_can_be_replaced_in_one_command() -> Result {
-    let mut f = Fixture::new()?;
+fn test_scratch_slots_survive_termination_and_released_slot_can_be_replaced_in_one_command()
+-> Result {
+    let mut f = Fixture::create()?;
     let (_, first) = f.grant()?;
     f.worker.observe_management(&Observation {
         id: first.intent.id,
@@ -652,9 +655,9 @@ fn scratch_slots_survive_termination_and_released_slot_can_be_replaced_in_one_co
 }
 
 #[test]
-fn stale_application_and_unproven_cleanup_are_rejected_before_a_grant_or_upload_binding() -> Result
-{
-    let mut f = Fixture::new()?;
+fn test_stale_application_and_unproven_cleanup_are_rejected_before_a_grant_or_upload_binding()
+-> Result {
+    let mut f = Fixture::create()?;
     let mut request = f.request();
     request.expected_attempt = AttemptId::new();
     assert!(f.source.begin_management(&request, &f.report).is_err());
@@ -686,9 +689,10 @@ fn stale_application_and_unproven_cleanup_are_rejected_before_a_grant_or_upload_
 }
 
 #[test]
-fn placement_charges_management_memory_until_termination_and_scratch_until_release() -> Result {
+fn test_placement_charges_management_memory_until_termination_and_scratch_until_release() -> Result
+{
     for memory_bound in [true, false] {
-        let mut f = Fixture::new()?;
+        let mut f = Fixture::create()?;
         let mut report = f.report.clone();
         report.capacity.logical_cpus = 2;
         if memory_bound {
@@ -743,9 +747,9 @@ fn placement_charges_management_memory_until_termination_and_scratch_until_relea
 }
 
 #[test]
-fn management_channel_requires_a_live_grant_and_never_authorizes_application_exec() -> Result {
+fn test_management_channel_requires_a_live_grant_and_never_authorizes_application_exec() -> Result {
     use crate::cluster::attachments::{Access, Target, check};
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let mut request = f.request();
     request.now_ms = crate::host::unix_millis()?;
     let lease = f.source.begin_management(&request, &f.report)?;
@@ -786,8 +790,8 @@ fn management_channel_requires_a_live_grant_and_never_authorizes_application_exe
 }
 
 #[test]
-fn missing_current_launch_marker_is_refused_without_silently_repairing_ownership() -> Result {
-    let mut f = Fixture::new()?;
+fn test_missing_current_launch_marker_is_refused_without_silently_repairing_ownership() -> Result {
+    let mut f = Fixture::create()?;
     let (_, lease) = f.grant()?;
     f.worker.start_management(lease.intent.id)?;
     f.worker.connection.execute(

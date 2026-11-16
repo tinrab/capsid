@@ -1,3 +1,7 @@
+use std::{collections::BTreeSet, error::Error};
+
+use rcgen::KeyPair;
+
 use super::*;
 use crate::{
     cluster::{
@@ -9,9 +13,9 @@ use crate::{
     testing::free_address,
     versions,
 };
-use rcgen::KeyPair;
-use std::{collections::BTreeSet, error::Error};
+
 type Result = std::result::Result<(), Box<dyn Error>>;
+
 struct Fixture {
     root: tempfile::TempDir,
     identity: cluster::Identity,
@@ -23,8 +27,9 @@ struct Fixture {
     session: cluster::sessions::Session,
     report: Heartbeat,
 }
+
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         let identity = cluster::initialize(
             root.path(),
@@ -121,6 +126,7 @@ impl Fixture {
             report,
         })
     }
+
     fn poll(&self) -> io::Result<Poll> {
         Ok(Poll {
             version: versions::CLUSTER,
@@ -139,6 +145,7 @@ impl Fixture {
             },
         })
     }
+
     fn send(&self, poll: &Poll) -> io::Result<Snapshot> {
         let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
         serde_json::from_slice(&execute(
@@ -150,6 +157,7 @@ impl Fixture {
         .map_err(io::Error::other)
     }
 }
+
 fn tag(generation: u64) -> io::Result<AgentTag> {
     Ok(AgentTag {
         id: AgentId::new(),
@@ -159,7 +167,7 @@ fn tag(generation: u64) -> io::Result<AgentTag> {
 
 #[test]
 fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replacement() -> Result {
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     let mut poll = fixture.poll()?;
     let peer = cell_p2p::Identity::create(&fixture.root.path().join("peer"))?;
     poll.destination = Destination::Libp2p {
@@ -186,8 +194,9 @@ fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replaceme
 }
 
 #[test]
-fn relay_assignment_fences_incarnations_sequences_addresses_and_controller_restarts() -> Result {
-    let mut f = Fixture::new()?;
+fn test_relay_assignment_fences_incarnations_sequences_addresses_and_controller_restarts() -> Result
+{
+    let mut f = Fixture::create()?;
     let mut poll = f.poll()?;
     assert_eq!(
         f.send(&poll)?.workers.get(&f.worker),
@@ -240,9 +249,9 @@ fn relay_assignment_fences_incarnations_sequences_addresses_and_controller_resta
 }
 
 #[test]
-fn relay_selection_never_falls_back_after_configuration_and_requires_live_capable_workers() -> Result
-{
-    let mut f = Fixture::new()?;
+fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_capable_workers()
+-> Result {
+    let mut f = Fixture::create()?;
     let mut registry = Registry::open(&f.root.path().join("cluster"), &f.identity)?;
     assert!(select(&registry, f.worker)?.is_none());
     let mut poll = f.poll()?;
@@ -271,9 +280,9 @@ fn relay_selection_never_falls_back_after_configuration_and_requires_live_capabl
 }
 
 #[test]
-fn proxy_and_worker_authorization_share_the_claim_transaction_and_expired_relay_leases_are_denied()
+fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_relay_leases_are_denied()
 -> Result {
-    let f = Fixture::new()?;
+    let f = Fixture::create()?;
     let poll = f.poll()?;
     f.send(&poll)?;
     let mut registry = Registry::open(&f.root.path().join("cluster"), &f.identity)?;
@@ -314,8 +323,9 @@ fn proxy_and_worker_authorization_share_the_claim_transaction_and_expired_relay_
 }
 
 #[test]
-fn clients_require_acknowledgement_of_the_current_controller_and_exact_worker_address() -> Result {
-    let mut f = Fixture::new()?;
+fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_worker_address()
+-> Result {
+    let mut f = Fixture::create()?;
     let mut registry = Registry::open(&f.root.path().join("cluster"), &f.identity)?;
     let mut poll = f.poll()?;
     poll.last_controller_epoch = 0;
@@ -357,8 +367,8 @@ fn clients_require_acknowledgement_of_the_current_controller_and_exact_worker_ad
 }
 
 #[tokio::test]
-async fn relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_image_preparation() -> Result
-{
+async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_image_preparation()
+-> Result {
     let root = tempfile::tempdir()?;
     let endpoint = free_address()?.try_into()?;
     let service = cluster::Service::default();

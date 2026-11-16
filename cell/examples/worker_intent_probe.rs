@@ -1,6 +1,3 @@
-//! Local fixture for the accepted-intent runtime tests. This is not a network
-//! command endpoint and deliberately requires the state owner's filesystem access.
-
 use std::{
     io::{self, Read},
     path::PathBuf,
@@ -70,6 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let current = source.get(&request.instance.to_string())?;
                     source.observe(current.id, current.attempt, observed)?;
                 }
+
                 source.request(request.instance, request.request_id, request.action)?;
                 source.get(&request.instance.to_string())?
             };

@@ -1,5 +1,3 @@
-//! A sandbox's child workloads, inspected as the operator sees them.
-
 use std::{io, path::Path, sync::Arc, time::Duration};
 
 use cell_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
@@ -17,20 +15,17 @@ use crate::{
     workload::{Workload, runtime::inspect},
 };
 
-/// Bound on one remote guest reply, as for the operator's logs and exec.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Guest I/O selected in the state actor and performed outside it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Attachment {
-    /// Read output of an attempt through the worker running it.
     Logs {
         target: Target,
         offset: u64,
         serial: bool,
     },
-    /// Send one command request to a running VM.
+
     Exec {
         selection: Box<Selection>,
         request_id: String,
@@ -38,7 +33,7 @@ pub(crate) enum Attachment {
     },
 }
 
-pub(super) fn execute(
+pub(crate) fn execute(
     root: &Path,
     store: &mut ControllerStore,
     parent: &Instance,
@@ -110,6 +105,7 @@ pub(super) fn execute(
             ) {
                 return Err(StoreError::Conflict("child replica is not running".into()).into());
             }
+
             let request_id = request.to_string();
             let action = match argv {
                 Some(argv) => GuestAction::Exec {
@@ -135,7 +131,6 @@ pub(super) fn execute(
     Ok(GuestReply::Value(value))
 }
 
-/// Perform guest I/O the state actor selected, outside it.
 pub(crate) async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> io::Result<Value> {
     match attachment {
         Attachment::Logs {
@@ -190,7 +185,6 @@ async fn remote(
         })?
 }
 
-/// Output of a child replica's attempt, as the guest socket returns it.
 #[derive(Serialize)]
 struct ChildLogs {
     attempt: AttemptId,
@@ -200,7 +194,6 @@ struct ChildLogs {
     text: String,
 }
 
-/// A child command's state, as the guest socket returns it.
 #[derive(Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum ChildCommand {
@@ -272,7 +265,6 @@ fn exec(reply: GuestResult, attempt: AttemptId) -> io::Result<Value> {
     serde_json::to_value(command).map_err(io::Error::other)
 }
 
-/// The current instance of one replica of `parent`'s child `name`.
 fn replica_instance(
     store: &ControllerStore,
     parent: &Instance,
@@ -303,7 +295,6 @@ fn describe(
     Ok(value)
 }
 
-/// Remove the children of parents that ended. Called by the leading controller.
 pub(crate) fn reap(store: &mut ControllerStore) -> Result<(), RunError> {
     for workload in store.orphaned_children()? {
         store.remove_workload(&workload.to_string(), RequestId::new())?;

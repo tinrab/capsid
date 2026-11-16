@@ -1,27 +1,25 @@
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::{
+    fs::{self, DirBuilder, File, OpenOptions},
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
 
 use libp2p::{PeerId, identity::Keypair};
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-/// A persistent peer key. Debug output deliberately excludes private material.
 pub struct Identity {
     pub(crate) key: Keypair,
 }
 
-/// Exclusive access to a private identity directory and its local API lock.
-/// Callers must stop other users of the identity before replacing its key.
 pub struct IdentityStore {
     directory: PathBuf,
     lock: File,
 }
 
 impl IdentityStore {
-    /// Lock an existing private directory. Fails while its local peer API runs.
     pub fn open(directory: &Path) -> io::Result<Self> {
         check_directory(directory)?;
         let descriptor = rustix::fs::open(
@@ -41,6 +39,7 @@ impl IdentityStore {
                 "peer identity lock must be an owned private regular file",
             ));
         }
+
         rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
         Ok(Self {
             directory: directory.to_owned(),
@@ -48,19 +47,19 @@ impl IdentityStore {
         })
     }
 
-    /// Atomically install a supplied key if the retained key matches `expected`.
-    /// Repeating an accepted replacement preserves the already installed key.
     pub fn replace(&mut self, expected: PeerId, replacement: &Identity) -> io::Result<()> {
         let current = Identity::load(&self.directory)?.peer_id();
         if current == replacement.peer_id() {
             return File::open(&self.directory)?.sync_all();
         }
+
         if current != expected {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "retained peer key differs from the expected identity",
             ));
         }
+
         let mut record = Record {
             version: crate::IDENTITY_VERSION,
             peer: replacement.peer_id(),
@@ -111,29 +110,25 @@ struct Record {
 }
 
 impl Identity {
-    /// Generate a private identity in memory, without creating retained state.
     pub fn generate() -> Self {
         Self {
             key: Keypair::generate_ed25519(),
         }
     }
 
-    /// Explicitly initialize a new private identity directory. Never overwrites a key.
-    ///
-    /// This synchronous operation belongs at application startup, outside the swarm.
     pub fn create(directory: &Path) -> io::Result<Self> {
         let identity = Self::generate();
         identity.persist_new(directory)?;
         Ok(identity)
     }
 
-    /// Persist this identity only if no retained key exists. Never replaces a key.
     pub fn persist_new(&self, directory: &Path) -> io::Result<()> {
         match DirBuilder::new().mode(0o700).create(directory) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
+
         check_directory(directory)?;
         let mut record = Record {
             version: crate::IDENTITY_VERSION,
@@ -154,7 +149,6 @@ impl Identity {
         Ok(())
     }
 
-    /// Load an established identity, rejecting missing keys, unsafe permissions, or corruption.
     pub fn load(directory: &Path) -> io::Result<Self> {
         check_directory(directory)?;
         let fd = rustix::fs::open(
@@ -174,6 +168,7 @@ impl Identity {
                 "peer identity must be an owned regular file with mode 0600 and at most 8192 bytes",
             ));
         }
+
         let mut encoded = Zeroizing::new(Vec::new());
         file.take(8193).read_to_end(&mut encoded)?;
         let record: Record = serde_json::from_slice(&encoded)
@@ -190,22 +185,18 @@ impl Identity {
         Ok(Self { key })
     }
 
-    /// Stable public identity derived from the private key.
     pub fn peer_id(&self) -> PeerId {
         self.key.public().to_peer_id()
     }
 
-    /// Public key bytes for an authenticated binding operation. Contains no private material.
     pub fn public_key(&self) -> Vec<u8> {
         self.key.public().encode_protobuf()
     }
 
-    /// Sign caller-defined, domain-separated binding bytes with the persistent peer key.
     pub fn sign(&self, bytes: &[u8]) -> io::Result<Vec<u8>> {
         self.key.sign(bytes).map_err(io::Error::other)
     }
 
-    /// Verify possession of an expected peer identity for a caller-defined signed binding.
     pub fn verify(
         peer: PeerId,
         public_key: &[u8],
@@ -218,6 +209,7 @@ impl Identity {
                 "peer proof exceeds limit",
             ));
         }
+
         let key = libp2p::identity::PublicKey::try_decode_protobuf(public_key).map_err(|_| {
             io::Error::new(io::ErrorKind::PermissionDenied, "invalid public peer key")
         })?;

@@ -1,4 +1,4 @@
-//! Replayable group inspection, cancellation, and retained cleanup ownership.
+use rusqlite::TransactionBehavior;
 
 use super::{
     ControllerStore, Request, StoreError, find, members, receipt, request, save, workloads,
@@ -11,14 +11,12 @@ use crate::{
     store::{jobs, request_in_transaction},
     workload::{Lifecycle, State as ReplicaState},
 };
-use rusqlite::TransactionBehavior;
 
 fn matches_target(target: &str, accepted: &str, group: JobGroupId) -> bool {
     target == accepted || target == group.to_string()
 }
 
 impl ControllerStore {
-    /// Inspect current member runs without changing execution or queue state.
     pub fn inspect_job_group(&self, target: &str) -> Result<Inspection, StoreError> {
         let group = find(&self.connection, target)?;
         let mut values = Vec::new();
@@ -74,6 +72,7 @@ impl ControllerStore {
                 blocked,
             });
         }
+
         let occupied = values.iter().filter(|member| member.admitted).count();
         let queued = values
             .iter()
@@ -135,7 +134,6 @@ impl ControllerStore {
         })
     }
 
-    /// Persist cancellation and every member stop before acknowledging the request.
     pub fn cancel_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
         let tx = self
             .connection
@@ -151,16 +149,19 @@ impl ControllerStore {
                 )),
             };
         }
+
         let mut group = find(&tx, target)?;
         if matches!(group.state, State::Removing | State::Removed) {
             return Err(StoreError::Conflict(
                 "group removal is already in progress".into(),
             ));
         }
+
         if group.state == State::Active {
             group.state = State::Cancelling;
             save(&tx, &group)?;
         }
+
         for member in members(&tx, Some(group.id))? {
             let mut workload = workloads::find(&tx, &member.workload.to_string())?;
             let mut run = jobs::read(
@@ -173,6 +174,7 @@ impl ControllerStore {
             {
                 continue;
             }
+
             let replica = workload
                 .job_replica()
                 .ok_or_else(|| StoreError::Conflict("group member lost its allocation".into()))?;
@@ -196,18 +198,22 @@ impl ControllerStore {
                     intent.state = RunState::Cancelled;
                     super::super::save_intent(&tx, &intent)?;
                 }
+
                 for replica in &mut workload.replicas {
                     replica.state = ReplicaState::Failed {
                         reason: "group cancelled before application creation".into(),
                     };
                 }
+
                 workloads::save(&tx, &workload)?;
                 run.state = JobState::Finished {
                     result: Outcome::Cancelled { attempt: None },
                 };
             }
+
             jobs::save(&tx, &run)?;
         }
+
         receipt(
             &tx,
             id,
@@ -220,7 +226,6 @@ impl ControllerStore {
         Ok(group)
     }
 
-    /// Accept cleanup only after admitted and queued execution has ended.
     pub fn remove_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
         let tx = self
             .connection
@@ -236,6 +241,7 @@ impl ControllerStore {
                 )),
             };
         }
+
         let mut group = find(&tx, target)?;
         for member in members(&tx, Some(group.id))? {
             let workload = workloads::find(&tx, &member.workload.to_string())?;
@@ -255,10 +261,12 @@ impl ControllerStore {
                 return Err(StoreError::Conflict("group still owns queued, active, or uncertain execution; cancel and wait for termination before removal".into()));
             }
         }
+
         if group.state != State::Removed {
             group.state = State::Removing;
             save(&tx, &group)?;
         }
+
         receipt(
             &tx,
             id,

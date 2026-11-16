@@ -1,5 +1,3 @@
-//! HTTP framing, bounded body collection, and response-owned upstream drivers.
-
 use std::{
     convert::Infallible,
     future::{self, Future},
@@ -29,6 +27,7 @@ use crate::{
 use super::{Lease, Shared};
 
 type Driver = Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>>;
+
 type UploadBody = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
 struct Upload {
@@ -63,12 +62,12 @@ impl Upload {
     }
 }
 
-pub(super) enum ResponseBody {
+pub(crate) enum ResponseBody {
     Fixed(Full<Bytes>),
     Stream(Box<Streaming>),
 }
 
-pub(super) struct Streaming {
+pub(crate) struct Streaming {
     incoming: Incoming,
     driver: Option<Driver>,
     deadline: Pin<Box<Sleep>>,
@@ -78,6 +77,7 @@ pub(super) struct Streaming {
 
 impl Body for ResponseBody {
     type Data = Bytes;
+
     type Error = io::Error;
 
     fn poll_frame(
@@ -92,6 +92,7 @@ impl Body for ResponseBody {
                 if body.ended {
                     return Poll::Ready(None);
                 }
+
                 if body.deadline.as_mut().poll(cx).is_ready() {
                     body.ended = true;
                     body._lease.shared.failure("response_timeout");
@@ -100,6 +101,7 @@ impl Body for ResponseBody {
                         "HTTP response deadline expired",
                     ))));
                 }
+
                 // Drive the socket and Incoming together, without a detached upstream task.
                 if let Some(driver) = body.driver.as_mut()
                     && let Poll::Ready(result) = driver.as_mut().poll(cx)
@@ -109,6 +111,7 @@ impl Body for ResponseBody {
                         // Incoming owns HTTP completion and may already contain a complete
                         // body when the transport fails after that message. Drain it first.
                     }
+
                     body.driver = None;
                 }
                 match Pin::new(&mut body.incoming).poll_frame(cx) {
@@ -136,6 +139,7 @@ impl Body for ResponseBody {
             Self::Stream(body) => body.incoming.is_end_stream(),
         }
     }
+
     fn size_hint(&self) -> SizeHint {
         match self {
             Self::Fixed(body) => body.size_hint(),
@@ -157,7 +161,7 @@ fn reject(shared: &Shared, status: StatusCode, category: &'static str) -> Respon
     response
 }
 
-pub(super) async fn request(
+pub(crate) async fn request(
     shared: Arc<Shared>,
     binding: PublishedPort,
     clock: super::Clock,
@@ -170,10 +174,12 @@ pub(super) async fn request(
             "http_version",
         ));
     }
+
     if request.method() == Method::CONNECT || request.headers().contains_key(hyper::header::UPGRADE)
     {
         return Ok(reject(&shared, StatusCode::NOT_IMPLEMENTED, "http_upgrade"));
     }
+
     if request.uri().scheme().is_some() || request.uri().authority().is_some() {
         return Ok(reject(
             &shared,
@@ -181,6 +187,7 @@ pub(super) async fn request(
             "origin_form_required",
         ));
     }
+
     if request
         .headers()
         .get(hyper::header::CONTENT_LENGTH)
@@ -190,6 +197,7 @@ pub(super) async fn request(
     {
         return Ok(reject(&shared, StatusCode::PAYLOAD_TOO_LARGE, "body_limit"));
     }
+
     let mut lease = match shared.admit() {
         Ok(lease) => lease,
         Err(status) => return Ok(reject(&shared, status, "admission")),
@@ -203,6 +211,7 @@ pub(super) async fn request(
                     + shared.limits.response_timeout_ms,
             );
     }
+
     lease.clock = Some(clock);
     let body = tokio::time::timeout(
         Duration::from_millis(shared.limits.body_timeout_ms),
@@ -232,6 +241,7 @@ pub(super) async fn request(
             }
             Ok(None) => {}
         }
+
         if Instant::now() >= deadline {
             return Ok(reject(
                 &shared,
@@ -239,6 +249,7 @@ pub(super) async fn request(
                 "activation_timeout",
             ));
         }
+
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
     let (mut parts, _) = request.into_parts();
@@ -275,6 +286,7 @@ async fn collect(
                 if data.len() > (maximum as usize).saturating_sub(bytes.len()) {
                     return Err(StatusCode::PAYLOAD_TOO_LARGE);
                 }
+
                 bytes.extend_from_slice(&data);
             }
             Err(frame) => {
@@ -287,6 +299,7 @@ async fn collect(
                 {
                     return Err(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
                 }
+
                 if trailers.is_some()
                     || fields.keys().any(|name| {
                         matches!(
@@ -361,6 +374,7 @@ async fn connect(endpoint: &Endpoint, port: NonZeroU16) -> io::Result<tokio::net
         if length == 0 || length > cell_protocol::MAX_FRAME_BYTES {
             return Err(io::Error::other("invalid forwarding frame length"));
         }
+
         let mut bytes = vec![0; length];
         stream.read_exact(&mut bytes).await?;
         let response: forwarding::Response =
@@ -426,6 +440,7 @@ async fn forward(
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         return Err(io::Error::other("upstream HTTP upgrade unsupported"));
     }
+
     strip_hop_headers(response.headers_mut());
     let (parts, incoming) = response.into_parts();
     let duration = Duration::from_millis(lease.shared.limits.response_timeout_ms);

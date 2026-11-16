@@ -1,4 +1,6 @@
-//! Standalone worker journal and controller-authority binding.
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{
     AuthorityEpoch, StoreError, agent, execution, management, node, open_version, volumes,
@@ -8,16 +10,12 @@ use crate::{
     domain::{AttemptId, WorkerRecord},
     versions,
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::path::Path;
 
-/// Worker-local execution journal. It remains readable without the controller DB.
 pub struct WorkerJournal {
-    pub(super) connection: Connection,
+    pub(crate) connection: Connection,
 }
 
 impl WorkerJournal {
-    /// Drop only a record whose resource deletion is already durable.
     pub(crate) fn forget_removed(&mut self, id: AttemptId) -> Result<(), StoreError> {
         self.connection.execute(
             "DELETE FROM attempts WHERE id=?1 AND
@@ -26,7 +24,7 @@ impl WorkerJournal {
         )?;
         Ok(())
     }
-    /// Open or initialize a separate local journal database.
+
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let mut connection = open_version(path, versions::STATE)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -46,6 +44,7 @@ impl WorkerJournal {
             volumes::initialize(&transaction)?;
             transaction.pragma_update(None, "user_version", versions::STATE)?;
         }
+
         transaction.commit()?;
         worker_authority(&connection)?;
         node::read_identity(&connection)?;
@@ -67,6 +66,7 @@ impl WorkerJournal {
                 "cluster-worker ownership cannot become standalone controller ownership".into(),
             ));
         }
+
         match worker_authority(&transaction)? {
             Some(existing) if existing != *epoch => {
                 return Err(StoreError::Authority(
@@ -81,11 +81,11 @@ impl WorkerJournal {
                 )?;
             }
         }
+
         transaction.commit()?;
         Ok(())
     }
 
-    /// Persist the owned-resource record before allocation or a changed observation.
     pub fn save(&mut self, record: &WorkerRecord) -> Result<(), StoreError> {
         let tx = self
             .connection
@@ -101,6 +101,7 @@ impl WorkerJournal {
         if previous.as_ref() == Some(&bytes) {
             return Ok(());
         }
+
         tx.execute(
             "INSERT INTO attempts (id, record) VALUES (?1, ?2) ON CONFLICT(id) DO
             UPDATE SET record=excluded.record",
@@ -111,7 +112,6 @@ impl WorkerJournal {
         Ok(())
     }
 
-    /// Read the resources and identity known for an attempt.
     pub fn get(&self, id: AttemptId) -> Result<Option<WorkerRecord>, StoreError> {
         let record = self
             .connection
@@ -126,7 +126,6 @@ impl WorkerJournal {
             .transpose()
     }
 
-    /// Enumerate execution records for recovery, including pending cleanup.
     pub fn list(&self) -> Result<Vec<WorkerRecord>, StoreError> {
         let mut statement = self
             .connection

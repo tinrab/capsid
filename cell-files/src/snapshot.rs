@@ -14,8 +14,6 @@ use crate::{
     invalid, relative,
 };
 
-/// Immutable metadata and numbered opaque file payloads in private scratch space.
-/// Symlinks and received names are never materialized in the scratch directory.
 #[derive(Debug)]
 pub struct Snapshot {
     pub(crate) tree: Tree,
@@ -24,13 +22,10 @@ pub struct Snapshot {
     pub(crate) metadata: usize,
 }
 
-/// Confirmed publication counts. A directory merge is atomic per file, not for
-/// the entire tree; an I/O error can follow earlier successful entry replacements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Publication {
-    /// Entries processed, including the selected root.
     pub entries: usize,
-    /// Regular-file bytes written.
+
     pub bytes: u64,
 }
 
@@ -46,14 +41,13 @@ impl CaptureDirectory {
         if names.len() > remaining {
             return Err(invalid("copy tree exceeds its entry limit"));
         }
+
         let names = names.into_iter();
         Ok(Self { root, path, names })
     }
 }
 
 impl Snapshot {
-    /// Capture one selected file, directory, or symlink without following source
-    /// entries. The caller chooses scratch storage independently of peer paths.
     pub fn capture(root: &Root, path: &[u8], scratch: &Path) -> io::Result<Self> {
         let selected = selection(path)?;
         let name = selected
@@ -103,6 +97,7 @@ impl Snapshot {
                 if !path.is_empty() {
                     path.push(b'/');
                 }
+
                 path.extend_from_slice(&name);
                 if let Some(root) = snapshot.capture_entry(
                     &frame.root,
@@ -120,22 +115,19 @@ impl Snapshot {
                 }
             }
         }
+
         snapshot.bytes = snapshot.tree.validate()?;
         Ok(snapshot)
     }
 
-    /// Validated manifest, suitable for request identity and inspection.
     pub fn tree(&self) -> &Tree {
         &self.tree
     }
 
-    /// Verified regular-file payload bytes in this snapshot.
     pub fn size_bytes(&self) -> u64 {
         self.bytes
     }
 
-    /// Bind received metadata to the requested source selection. A peer cannot
-    /// substitute another basename to redirect a copy into a different sibling.
     pub fn verify_source(&self, path: &[u8]) -> io::Result<()> {
         let selected = selection(path)?;
         let name = selected
@@ -159,6 +151,7 @@ impl Snapshot {
         if self.metadata > MAX_METADATA {
             return Err(invalid("copy metadata exceeds its limit"));
         }
+
         self.tree.entries.push(entry);
         Ok(())
     }
@@ -174,6 +167,7 @@ impl Snapshot {
         if self.tree.entries.len() >= MAX_ENTRIES || depth > MAX_DEPTH {
             return Err(invalid("copy tree exceeds its entry or depth limit"));
         }
+
         relative(&path, self.tree.entries.is_empty())?;
         let pinned = fs::openat(
             &parent.fd,
@@ -214,6 +208,7 @@ impl Snapshot {
                 {
                     return Err(invalid("copy payload exceeds its byte limit"));
                 }
+
                 let mut output = self.create_payload(index)?;
                 let mut digest = Sha256::new();
                 let mut length = 0_u64;
@@ -223,16 +218,19 @@ impl Snapshot {
                     if count == 0 {
                         break;
                     }
+
                     *total = total
                         .checked_add(count as u64)
                         .ok_or_else(|| invalid("copy size overflow"))?;
                     if *total > MAX_BYTES {
                         return Err(invalid("copy source grew beyond its byte limit"));
                     }
+
                     output.write_all(&bytes[..count])?;
                     digest.update(&bytes[..count]);
                     length += count as u64;
                 }
+
                 self.add_entry(Entry {
                     path,
                     node: Node::File {
@@ -248,6 +246,7 @@ impl Snapshot {
                 if length > MAX_PATH {
                     return Err(invalid("copy link exceeds its limit"));
                 }
+
                 self.add_entry(Entry {
                     path,
                     node: Node::Symlink {
@@ -284,9 +283,6 @@ impl Snapshot {
         )?))
     }
 
-    /// Merge into a selected destination. Files and links replace directory
-    /// entries atomically. Existing destination files are never truncated through
-    /// a symlink or hard link. Parent directories must be actual directories.
     pub fn publish(
         &self,
         root: &Root,
@@ -312,6 +308,7 @@ impl Snapshot {
         {
             return Err(invalid("selected copy destination is a symbolic link"));
         }
+
         self.preflight(&parent, &name)?;
         let mut new_directories = Vec::new();
         let mut selected = None;
@@ -348,9 +345,11 @@ impl Snapshot {
                         if created {
                             new_directories.push((entry.path.clone(), *mode));
                         }
+
                         if index == 0 {
                             selected = Some(directory);
                         }
+
                         fs::fsync(&entry_parent.fd)?;
                     }
                     Node::File {
@@ -368,16 +367,20 @@ impl Snapshot {
                             if count == 0 {
                                 break;
                             }
+
                             copied += count as u64;
                             if copied > *bytes {
                                 return Err(invalid("staged copy payload grew"));
                             }
+
                             digest.update(&buffer[..count]);
                             output.output()?.write_all(&buffer[..count])?;
                         }
+
                         if copied != *bytes || format!("{:x}", digest.finalize()) != *sha256 {
                             return Err(invalid("staged copy payload checksum mismatch"));
                         }
+
                         output.commit(&entry_name, owner, *mode)?;
                     }
                     Node::Symlink { target } => AtomicEntry::symlink(&entry_parent, target)?
@@ -398,6 +401,7 @@ impl Snapshot {
                 ));
             }
         }
+
         // Children are complete before new directories become visible to the
         // application owner with the requested final permissions.
         finish_directories(selected.as_ref(), new_directories, owner)?;
@@ -412,6 +416,7 @@ impl Snapshot {
         if let Some(stat) = &stat {
             ordinary_destination(stat)?;
         }
+
         let directory = match (&self.tree.entries[0].node, stat) {
             (Node::Directory { .. }, Some(stat))
                 if FileType::from_raw_mode(stat.st_mode) == FileType::Directory =>
@@ -437,8 +442,10 @@ impl Snapshot {
                 if matches!(entry.node, Node::Directory { .. }) {
                     missing.insert(entry.path.clone());
                 }
+
                 continue;
             }
+
             let parent = directory.directory(path)?;
             let stat = parent.stat(&cstring(name)?)?;
             if let Some(stat) = &stat {
@@ -484,6 +491,7 @@ fn finish_directories(
     if directories.is_empty() {
         return Ok(());
     }
+
     let root = root.ok_or_else(|| invalid("missing copied directory root"))?;
     let mut failure = None;
     for (path, mode) in directories.into_iter().rev() {
@@ -492,6 +500,7 @@ fn finish_directories(
             if let Some(owner) = owner {
                 owner.apply(&file)?;
             }
+
             fs::fchmod(&file, Mode::from_raw_mode(mode))?;
             fs::fsync(&file)?;
             Ok(())

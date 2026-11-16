@@ -1,5 +1,3 @@
-//! Queue observations share count policy, but require application idle retirement.
-
 use std::{cmp::Ordering, io};
 
 use super::{Control, Demand, Direction, Progress, Source, ready_targets, step};
@@ -7,7 +5,7 @@ use crate::{
     autoscale::queue::Phase, restart::BootTime, store::ControllerStore, workload::Workload,
 };
 
-pub(super) fn observe(
+pub(crate) fn observe(
     store: &mut ControllerStore,
     workload: &Workload,
     control: &mut Control,
@@ -37,6 +35,7 @@ pub(super) fn observe(
             "queue report unavailable, expired, or from a previous controller or reporter",
         ));
     }
+
     let targets = ready_targets(store, workload)?;
     if workload.desired_replicas == 0
         && !store
@@ -48,6 +47,7 @@ pub(super) fn observe(
             "waiting for owned launch termination and disk cleanup before activation",
         ));
     }
+
     if sample.report.workers.len() != targets.len()
         || !sample
             .report
@@ -59,6 +59,7 @@ pub(super) fn observe(
             "queue report does not cover every current ready worker attempt",
         ));
     }
+
     let changed = control.demand.as_ref().is_none_or(|old| match old {
         Demand::Queue(old) => {
             old.report.authority != sample.report.authority
@@ -82,6 +83,7 @@ pub(super) fn observe(
     if changed {
         control.window = None;
     }
+
     control.demand = Some(Demand::Queue(sample.clone()));
     let desired = desired(
         sample.report.queued,
@@ -116,6 +118,7 @@ pub(super) fn observe(
             }
             _ => {}
         }
+
         control.window = None;
         return Err(io::Error::other(match operation.phase {
             Phase::Cancelling { .. } => {
@@ -125,6 +128,7 @@ pub(super) fn observe(
             _ => "waiting for selected worker to stop claiming tasks and acknowledge idle",
         }));
     }
+
     let direction = match desired.cmp(&workload.desired_replicas) {
         Ordering::Greater => Direction::Up,
         Ordering::Less => Direction::Down,

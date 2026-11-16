@@ -78,8 +78,6 @@ impl Debug for Accepted {
     }
 }
 
-/// Negotiation is owned by the selected connection, including its cancellation lease.
-/// No transport, authentication, or multiplexing implementation is duplicated here.
 pub(crate) struct Behaviour {
     protocols: Vec<StreamProtocol>,
     maximum: usize,
@@ -116,6 +114,7 @@ impl Behaviour {
             let _ = reply.send(Err(Error::Overloaded));
             return;
         }
+
         let active = self
             .leases
             .get(&connection)
@@ -124,6 +123,7 @@ impl Behaviour {
             let _ = reply.send(Err(Error::Closed));
             return;
         }
+
         self.opens.push_back(ToSwarm::NotifyHandler {
             peer_id: peer,
             handler: NotifyHandler::One(connection),
@@ -154,6 +154,7 @@ impl Behaviour {
 
 impl NetworkBehaviour for Behaviour {
     type ConnectionHandler = Handler;
+
     type ToSwarm = Incoming;
 
     fn handle_established_inbound_connection(
@@ -194,12 +195,14 @@ impl NetworkBehaviour for Behaviour {
         if self.incoming.len() >= self.maximum {
             return;
         }
+
         let Some((identity, lease)) = self.leases.get(&id) else {
             return;
         };
         if *identity != peer || lease.is_cancelled() {
             return;
         }
+
         self.incoming.push_back(Incoming {
             peer,
             protocol: accepted.protocol,
@@ -213,6 +216,7 @@ impl NetworkBehaviour for Behaviour {
         if let Some(open) = self.opens.pop_front() {
             return Poll::Ready(open);
         }
+
         if let Some(event) = self.incoming.pop_front() {
             return Poll::Ready(ToSwarm::GenerateEvent(event));
         }
@@ -238,10 +242,15 @@ impl Drop for Handler {
 
 impl ConnectionHandler for Handler {
     type FromBehaviour = Open;
+
     type ToBehaviour = Accepted;
+
     type InboundProtocol = Protocols;
+
     type OutboundProtocol = Protocols;
+
     type InboundOpenInfo = ();
+
     type OutboundOpenInfo = Open;
 
     fn listen_protocol(&self) -> SubstreamProtocol<Self::InboundProtocol> {
@@ -254,6 +263,7 @@ impl ConnectionHandler for Handler {
             let _ = open.reply.send(Err(Error::Overloaded));
             return;
         }
+
         self.opens.push_back(open);
     }
 
@@ -272,6 +282,7 @@ impl ConnectionHandler for Handler {
                     .with_timeout(Duration::from_secs(10)),
             });
         }
+
         if let Some(event) = self.incoming.pop_front() {
             return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(event));
         }
@@ -327,25 +338,36 @@ impl ConnectionHandler for Handler {
 }
 
 pub(crate) struct Protocols(Vec<StreamProtocol>);
+
 impl UpgradeInfo for Protocols {
     type Info = StreamProtocol;
+
     type InfoIter = Vec<StreamProtocol>;
+
     fn protocol_info(&self) -> Self::InfoIter {
         self.0.clone()
     }
 }
+
 impl<C> InboundUpgrade<C> for Protocols {
     type Output = (C, StreamProtocol);
+
     type Error = Infallible;
+
     type Future = Ready<std::result::Result<Self::Output, Self::Error>>;
+
     fn upgrade_inbound(self, socket: C, protocol: Self::Info) -> Self::Future {
         ready(Ok((socket, protocol)))
     }
 }
+
 impl<C> OutboundUpgrade<C> for Protocols {
     type Output = (C, StreamProtocol);
+
     type Error = Infallible;
+
     type Future = Ready<std::result::Result<Self::Output, Self::Error>>;
+
     fn upgrade_outbound(self, socket: C, protocol: Self::Info) -> Self::Future {
         ready(Ok((socket, protocol)))
     }

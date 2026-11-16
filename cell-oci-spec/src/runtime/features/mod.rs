@@ -1,10 +1,12 @@
-//! Declarative runtime feature reporting, not a host capability probe.
 mod models;
+
+pub use models::*;
+
 use crate::{
     ValidationError,
     validation::{invalid, version},
 };
-pub use models::*;
+
 fn validate_features(value: &Features) -> Result<(), ValidationError> {
     version(&value.oci_version_min).map_err(|e| e.at("ociVersionMin"))?;
     version(&value.oci_version_max).map_err(|e| e.at("ociVersionMax"))?;

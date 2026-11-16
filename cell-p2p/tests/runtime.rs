@@ -1,9 +1,4 @@
-//! Real loopback TCP/Noise/Yamux operations, without a controller or KVM.
-
-use std::collections::BTreeSet;
-use std::io;
-use std::net::Ipv4Addr;
-use std::time::Duration;
+use std::{collections::BTreeSet, io, net::Ipv4Addr, time::Duration};
 
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId, Runtime};
 use libp2p::multiaddr::Protocol;
@@ -724,7 +719,7 @@ async fn test_management_stream_reserve_survives_full_application_pool_and_denie
 }
 
 #[test]
-fn explicit_ip_addresses_include_advertised_listeners_peers_and_relay_hops()
+fn test_explicit_ip_addresses_include_advertised_listeners_peers_and_relay_hops()
 -> Result<(), Box<dyn std::error::Error>> {
     let remote = Identity::generate().peer_id();
     let relay = Identity::generate().peer_id();

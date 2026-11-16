@@ -1,5 +1,3 @@
-//! Attempt-scoped TCP forwarding and bounded, cancellable stream relays.
-
 use std::{
     io::{self, Read, Write},
     mem,
@@ -16,63 +14,57 @@ use std::{
 use serde::{Deserialize, Serialize};
 use socket2::Socket;
 
-/// Forwarding protocol, independent of application-management messages.
 pub const VERSION: u32 = crate::VERSION;
-/// Guest service that connects exclusively to declared guest loopback ports.
+
 pub const PORT: u32 = 1026;
-/// Maximum declared TCP publications per instance.
+
 pub const MAX_PORTS: usize = 16;
-/// Maximum concurrent connections, including handshakes, per instance and side.
+
 pub const MAX_CONNECTIONS: usize = 16;
-/// Bounded handshake and guest TCP connection timeout.
+
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
 const POLL: Duration = Duration::from_millis(200);
 const IDLE: Duration = Duration::from_secs(300);
 const STACK: usize = 256 * 1024;
 
-/// One connection request. Payload bytes follow only after acceptance.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    /// Forwarding protocol version.
     pub version: u32,
-    /// Expected immutable VM boot identity.
+
     pub attempt: String,
-    /// A port declared in this boot's immutable configuration.
+
     pub port: NonZeroU16,
 }
 
-/// Bounded connection acceptance. A failed connection is never replayed.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Response {
-    /// Forwarding protocol version.
     pub version: u32,
-    /// Actual VM boot identity.
+
     pub attempt: String,
-    /// Whether the declared loopback TCP connection was established.
+
     pub accepted: bool,
 }
 
-/// Absolute deadline for a framed forwarding handshake, including partial reads.
 pub struct Handshake {
     socket: Socket,
     deadline: Instant,
 }
 
 impl Handshake {
-    /// Start one handshake deadline before consuming any peer-controlled bytes.
     pub fn new(socket: Socket) -> Self {
         Self {
             socket,
             deadline: Instant::now() + CONNECT_TIMEOUT,
         }
     }
-    /// Continue with opaque stream bytes after the successful response.
+
     pub fn into_socket(self) -> Socket {
         self.socket
     }
-    /// Remaining budget for the guest TCP connect after the request was read.
+
     pub fn remaining(&self) -> io::Result<Duration> {
         let duration = self.deadline.saturating_duration_since(Instant::now());
         if duration.is_zero() {
@@ -95,12 +87,12 @@ impl Write for Handshake {
         self.socket.set_write_timeout(Some(self.remaining()?))?;
         self.socket.write(bytes)
     }
+
     fn flush(&mut self) -> io::Result<()> {
         self.socket.flush()
     }
 }
 
-/// One owner for connection workers. Dropping it cancels and joins every worker.
 #[derive(Default)]
 pub struct Connections {
     stop: Arc<AtomicBool>,
@@ -108,7 +100,6 @@ pub struct Connections {
 }
 
 impl Connections {
-    /// Admit one bounded connection, or drop it when the service is full.
     pub fn spawn(
         &mut self,
         work: impl FnOnce(Arc<AtomicBool>) -> io::Result<()> + Send + 'static,
@@ -120,9 +111,11 @@ impl Connections {
                 self.jobs.push(job);
             }
         }
+
         if self.stop.load(Ordering::Acquire) || self.jobs.len() >= MAX_CONNECTIONS {
             return Ok(false);
         }
+
         let stop = Arc::clone(&self.stop);
         self.jobs.push(
             thread::Builder::new()
@@ -157,6 +150,7 @@ impl Activity {
         self.last
             .fetch_max(self.origin.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
+
     fn cancelled(&self) -> bool {
         if self
             .origin
@@ -170,7 +164,6 @@ impl Activity {
     }
 }
 
-/// Maximum payload of one forwarding data frame.
 pub const DATA_LIMIT: usize = 16 * 1024;
 
 fn retry(error: &io::Error) -> bool {
@@ -203,6 +196,7 @@ fn receive_exact(source: &mut Socket, bytes: &mut [u8], activity: &Activity) -> 
         if count == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
+
         offset += count;
     }
     Ok(())
@@ -236,6 +230,7 @@ fn encode(mut tcp: Socket, mut transport: Socket, activity: &Activity) -> io::Re
         if count == 0 {
             return Ok(());
         }
+
         send(&mut transport, &bytes[..count], activity)?;
     }
 }
@@ -250,18 +245,16 @@ fn decode(mut transport: Socket, tcp: &mut Socket, activity: &Activity) -> io::R
             tcp.shutdown(Shutdown::Write)?;
             return Ok(());
         }
+
         if count > DATA_LIMIT {
             return Err(io::Error::other("oversized TCP data frame"));
         }
+
         receive_exact(&mut transport, &mut bytes[..count], activity)?;
         send(tcp, &bytes[..count], activity)?;
     }
 }
 
-/// Relay TCP through framed vsock data with backpressure and cancellation.
-/// A zero-length frame closes only the TCP write half. A final receipt ensures
-/// neither side closes Firecracker's transport before the peer consumed its FIN.
-/// Uses two bounded-stack workers and at most 32 KiB of payload buffers.
 pub fn relay(tcp: Socket, mut transport: Socket, stop: Arc<AtomicBool>) -> io::Result<()> {
     tcp.set_recv_buffer_size(64 * 1024)?;
     tcp.set_send_buffer_size(64 * 1024)?;
@@ -269,6 +262,7 @@ pub fn relay(tcp: Socket, mut transport: Socket, stop: Arc<AtomicBool>) -> io::R
         socket.set_read_timeout(Some(POLL))?;
         socket.set_write_timeout(Some(POLL))?;
     }
+
     let mut tcp_copy = tcp.try_clone()?;
     let wire_read = transport.try_clone()?;
     let wire_write = transport.try_clone()?;
@@ -293,6 +287,7 @@ pub fn relay(tcp: Socket, mut transport: Socket, stop: Arc<AtomicBool>) -> io::R
     if result.is_err() {
         activity.failed.store(true, Ordering::Release);
     }
+
     let returned = worker
         .join()
         .map_err(|_| io::Error::other("TCP relay worker panicked"))?;
@@ -308,16 +303,16 @@ pub fn relay(tcp: Socket, mut transport: Socket, stop: Arc<AtomicBool>) -> io::R
 
 #[cfg(test)]
 mod tests {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+
     use super::*;
-    use std::os::fd::OwnedFd;
-    use std::os::unix::net::UnixStream;
 
     fn socket(stream: UnixStream) -> Socket {
         OwnedFd::from(stream).into()
     }
 
     #[test]
-    fn half_close_preserves_full_request_and_reverse_response() -> io::Result<()> {
+    fn test_half_close_preserves_full_request_and_reverse_response() -> io::Result<()> {
         let (mut client, left) = UnixStream::pair()?;
         let (right, mut server) = UnixStream::pair()?;
         let (host_wire, guest_wire) = UnixStream::pair()?;
@@ -354,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_interrupts_two_idle_directions() -> io::Result<()> {
+    fn test_cancellation_interrupts_two_idle_directions() -> io::Result<()> {
         let (_client, left) = UnixStream::pair()?;
         let (right, _server) = UnixStream::pair()?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -373,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_handshake_bytes_do_not_extend_absolute_deadline() -> io::Result<()> {
+    fn test_partial_handshake_bytes_do_not_extend_absolute_deadline() -> io::Result<()> {
         let (source, mut client) = UnixStream::pair()?;
         let writer = thread::spawn(move || {
             for _ in 0..20 {
@@ -396,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn connection_limit_includes_workers_that_are_waiting_for_input() -> io::Result<()> {
+    fn test_connection_limit_includes_workers_that_are_waiting_for_input() -> io::Result<()> {
         let mut pool = Connections::default();
         for _ in 0..MAX_CONNECTIONS {
             assert!(pool.spawn(|stop| {

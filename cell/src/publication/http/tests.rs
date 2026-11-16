@@ -1,10 +1,3 @@
-//! Exercise live HTTP sockets, cancellation and exact-attempt accounting without KVM.
-use crate::{
-    network::{Backends, Destination},
-    runtime::Channel,
-    testing::free_address,
-};
-
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpStream},
@@ -15,6 +8,11 @@ use std::{
 };
 
 use super::*;
+use crate::{
+    network::{Backends, Destination},
+    runtime::Channel,
+    testing::free_address,
+};
 
 struct TestGuest {
     stream: UnixStream,
@@ -66,14 +64,17 @@ impl Read for TestGuest {
         self.stream.read(bytes)
     }
 }
+
 impl Write for TestGuest {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.stream.write(bytes)
     }
+
     fn flush(&mut self) -> io::Result<()> {
         self.stream.flush()
     }
 }
+
 impl Drop for TestGuest {
     fn drop(&mut self) {
         let _ = self.stream.shutdown(Shutdown::Write);

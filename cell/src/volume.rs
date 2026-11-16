@@ -1,5 +1,3 @@
-//! Named local storage identities, requests, and immutable attachment settings.
-
 use std::{collections::BTreeSet, fmt, io, slice, str::FromStr};
 
 use serde::{Deserialize, Serialize};
@@ -8,141 +6,108 @@ use crate::domain::{
     AttemptId, InstanceId, NodeId, RequestId, Runtime, VolumeId, WorkloadId, WorkspaceId,
 };
 
-/// Idempotent named-volume provisioning request.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
-    /// Owning enrolled worker. Omission selects controller-local storage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<NodeId>,
-    /// Retained identity across response loss.
+
     pub request_id: RequestId,
-    /// Explicit allocation settings.
+
     pub spec: VolumeSpec,
 }
 
-/// Idempotent deletion, separate from application lifecycle requests.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveRequest {
-    /// Stable identity across deletion retries.
     pub request_id: RequestId,
 }
 
-/// Operator-visible retained references; no host backing paths are exposed.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Inspection {
-    /// Durable allocation and lifecycle.
     pub volume: Volume,
-    /// Observed process receipt; attachment still requires acquiring disk locks.
+
     pub ownership: Ownership,
-    /// Retained instances, including stopped and deleting instances.
+
     pub instances: Vec<InstanceId>,
-    /// Pending image-acquisition requests that have pinned this volume.
+
     pub runs: Vec<RequestId>,
-    /// Declarative revisions that pin this disk, even before acquisition admission.
+
     #[serde(default)]
     pub workloads: Vec<WorkloadId>,
-    /// Shared workspaces that independently retain this backing disk.
+
     pub workspaces: Vec<WorkspaceId>,
 }
 
-/// Current disk-owner observation, independent of allocation lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Ownership {
-    /// No current disk-lease observation is available from the owning worker.
-    RemoteUnknown {
-        /// Storage remains pinned to this enrolled node.
-        worker: NodeId,
-    },
-    /// No surviving child or unresolved launch is recorded.
+    RemoteUnknown { worker: NodeId },
+
     Available,
-    /// An independent worker has claimed the disk before spawning its child.
-    Reserved {
-        /// Provisioning or application attempt holding the claim.
-        attempt: AttemptId,
-    },
-    /// A live parent is recording a child-creation result.
-    Starting {
-        /// Attempt that authorized process creation.
-        attempt: AttemptId,
-    },
-    /// The actual formatter or VMM process is still alive.
-    Running {
-        /// Attempt whose child owns the disk.
-        attempt: AttemptId,
-    },
-    /// A parent died during spawn; a host reboot is required to prove quiescence.
-    Uncertain {
-        /// Attempt whose unobserved child keeps the disk fenced.
-        attempt: AttemptId,
-    },
-    /// Permanent tombstone prevents any subsequent attachment.
+
+    Reserved { attempt: AttemptId },
+
+    Starting { attempt: AttemptId },
+
+    Running { attempt: AttemptId },
+
+    Uncertain { attempt: AttemptId },
+
     Removed,
 }
 
-/// Concurrent provisioning jobs, including unfinished failed or deleting jobs.
 pub(crate) const MAX_PROVISIONING_JOBS: usize = 2;
-/// Minimum managed ext4 filesystem allocation.
+
 pub const MIN_SIZE_MIB: u64 = 32;
-/// Maximum explicitly allocated local volume, one TiB.
+
 pub const MAX_SIZE_MIB: u64 = 1024 * 1024;
 
-/// Original user selection, before resolving a mutable volume name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MountRequest {
-    /// A volume name or immutable ID. Host paths are never accepted.
     pub volume: String,
-    /// Absolute directory in the guest application filesystem.
+
     pub target: String,
-    /// Still takes exclusive attachment ownership.
+
     #[serde(default)]
     pub read_only: bool,
 }
 
-/// A volume selection pinned before image acquisition and instance creation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
-    /// Immutable local volume identity.
     pub volume: VolumeId,
-    /// Absolute application directory, fixed before boot.
+
     pub target: String,
-    /// Read-only access in both Firecracker and the guest.
+
     pub read_only: bool,
 }
 
-/// Fixed capacity and initial filesystem ownership, independent of any instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VolumeSpec {
-    /// Operator name, unique until removal completes.
     pub name: String,
-    /// Preallocated disk capacity in MiB.
+
     pub size_mib: u64,
-    /// Numeric guest UID owning the initially empty filesystem root.
+
     pub uid: u32,
-    /// Numeric guest GID owning that root.
+
     pub gid: u32,
-    /// Initial filesystem features. Quota storage remains exclusively attached.
+
     #[serde(default)]
     pub filesystem: Filesystem,
-    /// The runtime whose instances mount the volume: an ext4 disk for
-    /// Firecracker, a Docker named volume for Docker.
+
     #[serde(default)]
     pub runtime: Runtime,
 }
 
-/// Filesystem features fixed when the initially empty disk is formatted.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Filesystem {
-    /// Ordinary ext4 with caller-selected initial ownership.
     #[default]
     Ext4,
-    /// Ext4 user quotas with ten percent reserved for root-owned control metadata.
+
     Ext4Quota,
 }
 
@@ -179,46 +144,37 @@ impl FromStr for Filesystem {
     }
 }
 
-/// Durable volume lifecycle, separate from its attachment owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VolumeState {
-    /// Provisioning is accepted; the disk is not yet available for attachment.
     Creating,
-    /// Formatting and publication completed and their worker terminated.
+
     Ready,
-    /// Provisioning failed. Removal still confirms formatter termination.
-    Failed {
-        /// Bounded operator diagnostic.
-        reason: String,
-    },
-    /// Explicit deletion was accepted after checking all retained references.
+
+    Failed { reason: String },
+
     Deleting,
-    /// Owned files are gone; request and name-reuse protection remain durable.
+
     Removed,
 }
 
-/// Durable named disk record. Process and mount ownership use disk leases.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Volume {
-    /// Owning enrolled worker; absent means the controller's local worker.
-    /// Storage never changes nodes through placement or name reuse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<NodeId>,
-    /// Storage identity, independent of application instances.
+
     pub id: VolumeId,
-    /// Original provisioning request.
+
     pub request_id: RequestId,
-    /// Stable provisioning attempt, not a user-visible application instance.
+
     pub attempt: AttemptId,
-    /// Immutable allocation settings.
+
     pub spec: VolumeSpec,
-    /// Last authoritative provisioning or deletion observation.
+
     pub state: VolumeState,
 }
 
 impl VolumeSpec {
-    /// Validate allocation limits and numeric ownership before side effects.
     pub fn validate(&self) -> io::Result<()> {
         validate_name(&self.name)?;
         if self.runtime == Runtime::Docker
@@ -228,6 +184,7 @@ impl VolumeSpec {
                 "docker volumes start root-owned and support no filesystem options",
             ));
         }
+
         if self.filesystem == Filesystem::Ext4Quota
             && (self.uid != 0 || self.gid != 0 || self.size_mib < 128)
         {
@@ -235,6 +192,7 @@ impl VolumeSpec {
                 "quota storage requires at least 128 MiB and root ownership",
             ));
         }
+
         if !(MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(&self.size_mib)
             || self.uid == u32::MAX
             || self.gid == u32::MAX
@@ -247,7 +205,6 @@ impl VolumeSpec {
     }
 }
 
-/// Validate a volume name or immutable UUID selector.
 pub fn validate_selector(target: &str) -> io::Result<()> {
     if target.parse::<VolumeId>().is_err() {
         validate_name(target)?;
@@ -255,7 +212,6 @@ pub fn validate_selector(target: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Validate the name namespace separately from immutable UUID selectors.
 pub fn validate_name(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name.len() > 64
@@ -275,7 +231,6 @@ pub fn validate_name(name: &str) -> io::Result<()> {
 pub use cell_protocol::volume::validate_targets;
 
 impl MountRequest {
-    /// Validate names, targets, and duplicate disk selections before resolution.
     pub fn validate_all(mounts: &[Self]) -> io::Result<()> {
         validate_targets(mounts.iter().map(|mount| mount.target.as_str()))?;
         let mut volumes = BTreeSet::new();
@@ -291,6 +246,7 @@ impl MountRequest {
 
 impl FromStr for MountRequest {
     type Err = io::Error;
+
     fn from_str(input: &str) -> Result<Self, Self::Err> {
         let mut volume = None;
         let mut target = None;
@@ -312,6 +268,7 @@ impl FromStr for MountRequest {
                 }
             }
         }
+
         let mount = Self {
             volume: volume.ok_or_else(|| io::Error::other("mount requires volume=NAME"))?,
             target: target.ok_or_else(|| io::Error::other("mount requires target=/directory"))?,
@@ -322,7 +279,6 @@ impl FromStr for MountRequest {
     }
 }
 
-/// Parse an explicit binary capacity; bare numbers and rounding are rejected.
 pub fn parse_size(value: &str) -> io::Result<u64> {
     for (unit, multiplier) in [("MiB", 1), ("GiB", 1024), ("TiB", 1024 * 1024)] {
         if let Some(number) = value.strip_suffix(unit) {
@@ -343,9 +299,10 @@ pub fn parse_size(value: &str) -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn mount_boundary_rejects_host_paths_sharing_duplicates_and_escaping_targets() -> io::Result<()>
-    {
+    fn test_mount_boundary_rejects_host_paths_sharing_duplicates_and_escaping_targets()
+    -> io::Result<()> {
         for input in [
             "source=/home/user,target=/data",
             "volume=data,target=/data,mode=shared",
@@ -366,8 +323,10 @@ mod tests {
         assert!(validate_targets(["/data", "/database"]).is_ok());
         Ok(())
     }
+
     #[test]
-    fn capacity_parser_rejects_ambiguous_overflowing_or_out_of_range_sizes() -> io::Result<()> {
+    fn test_capacity_parser_rejects_ambiguous_overflowing_or_out_of_range_sizes() -> io::Result<()>
+    {
         assert_eq!(parse_size("10GiB")?, 10240);
         assert_eq!(parse_size("1TiB")?, MAX_SIZE_MIB);
         for value in [

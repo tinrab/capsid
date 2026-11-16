@@ -1,12 +1,12 @@
-//! Supported filesystem metadata at the OCI layer boundary.
-
 use std::io;
 
-use crate::archive::decimal;
-
-use crate::layout::{ImageError, input_error, invalid};
+use crate::{
+    archive::decimal,
+    layout::{ImageError, input_error, invalid},
+};
 
 const MIN_TIME_NS: i128 = -2_147_483_648_000_000_000;
+
 // umoci's Lutimes converts through time.Time.UnixNano. Later instants wrap.
 const MAX_TIME_NS: i128 = i64::MAX as i128;
 
@@ -26,6 +26,7 @@ pub(crate) fn validate(entry: &crate::archive::Entry<'_>) -> Result<(), ImageErr
             )));
         }
     }
+
     let header = &entry.header;
     for (raw, value) in [
         (&header.as_old().uid[..], header.uid()),
@@ -37,6 +38,7 @@ pub(crate) fn validate(entry: &crate::archive::Entry<'_>) -> Result<(), ImageErr
             ));
         }
     }
+
     let mut mtime_override = false;
     let mut atime_override = false;
     for extension in &entry.pax {
@@ -87,10 +89,12 @@ pub(crate) fn validate(entry: &crate::archive::Entry<'_>) -> Result<(), ImageErr
             }
         }
     }
+
     if !mtime_override {
         let header = &entry.header;
         header_timestamp(&header.as_old().mtime, header.mtime())?;
     }
+
     if !atime_override && let Some(header) = entry.header.as_gnu() {
         header_timestamp(&header.atime, header.atime())?;
     }
@@ -105,6 +109,7 @@ fn header_timestamp(raw: &[u8; 12], parsed: io::Result<u64>) -> Result<(), Image
         for &byte in &raw[1..] {
             value = (value << 8) | i128::from(byte);
         }
+
         if raw[0] & 0x40 != 0 {
             value -= 1_i128 << 95;
         }
@@ -141,6 +146,7 @@ fn timestamp(value: &[u8]) -> Result<(), ImageError> {
     if !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(invalid("invalid OCI PAX timestamp fraction"));
     }
+
     if fraction
         .as_bytes()
         .get(9..)
@@ -150,6 +156,7 @@ fn timestamp(value: &[u8]) -> Result<(), ImageError> {
             "unsupported OCI timestamp precision; require exact nanoseconds",
         ));
     }
+
     let digits = &fraction[..fraction.len().min(9)];
     let nanoseconds = if digits.is_empty() {
         0

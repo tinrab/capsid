@@ -1,12 +1,3 @@
-//! Administrator actions use the selected protected local or SSH daemon API.
-
-use crate::{output::JsonFile, peer};
-use cell::{
-    client::Client,
-    cluster::{ControlTransport, Endpoint, Grant, Info, InitRequest, Role, TokenRequest},
-    domain::NodeId,
-};
-use clap::Subcommand;
 use std::{
     fs::{File, OpenOptions},
     io::{self, Write},
@@ -16,48 +7,57 @@ use std::{
     time::Duration,
 };
 
+use cell::{
+    client::Client,
+    cluster::{ControlTransport, Endpoint, Grant, Info, InitRequest, Role, TokenRequest},
+    domain::NodeId,
+};
+use clap::Subcommand;
+
+use crate::{output::JsonFile, peer};
+
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Promote the selected standalone node and listen on an explicit private address.
     Init {
         #[arg(long)]
         endpoint: Endpoint,
-        /// Opt in to libp2p using an explicit host networking profile.
+
         #[arg(long)]
         peer_config: Option<PathBuf>,
-        /// Select control independently of peer data (default: libp2p with a profile, otherwise tcp).
+
         #[arg(long)]
         control_transport: Option<ControlTransport>,
     },
-    /// Show the cluster's public identity and private management endpoint.
+
     Inspect,
-    /// Show controller transport selection, peer authority, and live networking diagnostics.
+
     Networking,
-    /// Show the controller group: members, leader, term, and log position.
+
     Controllers {
         #[arg(long)]
         json: bool,
     },
-    /// Remove a controller from the group through joint consensus. Run against
-    /// the leader. The removed controller keeps a copy of the CA key.
-    ControllerRemove { member: u64 },
-    /// Inspect enrolled attachment relays and control availability.
+
+    ControllerRemove {
+        member: u64,
+    },
+
     Relays,
-    /// Inspect enrolled management peer bindings and their certificate expirations.
+
     Peers,
-    /// Replace a retained peer key using an explicit expected identity and signed proof.
+
     ReplacePeer {
         #[arg(long)]
         expected: cell_p2p::PeerId,
         #[arg(long)]
         proof: PathBuf,
     },
-    /// List enrolled nodes and their worker connection state.
+
     Nodes {
         #[arg(long)]
         json: bool,
     },
-    /// Write a secret short-lived enrollment file for one worker or proxy.
+
     Token {
         #[arg(long)]
         output: PathBuf,
@@ -66,20 +66,24 @@ pub enum Commands {
         #[arg(long,default_value="900",value_parser=clap::value_parser!(u32).range(1..=3600))]
         ttl_seconds: u32,
     },
-    /// Deny all certificates and enrollment retries for one node.
-    Revoke { node: NodeId },
-    /// Inspect a proxy's retained route ownership and any external fencing receipt.
-    ProxyOwnership { node: NodeId },
-    /// Release inspected ownership after externally stopping the proxy and all relays.
+
+    Revoke {
+        node: NodeId,
+    },
+
+    ProxyOwnership {
+        node: NodeId,
+    },
+
     FenceProxy {
         node: NodeId,
         #[arg(long)]
         expected_sha256: String,
-        /// Record the external action that stopped this proxy. Credential revocation is insufficient.
+
         #[arg(long)]
         evidence: String,
     },
-    /// Disable new placement and replace stateless services. Retain jobs and data.
+
     Drain {
         node: NodeId,
         #[arg(long,default_value="300",value_parser=clap::value_parser!(u32).range(1..=86400))]
@@ -91,15 +95,17 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Re-enable future placement without reverting accepted service replacements.
+
     Resume {
         node: NodeId,
         #[arg(long)]
         request_id: Option<cell::domain::RequestId>,
     },
-    /// Show retained ownership and drain progress.
-    DrainStatus { node: NodeId },
-    /// Sign a retained request for an existing worker or proxy, retiring its old credentials.
+
+    DrainStatus {
+        node: NodeId,
+    },
+
     Recover {
         node: NodeId,
         #[arg(long)]
@@ -257,6 +263,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if result.is_err() {
                 let _ = std::fs::remove_file(&output);
             }
+
             result?;
             writeln!(
                 crate::output::stdout(),
@@ -347,6 +354,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                 if superseded {
                     eprintln!("request {request_id} was superseded by a later scheduling change");
                 }
+
                 if superseded || detach || value.phase != cell::drain::Phase::Draining {
                     if json {
                         crate::print_json(&value)?;
@@ -386,11 +394,14 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                             writeln!(crate::output::stdout(), "{reason}")?;
                         }
                     }
+
                     if superseded || !detach && value.phase != cell::drain::Phase::Drained {
                         return Ok(ExitCode::FAILURE);
                     }
+
                     break;
                 }
+
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 value = client.get(&path).await?;
             }
@@ -406,6 +417,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     "recovery request does not match the selected node",
                 ));
             }
+
             let file = JsonFile::create(&output)?;
             let certificate: cell::cluster::RecoveryCertificate =
                 client.post("/v1/cluster/recover", &request).await?;

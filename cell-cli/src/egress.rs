@@ -1,5 +1,3 @@
-//! Restricted-network catalogue administration; upstream values stay in secrets.
-
 use std::{
     fs::File,
     io::{self, Read},
@@ -7,7 +5,6 @@ use std::{
     process::ExitCode,
 };
 
-use crate::instances;
 use cell::{
     client::Client,
     domain::{EgressGrantId, RequestId},
@@ -19,18 +16,21 @@ use cell::{
 };
 use clap::Subcommand;
 
+use crate::instances;
+
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Inspect the current attempt's grant by instance name or ID.
-    Status { target: String },
-    /// Inspect an execution grant, including charged usage and pending handlers.
+    Status {
+        target: String,
+    },
+
     Grant {
         id: EgressGrantId,
-        /// Include pinned policy/routes, remaining allowances, and outstanding cleanup.
+
         #[arg(long)]
         details: bool,
     },
-    /// List at most 64 retained operations in ID order, including uncertain outcomes.
+
     Operations {
         id: EgressGrantId,
         #[arg(long)]
@@ -38,13 +38,13 @@ pub enum Commands {
         #[arg(long, default_value = "all", value_name = "all|open|closed|uncertain")]
         state: OperationFilter,
     },
-    /// Revoke an execution grant permanently without changing its policy revision.
+
     Revoke {
         id: EgressGrantId,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// Publish a policy or broker JSON definition; updates require --expect.
+
     Put {
         name: String,
         #[arg(long)]
@@ -54,14 +54,16 @@ pub enum Commands {
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// List at most 64 current entries. Use the last name as --after to continue.
+
     Ls {
         #[arg(long)]
         after: Option<String>,
     },
-    /// Inspect a current name or immutable UUID:REVISION, including removed pins.
-    Inspect { target: String },
-    /// Remove an exact current revision's name; this does not revoke grants.
+
+    Inspect {
+        target: String,
+    },
+
     Rm {
         reference: Reference,
         #[arg(long)]
@@ -69,8 +71,6 @@ pub enum Commands {
     },
 }
 
-/// Pin a policy by name or `UUID:REVISION`. A `brokered:` prefix keeps public
-/// access and adds the policy's broker routes; otherwise egress is restricted.
 pub async fn selection(client: &Client, selector: &str) -> io::Result<EgressPolicy> {
     let (brokered, selector) = match selector.strip_prefix("brokered:") {
         Some(selector) => (true, selector),
@@ -124,6 +124,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                 use std::fmt::Write as _;
                 write!(path, "&after={after}").map_err(io::Error::other)?;
             }
+
             let page: OperationPage = client.get(&path).await?;
             crate::print_json(&page)?;
         }
@@ -153,6 +154,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     "network definition exceeds 64 KiB",
                 ));
             }
+
             let definition: Definition = serde_json::from_slice(&bytes)?;
             definition.validate()?;
             let request_id = request_id.unwrap_or_default();
@@ -174,6 +176,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if let Some(name) = &after {
                 access::validate_name(name)?;
             }
+
             let path = after.map_or_else(
                 || "/v1/egress".to_owned(),
                 |after| format!("/v1/egress?after={after}"),

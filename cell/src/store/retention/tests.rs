@@ -1,9 +1,11 @@
 use super::*;
-use crate::domain::{InstanceSpec, ObservedState, OperationKind, RequestId};
-use crate::restart::Origin;
+use crate::{
+    domain::{InstanceSpec, ObservedState, OperationKind, RequestId},
+    restart::Origin,
+};
 
 #[test]
-fn collection_batches_rotate_between_owners_with_large_histories()
+fn test_collection_batches_rotate_between_owners_with_large_histories()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
@@ -43,7 +45,7 @@ fn collection_batches_rotate_between_owners_with_large_histories()
 }
 
 #[test]
-fn collection_bounds_history_and_internal_receipts_without_forgetting_operator_replay()
+fn test_collection_bounds_history_and_internal_receipts_without_forgetting_operator_replay()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("controller.db");
@@ -138,8 +140,9 @@ fn collection_bounds_history_and_internal_receipts_without_forgetting_operator_r
     );
     Ok(())
 }
+
 #[test]
-fn current_attempt_lookup_uses_an_index() -> Result<(), Box<dyn std::error::Error>> {
+fn test_current_attempt_lookup_uses_an_index() -> Result<(), Box<dyn std::error::Error>> {
     let store = ControllerStore::open(std::path::Path::new(":memory:"))?;
     let mut query = store.connection.prepare(
         "EXPLAIN QUERY PLAN SELECT 1 FROM instances WHERE json_extract(record,'$.attempt')=?1",

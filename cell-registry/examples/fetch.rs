@@ -1,8 +1,7 @@
-//! Development driver for registry acquisition, independent of the Cell daemon.
+use std::{collections::HashSet, io::Read, path::PathBuf, time::Duration};
 
 use cell_registry::{RegistryClient, RegistryOptions, RegistryReference, ResolvedImage};
 use clap::Parser;
-use std::{collections::HashSet, io::Read, path::PathBuf, process::ExitCode, time::Duration};
 
 #[derive(Parser)]
 struct Args {
@@ -26,21 +25,13 @@ struct Args {
 }
 
 #[tokio::main]
-async fn main() -> ExitCode {
-    match run(Args::parse()).await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("registry-fetch: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Args::parse();
     let mut roots = Vec::new();
     for path in args.ca {
         roots.push(std::fs::read(path)?);
     }
+
     let client = RegistryClient::create(RegistryOptions {
         insecure_registries: HashSet::from_iter(args.insecure_registry),
         root_certificates: roots,
@@ -66,12 +57,15 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     if image.reference() != &requested {
         return Err("saved resolution belongs to a different reference".into());
     }
+
     if let Some(path) = args.plan_out {
         std::fs::write(path, serde_json::to_vec(&image)?)?;
     }
+
     if let Some(path) = args.layout {
         session.fetch_layout(&image, &path).await?;
     }
+
     println!(
         "{}",
         serde_json::to_string(

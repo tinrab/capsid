@@ -1,3 +1,5 @@
+use std::{error::Error, fs, path::PathBuf};
+
 use super::*;
 use crate::{
     cluster::{
@@ -9,7 +11,6 @@ use crate::{
     supervisor,
     testing::free_address,
 };
-use std::{error::Error, fs, path::PathBuf};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -88,8 +89,9 @@ async fn fixture_transport(
 }
 
 fn configure_peers(controller: &Path, worker: &Path) -> io::Result<()> {
-    use cell_p2p::{Config, Identity, Limits, Peer};
     use std::collections::BTreeSet;
+
+    use cell_p2p::{Config, Identity, Limits, Peer};
     let controller_id = Identity::create(&controller.join("peer"))
         .map_err(io::Error::other)?
         .peer_id();
@@ -224,8 +226,8 @@ async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn expired_tls_credentials_recover_with_the_same_node_and_unchanged_worker_history() -> Result
-{
+async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_worker_history()
+-> Result {
     let (root, service, worker) = fixture(2 * CERT_SECONDS).await?;
     let before = load_membership(&worker)?;
     let journal = fs::read(worker.join("worker.db"))?;
@@ -263,7 +265,7 @@ async fn expired_tls_credentials_recover_with_the_same_node_and_unchanged_worker
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn superseded_recovery_receipts_never_reactivate_old_credentials_and_changed_requests_fail()
+async fn test_superseded_recovery_receipts_never_reactivate_old_credentials_and_changed_requests_fail()
 -> Result {
     let (root, service, worker) = fixture(0).await?;
     let old = load_membership(&worker)?;
@@ -298,7 +300,8 @@ async fn superseded_recovery_receipts_never_reactivate_old_credentials_and_chang
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn failed_recovery_transaction_preserves_the_original_credential_and_can_retry() -> Result {
+async fn test_failed_recovery_transaction_preserves_the_original_credential_and_can_retry() -> Result
+{
     let (root, service, worker) = fixture(0).await?;
     let old = load_membership(&worker)?;
     let request = recovery_request(&worker, false)?;
@@ -336,7 +339,7 @@ async fn failed_recovery_transaction_preserves_the_original_credential_and_can_r
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreign_requests_wrong_response_keys_and_revoked_workers_cannot_change_membership()
+async fn test_foreign_requests_wrong_response_keys_and_revoked_workers_cannot_change_membership()
 -> Result {
     let (root, service, worker) = fixture(0).await?;
     let original = fs::read(worker.join("membership.json"))?;
@@ -371,7 +374,7 @@ async fn foreign_requests_wrong_response_keys_and_revoked_workers_cannot_change_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn worker_lock_protects_preparation_and_installation_and_public_requests_contain_no_key()
+async fn test_worker_lock_protects_preparation_and_installation_and_public_requests_contain_no_key()
 -> Result {
     let (root, service, worker) = fixture(0).await?;
     let guard = lock(&worker)?;
@@ -392,7 +395,7 @@ async fn worker_lock_protects_preparation_and_installation_and_public_requests_c
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn expired_proxy_recovery_preserves_its_role_journal_and_route_files() -> Result {
+async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files() -> Result {
     let (root, service, proxy) = fixture_as(CERT_SECONDS + 60, Role::Proxy).await?;
     let before = load_membership_as(&proxy, Role::Proxy)?;
     let journal = fs::read(proxy.join("worker.db"))?;
@@ -474,7 +477,8 @@ async fn expired_proxy_recovery_preserves_its_role_journal_and_route_files() -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_actor_locks() -> Result {
+async fn test_proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_actor_locks()
+-> Result {
     let (root, service, proxy) = fixture_as(0, Role::Proxy).await?;
     let original = fs::read(proxy.join("membership.json"))?;
     let guard = lock(&proxy)?;
@@ -503,7 +507,7 @@ async fn proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_actor_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn superseded_proxy_recovery_and_revocation_never_reactivate_old_keys() -> Result {
+async fn test_superseded_proxy_recovery_and_revocation_never_reactivate_old_keys() -> Result {
     let (root, service, proxy) = fixture_as(0, Role::Proxy).await?;
     let first_request = cluster::proxy::recovery_request(&proxy, false)?;
     let first = service

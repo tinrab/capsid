@@ -16,7 +16,7 @@ fn config() -> BootConfig {
 }
 
 #[test]
-fn a_kernel_argument_round_trips_among_other_arguments() -> Result {
+fn test_a_kernel_argument_round_trips_among_other_arguments() -> Result {
     let argument = config().kernel_argument()?;
     assert!(!argument.contains(char::is_whitespace));
     let cmdline = format!("console=ttyS0 {argument} init=/init");
@@ -25,7 +25,7 @@ fn a_kernel_argument_round_trips_among_other_arguments() -> Result {
 }
 
 #[test]
-fn malformed_or_hostile_configurations_are_refused() -> Result {
+fn test_malformed_or_hostile_configurations_are_refused() -> Result {
     assert!(BootConfig::from_kernel_command_line("console=ttyS0").is_err());
     assert!(BootConfig::from_kernel_command_line("cell.boot=abc").is_err());
     assert!(BootConfig::from_kernel_command_line("cell.boot=zz").is_err());

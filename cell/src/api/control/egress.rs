@@ -1,18 +1,18 @@
-//! Restricted egress catalogue, grants, and operations.
+use std::{
+    io,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use axum::http::StatusCode;
+use serde_json::Value;
 
 use super::Owners;
 use crate::{
     api::{Action, ApiError, egress::local_owner, encode},
     domain, host,
 };
-use axum::http::StatusCode;
-use serde_json::Value;
-use std::{
-    io,
-    time::{SystemTime, UNIX_EPOCH},
-};
 
-pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners { worker, store, .. } = owners;
     match action {
         Action::EgressPut(request) => encode(store.put_egress(
@@ -53,6 +53,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     io::Error::other("network grant does not match the current execution").into(),
                 );
             }
+
             let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
             encode(store.inspect_egress_grant(grant.id, now)?)
         }

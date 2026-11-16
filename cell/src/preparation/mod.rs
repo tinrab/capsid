@@ -1,5 +1,3 @@
-//! Durable OCI image jobs and a local image catalog, separate from instances.
-
 pub(crate) mod assets;
 mod cache;
 mod executor;
@@ -16,8 +14,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_image::failure::FailureCategory;
-use cell_image::{ContentDigest, ImageDefaults, builder::MAX_SOURCE_BYTES};
+use assets::Assets;
+pub use cache::ConversionKey;
+use cell_image::{
+    ContentDigest, ImageDefaults, builder::MAX_SOURCE_BYTES, failure::FailureCategory,
+};
+pub use executor::run_worker;
+use executor::{Config, ExecutionState, Snapshot};
+pub(crate) use guard::recovery_blockers;
+pub use guard::run;
+pub use inspection::{
+    CacheFootprint, CachedPreparation, CachedSource, ImageCacheInspection, ImageInspection,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -30,35 +38,21 @@ use crate::{
     supervisor::{self, ProcessState, RuntimeMode},
     worker::DriverPaths,
 };
-use assets::Assets;
-use executor::{Config, ExecutionState, Snapshot};
 
-pub use cache::ConversionKey;
-pub use executor::run_worker;
-pub(crate) use guard::recovery_blockers;
-pub use guard::run;
-pub use inspection::{
-    CacheFootprint, CachedPreparation, CachedSource, ImageCacheInspection, ImageInspection,
-};
-
-/// Builder guest RAM: page cache for unpacking and formatting large images.
 const BUILDER_GUEST_MIB: u64 = 1024;
-/// Builder guest CPUs: decompression and formatting overlap.
+
 const BUILDER_VCPUS: u64 = 2;
-/// Builder reservation: guest RAM plus VMM and supervisor overhead.
+
 const BUILDER_MEMORY_MIB: u64 = BUILDER_GUEST_MIB + 128;
 
-/// Check guest bundle compatibility and artifact identities without modifying it.
 pub fn validate_guest_assets(path: &Path) -> io::Result<()> {
     Assets::load(path).map(|_| ())
 }
 
-/// The verified static guest agent of a guest asset bundle.
 pub fn guest_agent(path: &Path) -> io::Result<PathBuf> {
     Ok(Assets::load(path)?.agent.path)
 }
 
-/// Maximum admitted builders, including preparations with an uncertain outcome.
 #[derive(Debug, Clone, Copy)]
 pub struct BuilderConcurrency(u8);
 
@@ -82,124 +76,105 @@ impl FromStr for BuilderConcurrency {
     }
 }
 
-/// An OCI archive already transferred as immutable content, never a client path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportRequest {
-    /// Stable request identity for retries.
     pub request_id: RequestId,
-    /// SHA-256 identity of the archive bytes.
+
     pub archive: ContentDigest,
-    /// Local image alias to reserve.
+
     pub name: String,
-    /// Optional OCI layout reference annotation.
+
     pub reference: Option<String>,
-    /// The runtime the image is prepared for.
+
     #[serde(default)]
     pub runtime: Runtime,
 }
 
-/// Immutable converted image and its preserved OCI configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreparedRecord {
-    /// Cell's internal prepared-manifest content identity.
     pub id: String,
-    /// Selected immutable OCI manifest digest.
+
     pub manifest: ContentDigest,
-    /// Process defaults from the OCI image configuration.
+
     pub defaults: ImageDefaults,
-    /// Kernel, runtime, and builder fingerprint.
+
     pub assets: String,
-    /// Canonical identity, absent on records created before builder resolution.
+
     #[serde(default)]
     pub conversion: Option<ConversionKey>,
 }
 
-/// Image operation state, independent of application launch and exit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PreparationState {
-    /// Waiting for admitted builder capacity.
     Queued,
-    /// An independent supervisor owns preparation.
+
     Preparing {
-        /// Current preparation stage.
         stage: String,
     },
-    /// Complete, verified, published artifacts.
+
     Ready {
-        /// Prepared image identity and defaults.
         image: Box<PreparedRecord>,
-        /// This operation validated an existing canonical conversion.
+
         #[serde(default)]
         cache_hit: bool,
     },
-    /// A confirmed preparation failure.
+
     Failed {
-        /// Operator diagnostic.
         reason: String,
-        /// Typed failure origin.
+
         category: FailureCategory,
     },
-    /// Execution cannot be established safely.
+
     Unknown {
-        /// Why automatic replay is unsafe.
         reason: String,
     },
 }
 
-/// Immutable selection persisted before application layer materialization.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedSource {
-    /// Selected OCI manifest digest.
     pub manifest: ContentDigest,
-    /// Manifest and complete preparation recipe identity.
+
     pub conversion: ConversionKey,
 }
 
-/// One durable conversion, possibly shared by multiple import requests and aliases.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Preparation {
-    /// Stable preparation identity.
     pub id: PreparationId,
-    /// One builder VM boot identity.
+
     pub attempt: AttemptId,
-    /// First importing request.
+
     pub request: ImportRequest,
-    /// Current conversion result.
+
     pub state: PreparationState,
-    /// Confirmed resource cleanup progress.
+
     pub cleanup: CleanupState,
-    /// Source selection, independent of transport bytes and local alias.
+
     #[serde(default)]
     pub resolution: Option<ResolvedSource>,
-    /// Historical completion remains visible after explicit cache eviction.
+
     #[serde(default)]
     pub availability: Availability,
 }
 
-/// Whether a completed operation's artifacts remain in the node cache.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Availability {
-    /// Not evicted by cache collection.
     #[default]
     Available,
-    /// Completed result retained as history, with cache files explicitly evicted.
+
     Evicted,
 }
 
-/// An inspectable local alias and its preparation operation.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CatalogEntry {
-    /// Local image alias.
     pub name: String,
-    /// Shared conversion state.
+
     pub preparation: Preparation,
 }
 
-/// Single-writer catalog and reconciliation of independent builder supervisors.
 pub struct ImageJobs {
     root: PathBuf,
     connection: Connection,
@@ -221,7 +196,7 @@ impl ImageJobs {
                 runtime: assets.runtime.clone(),
             })
     }
-    /// Open durable image state. Assets are selected by the host administrator.
+
     pub fn open(
         root: PathBuf,
         assets: Option<&Path>,
@@ -258,7 +233,6 @@ impl ImageJobs {
         })
     }
 
-    /// Reject acquisition before network work when no builder assets are configured.
     pub(crate) fn require_assets(&self) -> io::Result<()> {
         if self.assets.is_none() {
             return Err(io::Error::other(
@@ -268,12 +242,10 @@ impl ImageJobs {
         Ok(())
     }
 
-    /// Persist request deduplication and an alias before launching any builder.
     pub fn import(&mut self, request: ImportRequest) -> io::Result<Preparation> {
         self.import_inner(request, true)
     }
 
-    /// Prepare a registry source without publishing its mutable name early.
     pub(crate) fn import_registry(&mut self, request: ImportRequest) -> io::Result<Preparation> {
         let reference = request
             .name
@@ -303,6 +275,7 @@ impl ImageJobs {
                 "invalid local image name or OCI reference",
             ));
         }
+
         let existing: Option<(String, String)> = self
             .connection
             .query_row(
@@ -321,6 +294,7 @@ impl ImageJobs {
             }
             return self.get(id.parse().map_err(io::Error::other)?);
         }
+
         let assets = self.assets.clone().ok_or_else(|| {
             io::Error::other(
                 "image import needs a guest asset bundle; configure the daemon with --guest-assets",
@@ -343,12 +317,14 @@ impl ImageJobs {
                 "source archive is not a regular file",
             )));
         }
+
         if metadata.len() > MAX_SOURCE_BYTES {
             return Err(io::Error::other(cell_image::failure::ImageFailure::new(
                 FailureCategory::ResourceLimit,
                 "source archive exceeds 4 GiB",
             )));
         }
+
         // This transport key avoids repeated conversion of identical uploads.
         // The resulting OCI manifest digest remains the semantic image identity.
         let cache_key = crate::image::content_id(
@@ -422,6 +398,7 @@ impl ImageJobs {
                 ));
             }
         }
+
         if created {
             let directory = executor::directory(&self.root, job.id);
             supervisor::private_directory(&directory)?;
@@ -449,6 +426,7 @@ impl ImageJobs {
                 )
                 .map_err(io::Error::other)?;
         }
+
         transaction
             .execute(
                 "INSERT INTO imports(request,spec,preparation) VALUES(?1,?2,?3)",
@@ -472,11 +450,11 @@ impl ImageJobs {
                 )
                 .map_err(io::Error::other)?;
         }
+
         transaction.commit().map_err(io::Error::other)?;
         Ok(job)
     }
 
-    /// Publish a completed registry revision after the pull generation is checked.
     pub(crate) fn publish_registry_name(
         &self,
         name: &str,
@@ -493,7 +471,6 @@ impl ImageJobs {
         Ok(())
     }
 
-    /// Inspect an operation after a CLI disconnect or daemon restart.
     pub fn get(&self, id: PreparationId) -> io::Result<Preparation> {
         let record: Option<String> = self
             .connection
@@ -510,7 +487,6 @@ impl ImageJobs {
         .map_err(io::Error::other)
     }
 
-    /// List local aliases with their current preparation state.
     pub fn list(&self) -> io::Result<Vec<CatalogEntry>> {
         let mut statement = self
             .connection
@@ -535,8 +511,6 @@ impl ImageJobs {
         .collect()
     }
 
-    /// Resolve a local alias without altering its pinned image identity. With
-    /// no runtime given, a Firecracker preparation is preferred.
     pub fn inspect(&self, name: &str, runtime: Option<Runtime>) -> io::Result<CatalogEntry> {
         let record: Option<String> = self
             .connection
@@ -558,7 +532,6 @@ impl ImageJobs {
         })
     }
 
-    /// Prefer an exact local alias, otherwise normalize a registry reference.
     pub(crate) fn lookup(&self, name: &str, runtime: Option<Runtime>) -> io::Result<CatalogEntry> {
         match self.inspect(name, runtime) {
             Ok(entry) => Ok(entry),
@@ -572,7 +545,6 @@ impl ImageJobs {
         }
     }
 
-    /// Inspect one catalog entry and its bounded cache metadata without hashing disks.
     pub(crate) fn inspection(&self, name: &str) -> io::Result<ImageInspection> {
         let entry = match self.lookup(name, None) {
             Ok(entry) => entry,
@@ -589,7 +561,6 @@ impl ImageJobs {
         Ok(inspection::inspect(&self.root, entry))
     }
 
-    /// Conservative memory reservation for admitted or uncertain builders.
     pub(crate) fn reservations(&self) -> io::Result<Reservations> {
         self.jobs()?
             .iter()
@@ -610,7 +581,6 @@ impl ImageJobs {
             })
     }
 
-    /// Capture catalog roots on its owning thread, before collection runs.
     pub(crate) fn cache_roots(&self, all: bool) -> io::Result<Roots> {
         let mut roots = Roots::default();
         if !all {
@@ -620,28 +590,30 @@ impl ImageJobs {
                 }
             }
         }
+
         for job in self.jobs()? {
             if job.cleanup == CleanupState::ResourcesRemoved {
                 continue;
             }
+
             roots.objects.insert(job.request.archive.hex().to_owned());
             if let PreparationState::Ready { image, .. } = &job.state {
                 roots.images.insert(image.id.clone());
             }
+
             roots.preparations.push((job.id, job.attempt));
         }
+
         pull::cache_roots(&self.root, self, &mut roots)?;
         Ok(roots)
     }
 
-    /// Commit eviction independently of historical preparation completion.
     pub(crate) fn eviction_candidates(&self, images: &[String]) -> io::Result<Vec<PreparationId>> {
         Ok(self.jobs()?.into_iter().filter_map(|job| {
             matches!(&job.state, PreparationState::Ready { image, .. } if images.contains(&image.id)).then_some(job.id)
         }).collect())
     }
 
-    /// Protect work completed after an interrupted prune captured its candidates.
     pub(crate) fn newer_cache_roots(&self, evicted: &[PreparationId]) -> io::Result<Vec<String>> {
         Ok(self
             .jobs()?
@@ -658,7 +630,6 @@ impl ImageJobs {
             .collect())
     }
 
-    /// Evict exactly the historical operations selected before the deletion journal.
     pub(crate) fn evict(&mut self, ids: &[PreparationId]) -> io::Result<()> {
         let mut jobs = self.jobs()?;
         let transaction = self.connection.transaction().map_err(io::Error::other)?;
@@ -685,7 +656,6 @@ impl ImageJobs {
         transaction.commit().map_err(io::Error::other)
     }
 
-    /// Reconcile builders and admit queued work within node resource limits.
     pub(crate) fn reconcile(&mut self, shared: Reservations) -> io::Result<()> {
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
@@ -698,6 +668,7 @@ impl ImageJobs {
             if job.cleanup == CleanupState::ResourcesRemoved {
                 continue;
             }
+
             let directory = executor::directory(&self.root, job.id);
             let guarded = guard::observe(&self.root, job.id, job.attempt, &self.boot)?;
             if let Some(observation) = guarded {
@@ -730,10 +701,12 @@ impl ImageJobs {
                 if let Some(snapshot) = snapshot {
                     job.resolution = snapshot.resolution;
                 }
+
                 job.state = state;
                 if terminated {
                     job.cleanup = CleanupState::TerminationConfirmed;
                 }
+
                 self.save(&job)?;
             } else {
                 let snapshot = match host::read_json::<Snapshot>(&directory.join("status.json")) {
@@ -745,6 +718,7 @@ impl ImageJobs {
                     if snapshot.id != job.id || snapshot.attempt != job.attempt {
                         return Err(io::Error::other("builder snapshot identity does not match"));
                     }
+
                     let current = snapshot.host_boot_id == self.boot;
                     let supervisor_live = current && host::process_is_live(&snapshot.supervisor)?;
                     if current && !supervisor_live {
@@ -757,6 +731,7 @@ impl ImageJobs {
                         {
                             return Err(io::Error::other("builder snapshot changed owners"));
                         }
+
                         snapshot = final_snapshot;
                         job.resolution = snapshot.resolution.clone();
                         match &snapshot.formatter {
@@ -781,6 +756,7 @@ impl ImageJobs {
                             _ => {}
                         }
                     }
+
                     job.resolution = snapshot.resolution.clone();
                     if supervisor_live {
                         job.state = PreparationState::Preparing {
@@ -818,9 +794,11 @@ impl ImageJobs {
                     } else {
                         job.state=PreparationState::Unknown { reason:"builder supervisor disappeared without an authoritative VMM spawn result".to_owned() };
                     }
+
                     self.save(&job)?;
                 }
             }
+
             if job.cleanup == CleanupState::TerminationConfirmed {
                 let config: Config = host::read_json(&directory.join("config.json"))?;
                 if config.mode == RuntimeMode::Jailed
@@ -830,6 +808,7 @@ impl ImageJobs {
                 {
                     continue;
                 }
+
                 let vm = if config.mode == RuntimeMode::Jailed {
                     self.root
                         .join("jails/firecracker")
@@ -842,6 +821,7 @@ impl ImageJobs {
                         fs::remove_dir_all(path)?;
                     }
                 }
+
                 File::open(&directory)?.sync_all()?;
                 job.cleanup = CleanupState::ResourcesRemoved;
                 self.save(&job)?;
@@ -909,6 +889,7 @@ impl ImageJobs {
         {
             return Ok(());
         }
+
         self.launches.insert(job.id, now);
         let directory = executor::directory(&self.root, job.id);
         if !directory.join("launch.intent").exists() {
@@ -922,6 +903,7 @@ impl ImageJobs {
             file.sync_all()?;
             File::open(&directory)?.sync_all()?;
         }
+
         let mut command = if self.mode == RuntimeMode::Jailed {
             let mut command = Command::new("systemd-run");
             command
@@ -981,7 +963,6 @@ fn terminal_state(snapshot: Option<&Snapshot>) -> PreparationState {
     }
 }
 
-/// Refresh result ownership after the pruner has claimed free conversion locks.
 pub(crate) fn snapshot_images(
     root: &Path,
     jobs: &[(PreparationId, AttemptId)],
@@ -1044,7 +1025,7 @@ mod tests {
     use crate::runtime::Firecracker;
 
     #[test]
-    fn import_retries_and_shared_aliases_keep_one_durable_preparation()
+    fn test_import_retries_and_shared_aliases_keep_one_durable_preparation()
     -> Result<(), Box<dyn std::error::Error>> {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path().join("owned");

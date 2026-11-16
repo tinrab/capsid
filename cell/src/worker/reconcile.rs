@@ -1,4 +1,10 @@
-//! Reconciliation of accepted intent with supervisor observations and termination proof.
+use std::{
+    fs::{self, File},
+    io,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 use super::Worker;
 use crate::{
@@ -17,18 +23,10 @@ use crate::{
     versions,
     worker::IntentStore,
 };
-use std::{
-    fs::{self, File},
-    io,
-    path::Path,
-    process::Command,
-    time::{Duration, Instant},
-};
 
 const CONTAINER_COLLECTION: Duration = Duration::from_secs(60);
 
 impl Worker {
-    /// Reconcile each retained instance. Existing attempts are adopted or stopped, never silently rerun.
     pub fn reconcile(&mut self, store: &mut impl IntentStore) -> io::Result<()> {
         self.children.retain_mut(|child| match child.try_wait() {
             Ok(Some(_)) => false,
@@ -43,9 +41,11 @@ impl Worker {
         if let Some(gateway) = &self.workspace_gateway {
             gateway.update(&instances, node);
         }
+
         if let Some(gateway) = &self.guest_gateway {
             gateway.update(&instances, node);
         }
+
         self.bootstrap_retries.retain(|attempt, _| {
             instances
                 .iter()
@@ -54,6 +54,7 @@ impl Worker {
         if let Err(error) = self.collect_containers(&instances) {
             eprintln!("docker container collection: {error}");
         }
+
         for instance in &instances {
             if store.management_busy(instance.id)?
                 || store.checkpoint_capture_pending(instance.id)?
@@ -67,8 +68,6 @@ impl Worker {
         Ok(())
     }
 
-    /// Remove containers whose instance this worker no longer retains, at most
-    /// once per `CONTAINER_COLLECTION`.
     fn collect_containers(&mut self, instances: &[Instance]) -> io::Result<()> {
         let Some(settings) = &self.paths.docker else {
             return Ok(());
@@ -79,6 +78,7 @@ impl Worker {
         {
             return Ok(());
         }
+
         self.containers_collected = Some(Instant::now());
         for orphan in docker::instances(&settings.socket, &self.root)? {
             if !instances.iter().any(|instance| instance.id == orphan) {
@@ -88,7 +88,7 @@ impl Worker {
         docker::collect_images(&settings.socket, &self.root)
     }
 
-    pub(super) fn reconcile_one(
+    pub(crate) fn reconcile_one(
         &mut self,
         instance: &Instance,
         all: &[Instance],
@@ -126,6 +126,7 @@ impl Worker {
                     "supervisor snapshot changed owners during recovery",
                 ));
             }
+
             disk::recover_formatter(&self.root, instance.id, &final_snapshot)?;
             Some(final_snapshot)
         } else {
@@ -141,6 +142,7 @@ impl Worker {
         {
             self.finish_egress(instance, store)?;
         }
+
         if let Some(record) = &mut journal
             && record.host_boot_id != self.boot
         {
@@ -160,12 +162,15 @@ impl Worker {
                 )?;
                 return Ok(());
             }
+
             store.observe(instance.id, instance.attempt, observation)?;
         }
+
         if instance.desired == DesiredState::Absent {
             if self.live(&snapshot)? {
                 return self.stop(instance, &directory);
             }
+
             let mut record = journal.unwrap_or_else(|| WorkerRecord {
                 instance: instance.id,
                 attempt: instance.attempt,
@@ -178,6 +183,7 @@ impl Worker {
                 self.confirm_stopped(instance, &snapshot)?;
                 self.finish_egress(instance, store)?;
             }
+
             let _disk = DiskLease::begin_removal(&self.root, Disk::Instance(instance.id))?;
             fault::checkpoint(&self.root, "worker_deleting", instance.attempt)?;
             for attempt in store.attempts(instance.id)? {
@@ -191,11 +197,13 @@ impl Worker {
                         ));
                     }
                 }
+
                 disk::collect_attempt(&self.root, attempt.id)?;
                 let owned = self.root.join("attempts").join(attempt.id.to_string());
                 if owned.try_exists()? {
                     fs::remove_dir_all(owned)?;
                 }
+
                 let jail = self
                     .root
                     .join("jails/firecracker")
@@ -220,14 +228,17 @@ impl Worker {
                     }
                 }
             }
+
             fault::checkpoint(&self.root, "worker_deleted_attempt", instance.attempt)?;
             if instance.spec.runtime == Runtime::Docker {
                 docker::remove(&self.paths.docker()?.socket, instance.id)?;
             }
+
             let private = self.root.join("instances").join(instance.id.to_string());
             if private.exists() {
                 fs::remove_dir_all(private)?;
             }
+
             for parent in [
                 self.root.join("attempts"),
                 self.root.join("instances"),
@@ -237,12 +248,14 @@ impl Worker {
                     File::open(parent)?.sync_all()?;
                 }
             }
+
             record.observed = ObservedState::Removed;
             record.cleanup = CleanupState::ResourcesRemoved;
             self.journal.save(&record).map_err(io::Error::other)?;
             store.observe(instance.id, instance.attempt, ObservedState::Removed)?;
             return Ok(());
         }
+
         if let Some(snapshot) = &snapshot {
             let valid_boot = snapshot.host_boot_id == self.boot;
             if valid_boot {
@@ -253,10 +266,12 @@ impl Worker {
                     // Stop its owned VMM while keeping the application unknown.
                     self.stop(instance, &directory)?;
                 }
+
                 let owned_service = self.service_owns(instance, snapshot)?;
                 if owned_service && self.live(&Some(snapshot.clone()))? {
                     fault::checkpoint(&self.root, "worker_adopting", instance.attempt)?;
                 }
+
                 let mut observed = snapshot.observed.clone();
                 if !matches!(snapshot.runtime, ProcessState::Exited { .. })
                     && !matches!(
@@ -270,6 +285,7 @@ impl Worker {
                             .to_owned(),
                     };
                 }
+
                 self.journal
                     .save(&WorkerRecord {
                         instance: instance.id,
@@ -285,6 +301,7 @@ impl Worker {
                 store.observe(instance.id, instance.attempt, observed)?;
             }
         }
+
         // An unknown application result does not prevent collecting execution
         // resources and fencing its grant once termination is actually proven.
         if !journal
@@ -311,6 +328,7 @@ impl Worker {
                 .get(instance.attempt)
                 .map_err(io::Error::other)?;
         }
+
         if (instance.spec.auto_remove || instance.worker.is_some())
             && journal
                 .as_ref()
@@ -343,6 +361,7 @@ impl Worker {
                 return Ok(());
             }
         }
+
         if instance.desired == DesiredState::Stopped {
             let termination_confirmed = journal
                 .as_ref()
@@ -350,9 +369,11 @@ impl Worker {
             if !termination_confirmed && directory.join("supervisor.json").exists() {
                 self.stop(instance, &directory)?;
             }
+
             if self.live(&snapshot)? {
                 return self.stop(instance, &directory);
             }
+
             if !termination_confirmed
                 && snapshot.is_none()
                 && directory.join("launch.intent").exists()
@@ -360,10 +381,12 @@ impl Worker {
                 self.retry_bootstrap(instance, store)?;
                 return Ok(());
             }
+
             if !termination_confirmed {
                 self.confirm_stopped(instance, &snapshot)?;
                 self.finish_egress(instance, store)?;
             }
+
             if !matches!(
                 instance.observed,
                 ObservedState::Stopped { .. } | ObservedState::Failed { .. }
@@ -376,9 +399,11 @@ impl Worker {
             }
             return Ok(());
         }
+
         if !matches!(instance.observed, ObservedState::Pending { .. }) {
             return Ok(());
         }
+
         if instance.worker.is_some() {
             match fs::symlink_metadata(
                 self.root
@@ -391,12 +416,14 @@ impl Worker {
                 Ok(_) => {}
             }
         }
+
         if directory.join("launch.intent").exists() {
             if snapshot.is_none() {
                 self.retry_bootstrap(instance, store)?;
             }
             return Ok(());
         }
+
         if let Err(error) = fault::admit(&self.root, instance.attempt)
             .and_then(|()| self.validate(&instance.spec))
             .and_then(|()| self.admit(instance, all))
@@ -416,6 +443,7 @@ impl Worker {
                 }
                 return Ok(());
             }
+
             store.observe(
                 instance.id,
                 instance.attempt,
@@ -427,6 +455,7 @@ impl Worker {
             )?;
             return Ok(());
         }
+
         self.reserve_attempt(instance)?;
         fault::checkpoint(&self.root, "worker_reserved", instance.attempt)?;
         if let Err(error) = self.prepare_and_launch(instance, store) {
@@ -446,6 +475,7 @@ impl Worker {
                 }
                 return Ok(());
             }
+
             // No launch is replayed after an uncertain external process-creation response.
             let observed = if directory.join("launch.intent").exists() {
                 ObservedState::Unknown {
@@ -463,13 +493,14 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn live(&self, snapshot: &Option<Snapshot>) -> io::Result<bool> {
+    pub(crate) fn live(&self, snapshot: &Option<Snapshot>) -> io::Result<bool> {
         let Some(snapshot) = snapshot else {
             return Ok(false);
         };
         if snapshot.host_boot_id != self.boot {
             return Ok(false);
         }
+
         if host::process_is_live(&snapshot.supervisor)? {
             return Ok(true);
         }
@@ -479,7 +510,7 @@ impl Worker {
         }
     }
 
-    pub(super) fn service_owns(
+    pub(crate) fn service_owns(
         &self,
         instance: &Instance,
         snapshot: &Snapshot,
@@ -489,6 +520,7 @@ impl Worker {
         {
             return Ok(true);
         }
+
         let output = Command::new("systemctl")
             .args([
                 "show",
@@ -501,6 +533,7 @@ impl Worker {
         if !output.status.success() {
             return Ok(false);
         }
+
         let properties = String::from_utf8_lossy(&output.stdout);
         let property = |name: &str| properties.lines().find_map(|line| line.strip_prefix(name));
         let cgroup = format!("/system.slice/{}", instance.attempt.unit_name());
@@ -511,6 +544,7 @@ impl Worker {
         {
             return Ok(false);
         }
+
         if let ProcessState::Running { process } = &snapshot.runtime {
             let membership = match fs::read_to_string(format!("/proc/{}/cgroup", process.pid)) {
                 Ok(value) => value,
@@ -533,7 +567,7 @@ impl Worker {
         Ok(true)
     }
 
-    pub(super) fn finish_egress(
+    pub(crate) fn finish_egress(
         &self,
         instance: &Instance,
         store: &mut impl IntentStore,
@@ -554,7 +588,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn confirm_stopped(
+    pub(crate) fn confirm_stopped(
         &mut self,
         instance: &Instance,
         snapshot: &Option<Snapshot>,
@@ -572,9 +606,11 @@ impl Worker {
                 "supervisor metadata missing; recorded execution termination remains unconfirmed",
             ));
         }
+
         if self.live(snapshot)? {
             return Err(io::Error::other("execution is still live"));
         }
+
         if let Some(snapshot) = snapshot
             && !disk::preparation_terminated(&self.root, instance.id, snapshot)?
         {
@@ -582,6 +618,7 @@ impl Worker {
                 "application disk writer termination remains unconfirmed",
             ));
         }
+
         if self.mode == RuntimeMode::DiagnosticUnjailed
             && (snapshot.is_none()
                 || snapshot
@@ -598,6 +635,7 @@ impl Worker {
                 "VMM creation has no authoritative result; termination remains uncertain",
             ));
         }
+
         if self.mode == RuntimeMode::Jailed {
             let output = Command::new("systemctl")
                 .args(["show", "--property=ActiveState", "--value"])
@@ -616,6 +654,7 @@ impl Worker {
                 return Err(io::Error::other("VM cgroup cleanup remains pending"));
             }
         }
+
         egress::cleanup(
             &self
                 .root
@@ -640,6 +679,7 @@ impl Worker {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
+
         let mut record = self
             .journal
             .get(instance.attempt)
@@ -659,7 +699,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn stop(&self, instance: &Instance, directory: &Path) -> io::Result<()> {
+    pub(crate) fn stop(&self, instance: &Instance, directory: &Path) -> io::Result<()> {
         if !directory.join("stop.json").exists() {
             host::atomic_json(
                 &directory.join("stop.json"),
@@ -669,6 +709,7 @@ impl Worker {
                 },
             )?;
         }
+
         if instance.spec.runtime == Runtime::Docker {
             if let Ok(snapshot) = host::read_json::<Snapshot>(&directory.join("status.json"))
                 && !host::process_is_live(&snapshot.supervisor)?
@@ -678,6 +719,7 @@ impl Worker {
             }
             return Ok(());
         }
+
         if self.mode == RuntimeMode::Jailed {
             // The service supervisor handles the normal deadline. systemd remains
             // the authority if a supervisor was killed and only its VMM survived.

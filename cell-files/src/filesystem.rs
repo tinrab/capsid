@@ -13,8 +13,6 @@ use rustix::{
 
 use crate::{MAX_PATH, component, invalid};
 
-/// A pinned directory used as a filesystem boundary. Peer data never selects
-/// its host path; the invoking client or trusted guest boot code opens it.
 #[derive(Debug)]
 pub struct Root {
     pub(crate) fd: OwnedFd,
@@ -33,7 +31,6 @@ impl std::os::fd::AsRawFd for Root {
 }
 
 impl Root {
-    /// Open a caller-selected existing directory, without following its final link.
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
             fd: fs::open(
@@ -61,9 +58,6 @@ impl Root {
         })
     }
 
-    /// The user-selected destination can itself be a mount. Pin its final
-    /// directory without following a link; only received descendants reject
-    /// mount crossings. Callers pass one already validated leaf component.
     pub(crate) fn pin_directory(&self, name: &CStr) -> io::Result<Self> {
         Ok(Self {
             fd: fs::openat(
@@ -79,13 +73,12 @@ impl Root {
         })
     }
 
-    /// Resolve a selected path's parent inside this root. Ordinary absolute
-    /// symlinks are root-relative; kernel magic links cannot cross the boundary.
     pub(crate) fn parent(&self, path: &[u8]) -> io::Result<(Self, CString)> {
         let path = selection(path)?;
         if path.is_empty() {
             return Ok((self.duplicate()?, c".".to_owned()));
         }
+
         let split = path.iter().rposition(|byte| *byte == b'/');
         let (parent, name) = split.map_or((&b"."[..], path.as_slice()), |index| {
             (&path[..index], &path[index + 1..])
@@ -98,8 +91,6 @@ impl Root {
         Ok((Self { fd }, cstring(name)?))
     }
 
-    /// Open a received descendant without following any symlink or crossing a
-    /// mount. The selected destination itself may be a separately pinned mount.
     pub(crate) fn directory(&self, path: &[u8]) -> io::Result<Self> {
         let path = if path.is_empty() { &b"."[..] } else { path };
         let flags = OFlags::RDONLY
@@ -129,8 +120,6 @@ impl Root {
     }
 }
 
-/// Ownership applied to newly copied guest files. Client-side receivers leave
-/// ownership unset so guest UIDs cannot select host credentials.
 #[derive(Debug, Clone, Copy)]
 pub struct Owner {
     uid: u32,
@@ -138,7 +127,6 @@ pub struct Owner {
 }
 
 impl Owner {
-    /// Construct real IDs, rejecting the fchown "leave unchanged" sentinel.
     pub fn create(uid: u32, gid: u32) -> io::Result<Self> {
         if uid == u32::MAX || gid == u32::MAX {
             return Err(invalid("invalid copy ownership"));
@@ -167,11 +155,6 @@ impl Owner {
     }
 }
 
-/// Open `path` resolved inside `root`, as `openat2` with `RESOLVE_IN_ROOT`.
-///
-/// Workaround: gVisor does not implement `openat2`. When `root` is the
-/// process's own root, ordinary resolution cannot leave it either, so plain
-/// `openat` keeps the guarantee there; any other root keeps the error.
 fn open_in_root(root: &OwnedFd, path: &CStr, flags: OFlags) -> io::Result<OwnedFd> {
     match fs::openat2(
         root,
@@ -193,9 +176,6 @@ fn is_process_root(directory: &OwnedFd) -> io::Result<bool> {
     Ok(directory.st_dev == root.st_dev && directory.st_ino == root.st_ino)
 }
 
-/// The `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV` lookup, one
-/// component at a time, for kernels without `openat2` (gVisor): no `..`, no
-/// symlink, and no change of device on the way.
 fn walk_beneath(base: &OwnedFd, path: &[u8], flags: OFlags) -> io::Result<OwnedFd> {
     let device = fs::fstat(base)?.st_dev;
     let mut current = base.try_clone()?;
@@ -206,10 +186,12 @@ fn walk_beneath(base: &OwnedFd, path: &[u8], flags: OFlags) -> io::Result<OwnedF
         if name == b".." {
             return Err(Errno::XDEV.into());
         }
+
         let next = fs::openat(&current, cstring(name)?, flags, Mode::empty())?;
         if fs::fstat(&next)?.st_dev != device {
             return Err(Errno::XDEV.into());
         }
+
         current = next;
     }
     Ok(current)
@@ -219,9 +201,6 @@ pub(crate) fn cstring(bytes: &[u8]) -> io::Result<CString> {
     CString::new(bytes).map_err(io::Error::other)
 }
 
-/// Reopen a descriptor already pinned and classified as a regular file. The
-/// original pathname can change after lstat; reopening it could activate a
-/// substituted device before a second metadata check rejects that substitution.
 pub(crate) fn reopen_pinned(file: &OwnedFd) -> io::Result<File> {
     let number = std::os::fd::AsRawFd::as_raw_fd(file);
     Ok(File::from(fs::open(
@@ -235,15 +214,18 @@ pub(crate) fn selection(path: &[u8]) -> io::Result<Vec<u8>> {
     if path.len() > MAX_PATH || path.contains(&0) {
         return Err(invalid("invalid selected copy path"));
     }
+
     let mut result = Vec::new();
     for name in path.split(|byte| *byte == b'/') {
         if name.is_empty() || name == b"." {
             continue;
         }
+
         component(name)?;
         if !result.is_empty() {
             result.push(b'/');
         }
+
         result.extend_from_slice(name);
     }
     Ok(result)
@@ -257,18 +239,19 @@ pub(crate) fn names(directory: &Root) -> io::Result<Vec<Vec<u8>>> {
         if matches!(name, b"." | b"..") {
             continue;
         }
+
         component(name)?;
         if names.len() == crate::MAX_ENTRIES {
             return Err(invalid("copy directory exceeds entry limit"));
         }
+
         names.push(name.to_vec());
     }
+
     names.sort_unstable();
     Ok(names)
 }
 
-/// One sibling publication. It never truncates the existing destination inode,
-/// follows its link, or writes through an application-held hard link.
 pub(crate) struct AtomicEntry {
     parent: Root,
     temporary: CString,
@@ -317,11 +300,13 @@ impl AtomicEntry {
             if let Some(owner) = owner {
                 owner.apply(file)?;
             }
+
             fs::fchmod(file, Mode::from_raw_mode(mode))?;
             fs::fsync(file)?;
         } else if let Some(owner) = owner {
             owner.link(&self.parent, &self.temporary)?;
         }
+
         fs::renameat(&self.parent.fd, &self.temporary, &self.parent.fd, name)?;
         self.published = true;
         fs::fsync(&self.parent.fd)?;
@@ -339,11 +324,12 @@ impl Drop for AtomicEntry {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{io::Read, os::unix::fs::symlink};
 
+    use super::*;
+
     #[test]
-    fn the_component_walk_refuses_symlinks_and_parent_components() -> io::Result<()> {
+    fn test_the_component_walk_refuses_symlinks_and_parent_components() -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         std::fs::create_dir_all(temporary.path().join("base/a/b"))?;
         std::fs::create_dir(temporary.path().join("outside"))?;
@@ -359,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn source_read_uses_the_pinned_inode_after_the_name_becomes_a_fifo() -> io::Result<()> {
+    fn test_source_read_uses_the_pinned_inode_after_the_name_becomes_a_fifo() -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         let path = temporary.path().join("source");
         std::fs::write(&path, b"selected contents")?;

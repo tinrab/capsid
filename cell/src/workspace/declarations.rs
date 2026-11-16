@@ -1,5 +1,3 @@
-//! Initial workspace selections, with names resolved before deferred execution.
-
 use std::{io, slice, str::FromStr};
 
 use serde::{Deserialize, Serialize};
@@ -7,15 +5,13 @@ use serde::{Deserialize, Serialize};
 use super::Access;
 use crate::domain::{self, WorkspaceId};
 
-/// Original workspace selection for CLI input and workload declarations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MountRequest {
-    /// Workspace name or immutable identity; host paths are never accepted.
     pub workspace: String,
-    /// Absolute path beneath the reserved workspace tree.
+
     pub target: String,
-    /// Explicit server-enforced access, read-only by default.
+
     #[serde(default = "read_only")]
     pub access: Access,
 }
@@ -24,20 +20,17 @@ fn read_only() -> Access {
     Access::ReadOnly
 }
 
-/// Workspace identity pinned before image acquisition or job dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
-    /// Immutable allocation, independent of later name reuse.
     pub workspace: WorkspaceId,
-    /// Exact required application target.
+
     pub target: String,
-    /// Required server-enforced access mode.
+
     pub access: Access,
 }
 
 impl MountRequest {
-    /// Bound requests and reject invalid selectors and conflicting targets.
     pub fn validate_all(mounts: &[Self]) -> io::Result<()> {
         validate_targets(mounts.iter().map(|value| value.target.as_str()))?;
         for mount in mounts {
@@ -48,7 +41,6 @@ impl MountRequest {
 }
 
 impl Mount {
-    /// Validate a resolved set independently of its original mutable names.
     pub(crate) fn validate_all(mounts: &[Self]) -> io::Result<()> {
         validate_targets(mounts.iter().map(|value| value.target.as_str()))
     }
@@ -67,6 +59,7 @@ fn validate_targets<'a>(targets: impl IntoIterator<Item = &'a str>) -> io::Resul
                 "workspace targets overlap or exceed the guest mount limit",
             ));
         }
+
         accepted.push(target);
     }
     Ok(())
@@ -100,6 +93,7 @@ impl FromStr for MountRequest {
                 }
             }
         }
+
         let value = Self {
             workspace: workspace
                 .ok_or_else(|| io::Error::other("workspace mount requires workspace=NAME"))?,

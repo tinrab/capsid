@@ -1,5 +1,3 @@
-//! Firecracker microVMs, run directly or under the jailer.
-
 use std::{
     fs::{self, File, OpenOptions},
     io,
@@ -8,6 +6,7 @@ use std::{
     process::{self, Command},
 };
 
+use cell_protocol::boot::Platform;
 use rustix::fs::MetadataExt;
 use serde::{Deserialize, Serialize};
 
@@ -22,19 +21,15 @@ use crate::{
     template::files,
     volume_jobs,
 };
-use cell_protocol::boot::Platform;
 
-/// Host-selected Firecracker binaries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Firecracker {
-    /// Validated static Firecracker binary.
     pub firecracker: PathBuf,
-    /// Matching jailer.
+
     pub jailer: PathBuf,
 }
 
-/// The VM's private directory: the jail root, or a directory beside the attempt.
 pub(crate) fn directory(state: &Path, config: &SupervisorConfig) -> PathBuf {
     match config.mode {
         RuntimeMode::Jailed => state
@@ -48,7 +43,6 @@ pub(crate) fn directory(state: &Path, config: &SupervisorConfig) -> PathBuf {
     }
 }
 
-/// Write the VM configuration, disks, and boot assets before launch.
 pub(crate) fn prepare(
     state: &Path,
     config: &SupervisorConfig,
@@ -78,6 +72,7 @@ pub(crate) fn prepare(
             ));
         }
     }
+
     let assets = match &config.purpose {
         Purpose::Files {
             runtime: Some(runtime),
@@ -113,11 +108,13 @@ pub(crate) fn prepare(
             }
         }
     }
+
     let private = state.join("instances").join(config.instance.to_string());
     private_directory(&private)?;
     if config.restore.is_some() {
         crate::checkpoint::restore::prepare(state, config, &root)?;
     }
+
     let disk = private.join("private.ext4");
     if (config.require_existing_disk || matches!(config.purpose, Purpose::Files { .. }))
         && !disk.try_exists()?
@@ -127,6 +124,7 @@ pub(crate) fn prepare(
             "retained instance writable disk is missing; refusing to create an empty replacement",
         ));
     }
+
     if !disk.exists()
         && let Some(template) = config.template
     {
@@ -140,6 +138,7 @@ pub(crate) fn prepare(
             File::open(&disk)?.sync_all()?;
         }
     }
+
     if !disk.exists() {
         let staging_id = DiskStagingId::new();
         let staging = private.join(format!("private-{staging_id}.ext4.tmp"));
@@ -186,6 +185,7 @@ pub(crate) fn prepare(
                 "private backing did not retain its full physical allocation",
             ));
         }
+
         if config.mode == RuntimeMode::Jailed {
             rustix::fs::chown(
                 &staging,
@@ -193,14 +193,17 @@ pub(crate) fn prepare(
                 Some(rustix::process::Gid::from_raw(65534)),
             )?;
         }
+
         fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))?;
         File::open(&staging)?.sync_all()?;
         fs::rename(&staging, &disk)?;
         File::open(&private)?.sync_all()?;
     }
+
     if !root.join("private.ext4").exists() {
         fs::hard_link(&disk, root.join("private.ext4"))?;
     }
+
     let path = |name: &str| {
         if config.mode == RuntimeMode::Jailed {
             format!("/{name}")
@@ -224,23 +227,25 @@ pub(crate) fn prepare(
     if config.spec.egress != EgressPolicy::None || config.private_context.is_some() {
         json["network-interfaces"] = serde_json::json!([{"iface_id":"eth0","host_dev_name":"guest0","guest_mac":"02:fc:00:00:00:02"}]);
     }
+
     for (index, mount) in config.spec.mounts.iter().enumerate() {
         let name = format!("volume-{index}.ext4");
         let backing = volume_jobs::directory(state, mount.volume).join("data.ext4");
         if !fs::symlink_metadata(&backing)?.is_file() {
             return Err(io::Error::other("volume backing is not a regular file"));
         }
+
         fs::hard_link(&backing, root.join(&name))?;
         json["drives"].as_array_mut().ok_or_else(|| io::Error::other("missing VM drives"))?.push(serde_json::json!({
             "drive_id":format!("volume-{index}"),"path_on_host":path(&name),"is_root_device":false,"is_read_only":mount.read_only,"cache_type":"Writeback"
         }));
     }
+
     host::atomic_json(&root.join("config.json"), &json)?;
     fs::set_permissions(root.join("config.json"), fs::Permissions::from_mode(0o444))?;
     Ok(())
 }
 
-/// The VMM command for an attempt whose directory is `root`.
 pub(crate) fn command(
     state: &Path,
     config: &SupervisorConfig,
@@ -254,6 +259,7 @@ pub(crate) fn command(
             if config.restore.is_none() {
                 command.arg("--config-file").arg(root.join("config.json"));
             }
+
             command.current_dir(root);
             command
         }
@@ -285,7 +291,6 @@ pub(crate) fn command(
     }
 }
 
-/// Flush disk backings after the VMM has exited.
 pub(crate) fn flush(state: &Path, config: &SupervisorConfig) -> io::Result<()> {
     // Flush the owned backing file after the VMM has ceased writing. This
     // also makes a completed receipt durable when a new management boot
@@ -303,6 +308,7 @@ pub(crate) fn flush(state: &Path, config: &SupervisorConfig) -> io::Result<()> {
             "private disk backing is not a regular file",
         ));
     }
+
     backing.sync_all()?;
     for mount in &config.spec.mounts {
         let file = File::from(rustix::fs::open(
@@ -313,6 +319,7 @@ pub(crate) fn flush(state: &Path, config: &SupervisorConfig) -> io::Result<()> {
         if !file.metadata()?.is_file() {
             return Err(io::Error::other("volume backing is not a regular file"));
         }
+
         file.sync_all()?;
     }
     Ok(())

@@ -1,5 +1,3 @@
-//! Guest-owned command I/O. Attachments borrow bounded buffers, never PTY FDs.
-
 use std::{
     collections::{BTreeMap, VecDeque},
     ffi::CString,
@@ -87,6 +85,7 @@ impl State {
         }
         true
     }
+
     fn append(&mut self, bytes: &[u8], stderr: bool) -> io::Result<()> {
         let offset = self.next;
         self.next = self
@@ -113,6 +112,7 @@ impl State {
         if offset < first {
             return Some(Event::Gap { offset: first });
         }
+
         for chunk in &self.output {
             if offset < chunk.offset + chunk.bytes.len() as u64 {
                 let start = (offset - chunk.offset) as usize;
@@ -123,6 +123,7 @@ impl State {
                 });
             }
         }
+
         if let Some(message) = &self.failure {
             return Some(Event::Error {
                 message: message.clone(),
@@ -134,7 +135,6 @@ impl State {
     }
 }
 
-/// Only the PID-1 loop owns process reaping and the command's descriptors.
 pub(crate) struct Session {
     pub pid: Pid,
     state: Arc<Mutex<State>>,
@@ -163,6 +163,7 @@ impl Session {
         if state.outcome.is_some() {
             return Ok(false);
         }
+
         state.outcome = Some(outcome);
         Ok(true)
     }
@@ -179,6 +180,7 @@ impl Session {
             {
                 state.failure = Some(format!("terminal resize failed: {error}"));
             }
+
             let tty = state.options.tty;
             for signal in state.signals.drain(..) {
                 // Only an unreaped leader's group can be signalled, avoiding PID reuse.
@@ -221,9 +223,11 @@ impl Session {
         } else {
             state.input.clear();
         }
+
         if state.eof && state.input.is_empty() && !state.options.tty {
             self.input.take();
         }
+
         let mut bytes = [0; CHUNK];
         let mut failed = None;
         self.output.retain_mut(|(output, stderr)| {
@@ -257,6 +261,7 @@ impl Session {
         if state.drained && state.outcome.is_some() {
             self.input.take();
         }
+
         if let Some(error) = failed {
             state.failure = Some(format!("command I/O failed: {error}"));
         }
@@ -291,6 +296,7 @@ pub(crate) fn spawn(
     if let Some(size) = initial_size {
         size.validate()?;
     }
+
     let mut command = Command::new(&argv[0]);
     command
         .args(&argv[1..])
@@ -299,6 +305,7 @@ pub(crate) fn spawn(
     if options.tty {
         command.env("TERM", "xterm-256color");
     }
+
     command.envs(&context.env);
     let (input, output) = if options.tty {
         let master = File::from(pty::openpt(
@@ -369,6 +376,7 @@ pub(crate) fn spawn(
     for file in input.iter().chain(output.iter().map(|(file, _)| file)) {
         nonblocking(file)?;
     }
+
     let identity = context.identity.clone();
     let directory =
         CString::new(context.settings.working_directory.as_str()).map_err(io::Error::other)?;
@@ -382,6 +390,7 @@ pub(crate) fn spawn(
             if options.tty {
                 rustix::process::ioctl_tiocsctty(&stdin)?;
             }
+
             chroot(root)?;
             chdir(c"/")?;
             setgroups(&identity.groups)?;
@@ -391,6 +400,7 @@ pub(crate) fn spawn(
             Ok(())
         });
     }
+
     let child = command.spawn()?;
     // Linux PIDs are positive pid_t values, including std::process::Child IDs.
     let pid = Pid::from_raw(child.id() as i32);
@@ -420,6 +430,7 @@ pub(crate) fn spawn(
 }
 
 struct Attachment(Arc<Mutex<State>>);
+
 impl Drop for Attachment {
     fn drop(&mut self) {
         if let Ok(mut state) = self.0.lock() {
@@ -470,6 +481,7 @@ fn attach(
     if let Some(reason) = rejection {
         return write_frame(&mut wire, &Event::Rejected { reason });
     }
+
     let _attachment = Attachment(Arc::clone(&state));
     write_frame(&mut wire, &Event::Attached)?;
     let mut socket = wire.into_socket();
@@ -499,6 +511,7 @@ fn attach(
         {
             return Ok(());
         }
+
         // Leave bytes in the transport when the command cannot accept more input.
         let can_read = {
             let state = state
@@ -539,6 +552,7 @@ fn attach(
                 }
             }
         }
+
         let event = if pending.is_none() && !terminal_sent {
             state
                 .lock()
@@ -563,6 +577,7 @@ fn attach(
                 terminal,
             });
         }
+
         if let Some(frame) = &mut pending {
             match socket.write(&frame.bytes[frame.written..]) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
@@ -640,6 +655,7 @@ impl Service {
             worker: Some(worker),
         })
     }
+
     pub fn check(&mut self) -> io::Result<()> {
         if self
             .worker
@@ -659,6 +675,7 @@ impl Service {
         Ok(())
     }
 }
+
 impl Drop for Service {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -695,7 +712,8 @@ mod tests {
     }
 
     #[test]
-    fn tiny_output_bounds_metadata_and_backpressure_preserves_unsent_bytes() -> io::Result<()> {
+    fn test_tiny_output_bounds_metadata_and_backpressure_preserves_unsent_bytes() -> io::Result<()>
+    {
         let mut state = empty_state();
         for index in 0..100_000 {
             state.append(b"x", index % 2 == 0)?;
@@ -719,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reused_pid_cannot_overwrite_a_retained_exit_result() -> io::Result<()> {
+    fn test_a_reused_pid_cannot_overwrite_a_retained_exit_result() -> io::Result<()> {
         let mut previous = Session {
             pid: Pid::from_raw(42),
             state: Arc::new(Mutex::new(empty_state())),

@@ -1,3 +1,8 @@
+use std::{error::Error, fs};
+
+use axum::http::Method;
+use rcgen::KeyPair;
+
 use super::*;
 use crate::{
     cluster::{
@@ -10,9 +15,6 @@ use crate::{
     supervisor,
     testing::free_address,
 };
-use axum::http::Method;
-use rcgen::KeyPair;
-use std::{error::Error, fs};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -21,7 +23,7 @@ fn endpoint() -> io::Result<Endpoint> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn proxy_credentials_enroll_renew_and_revoke_without_worker_privileges() -> Result {
+async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privileges() -> Result {
     let root = tempfile::tempdir()?;
     let service = Service::default();
     let info = service
@@ -95,8 +97,8 @@ async fn proxy_credentials_enroll_renew_and_revoke_without_worker_privileges() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys_and_receipts() -> Result
-{
+async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys_and_receipts()
+-> Result {
     let root = tempfile::tempdir()?;
     let service = Service::default();
     let info = service
@@ -170,7 +172,7 @@ async fn proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys_and_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn proxy_role_survives_missing_and_forged_membership_without_consuming_worker_credentials()
+async fn test_proxy_role_survives_missing_and_forged_membership_without_consuming_worker_credentials()
 -> Result {
     let root = tempfile::tempdir()?;
     let service = Service::default();

@@ -1,5 +1,3 @@
-//! Durable anonymous registry pulls. Network work never runs on the controller.
-
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -37,52 +35,46 @@ use crate::{
 const PLAN_LIMIT: u64 = 40 * 1024 * 1024;
 const SOURCE_LIMIT: u64 = MAX_SOURCE_BYTES;
 const MAX_ACQUISITIONS: usize = 2;
+
 pub(crate) const ACQUISITION_RESERVATION: Reservations = Reservations {
     memory_mib: 256,
     disk_bytes: 4 * SOURCE_LIMIT,
 };
 
-/// Input bound to a durable pull identity before resolving a mutable tag.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PullRequest {
-    /// Client-generated retry identity.
     pub request_id: RequestId,
-    /// Validated registry reference, normalized on decoding.
+
     pub reference: RegistryReference,
-    /// The runtime the pulled image is prepared for.
+
     #[serde(default)]
     pub runtime: Runtime,
 }
 
-/// Progress is separate from application creation, boot, and exit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PullState {
-    /// Waiting for shared node capacity or one of two acquisition slots.
     Queued {
-        /// The capacity it waits for, when that is what holds it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<PendingReason>,
     },
-    /// Reading bounded manifests and configuration.
+
     Resolving,
-    /// The immutable selection is committed; acquiring its exact blobs.
+
     Transferring,
-    /// A durable image preparation owns the source archive.
+
     Preparing,
-    /// The preparation completed. Historical success survives cache eviction.
+
     Ready,
-    /// This logical request failed. A fresh request may try again.
+
     Failed {
-        /// A bounded diagnostic without registry response bodies or tokens.
         reason: String,
-        /// Machine-readable cause.
+
         category: FailureCategory,
     },
 }
 
-/// Cell's login for a reference's registry, resolved only for one acquisition.
 pub(crate) fn registry_login(
     store: &ControllerStore,
     key: Option<&HostKey>,
@@ -100,33 +92,29 @@ pub(crate) fn registry_login(
         }))
 }
 
-/// Small durable pointers to verified CAS content; no credentials or bulk JSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
-    /// Content identity and size of the validated serialized acquisition plan.
     pub plan: ObjectSpec,
-    /// Digest returned by the tag, possibly identifying a multi-platform index.
+
     pub root: ContentDigest,
-    /// Selected Linux amd64 application manifest.
+
     pub manifest: ContentDigest,
-    /// Verified metadata and selected layer identities, protected while pending.
+
     pub objects: Vec<ObjectSpec>,
 }
 
-/// Inspectable request history independent of the current mutable image name.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PullOperation {
-    /// Original normalized input.
     pub request: PullRequest,
-    /// Current acquisition or preparation stage.
+
     pub state: PullState,
-    /// Immutable resolution committed before layer transfer begins.
+
     pub selection: Option<Selection>,
-    /// Opaque OCI transport generated from the selected verified content.
+
     pub archive: Option<ObjectSpec>,
-    /// Existing preparation pipeline's operation identity.
+
     pub preparation: Option<PreparationId>,
 }
 
@@ -149,7 +137,6 @@ struct Work {
     pending: Option<Event>,
 }
 
-/// Single-writer registry intent and bounded background acquisition workers.
 pub(crate) struct PullJobs {
     root: PathBuf,
     connection: Connection,
@@ -177,7 +164,6 @@ impl PullJobs {
         })
     }
 
-    /// Keep the complete budget until the actual acquisition thread has joined.
     pub fn reservations(&self) -> Reservations {
         Reservations {
             memory_mib: ACQUISITION_RESERVATION.memory_mib * self.work.len() as u64,
@@ -232,6 +218,7 @@ impl PullJobs {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
+
         images.require_assets()?;
         if pending_jobs(&self.connection)?
             .iter()
@@ -244,6 +231,7 @@ impl PullJobs {
                 "registry pull queue is full",
             ));
         }
+
         let _guard = ArtifactCache::open(&self.root).try_lock()?;
         let operation = PullOperation {
             request,
@@ -286,6 +274,7 @@ impl PullJobs {
             if !job.pending() {
                 continue;
             }
+
             let id = job.request.request_id;
             if let Some(preparation) = job.preparation {
                 let prepared = images.get(preparation)?;
@@ -327,6 +316,7 @@ impl PullJobs {
                                     preparation,
                                 )?;
                             }
+
                             if let Some(selection) = &job.selection {
                                 for digest in [&selection.root, &selection.manifest] {
                                     let name = format!(
@@ -341,8 +331,10 @@ impl PullJobs {
                                     )?;
                                 }
                             }
+
                             job.state = PullState::Ready;
                         }
+
                         self.save(&job)?;
                     }
                     PreparationState::Failed { reason, category } => {
@@ -358,6 +350,7 @@ impl PullJobs {
                     }
                     _ => {}
                 }
+
                 continue;
             }
             if let Some(work) = self.work.get_mut(&id) {
@@ -384,6 +377,7 @@ impl PullJobs {
                             work.pending = Some(Event::Acquired(archive, pins));
                             continue;
                         }
+
                         let _guard = match ArtifactCache::open(&self.root).try_lock() {
                             Ok(guard) => guard,
                             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -402,6 +396,7 @@ impl PullJobs {
                             self.save(&job)?;
                             continue;
                         }
+
                         // The archive pointer precedes the independently durable import.
                         job.archive = Some(archive.clone());
                         self.save(&job)?;
@@ -426,6 +421,7 @@ impl PullJobs {
                                 };
                             }
                         }
+
                         self.save(&job)?;
                         drop(pins);
                     }
@@ -434,6 +430,7 @@ impl PullJobs {
                             work.pending = Some(Event::Failed(failure));
                             continue;
                         }
+
                         let failure = self.finish(id).err().unwrap_or(failure);
                         job.state = PullState::Failed {
                             reason: failure.reason,
@@ -473,8 +470,10 @@ impl PullJobs {
                         };
                         self.save(&job)?;
                     }
+
                     continue;
                 }
+
                 job.state = if job.selection.is_some() {
                     PullState::Transferring
                 } else {
@@ -602,13 +601,12 @@ fn pending_jobs(connection: &Connection) -> io::Result<Vec<PullOperation>> {
         .collect()
 }
 
-/// Read under the same cache lock used to plan deletion. Pending selections remain
-/// roots after daemon loss even when their ephemeral writer lease has expired.
 pub(crate) fn cache_roots(root: &Path, images: &ImageJobs, roots: &mut Roots) -> io::Result<()> {
     let path = root.join("pulls.db");
     if !path.exists() {
         return Ok(());
     }
+
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(io::Error::other)?;
     for job in pending_jobs(&connection)?
@@ -624,6 +622,7 @@ pub(crate) fn cache_roots(root: &Path, images: &ImageJobs, roots: &mut Roots) ->
                     .map(|object| object.digest.hex().to_owned()),
             );
         }
+
         if let Some(archive) = job.archive {
             roots.objects.insert(archive.digest.hex().to_owned());
         }
@@ -657,6 +656,7 @@ fn source_objects(image: &ResolvedImage) -> io::Result<Vec<ObjectSpec>> {
     for layer in image.layers().map_err(io::Error::other)? {
         objects.push(object(layer.digest.as_ref(), layer.size.get())?);
     }
+
     objects.sort_by(|a, b| a.digest.hex().cmp(b.digest.hex()));
     objects.dedup_by(|a, b| a.digest == b.digest);
     Ok(objects)
@@ -702,6 +702,7 @@ async fn acquire(
                 "pinned registry resolution is missing or invalid; refusing to resolve its tag again",
             ));
         }
+
         let image: ResolvedImage =
             serde_json::from_reader(File::open(cas(root, &selection.plan))?.take(PLAN_LIMIT + 1))
                 .map_err(io::Error::other)?;
@@ -722,6 +723,7 @@ async fn acquire(
         if bytes.len() as u64 > PLAN_LIMIT {
             return Err(io::Error::other("registry resolution exceeds 40 MiB"));
         }
+
         let plan = ObjectSpec {
             digest: ContentDigest::read(bytes.as_slice())?,
             bytes: bytes.len() as u64,
@@ -774,6 +776,7 @@ async fn acquire(
             writer.publish(&object, &path)?;
         }
     }
+
     for layer in image.layers().map_err(io::Error::other)? {
         let object = object(layer.digest.as_ref(), layer.size.get())?;
         if !verified(&cas(root, &object), &object)? {
@@ -787,6 +790,7 @@ async fn acquire(
             writer.publish(&object, &path)?;
         }
     }
+
     fault::checkpoint(root, "pull_transferred", job.request.request_id)?;
     // The transport archive is an internal derivative, not a new public format.
     // Only opaque metadata/blobs are packaged; layers are unpacked in the builder.
@@ -798,6 +802,7 @@ async fn acquire(
             layout.join("blobs/sha256").join(object.digest.hex()),
         )?;
     }
+
     fs::write(
         layout.join("oci-layout"),
         b"{\"imageLayoutVersion\":\"1.0.0\"}",
@@ -838,15 +843,18 @@ async fn acquire(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
     };
-    use std::time::Duration;
+
+    use super::*;
 
     #[test]
-    fn shutdown_drops_selection_acknowledgements_before_joining_workers() -> io::Result<()> {
+    fn test_shutdown_drops_selection_acknowledgements_before_joining_workers() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut jobs = PullJobs::open(root.path(), RegistryOptions::default())?;
         let digest = ContentDigest::read(b"plan".as_slice())?;

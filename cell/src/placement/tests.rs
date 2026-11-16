@@ -1,3 +1,5 @@
+use std::{error::Error, fs, num::NonZeroU64, path::Path, slice};
+
 use super::*;
 use crate::{
     domain::{
@@ -13,7 +15,6 @@ use crate::{
     versions,
     workload::Placement,
 };
-use std::{error::Error, fs, num::NonZeroU64, path::Path, slice};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -253,7 +254,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
 }
 
 #[test]
-fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> Result {
+fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers() -> Result {
     let root = tempfile::tempdir()?;
     let _store = ControllerStore::open(&root.path().join("controller.db"))?;
     let connection = Connection::open(root.path().join("controller.db"))?;
@@ -328,7 +329,7 @@ fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> R
 }
 
 #[test]
-fn secret_workloads_require_the_supported_worker_delivery_capability() -> Result {
+fn test_secret_workloads_require_the_supported_worker_delivery_capability() -> Result {
     let root = tempfile::tempdir()?;
     let _store = ControllerStore::open(&root.path().join("controller.db"))?;
     let connection = Connection::open(root.path().join("controller.db"))?;
@@ -373,7 +374,8 @@ fn secret_workloads_require_the_supported_worker_delivery_capability() -> Result
 }
 
 #[test]
-fn draining_nodes_are_excluded_atomically_and_existing_placement_receipts_still_replay() -> Result {
+fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_still_replay()
+-> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let workers = [candidate(2), candidate(2)];
@@ -427,7 +429,7 @@ fn draining_nodes_are_excluded_atomically_and_existing_placement_receipts_still_
 }
 
 #[test]
-fn volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Result {
+fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Result {
     use crate::volume::{Mount, VolumeSpec, VolumeState};
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
@@ -496,7 +498,7 @@ fn volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Res
 }
 
 #[test]
-fn published_services_require_an_active_data_route_with_the_supported_protocol() -> Result {
+fn test_published_services_require_an_active_data_route_with_the_supported_protocol() -> Result {
     let root = tempfile::tempdir()?;
     let _store = ControllerStore::open(&root.path().join("controller.db"))?;
     let connection = Connection::open(root.path().join("controller.db"))?;
@@ -579,6 +581,7 @@ fn candidate(cpu: usize) -> Candidate {
         },
     }
 }
+
 fn input(name: &str) -> std::result::Result<(NamedCreation, InstanceSpec), Box<dyn Error>> {
     let spec: InstanceSpec = serde_json::from_value(
         serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
@@ -596,7 +599,7 @@ fn input(name: &str) -> std::result::Result<(NamedCreation, InstanceSpec), Box<d
 }
 
 #[test]
-fn stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_node() -> Result {
+fn test_stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_node() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -628,7 +631,7 @@ fn stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_node()
 }
 
 #[test]
-fn stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> Result {
+fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let candidates = [candidate(1)];
     let (run, spec) = input("first")?;
@@ -679,7 +682,7 @@ fn stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> Resul
 }
 
 #[test]
-fn labels_capabilities_and_each_resource_bound_filter_candidates() -> Result {
+fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Result {
     let (_, spec) = input("first")?;
     let mut worker = candidate(1);
     assert!(labels_match(
@@ -729,7 +732,7 @@ fn labels_capabilities_and_each_resource_bound_filter_candidates() -> Result {
 }
 
 #[test]
-fn blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Result {
+fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Result {
     let blocked = |requested: &InstanceSpec,
                    workers: &[Candidate]|
      -> std::result::Result<&'static str, Box<dyn Error>> {
@@ -794,7 +797,7 @@ fn blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Res
 }
 
 #[test]
-fn spreading_accounts_for_already_reserved_manual_instances() -> Result {
+fn test_spreading_accounts_for_already_reserved_manual_instances() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let candidates = [candidate(2), candidate(2)];
     let (run, spec) = input("manual")?;
@@ -811,7 +814,7 @@ fn spreading_accounts_for_already_reserved_manual_instances() -> Result {
 }
 
 #[test]
-fn replica_spreading_precedes_lower_total_cpu_usage() -> Result {
+fn test_replica_spreading_precedes_lower_total_cpu_usage() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let candidates = [candidate(4), candidate(4)];
     let declaration: crate::workload::Spec = serde_json::from_value(serde_json::json!({
@@ -842,8 +845,8 @@ fn replica_spreading_precedes_lower_total_cpu_usage() -> Result {
 }
 
 #[test]
-fn omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publications_and_restarts() -> Result
-{
+fn test_omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publications_and_restarts()
+-> Result {
     let legacy =
         serde_json::json!({"name":"legacy", "kind":"service", "image":"test", "egress":"none"});
     let spec: crate::workload::Spec = serde_json::from_value(legacy.clone())?;

@@ -1,11 +1,12 @@
-use super::*;
-use crate::egress::access::Reference;
 use std::num::NonZeroU64;
 
 use uuid::Uuid;
 
+use super::*;
+use crate::egress::access::Reference;
+
 #[test]
-fn containers_reach_public_destinations_through_the_gateway() {
+fn test_containers_reach_public_destinations_through_the_gateway() {
     let reference = Reference {
         id: Uuid::from_u128(1),
         revision: NonZeroU64::MIN,

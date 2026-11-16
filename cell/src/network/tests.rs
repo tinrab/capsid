@@ -1,5 +1,3 @@
-use super::*;
-use crate::runtime::Channel;
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, Shutdown, TcpStream},
@@ -7,6 +5,9 @@ use std::{
     sync::mpsc,
     time::Instant,
 };
+
+use super::*;
+use crate::runtime::Channel;
 
 fn endpoint(attempt: AttemptId, ports: Vec<PublishedPort>) -> Endpoint {
     Endpoint {
@@ -19,7 +20,7 @@ fn endpoint(attempt: AttemptId, ports: Vec<PublishedPort>) -> Endpoint {
 }
 
 #[test]
-fn round_robin_is_independent_per_binding_and_excludes_unmapped_targets() -> io::Result<()> {
+fn test_round_robin_is_independent_per_binding_and_excludes_unmapped_targets() -> io::Result<()> {
     let first: PublishedPort = "18080:80".parse().map_err(io::Error::other)?;
     let second: PublishedPort = "18081:81".parse().map_err(io::Error::other)?;
     let ids = [AttemptId::new(), AttemptId::new(), AttemptId::new()];
@@ -56,7 +57,7 @@ fn round_robin_is_independent_per_binding_and_excludes_unmapped_targets() -> io:
 }
 
 #[test]
-fn duplicate_attempts_and_unbounded_target_sets_are_rejected() -> io::Result<()> {
+fn test_duplicate_attempts_and_unbounded_target_sets_are_rejected() -> io::Result<()> {
     let port: PublishedPort = "18080:80".parse().map_err(io::Error::other)?;
     let id = AttemptId::new();
     assert!(
@@ -107,6 +108,7 @@ struct Guest {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
+
 impl Guest {
     fn create(
         root: &std::path::Path,
@@ -197,6 +199,7 @@ impl Guest {
         })
     }
 }
+
 impl Drop for Guest {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -206,12 +209,14 @@ impl Drop for Guest {
         }
     }
 }
+
 fn connect(publication: &Publications) -> io::Result<TcpStream> {
     let stream = TcpStream::connect(publication.listeners[0].0.local_addr()?)?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     Ok(stream)
 }
+
 fn exchange(publication: &Publications, bytes: &[u8]) -> io::Result<Vec<u8>> {
     let mut stream = connect(publication)?;
     stream.write_all(bytes)?;
@@ -222,7 +227,8 @@ fn exchange(publication: &Publications, bytes: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 #[test]
-fn actual_listener_distributes_connections_and_keeps_withdrawn_attempt_streams() -> io::Result<()> {
+fn test_actual_listener_distributes_connections_and_keeps_withdrawn_attempt_streams()
+-> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut publication = publications()?;
     let binding = publication.listeners[0].1.clone();
@@ -277,7 +283,7 @@ fn actual_listener_distributes_connections_and_keeps_withdrawn_attempt_streams()
 }
 
 #[test]
-fn route_withdrawal_fences_an_already_captured_handshake() -> io::Result<()> {
+fn test_route_withdrawal_fences_an_already_captured_handshake() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let mut publication = publications()?;
     let guest = Guest::create(
@@ -313,7 +319,8 @@ fn route_withdrawal_fences_an_already_captured_handshake() -> io::Result<()> {
 }
 
 #[test]
-fn a_failed_selected_backend_never_replays_the_connection_on_another_target() -> io::Result<()> {
+fn test_a_failed_selected_backend_never_replays_the_connection_on_another_target() -> io::Result<()>
+{
     let root = tempfile::tempdir()?;
     let mut publication = publications()?;
     let binding = publication.listeners[0].1.clone();
@@ -348,7 +355,7 @@ fn a_failed_selected_backend_never_replays_the_connection_on_another_target() ->
 }
 
 #[test]
-fn draining_counts_include_handshakes_and_release_independent_attempts()
+fn test_draining_counts_include_handshakes_and_release_independent_attempts()
 -> Result<(), Box<dyn std::error::Error>> {
     let counts = Arc::new(Mutex::new(BTreeMap::new()));
     let old = AttemptId::new();

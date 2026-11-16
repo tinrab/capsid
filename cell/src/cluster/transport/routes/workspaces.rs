@@ -1,6 +1,5 @@
-//! Upgrade a worker-authenticated source into one controller-selected data stream.
-use super::require_peer;
-use crate::cluster::transport::Context;
+use std::{io, sync::Arc, time::Duration};
+
 use axum::{
     body::Bytes,
     http::{Method, Request, Response, StatusCode},
@@ -8,9 +7,11 @@ use axum::{
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
-use std::{io, sync::Arc, time::Duration};
 
-pub(super) async fn open(
+use super::require_peer;
+use crate::cluster::transport::Context;
+
+pub(crate) async fn open(
     mut request: Request<Incoming>,
     peer: Option<String>,
     context: Context,
@@ -23,6 +24,7 @@ pub(super) async fn open(
             "workspace data requires POST",
         ));
     }
+
     let peer = require_peer(peer)?;
     let source_peer = peer.clone();
     let upgrade = hyper::upgrade::on(&mut request);
@@ -90,6 +92,7 @@ pub(super) async fn open(
                 {
                     break Err::<(), io::Error>(error);
                 }
+
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         };

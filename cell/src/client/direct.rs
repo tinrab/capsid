@@ -1,4 +1,4 @@
-//! Resolve an administrator-authorized attachment without relaying its payload there.
+use std::{io, num::NonZeroU16, time::Duration};
 
 use super::{Attachment, Client};
 use crate::{
@@ -14,9 +14,8 @@ use crate::{
     error::BoundaryError,
     node::Destination,
 };
-use std::{io, num::NonZeroU16, time::Duration};
 
-pub(super) async fn control(client: &Client, bytes: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) async fn control(client: &Client, bytes: &[u8]) -> io::Result<Vec<u8>> {
     let delegation: Delegation = serde_json::from_slice(bytes).map_err(io::Error::other)?;
     if !matches!(
         delegation.ticket.operation,
@@ -27,19 +26,21 @@ pub(super) async fn control(client: &Client, bytes: &[u8]) -> io::Result<Vec<u8>
             "control response delegated an incompatible operation",
         ));
     }
+
     let mut stream = connect(client, &delegation).await?;
     let result: cell_protocol::GuestResult = direct::read(&mut stream).await?;
     result.validate_output()?;
     serde_json::to_vec(&result).map_err(io::Error::other)
 }
 
-pub(super) async fn attach(client: &Client, bytes: &[u8]) -> io::Result<Attachment> {
+pub(crate) async fn attach(client: &Client, bytes: &[u8]) -> io::Result<Attachment> {
     let delegation: Delegation = serde_json::from_slice(bytes).map_err(io::Error::other)?;
     if !matches!(delegation.ticket.operation, Operation::Attach { .. }) {
         return Err(io::Error::other(
             "terminal response delegated an incompatible operation",
         ));
     }
+
     let mut stream = connect(client, &delegation).await?;
     use cell_protocol::session::{Event, Rejection};
     match direct::read(&mut stream).await? {
@@ -67,7 +68,7 @@ pub(super) async fn attach(client: &Client, bytes: &[u8]) -> io::Result<Attachme
     }
 }
 
-pub(super) async fn tcp(
+pub(crate) async fn tcp(
     client: &Client,
     bytes: &[u8],
     instance: InstanceId,
@@ -85,11 +86,12 @@ pub(super) async fn tcp(
     Ok(Box::new(connect(client, &delegation).await?))
 }
 
-pub(super) enum Copy {
+pub(crate) enum Copy {
     Stream(Attachment),
     Complete(cell_protocol::copy::Receipt),
 }
-pub(super) async fn copy(
+
+pub(crate) async fn copy(
     client: &Client,
     bytes: &[u8],
     expected: &crate::api::CopyRequest,
@@ -114,6 +116,7 @@ pub(super) async fn copy(
             "delegated copy differs from its requested action or identity",
         ));
     }
+
     let mut stream = connect(client, &delegation).await?;
     use cell_protocol::copy::{Ack, Response};
     use tokio::io::AsyncReadExt;
@@ -123,6 +126,7 @@ pub(super) async fn copy(
             if receipt.request_id != expected.request_id.to_string() {
                 return Err(io::Error::other("remote copy receipt identity mismatch"));
             }
+
             direct::write(
                 &mut stream,
                 &Ack {
@@ -199,6 +203,7 @@ async fn peer_data(
                     .to_bytes();
                 return Err(BoundaryError::response(status.as_u16(), &bytes));
             }
+
             if response
                 .headers()
                 .get("upgrade")
@@ -208,6 +213,7 @@ async fn peer_data(
                     "selected daemon returned an unsupported peer stream",
                 ));
             }
+
             let stream = hyper::upgrade::on(&mut response)
                 .await
                 .map_err(io::Error::other)?;

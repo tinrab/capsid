@@ -1,6 +1,3 @@
-//! Connections to one database of the group, and transactions whose changes
-//! are accepted through Raft.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
@@ -12,6 +9,7 @@ use std::{
     },
 };
 
+use cell_raft::{APPLIED_TABLE, BasicNode, ChangeMembers, NodeId};
 use rusqlite::{
     Connection as Sqlite, OptionalExtension, TransactionBehavior,
     fallible_streaming_iterator::FallibleStreamingIterator,
@@ -30,17 +28,15 @@ use crate::{
     store::{authority::group::Proposal, open_version},
     versions,
 };
-use cell_raft::{APPLIED_TABLE, BasicNode, ChangeMembers, NodeId};
 
-/// Reads use the local database; every mutation is accepted through Raft.
 pub(crate) struct Connection {
-    pub(super) projection: Sqlite,
-    pub(super) shared: Arc<Shared>,
+    pub(crate) projection: Sqlite,
+    pub(crate) shared: Arc<Shared>,
     database: &'static str,
     permit: Arc<AtomicBool>,
 }
 
-pub(super) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>, StoreError> {
+pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>, StoreError> {
     let exists: bool = projection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
         [HISTORY_TABLE],
@@ -65,7 +61,7 @@ impl Connection {
         Ok(self.shared.epoch.clone())
     }
 
-    pub(in crate::store) fn status(&self) -> Status {
+    pub(crate) fn status(&self) -> Status {
         let metrics = self.shared.group.raft.metrics().borrow().clone();
         let membership = metrics.membership_config.membership();
         Status {
@@ -81,8 +77,7 @@ impl Connection {
         }
     }
 
-    /// Open the controller database of the group for `path`.
-    pub(in crate::store) fn open(path: &Path) -> Result<Self, StoreError> {
+    pub(crate) fn open(path: &Path) -> Result<Self, StoreError> {
         let mut connection = Self::open_named(path, CONTROLLER)?;
         if history(&connection.projection)?.is_none() && connection.leader() {
             let epoch = connection.shared.epoch.0.to_string();
@@ -97,17 +92,14 @@ impl Connection {
         Ok(connection)
     }
 
-    /// Whether this member currently leads the group and may accept changes.
     pub(crate) fn leader(&self) -> bool {
         self.shared.leader()
     }
 
-    /// Address of the current leader, if known and not this member.
     pub(crate) fn leader_address(&self) -> Option<String> {
         self.shared.leader_address()
     }
 
-    /// Addresses of the other members, the leader's first.
     pub(crate) fn peer_addresses(&self) -> Vec<String> {
         let metrics = self.shared.group.raft.metrics().borrow().clone();
         let mut peers: Vec<_> = metrics
@@ -121,7 +113,6 @@ impl Connection {
         peers.into_iter().map(|(_, address)| address).collect()
     }
 
-    /// A handle that observes this group's leadership without a connection.
     pub(crate) fn leadership(&self) -> Leadership {
         Leadership(Arc::clone(&self.shared))
     }
@@ -135,7 +126,6 @@ impl Connection {
             .map_err(|error| invalid(format!("controller membership change failed: {error}")))
     }
 
-    /// Publish the address other controllers use to reach this member.
     pub(crate) fn set_address(&self, address: &str) -> Result<(), StoreError> {
         let current = self
             .shared
@@ -156,7 +146,6 @@ impl Connection {
         )])))
     }
 
-    /// Add a controller as a learner that receives state but does not vote.
     pub(crate) fn add_learner(&self, member: NodeId, address: &str) -> Result<(), StoreError> {
         self.change(ChangeMembers::AddNodes(BTreeMap::from([(
             member,
@@ -164,7 +153,6 @@ impl Connection {
         )])))
     }
 
-    /// Promote learners that have caught up with the leader's log to voters.
     pub(crate) fn promote_caught_up(&self) -> Result<Vec<NodeId>, StoreError> {
         let metrics = self.shared.group.raft.metrics().borrow().clone();
         let Some(replication) = &metrics.replication else {
@@ -185,11 +173,11 @@ impl Connection {
         if ready.is_empty() {
             return Ok(Vec::new());
         }
+
         self.change(ChangeMembers::AddVoterIds(ready.clone()))?;
         Ok(ready.into_iter().collect())
     }
 
-    /// Remove a controller from the group through joint consensus.
     pub(crate) fn remove_member(&self, member: NodeId) -> Result<(), StoreError> {
         let voters: BTreeSet<NodeId> = self
             .shared
@@ -207,12 +195,10 @@ impl Connection {
         self.change(ChangeMembers::RemoveNodes(BTreeSet::from([member])))
     }
 
-    /// Open the replicated cluster registry of the controller at `controller`.
     pub(crate) fn open_registry(controller: &Path) -> Result<Self, StoreError> {
         Self::open_named(controller, REGISTRY)
     }
 
-    /// Open the controller database for reads beside the daemon's store.
     pub(crate) fn open_controller(controller: &Path) -> Result<Self, StoreError> {
         Self::open_named(controller, CONTROLLER)
     }
@@ -263,6 +249,7 @@ impl Connection {
         for table in tables {
             session.attach(Some(table.as_str()))?;
         }
+
         let writer = self.shared.writers[self.database]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -279,7 +266,6 @@ impl Connection {
         })
     }
 
-    /// Appends accepted through this database's group.
     pub(crate) fn ledger_commits(&self) -> Arc<Commits> {
         Arc::clone(&self.shared.commits)
     }
@@ -329,6 +315,7 @@ impl Drop for MutationPermit {
 
 impl Deref for Connection {
     type Target = Sqlite;
+
     fn deref(&self) -> &Self::Target {
         &self.projection
     }
@@ -363,6 +350,7 @@ impl Transaction<'_> {
             transaction.commit()?;
             return Ok(());
         }
+
         let appended = appended_ledgers(&payload)?;
         // The group's state machine applies the accepted changeset through its
         // own connection, so the local transaction must not hold the write lock.
@@ -396,12 +384,12 @@ impl Transaction<'_> {
 
 impl<'a> Deref for Transaction<'a> {
     type Target = rusqlite::Transaction<'a>;
+
     fn deref(&self) -> &Self::Target {
         &self.transaction
     }
 }
 
-/// Ledgers that a changeset appends entries to.
 fn appended_ledgers(payload: &[u8]) -> Result<BTreeSet<LedgerId>, StoreError> {
     let mut input: &[u8] = payload;
     let reader: &mut dyn Read = &mut input;

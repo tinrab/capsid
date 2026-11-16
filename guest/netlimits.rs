@@ -1,4 +1,4 @@
-//! Trusted network acceptance workload, packaged through the normal OCI builder.
+
 
 use std::{
     fs,

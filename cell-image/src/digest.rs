@@ -7,19 +7,16 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-/// A validated SHA-256 identity. Its hash is safe to use as a path component.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ContentDigest(String);
 
 impl ContentDigest {
-    /// Hash a stream without retaining its bytes in memory.
     pub fn read(mut source: impl Read) -> io::Result<Self> {
         let mut hasher = Sha256::new();
         io::copy(&mut source, &mut hasher)?;
         Ok(Self(format!("{:x}", hasher.finalize())))
     }
 
-    /// Lowercase hexadecimal hash, without the algorithm prefix.
     pub fn hex(&self) -> &str {
         &self.0
     }
@@ -33,6 +30,7 @@ impl fmt::Display for ContentDigest {
 
 impl FromStr for ContentDigest {
     type Err = String;
+
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let hash = value
             .strip_prefix("sha256:")

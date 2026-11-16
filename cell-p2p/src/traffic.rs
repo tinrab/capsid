@@ -1,8 +1,4 @@
-//! A shared bulk byte allowance leaves protected stream I/O independently runnable.
-
-use std::io;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::{io, sync::Mutex, time::Duration};
 
 use tokio::time::Instant;
 
@@ -41,6 +37,7 @@ impl Traffic {
             state.bytes = self.capacity;
             state.next = now + QUANTUM;
         }
+
         let count = state.bytes.min(maximum.min(IO_CHUNK) as u64) as usize;
         state.bytes -= count as u64;
         Ok((count, state.next))

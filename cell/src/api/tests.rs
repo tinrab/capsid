@@ -1,3 +1,5 @@
+use std::fs;
+
 use super::*;
 use crate::{
     api::control::dispatch,
@@ -9,10 +11,9 @@ use crate::{
     store::{ControllerStore, Creation},
     worker::{DriverPaths, Worker},
 };
-use std::fs;
 
 #[test]
-fn creation_retry_does_not_require_artifacts_to_still_exist()
+fn test_creation_retry_does_not_require_artifacts_to_still_exist()
 -> Result<(), Box<dyn std::error::Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");

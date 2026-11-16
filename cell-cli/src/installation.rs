@@ -1,7 +1,3 @@
-//! Defaults belong to the installation containing the invoked executable.
-
-use crate::context::DEFAULT_SOCKET;
-use serde::Deserialize;
 use std::{
     env,
     fs::File,
@@ -10,8 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::Deserialize;
+
+use crate::context::DEFAULT_SOCKET;
+
 #[derive(Debug, Deserialize)]
-pub(super) struct Service {
+pub(crate) struct Service {
     pub user: bool,
     pub unit: String,
     pub state_dir: PathBuf,
@@ -26,13 +26,13 @@ struct Receipt {
 }
 
 #[derive(Debug)]
-pub(super) struct Installation {
+pub(crate) struct Installation {
     pub prefix: PathBuf,
     pub release: PathBuf,
     pub service: Service,
 }
 
-pub(super) fn current() -> io::Result<Option<Installation>> {
+pub(crate) fn current() -> io::Result<Option<Installation>> {
     from_executable(&env::current_exe()?)
 }
 
@@ -65,6 +65,7 @@ fn from_executable(executable: &Path) -> io::Result<Option<Installation>> {
     {
         return Ok(None);
     }
+
     let path = prefix.join("installation.json");
     let file = match File::options()
         .read(true)
@@ -97,15 +98,18 @@ fn from_executable(executable: &Path) -> io::Result<Option<Installation>> {
             "invalid installation receipt: expected a regular file of at most 64 KiB, not writable by other users",
         ));
     }
+
     let mut bytes = Vec::new();
     file.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > 64 * 1024 {
         return Err(io::Error::other("installation receipt exceeds 64 KiB"));
     }
+
     let receipt: Receipt = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
     if receipt.schema_version != 1 {
         return Err(io::Error::other("unsupported installation receipt version"));
     }
+
     if receipt
         .config
         .get("role")
@@ -113,6 +117,7 @@ fn from_executable(executable: &Path) -> io::Result<Option<Installation>> {
     {
         return Ok(None);
     }
+
     let service: Service = serde_json::from_value(receipt.config).map_err(io::Error::other)?;
     if !service.socket.is_absolute()
         || !service.state_dir.is_absolute()
@@ -139,7 +144,7 @@ fn from_executable(executable: &Path) -> io::Result<Option<Installation>> {
     }))
 }
 
-pub(super) fn local_socket() -> io::Result<PathBuf> {
+pub(crate) fn local_socket() -> io::Result<PathBuf> {
     Ok(current()?
         .map(|i| i.service.socket)
         .unwrap_or_else(|| DEFAULT_SOCKET.into()))
@@ -164,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn installed_executable_uses_its_own_service_settings() -> io::Result<()> {
+    fn test_installed_executable_uses_its_own_service_settings() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let executable = receipt(
             root.path(),
@@ -182,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_receipt_never_falls_back_to_a_different_daemon() -> io::Result<()> {
+    fn test_malformed_receipt_never_falls_back_to_a_different_daemon() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let executable = receipt(
             root.path(),
@@ -193,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_installation_does_not_select_a_controller_socket() -> io::Result<()> {
+    fn test_worker_installation_does_not_select_a_controller_socket() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let executable = receipt(root.path(), serde_json::json!({"role":"worker"}))?;
         assert!(from_executable(&executable)?.is_none());

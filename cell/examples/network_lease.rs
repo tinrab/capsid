@@ -1,5 +1,3 @@
-//! Kernel-level lease fixture. The Python driver owns every namespace and path.
-
 use std::{
     fs,
     io::{self, Read, Write},

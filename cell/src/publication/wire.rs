@@ -1,4 +1,10 @@
-//! Publisher route and snapshot files shared by the controller and publisher process.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+};
+
+use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, ProcessIdentity, WorkloadId},
@@ -8,13 +14,6 @@ use crate::{
     versions,
     workload::{HttpInspection, PublicationTarget},
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io,
-    path::Path,
-};
-
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +28,7 @@ impl Route {
         if self.version != versions::STATE || self.targets.len() > MAX_ROUTED_ATTEMPTS {
             return false;
         }
+
         let mut attempts = BTreeSet::new();
         let mut instances = BTreeSet::new();
         self.targets
@@ -60,14 +60,14 @@ impl Route {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ConnectionMetrics {
+pub(crate) struct ConnectionMetrics {
     pub version: u32,
     pub collected_at: BootTime,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Snapshot {
+pub(crate) struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<HttpInspection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,9 +89,11 @@ impl Snapshot {
         if snapshot.version != versions::STATE {
             return Err(io::Error::other("publisher snapshot version mismatch"));
         }
+
         if snapshot.workload != id {
             return Err(io::Error::other("publisher snapshot identity mismatch"));
         }
+
         if !(Route {
             version: versions::STATE,
             generation: snapshot.generation,

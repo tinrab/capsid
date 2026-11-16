@@ -1,3 +1,27 @@
+use std::{
+    collections::BTreeMap,
+    future, io,
+    net::SocketAddr,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    task::{Context, Poll as TaskPoll},
+    time::{Duration, Instant},
+};
+
+use axum::http::Method;
+use serde::{Deserialize, Serialize};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    task::JoinSet,
+};
+
 use super::{Poll, Snapshot};
 use crate::{
     client::Stream,
@@ -13,80 +37,53 @@ use crate::{
     store::WorkerJournal,
     versions,
 };
-use axum::http::Method;
-use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    future, io,
-    net::SocketAddr,
-    num::NonZeroU64,
-    path::{Path, PathBuf},
-    pin::Pin,
-    sync::{
-        Arc, RwLock,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
-    },
-    task::{Context, Poll as TaskPoll},
-    time::{Duration, Instant},
-};
-use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
-    net::{TcpListener, TcpStream},
-    sync::Semaphore,
-    task::JoinSet,
-};
 
-/// Operator-selected attachment ingress. Peer mode opens no proxy TCP listener.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Connectivity {
-    /// Bind and advertise an explicit TCP listener.
     Tcp {
-        /// Local bind address.
         listen: SocketAddr,
-        /// Address returned to authorized attachment clients.
+
         advertise: SocketAddr,
     },
-    /// Receive data through this proxy's enrolled peer runtime.
+
     Libp2p,
 }
 
-/// Public local attachment relay process state. It contains no attachment keys.
 #[derive(Serialize, Deserialize)]
 pub struct Status {
-    /// Enrolled proxy identity.
     pub node: NodeId,
-    /// Durable relay process incarnation.
+
     pub agent: AgentTag,
-    /// Kernel boot owning the process.
+
     pub host_boot_id: String,
-    /// Actual relay process identity.
+
     pub process: ProcessIdentity,
-    /// Advertised client data address.
+
     pub destination: Destination,
-    /// Most recently accepted controller incarnation.
+
     pub controller_epoch: u64,
-    /// Whether a recent control poll succeeded.
+
     pub connected: bool,
-    /// Number of eligible worker destinations.
+
     pub workers: usize,
-    /// Number of admitted encrypted streams.
+
     pub connections: usize,
-    /// Encrypted bytes forwarded from completed client connections.
+
     pub bytes_from_clients: u64,
-    /// Encrypted bytes forwarded from workers on completed connections.
+
     pub bytes_from_workers: u64,
-    /// Last bounded control diagnostic.
+
     pub error: Option<String>,
 }
 
-/// Inspect this host's retained relay status and actual process liveness.
 pub fn status(root: &Path) -> io::Result<Status> {
     let member = worker::load_membership_as(root, Role::Proxy)?;
     let mut value: Status = private_read(&root.join("relay-status.json"))?;
     if value.node != member.certificate.member.node {
         return Err(io::Error::other("relay status belongs to another node"));
     }
+
     if value.host_boot_id != host::boot_id()? || !host::process_is_live(&value.process)? {
         value.connected = false;
         value.connections = 0;
@@ -100,6 +97,7 @@ struct Recording<T> {
     bytes: Vec<u8>,
     recording: bool,
 }
+
 impl<T: AsyncRead + Unpin> AsyncRead for Recording<T> {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -116,11 +114,13 @@ impl<T: AsyncRead + Unpin> AsyncRead for Recording<T> {
                     "relay TLS hello exceeds 64 KiB",
                 )));
             }
+
             self.bytes.extend_from_slice(bytes);
         }
         result
     }
 }
+
 impl<T: AsyncWrite + Unpin> AsyncWrite for Recording<T> {
     fn poll_write(
         mut self: Pin<&mut Self>,
@@ -129,13 +129,16 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Recording<T> {
     ) -> TaskPoll<io::Result<usize>> {
         Pin::new(&mut self.stream).poll_write(cx, bytes)
     }
+
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> TaskPoll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_flush(cx)
     }
+
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> TaskPoll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
+
 type Routes = Arc<RwLock<Option<(Instant, BTreeMap<NodeId, Ingress>)>>>;
 
 #[derive(Clone)]
@@ -144,7 +147,9 @@ struct RelayContext {
     routes: Routes,
     traffic: Arc<(AtomicU64, AtomicU64)>,
 }
+
 struct Count(Arc<AtomicUsize>);
+
 impl Drop for Count {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
@@ -180,6 +185,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> io::R
             ));
         }
     }
+
     let path = {
         let client = hello.client_hello();
         let name = client
@@ -226,8 +232,6 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> io::R
     Ok(())
 }
 
-/// Serve encrypted attachment traffic without KVM, guest images, or guest credentials.
-/// A fresh controller lease is required before accepting each new client.
 pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
     if let Connectivity::Tcp { listen, advertise } = connectivity {
         if listen.port() == 0 {
@@ -236,11 +240,13 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
                 "relay requires a nonzero listener",
             ));
         }
+
         Destination::Tcp {
             endpoint: advertise,
         }
         .validate()?;
     }
+
     let _lock = worker::lock(root)?;
     let mut member = worker::load_membership_as(root, Role::Proxy)?;
     if root.join("recovery.pending.json").try_exists()?
@@ -250,6 +256,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
             "finish pending recovery and use a separate identity from service proxy state",
         ));
     }
+
     let definition = root.join("relay-definition.json");
     if definition.exists() {
         let old: Connectivity = private_read(&definition)?;
@@ -261,6 +268,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
     } else {
         host::atomic_json(&definition, &connectivity)?;
     }
+
     let mut network = match connectivity {
         Connectivity::Libp2p => Network::start_data(root, &member.cluster)?,
         Connectivity::Tcp { .. } => Network::start(root, &member.cluster)?,
@@ -281,9 +289,11 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
         worker::renew_as_locked(root, Role::Proxy).await?;
         member = worker::load_membership_as(root, Role::Proxy)?;
     }
+
     if network.is_some() {
         peers::bind_locked(root, Role::Proxy).await?;
     }
+
     let destination = match connectivity {
         Connectivity::Tcp { advertise, .. } => Destination::Tcp {
             endpoint: advertise,
@@ -409,6 +419,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
     if let Err(error) = &result {
         status.error = Some(error.to_string().chars().take(1024).collect());
     }
+
     host::atomic_json(&root.join("relay-status.json"), &status)?;
     Network::finish(network, result).await
 }
@@ -421,6 +432,7 @@ fn report_connection(result: Result<io::Result<()>, tokio::task::JoinError>, err
                 error.to_string().chars().take(512).collect::<String>()
             );
         }
+
         *errors = errors.saturating_add(1);
     }
 }

@@ -1,4 +1,4 @@
-//! Controller-side volume catalogue operations.
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::{
     ControllerStore, StoreError, VolumeRequest, drain, failure, find_volume, resolve_mounts,
@@ -8,15 +8,12 @@ use crate::{
     remote_volumes::CAPACITY,
     volume::{Mount, MountRequest, Volume, VolumeSpec, VolumeState},
 };
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 impl ControllerStore {
-    /// Resolve one volume without exposing host backing paths.
     pub fn volume(&self, target: &str) -> Result<Volume, StoreError> {
         find_volume(&self.connection, target)
     }
 
-    /// List retained volumes, including provisioning and deletion in progress.
     pub fn volumes(&self) -> Result<Vec<Volume>, StoreError> {
         let mut statement = self
             .connection
@@ -59,7 +56,6 @@ impl ControllerStore {
             .transpose()
     }
 
-    /// Reserve provisioning identity and name before allocation or formatting.
     pub fn create_volume(
         &mut self,
         request: RequestId,
@@ -68,7 +64,6 @@ impl ControllerStore {
         self.create_volume_on(request, spec, None)
     }
 
-    /// Bind storage identity to a node in the same transaction as its request and name.
     pub(crate) fn create_volume_on(
         &mut self,
         request: RequestId,
@@ -99,6 +94,7 @@ impl ControllerStore {
                 )),
             };
         }
+
         if tx
             .query_row("SELECT 1 FROM volumes WHERE name=?1", [&spec.name], |row| {
                 row.get::<_, u8>(0)
@@ -108,6 +104,7 @@ impl ControllerStore {
         {
             return Err(StoreError::Conflict("volume name is already in use".into()));
         }
+
         let pending: i64 = tx.query_row(
             "SELECT COUNT(*) FROM volumes WHERE
                 json_extract(record,'$.state.kind')='creating' AND
@@ -118,6 +115,7 @@ impl ControllerStore {
         if pending >= crate::volume::MAX_PROVISIONING_JOBS as i64 {
             return Err(StoreError::Busy("volume provisioning capacity is busy"));
         }
+
         if let Some(node) = worker {
             drain::admit(&tx, node)?;
             failure::admit(&tx, node)?;
@@ -132,6 +130,7 @@ impl ControllerStore {
                 ));
             }
         }
+
         let volume = Volume {
             worker,
             id: VolumeId::new(),
@@ -163,12 +162,10 @@ impl ControllerStore {
         Ok(volume)
     }
 
-    /// Pin storage before starting image acquisition.
     pub(crate) fn resolve_mounts(&self, mounts: &[MountRequest]) -> Result<Vec<Mount>, StoreError> {
         resolve_mounts(&self.connection, mounts)
     }
 
-    /// Report all retained application and pending-run references, including stops.
     pub fn volume_references(
         &self,
         volume: VolumeId,
@@ -223,7 +220,6 @@ impl ControllerStore {
         Ok(None)
     }
 
-    /// Reject deletion while any retained instance or pending run refers to it.
     pub fn remove_volume(
         &mut self,
         target: &str,
@@ -232,23 +228,28 @@ impl ControllerStore {
         if let Some(volume) = self.volume_removal(target, request)? {
             return Ok(volume);
         }
+
         let mut volume = self.volume(target)?;
         if !self.volume_workspaces(volume.id)?.is_empty() {
             return Err(StoreError::Busy("volume retains shared workspaces"));
         }
+
         if !self.volume_workloads(volume.id)?.is_empty() {
             return Err(StoreError::Conflict(
                 "volume is referenced by a declarative workload; remove that declaration first"
                     .into(),
             ));
         }
+
         let (instances, requests) = self.volume_references(volume.id)?;
         if !instances.is_empty() || !requests.is_empty() {
             return Err(StoreError::Conflict("volume is referenced by a retained instance or pending run; remove those references first".into()));
         }
+
         if volume.state != VolumeState::Removed {
             volume.state = VolumeState::Deleting;
         }
+
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -270,7 +271,6 @@ impl ControllerStore {
         Ok(volume)
     }
 
-    /// Accept worker results without resurrecting a deleting or removed volume.
     pub(crate) fn observe_volume(
         &mut self,
         id: VolumeId,
@@ -286,6 +286,7 @@ impl ControllerStore {
         ) {
             return Ok(false);
         }
+
         volume.state = state;
         let transaction = self
             .connection

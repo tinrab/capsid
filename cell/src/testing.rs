@@ -1,5 +1,3 @@
-//! Helpers shared by unit tests.
-
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr, TcpListener},
@@ -7,16 +5,12 @@ use std::{
     sync::atomic::{AtomicU16, Ordering},
 };
 
-/// First and last ports handed out, below Linux's ephemeral range (from
-/// 32768), so the kernel never assigns one to an outgoing connection.
 const FIRST_PORT: u16 = 20_000;
+
 const LAST_PORT: u16 = 32_000;
 
 static NEXT: AtomicU16 = AtomicU16::new(0);
 
-/// A free loopback address that no other test in this process receives, for
-/// a service that binds it itself later. Binding port 0 and closing it leaves
-/// that port to be taken by any concurrent test in between.
 pub(crate) fn free_address() -> io::Result<SocketAddr> {
     // A per-process start keeps concurrent test binaries apart.
     let start = FIRST_PORT + (process::id() % 4_000) as u16;

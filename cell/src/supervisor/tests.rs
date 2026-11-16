@@ -5,7 +5,7 @@ use crate::{
 };
 
 #[test]
-fn cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<()> {
+fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<()> {
     let temporary = tempfile::tempdir()?;
     let attempt = AttemptId::new();
     let directory = temporary.path().join("attempts").join(attempt.to_string());
@@ -68,7 +68,7 @@ fn cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<()> {
 }
 
 #[test]
-fn shared_directories_are_rejected_without_changing_their_permissions() -> io::Result<()> {
+fn test_shared_directories_are_rejected_without_changing_their_permissions() -> io::Result<()> {
     let directory = tempfile::tempdir()?;
     let shared = directory.path().join("shared");
     fs::create_dir(&shared)?;

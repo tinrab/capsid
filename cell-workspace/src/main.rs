@@ -1,16 +1,15 @@
-//! Guest-only shared-workspace storage and confined SFTP session execution.
-
-use std::env;
-use std::fs;
-use std::io;
-use std::os::fd::AsFd as _;
-use std::os::unix::process::CommandExt as _;
-use std::path::Path;
-use std::process::Command;
+use std::{
+    env, fs, io,
+    os::{fd::AsFd as _, unix::process::CommandExt as _},
+    path::Path,
+    process::Command,
+};
 
 use cell_protocol::boot::BootConfig;
-use nix::sys::signal::SigSet;
-use nix::unistd::{self, Gid, Pid, Uid};
+use nix::{
+    sys::signal::SigSet,
+    unistd::{self, Gid, Pid, Uid},
+};
 
 mod journal;
 mod service;
@@ -32,15 +31,18 @@ fn session(args: &[String]) -> io::Result<()> {
             "storage session parent changed before authorization",
         ));
     }
+
     let mut token = [0];
     io::stdin().read_exact(&mut token)?;
     if token != *b"G" {
         return Err(io::Error::other("invalid storage session authorization"));
     }
+
     let uid = args[3].parse::<u32>().map_err(io::Error::other)?;
     if uid < 1_000_000 || uid == u32::MAX || !matches!(args[4].as_str(), "reader" | "writer") {
         return Err(io::Error::other("invalid storage session authority"));
     }
+
     SigSet::empty().thread_set_mask()?;
     let socket = io::stdout().as_fd().try_clone_to_owned()?;
     unistd::dup2_stdin(&socket)?;
@@ -73,6 +75,7 @@ fn session(args: &[String]) -> io::Result<()> {
             "storage session owner ended during privilege drop",
         ));
     }
+
     nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE, 64, 64)?;
     let mut command = Command::new("/bin/sftp-server");
     command.args(["-e", "-d", "/data", "-u", "0077"]);
@@ -88,6 +91,7 @@ fn main() -> io::Result<()> {
         println!("cell-workspace serve [ROOT DEVICE SFTP-SERVER]");
         return Ok(());
     }
+
     let attempt = guest_attempt()?;
     if unistd::getpid() == Pid::from_raw(1) || !unistd::geteuid().is_root() {
         return Err(io::Error::other(

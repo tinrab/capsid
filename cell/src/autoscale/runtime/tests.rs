@@ -10,6 +10,7 @@ fn time(millis: u64) -> BootTime {
         millis,
     }
 }
+
 fn sample(millis: u64, connections: u64, replicas: u16) -> ConnectionDemand {
     ConnectionDemand {
         publisher: ProcessIdentity {
@@ -24,6 +25,7 @@ fn sample(millis: u64, connections: u64, replicas: u16) -> ConnectionDemand {
         targets: Vec::new(),
     }
 }
+
 fn control() -> Control {
     Control {
         workload: WorkloadId::new(),

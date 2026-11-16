@@ -1,13 +1,12 @@
-use super::*;
-
-use hickory_resolver::proto::{
-    op::{Message, MessageType, OpCode},
-    rr::{RData, Record, rdata::A},
-};
 use std::{
     collections::BTreeSet,
     error::Error,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+};
+
+use hickory_resolver::proto::{
+    op::{Message, MessageType, OpCode},
+    rr::{RData, Record, rdata::A},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -16,9 +15,10 @@ use tokio::{
     time,
 };
 
+use super::*;
+
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
-/// A DNS server that answers every A query with `answer`.
 async fn dns(answer: Ipv4Addr) -> io::Result<(SocketAddrV4, JoinHandle<io::Result<()>>)> {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let SocketAddr::V4(address) = socket.local_addr()? else {
@@ -62,7 +62,8 @@ async fn exchange(proxy: SocketAddr, request: &str) -> io::Result<String> {
 }
 
 #[tokio::test]
-async fn public_egress_refuses_protected_destinations_ip_literals_and_broker_paths() -> Result {
+async fn test_public_egress_refuses_protected_destinations_ip_literals_and_broker_paths() -> Result
+{
     let (upstream, dns) = dns(Ipv4Addr::new(169, 254, 169, 254)).await?;
     let resolver = Resolver::build(upstream, BTreeSet::new())?;
     let tcp = TcpListener::bind("127.0.0.1:0").await?;

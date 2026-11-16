@@ -1,15 +1,15 @@
-use std::collections::{BTreeSet, HashSet};
-use std::io;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::{
+    collections::{BTreeSet, HashSet},
+    io,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use libp2p::{
     PeerId,
     gossipsub::{DataTransform, Message, RawMessage, TopicHash},
 };
 
-/// Reject before Gossipsub inserts payloads and identifiers into its time-based caches.
-/// A post-cache application validation limit alone cannot bound flood memory.
 pub(crate) struct Admission {
     peers: BTreeSet<PeerId>,
     topics: HashSet<TopicHash>,
@@ -24,7 +24,7 @@ struct Rate {
 }
 
 impl Admission {
-    pub(super) fn new(config: &crate::Config) -> Self {
+    pub(crate) fn new(config: &crate::Config) -> Self {
         Self {
             peers: config
                 .peers
@@ -60,6 +60,7 @@ impl DataTransform for Admission {
                 "gossip admission rejected",
             ));
         }
+
         let mut rate = self
             .rate
             .lock()
@@ -68,12 +69,14 @@ impl DataTransform for Admission {
             rate.start = Instant::now();
             rate.count = 0;
         }
+
         if rate.count >= self.per_second {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "gossip admission rate exhausted",
             ));
         }
+
         rate.count += 1;
         Ok(Message {
             source: message.source,

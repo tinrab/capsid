@@ -1,4 +1,15 @@
-//! Capture is performed only by the source supervisor while it owns all disk writers.
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read as _, Write as _},
+    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
+    path::Path,
+    time::Instant,
+};
+
+use cell_protocol::{
+    GuestAction, GuestResult,
+    checkpoint::{Action, Phase},
+};
 
 use super::{
     Artifact, CaptureIntent, Manifest, TIMEOUT, compatibility, directory, firecracker, invalid,
@@ -10,17 +21,6 @@ use crate::{
     runtime::Channel,
     supervisor::{self, RuntimeMode, SupervisorConfig},
     versions,
-};
-use cell_protocol::{
-    GuestAction, GuestResult,
-    checkpoint::{Action, Phase},
-};
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read as _, Write as _},
-    os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
-    path::Path,
-    time::Instant,
 };
 
 pub(crate) fn capture(
@@ -38,6 +38,7 @@ pub(crate) fn capture(
             "checkpoint intent does not match the owning supervisor",
         ));
     }
+
     let disk = root
         .join("instances")
         .join(config.instance.to_string())
@@ -59,6 +60,7 @@ pub(crate) fn capture(
             "checkpoint capture storage already exists",
         ));
     }
+
     let image = PreparedImage::load(
         &root
             .join("images")
@@ -78,6 +80,7 @@ pub(crate) fn capture(
             "another capture owns the VM snapshot staging directory",
         ));
     }
+
     supervisor::private_directory(&stage)?;
     if config.mode == RuntimeMode::Jailed {
         rustix::fs::chown(
@@ -86,6 +89,7 @@ pub(crate) fn capture(
             Some(rustix::fs::Gid::from_raw(65534)),
         )?;
     }
+
     let vm_path = |name| {
         if config.mode == RuntimeMode::Jailed {
             format!("/checkpoint-stage/{name}")
@@ -106,6 +110,7 @@ pub(crate) fn capture(
     {
         return Err(invalid("guest did not confirm this checkpoint barrier"));
     }
+
     let api = vm.join("api.sock");
     firecracker::request(&api, "PATCH", "/vm", &serde_json::json!({"state":"Paused"}))?;
     firecracker::request(
@@ -124,9 +129,11 @@ pub(crate) fn capture(
                 Some(rustix::process::getegid()),
             )?;
         }
+
         file.sync_all()?;
         fs::rename(stage.join(name), destination.join(name))?;
     }
+
     let source = open_file(&disk)?;
     let mut destination_disk = OpenOptions::new()
         .write(true)
@@ -144,19 +151,24 @@ pub(crate) fn capture(
                 "checkpoint disk copy deadline expired",
             ));
         }
+
         let count = source.read(&mut buffer)?;
         if count == 0 {
             break;
         }
+
         copied += count as u64;
         if copied > private_bytes {
             return Err(invalid("private disk grew during capture"));
         }
+
         destination_disk.write_all(&buffer[..count])?;
     }
+
     if copied != private_bytes {
         return Err(invalid("private disk changed during capture"));
     }
+
     destination_disk.sync_all()?;
     let manifest = Manifest {
         mode: config.mode,
@@ -213,6 +225,7 @@ pub(crate) fn cancel_capture(
     if !vm.join("checkpoint-stage").try_exists()? {
         return Ok(());
     }
+
     let api = vm.join("api.sock");
     let state = firecracker::request(&api, "GET", "/", &serde_json::Value::Null)?;
     if state.get("state").and_then(serde_json::Value::as_str) == Some("Paused") {
@@ -223,6 +236,7 @@ pub(crate) fn cancel_capture(
             &serde_json::json!({"state":"Resumed"}),
         )?;
     }
+
     let status = guest(
         config,
         vm,

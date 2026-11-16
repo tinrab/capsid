@@ -1,4 +1,4 @@
-//! Controller schema migrations applied through accepted authority.
+use rusqlite::Connection;
 
 use super::{
     StoreError, autoscale, checkpoints, children, dispatch, drain, egress, failure, job_groups,
@@ -6,9 +6,8 @@ use super::{
     secrets, templates, workspaces,
 };
 use crate::versions;
-use rusqlite::Connection;
 
-pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreError> {
+pub(crate) fn migrate_controller(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
             "BEGIN IMMEDIATE;
              CREATE TABLE IF NOT EXISTS instances (

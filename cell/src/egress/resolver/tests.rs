@@ -1,11 +1,12 @@
-use super::*;
+use std::{error::Error, fs, net::SocketAddr, sync::Arc};
 
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode},
     rr::{RData, Record, rdata::A},
 };
-use std::{error::Error, fs, net::SocketAddr, sync::Arc};
 use tokio::net::UdpSocket;
+
+use super::*;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -14,7 +15,7 @@ fn destination() -> io::Result<Destination> {
 }
 
 #[tokio::test]
-async fn protected_answers_reject_the_entire_set_before_any_connection() -> Result {
+async fn test_protected_answers_reject_the_entire_set_before_any_connection() -> Result {
     let resolver = Resolver::create(&NetworkOptions::default(), &[Ipv4Addr::new(9, 9, 9, 9)])?;
     let destination = destination()?;
     let public = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
@@ -98,7 +99,7 @@ async fn fixture(
 }
 
 #[tokio::test]
-async fn dns_rebinding_cannot_reuse_a_previously_allowed_name_for_a_protected_ip() -> Result {
+async fn test_dns_rebinding_cannot_reuse_a_previously_allowed_name_for_a_protected_ip() -> Result {
     let public = Ipv4Addr::new(1, 1, 1, 1);
     let (upstream, server) =
         fixture(vec![vec![public], vec![Ipv4Addr::new(169, 254, 169, 254)]]).await?;
@@ -118,7 +119,7 @@ async fn dns_rebinding_cannot_reuse_a_previously_allowed_name_for_a_protected_ip
 }
 
 #[tokio::test]
-async fn a_mixed_dns_response_does_not_select_only_its_public_answer() -> Result {
+async fn test_a_mixed_dns_response_does_not_select_only_its_public_answer() -> Result {
     let (upstream, server) = fixture(vec![vec![
         Ipv4Addr::new(1, 1, 1, 1),
         Ipv4Addr::new(10, 0, 0, 1),
@@ -136,7 +137,7 @@ async fn a_mixed_dns_response_does_not_select_only_its_public_answer() -> Result
 }
 
 #[tokio::test]
-async fn stalled_lookups_have_no_unbounded_admission_queue_and_cancellation_releases_slots()
+async fn test_stalled_lookups_have_no_unbounded_admission_queue_and_cancellation_releases_slots()
 -> Result {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let SocketAddr::V4(upstream) = socket.local_addr()? else {
@@ -178,7 +179,7 @@ async fn stalled_lookups_have_no_unbounded_admission_queue_and_cancellation_rele
 }
 
 #[tokio::test]
-async fn newly_protected_address_invalidates_mixed_and_already_resolved_targets() -> Result {
+async fn test_newly_protected_address_invalidates_mixed_and_already_resolved_targets() -> Result {
     let root = tempfile::tempdir()?;
     super::super::protection::publish(root.path(), [], None)?;
     let resolver =

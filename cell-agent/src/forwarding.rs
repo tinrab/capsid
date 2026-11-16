@@ -1,10 +1,3 @@
-//! Loopback-only forwarding to ports declared in trusted boot configuration.
-
-use crate::transport::Transport;
-use cell_protocol::{
-    forwarding::{self, Connections, Handshake, Request, Response},
-    read_frame, write_frame,
-};
 use std::{
     collections::BTreeSet,
     io,
@@ -18,6 +11,13 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
+
+use cell_protocol::{
+    forwarding::{self, Connections, Handshake, Request, Response},
+    read_frame, write_frame,
+};
+
+use crate::transport::Transport;
 
 pub(crate) struct Forwarding {
     enabled: Arc<AtomicBool>,
@@ -35,6 +35,7 @@ impl Forwarding {
         if ports.len() > forwarding::MAX_PORTS {
             return Err(io::Error::other("too many declared TCP ports"));
         }
+
         let enabled = Arc::new(AtomicBool::new(false));
         let ready = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
@@ -47,6 +48,7 @@ impl Forwarding {
         if ports.is_empty() {
             return Ok(service);
         }
+
         let listener = transport.listen(forwarding::PORT)?;
         listener.set_nonblocking(true)?;
         let ports = Arc::new(ports);

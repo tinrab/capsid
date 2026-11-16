@@ -1,5 +1,9 @@
-//! CLI operations for images.
-use super::{Commands, ImageCommands, output, print_json};
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+
 use cell::{
     client::Client,
     domain::{RequestId, RunState},
@@ -7,13 +11,10 @@ use cell::{
     pruning::{PruneOperation, PruneRequest, PruneState},
     store::Creation,
 };
-use std::{
-    io::{self, Write},
-    process::ExitCode,
-    time::{Duration, Instant},
-};
 
-pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
+use super::{Commands, ImageCommands, output, print_json};
+
+pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
     match command {
         Commands::Pull {
             image,
@@ -48,6 +49,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                     eprintln!("pull {}: {stage}", request.request_id);
                     previous = stage.to_owned();
                 }
+
                 match &job.state {
                     PullState::Ready => {
                         let preparation: Preparation = client
@@ -63,11 +65,13 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                                 "this pull completed but its cache was evicted; use a new request ID to prepare it again",
                             ));
                         }
+
                         if json {
                             print_json(&job)?;
                         } else {
                             writeln!(output::stdout(), "{}", request.reference)?;
                         }
+
                         break;
                     }
                     PullState::Failed { reason, category } => {
@@ -77,6 +81,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                     }
                     _ => {}
                 }
+
                 if Instant::now() >= deadline {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
@@ -86,6 +91,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         ),
                     ));
                 }
+
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 job = client
                     .get(&format!("/v1/image-pulls/{}", request.request_id))
@@ -184,6 +190,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                                     "removed {images} images and {artifacts} artifacts; reclaimed {reclaimed_bytes} bytes"
                                 )?;
                             }
+
                             break;
                         }
                         PruneState::Failed { reason } => {
@@ -191,6 +198,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         }
                         PruneState::Running { .. } => {}
                     }
+
                     if Instant::now() >= deadline {
                         return Err(io::Error::new(
                             io::ErrorKind::TimedOut,
@@ -200,6 +208,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                             ),
                         ));
                     }
+
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     operation = client
                         .get(&format!("/v1/cache/prunes/{}", request.request_id))
@@ -217,17 +226,18 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
     Ok(ExitCode::SUCCESS)
 }
 
-pub(super) fn image_path(name: &str) -> io::Result<String> {
+pub(crate) fn image_path(name: &str) -> io::Result<String> {
     if cell::image::validate_alias(name).is_ok() {
         return Ok(format!("/v1/image-catalog/{name}"));
     }
+
     let reference = name
         .parse::<cell_registry::RegistryReference>()
         .map_err(io::Error::other)?;
     Ok(format!("/v1/image-catalog/{reference}"))
 }
 
-pub(super) fn preparation_name(state: &PreparationState) -> &'static str {
+pub(crate) fn preparation_name(state: &PreparationState) -> &'static str {
     match state {
         PreparationState::Queued => "queued",
         PreparationState::Preparing { .. } => "preparing",
@@ -237,7 +247,7 @@ pub(super) fn preparation_name(state: &PreparationState) -> &'static str {
     }
 }
 
-pub(super) async fn wait_preparation(client: &Client, mut job: Preparation) -> io::Result<()> {
+pub(crate) async fn wait_preparation(client: &Client, mut job: Preparation) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(240);
     let mut previous = String::new();
     loop {
@@ -249,6 +259,7 @@ pub(super) async fn wait_preparation(client: &Client, mut job: Preparation) -> i
             eprintln!("image preparation {}: {progress}", job.id);
             previous = progress.to_owned();
         }
+
         match job.state {
             PreparationState::Ready { .. } => {
                 if job.availability == preparation::Availability::Evicted {
@@ -268,6 +279,7 @@ pub(super) async fn wait_preparation(client: &Client, mut job: Preparation) -> i
             }
             _ => {}
         }
+
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -277,6 +289,7 @@ pub(super) async fn wait_preparation(client: &Client, mut job: Preparation) -> i
                 ),
             ));
         }
+
         tokio::time::sleep(Duration::from_millis(100)).await;
         job = client
             .get(&format!("/v1/image-preparations/{}", job.id))
@@ -284,7 +297,7 @@ pub(super) async fn wait_preparation(client: &Client, mut job: Preparation) -> i
     }
 }
 
-pub(super) async fn wait_run(
+pub(crate) async fn wait_run(
     client: &Client,
     request: RequestId,
     mut response: cell::runs::RunResponse,
@@ -316,6 +329,7 @@ pub(super) async fn wait_run(
                                 }
                             );
                         }
+
                         previous = Some(stage);
                     }
                 }
@@ -332,12 +346,14 @@ pub(super) async fn wait_run(
                 }
             },
         }
+
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!("run request {request} is still pending; retry with the same --request-id"),
             ));
         }
+
         tokio::time::sleep(Duration::from_millis(100)).await;
         response = client.get(&format!("/v1/runs/{request}")).await?;
     }

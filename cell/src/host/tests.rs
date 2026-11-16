@@ -4,7 +4,7 @@ use super::*;
 use crate::logs::{LOG_CAPACITY, RetainedLog};
 
 #[test]
-fn termination_inspection_failure_does_not_certify_a_live_process_dead() -> io::Result<()> {
+fn test_termination_inspection_failure_does_not_certify_a_live_process_dead() -> io::Result<()> {
     const CHILD: &str = "CELL_TEST_TERMINATION_FD_LIMIT";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe()?)
@@ -64,7 +64,7 @@ fn termination_inspection_failure_does_not_certify_a_live_process_dead() -> io::
 }
 
 #[test]
-fn retained_log_bounds_memory_and_reports_lost_history() -> io::Result<()> {
+fn test_retained_log_bounds_memory_and_reports_lost_history() -> io::Result<()> {
     let mut log = RetainedLog::default();
     log.append(0, &vec![1; LOG_CAPACITY + 7])?;
     assert_eq!(

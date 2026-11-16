@@ -1,22 +1,20 @@
-//! Shared-workspace allocation and attachment intent on the selected controller.
+use std::{io, process::ExitCode};
 
-use std::io;
-use std::process::ExitCode;
-
-use cell::client::Client;
-use cell::domain::{AttemptId, RequestId, WorkspaceAttachmentId};
-use cell::workspace::{self, Access, Attachment, DetachMode, Quota, Workspace};
+use cell::{
+    client::Client,
+    domain::{AttemptId, RequestId, WorkspaceAttachmentId},
+    workspace::{self, Access, Attachment, DetachMode, Quota, Workspace},
+};
 use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Reserve a retained workspace and its storage quota.
     Create {
         name: String,
-        /// Storage instance with an ext4-quota volume at /storage.
+
         #[arg(long)]
         storage: String,
-        /// Hard limit in MiB, excluding reserved service metadata.
+
         #[arg(long, default_value_t = 4)]
         size_mib: u64,
         #[arg(long, default_value_t = 1024)]
@@ -24,11 +22,13 @@ pub enum Commands {
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// List workspace allocations and materialization states.
+
     Ls,
-    /// Inspect persistent allocation and protected attachment references.
-    Inspect { target: String },
-    /// Attach dynamically to a specific execution; readers are the default.
+
+    Inspect {
+        target: String,
+    },
+
     Attach {
         workspace: String,
         #[arg(long)]
@@ -37,24 +37,26 @@ pub enum Commands {
         attempt: AttemptId,
         #[arg(long)]
         target: String,
-        /// Request the workspace's single writer grant.
+
         #[arg(long)]
         write: bool,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// Inspect a logical attachment and its current execution grant.
-    Attachment { id: WorkspaceAttachmentId },
-    /// Detach while retaining workspace files. Busy mounts remain visible.
+
+    Attachment {
+        id: WorkspaceAttachmentId,
+    },
+
     Detach {
         id: WorkspaceAttachmentId,
-        /// Deny server operations before attempting guest cleanup.
+
         #[arg(long)]
         revoke: bool,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// Delete files after all protected references are released.
+
     Rm {
         target: String,
         #[arg(long)]

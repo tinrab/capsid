@@ -1,4 +1,3 @@
-//! Independent regressions for wire formats, validation, and compatibility.
 #![allow(clippy::unwrap_used)]
 #[cfg(any(feature = "image", feature = "runtime"))]
 use cell_oci_spec::Validate;
@@ -11,7 +10,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 #[test]
-fn checked_digest_and_size_boundaries() {
+fn test_checked_digest_and_size_boundaries() {
     let sha = cell_oci_spec::Sha256Digest::from_hex(&"a".repeat(64)).unwrap();
     assert_eq!(sha.hex(), "a".repeat(64));
     assert!(
@@ -65,7 +64,7 @@ fn checked_digest_and_size_boundaries() {
 }
 
 #[test]
-fn pinned_specification_sources_have_not_changed() {
+fn test_pinned_specification_sources_have_not_changed() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/spec");
     let sources: Value =
         serde_json::from_slice(&std::fs::read(root.join("sources.json")).unwrap()).unwrap();
@@ -82,7 +81,7 @@ fn pinned_specification_sources_have_not_changed() {
 }
 
 #[test]
-fn every_schema_object_has_a_model_field_coverage_test() {
+fn test_every_schema_object_has_a_model_field_coverage_test() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/spec");
     let rows: Value = serde_json::from_str(include_str!("spec/schema-coverage.json")).unwrap();
     let tests = include_str!("generated_wire.rs");
@@ -106,7 +105,7 @@ fn every_schema_object_has_a_model_field_coverage_test() {
 }
 
 #[test]
-fn arbitrary_digest_input_never_panics_and_successes_round_trip() {
+fn test_arbitrary_digest_input_never_panics_and_successes_round_trip() {
     fn property(value: String) -> bool {
         match value.parse::<Digest>() {
             Ok(parsed) => {
@@ -125,10 +124,12 @@ fn arbitrary_digest_input_never_panics_and_successes_round_trip() {
 
 #[cfg(feature = "image")]
 mod images {
-    use super::*;
     use cell_oci_spec::image::*;
+
+    use super::*;
+
     #[test]
-    fn dotted_fields_aliases_extensions_and_duplicate_keys() {
+    fn test_dotted_fields_aliases_extensions_and_duplicate_keys() {
         let platform:Platform=json::from_slice(br#"{"architecture":"amd64","os":"linux","os.features":["required"],"os.version":"6","x-extra":{"keep":true}}"#).unwrap();
         assert_eq!(
             platform.os_features.as_deref(),
@@ -162,8 +163,9 @@ mod images {
         changed.extensions.insert("os".into(), json!("windows"));
         assert!(json::to_vec(&changed).is_err());
     }
+
     #[test]
-    fn formats_media_types_and_required_fields() {
+    fn test_formats_media_types_and_required_fields() {
         assert_eq!(
             MediaType::Descriptor.to_string(),
             "application/vnd.oci.descriptor.v1+json"
@@ -203,8 +205,9 @@ mod images {
             assert!(invalid.validate().is_err(), "{uri}");
         }
     }
+
     #[test]
-    fn inherited_image_fixtures_decode_without_network() {
+    fn test_inherited_image_fixtures_decode_without_network() {
         let _: ImageManifest =
             json::from_slice(include_bytes!("fixtures/upstream/manifest.json")).unwrap();
         let _: ImageIndex =
@@ -214,8 +217,9 @@ mod images {
         let _: legacy::ArtifactManifest =
             json::from_slice(include_bytes!("fixtures/upstream/artifact_manifest.json")).unwrap();
     }
+
     #[test]
-    fn errors_locate_fields_and_leave_original_bytes_untouched() {
+    fn test_errors_locate_fields_and_leave_original_bytes_untouched() {
         let bytes=br#" {"schemaVersion":2,"manifests":[{"mediaType":"application/test","digest":"bad","size":0}]} "#;
         let before = Sha256::digest(bytes);
         let error = json::from_slice::<ImageIndex>(bytes).unwrap_err();
@@ -230,10 +234,12 @@ mod images {
 
 #[cfg(feature = "distribution")]
 mod distribution {
-    use super::*;
     use cell_oci_spec::distribution::*;
+
+    use super::*;
+
     #[test]
-    fn reference_constructors_serde_and_parser_agree() {
+    fn test_reference_constructors_serde_and_parser_agree() {
         for value in [
             "alpine",
             "team/app:v1",
@@ -291,8 +297,9 @@ mod distribution {
         assert!("a".repeat(128).parse::<Tag>().is_ok());
         assert!("a".repeat(129).parse::<Tag>().is_err());
     }
+
     #[test]
-    fn registry_responses_preserve_json_details_and_future_codes() {
+    fn test_registry_responses_preserve_json_details_and_future_codes() {
         let response: ErrorResponse =
             json::from_slice(br#"{"errors":[{"code":"FUTURE_ERROR","detail":{"retry":true}}]}"#)
                 .unwrap();
@@ -304,8 +311,9 @@ mod distribution {
         assert!(tags.tags.is_empty());
         assert_eq!(serde_json::to_value(tags).unwrap()["tags"], json!([]));
     }
+
     #[test]
-    fn arbitrary_reference_input_never_panics_and_successes_round_trip() {
+    fn test_arbitrary_reference_input_never_panics_and_successes_round_trip() {
         fn property(value: String) -> bool {
             match value.parse::<Reference>() {
                 Ok(reference) => reference.to_string().parse::<Reference>().unwrap() == reference,
@@ -320,10 +328,12 @@ mod distribution {
 
 #[cfg(feature = "runtime")]
 mod runtime {
-    use super::*;
     use cell_oci_spec::runtime::*;
+
+    use super::*;
+
     #[test]
-    fn runtime_required_fields_defaults_and_explicit_context() {
+    fn test_runtime_required_fields_defaults_and_explicit_context() {
         assert!(json::from_slice::<Spec>(b"{}").is_err());
         assert!(json::from_slice::<State>(b"{}").is_err());
         assert_eq!(
@@ -350,8 +360,9 @@ mod runtime {
         .unwrap();
         assert_eq!(extension.status.as_str(), "checkpointing");
     }
+
     #[test]
-    fn editable_data_and_decoding_share_semantic_validation() {
+    fn test_editable_data_and_decoding_share_semantic_validation() {
         let raw =
             br#"{"destination":"/data","uidMappings":[{"containerID":0,"hostID":0,"size":1}]}"#;
         let mut mount: Mount = serde_json::from_slice(raw).unwrap();
@@ -401,8 +412,9 @@ mod runtime {
                 .is_err()
         );
     }
+
     #[test]
-    fn foreign_platform_data_is_independent_of_build_host() {
+    fn test_foreign_platform_data_is_independent_of_build_host() {
         let windows:Spec=json::from_slice(br#"{"ociVersion":"1.3.0","windows":{"layerFolders":["C:\\layers"],"hyperv":{}},"process":{"cwd":"C:\\work","commandLine":"cmd.exe"}}"#).unwrap();
         windows
             .validate_for(TargetPlatform::Windows, Stage::Start)
@@ -414,8 +426,9 @@ mod runtime {
         let vm:Vm=json::from_slice(br#"{"kernel":{"path":"/kernel"},"image":{"path":"/disk"},"hwConfig":{"vcpus":2,"memory":128,"deviceTree":"/tree"}}"#).unwrap();
         assert_eq!(vm.hw_config.unwrap().vcpus, Some(2));
     }
+
     #[test]
-    fn inherited_runtime_documents_decode() {
+    fn test_inherited_runtime_documents_decode() {
         for bytes in [
             include_bytes!("fixtures/upstream/sample.json").as_slice(),
             include_bytes!("fixtures/upstream/sample_zos.json"),

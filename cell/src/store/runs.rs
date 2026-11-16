@@ -1,4 +1,4 @@
-//! Accepted run acquisition and instance creation transactions.
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{
     ControllerStore, Creation, CreationLookup, Resource, StoreError, drain, egress, failure,
@@ -15,15 +15,12 @@ use crate::{
     placement::{self, Candidate},
     restart::Control,
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 impl ControllerStore {
-    /// Inspect a durable pre-instance launch request without resolving its source.
     pub fn run_intent(&self, request: RequestId) -> Result<Option<RunIntent>, StoreError> {
         find_intent(&self.connection, request)
     }
 
-    /// Read a committed creation by its request ID, including removed tombstones.
     pub fn creation(&self, request: RequestId) -> Result<Option<Creation>, StoreError> {
         let record = self
             .connection
@@ -48,7 +45,6 @@ impl ControllerStore {
         }))
     }
 
-    /// Reserve the name and persist the original source choice before acquisition.
     pub fn begin_run(
         &mut self,
         request: RequestId,
@@ -76,6 +72,7 @@ impl ControllerStore {
             }
             return Ok(old);
         }
+
         egress::validate_selection(&tx, run.egress)?;
         if let Some((accepted_run, accepted_source)) = pools::launch_source(&tx, request)? {
             if run != accepted_run || source != accepted_source {
@@ -86,10 +83,12 @@ impl ControllerStore {
         } else {
             templates::admit_source(&tx, &source)?;
         }
+
         if let Some(node) = worker {
             drain::admit(&tx, node)?;
             failure::admit(&tx, node)?;
         }
+
         if tx
             .query_row(
                 "SELECT 1 FROM operations WHERE request=?1",
@@ -103,6 +102,7 @@ impl ControllerStore {
                 "request ID was already used for another action".to_owned(),
             ));
         }
+
         if tx
             .query_row(
                 "SELECT 1 FROM instances WHERE name=?1 UNION ALL SELECT 1 FROM
@@ -118,6 +118,7 @@ impl ControllerStore {
                 run.name
             )));
         }
+
         let pending: i64 = tx.query_row(
             "SELECT COUNT(*) FROM run_intents WHERE name IS NOT NULL",
             [],
@@ -126,6 +127,7 @@ impl ControllerStore {
         if pending >= 128 {
             return Err(StoreError::Busy("pending run queue is full"));
         }
+
         ledgers::check(&tx, &run.ledgers)?;
         let intent = RunIntent {
             workspaces: workspaces::declarations::resolve(&tx, &run.workspaces)?,
@@ -150,7 +152,6 @@ impl ControllerStore {
         Ok(intent)
     }
 
-    /// Only live parent requests participate in reconciliation and cache roots.
     pub fn pending_runs(&self) -> Result<Vec<RunIntent>, StoreError> {
         let mut query = self
             .connection
@@ -161,7 +162,6 @@ impl ControllerStore {
             .collect()
     }
 
-    /// Persist child progress or a terminal failure without reviving terminal input.
     pub fn advance_run(
         &mut self,
         request: RequestId,
@@ -175,15 +175,16 @@ impl ControllerStore {
         if !matches!(intent.state, RunState::Pending { .. }) {
             return Ok(intent);
         }
+
         if intent.state != state {
             intent.state = state;
             save_intent(&tx, &intent)?;
         }
+
         tx.commit()?;
         Ok(intent)
     }
 
-    /// Cancel only before creation. Repeated cancellation returns its original result.
     pub fn cancel_run(&mut self, request: RequestId) -> Result<RunIntent, StoreError> {
         let intent = self
             .run_intent(request)?
@@ -200,8 +201,6 @@ impl ControllerStore {
         }
     }
 
-    /// Return an existing creation before checking whether its former artifacts
-    /// are still available. A changed specification remains a request conflict.
     pub fn creation_for_request(
         &self,
         request: RequestId,
@@ -210,7 +209,6 @@ impl ControllerStore {
         find_creation(&self.connection, request, CreationLookup::Resolved(spec))
     }
 
-    /// Return a named-image creation without consulting current names or artifacts.
     pub fn creation_for_run(
         &self,
         request: RequestId,
@@ -219,7 +217,6 @@ impl ControllerStore {
         find_creation(&self.connection, request, CreationLookup::Named(input))
     }
 
-    /// Persist creation before side effects. A retry returns the original identities.
     pub fn create(
         &mut self,
         request: RequestId,
@@ -228,7 +225,6 @@ impl ControllerStore {
         self.create_with_input(request, spec, None, None, None)
     }
 
-    /// Persist a named request and its resolved snapshot in one transaction.
     pub fn create_run(
         &mut self,
         request: RequestId,
@@ -247,7 +243,6 @@ impl ControllerStore {
         self.create_with_input(request, spec, None, worker, None)
     }
 
-    /// Construct accepted intent directly for store and recovery fixtures.
     #[cfg(test)]
     pub(crate) fn create_test_run_on(
         &mut self,
@@ -259,7 +254,6 @@ impl ControllerStore {
         self.create_with_input(request, spec, Some(input), worker, None)
     }
 
-    /// Recheck a selected worker and reserve capacity in the creation transaction.
     pub(crate) fn create_targeted_run(
         &mut self,
         request: RequestId,
@@ -271,7 +265,6 @@ impl ControllerStore {
         self.create_with_input(request, spec, Some(input), Some(worker), Some(candidates))
     }
 
-    /// Choose a worker and reserve its immutable instance limits in one commit.
     pub(crate) fn create_scheduled_run(
         &mut self,
         request: RequestId,
@@ -308,6 +301,7 @@ impl ControllerStore {
             }
             return Ok(creation);
         }
+
         if input
             .as_ref()
             .is_some_and(|input| input.run.egress != spec.egress)
@@ -316,10 +310,12 @@ impl ControllerStore {
                 "resolved egress differs from its creation input".into(),
             ));
         }
+
         egress::validate_selection(&transaction, spec.egress)?;
         if target.is_some() {
             validate_mounts(&transaction, &spec.mounts, target)?;
         }
+
         let worker = match candidates {
             Some(candidates) => Some(placement::select(
                 &transaction,
@@ -339,6 +335,7 @@ impl ControllerStore {
                     .into(),
             ));
         }
+
         if let Some(node) = worker {
             drain::admit(&transaction, node)?;
             failure::admit(&transaction, node)?;
@@ -354,15 +351,18 @@ impl ControllerStore {
                 ));
             }
         }
+
         if !workloads::launch_allowed(&transaction, request)? {
             return Err(StoreError::Conflict(
                 "replica launch was cancelled or superseded".into(),
             ));
         }
+
         private_network::validate_attachment(&transaction, spec.private_network.as_ref())?;
         if target.is_none() {
             validate_mounts(&transaction, &spec.mounts, worker)?;
         }
+
         workspaces::declarations::validate(&transaction, &spec.workspaces, &spec.mounts)?;
         let intent = find_intent(&transaction, request)?;
         if intent.as_ref().is_some_and(|intent| {
@@ -375,6 +375,7 @@ impl ControllerStore {
                 "instance storage differs from its pinned run request".into(),
             ));
         }
+
         if intent
             .as_ref()
             .is_some_and(|intent| !matches!(intent.state, RunState::Pending { .. }))
@@ -383,6 +384,7 @@ impl ControllerStore {
                 "run request is already terminal".to_owned(),
             ));
         }
+
         if transaction
             .query_row(
                 "SELECT request FROM run_intents WHERE name=?1",
@@ -397,6 +399,7 @@ impl ControllerStore {
                 spec.name
             )));
         }
+
         if transaction
             .query_row(
                 "SELECT id FROM instances WHERE name=?1",
@@ -411,6 +414,7 @@ impl ControllerStore {
                 spec.name
             )));
         }
+
         if transaction
             .query_row(
                 "SELECT id FROM operations WHERE request=?1",
@@ -424,6 +428,7 @@ impl ControllerStore {
                 "request ID was already used for another action".to_owned(),
             ));
         }
+
         let mut instance = Instance {
             startup_workspaces: Vec::new(),
             job_group: job_groups::group_for_launch(&transaction, request)?,
@@ -481,6 +486,7 @@ impl ControllerStore {
             };
             save_intent(&transaction, &intent)?;
         }
+
         transaction.commit()?;
         Ok(Creation {
             instance,
@@ -489,7 +495,6 @@ impl ControllerStore {
     }
 }
 
-/// Whether any instance runs on the controller's own host.
 pub(crate) fn has_local_instances(connection: &Connection) -> Result<bool, StoreError> {
     Ok(connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM instances WHERE json_extract(record,'$.worker') IS NULL

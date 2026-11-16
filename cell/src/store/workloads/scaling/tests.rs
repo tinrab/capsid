@@ -57,7 +57,7 @@ fn bind(
 }
 
 #[test]
-fn count_only_changes_keep_template_and_receipts_never_reapply_historical_intent() -> Result {
+fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_intent() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -111,7 +111,7 @@ fn count_only_changes_keep_template_and_receipts_never_reapply_historical_intent
 }
 
 #[test]
-fn retirement_suspends_restart_and_cancels_an_already_accepted_start_atomically() -> Result {
+fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomically() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let mut definition = spec(1)?;
@@ -140,7 +140,7 @@ fn retirement_suspends_restart_and_cancels_an_already_accepted_start_atomically(
 }
 
 #[test]
-fn scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() -> Result {
+fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let first = store.deploy_workload(RequestId::new(), spec(3)?)?;
@@ -160,7 +160,7 @@ fn scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() -> Re
 }
 
 #[test]
-fn one_candidate_across_service_and_count_changes_do_not_retry_failed_template() -> Result {
+fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_template() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let first = store.deploy_workload(RequestId::new(), spec(3)?)?;
@@ -208,7 +208,7 @@ fn one_candidate_across_service_and_count_changes_do_not_retry_failed_template()
 }
 
 #[test]
-fn jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_allocation() -> Result {
+fn test_jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_allocation() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let mut job = spec(1)?;

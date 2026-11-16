@@ -3,7 +3,7 @@ use zeroize::Zeroizing;
 use super::{Credentials, base64};
 
 #[test]
-fn base64_matches_the_standard_alphabet_and_padding() {
+fn test_base64_matches_the_standard_alphabet_and_padding() {
     assert_eq!(base64(b""), "");
     assert_eq!(base64(b"f"), "Zg==");
     assert_eq!(base64(b"fo"), "Zm8=");
@@ -12,7 +12,7 @@ fn base64_matches_the_standard_alphabet_and_padding() {
 }
 
 #[test]
-fn credentials_become_a_sensitive_basic_header() {
+fn test_credentials_become_a_sensitive_basic_header() {
     let header = Credentials {
         username: "user".into(),
         password: Zeroizing::new(b"secret".to_vec()),

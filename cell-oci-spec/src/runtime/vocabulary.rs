@@ -1,13 +1,14 @@
 crate::string_enum! {
-    /// OCI runtime IOPriorityClass vocabulary.
+
     IOPriorityClass {
         IoprioClassRt => "IOPRIO_CLASS_RT",
         IoprioClassBe => "IOPRIO_CLASS_BE",
         IoprioClassIdle => "IOPRIO_CLASS_IDLE",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime LinuxNamespaceType vocabulary.
+
     LinuxNamespaceType {
         Pid => "pid",
         Network => "network",
@@ -19,20 +20,23 @@ crate::string_enum! {
         Time => "time",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime LinuxPersonalityDomain vocabulary.
+
     LinuxPersonalityDomain {
         Linux => "LINUX",
         Linux32 => "LINUX32",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime LinuxPersonalityFlag vocabulary.
+
     LinuxPersonalityFlag {
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime Arch vocabulary.
+
     Arch {
         ScmpArchX86 => "SCMP_ARCH_X86",
         ScmpArchX8664 => "SCMP_ARCH_X86_64",
@@ -59,16 +63,18 @@ crate::string_enum! {
         ScmpArchSheb => "SCMP_ARCH_SHEB",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime LinuxSeccompFlag vocabulary.
+
     LinuxSeccompFilterFlag {
         SeccompFilterFlagLog => "SECCOMP_FILTER_FLAG_LOG",
         SeccompFilterFlagSpecAllow => "SECCOMP_FILTER_FLAG_SPEC_ALLOW",
         SeccompFilterFlagWaitKillableRecv => "SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime LinuxSeccompAction vocabulary.
+
     LinuxSeccompAction {
         ScmpActKill => "SCMP_ACT_KILL",
         ScmpActKillProcess => "SCMP_ACT_KILL_PROCESS",
@@ -81,8 +87,9 @@ crate::string_enum! {
         ScmpActNotify => "SCMP_ACT_NOTIFY",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime LinuxSeccompOperator vocabulary.
+
     LinuxSeccompOperator {
         ScmpCmpNe => "SCMP_CMP_NE",
         ScmpCmpLt => "SCMP_CMP_LT",
@@ -93,8 +100,9 @@ crate::string_enum! {
         ScmpCmpMaskedEq => "SCMP_CMP_MASKED_EQ",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime ZOSNamespaceType vocabulary.
+
     ZOSNamespaceType {
         Pid => "pid",
         Mount => "mount",
@@ -102,8 +110,9 @@ crate::string_enum! {
         Uts => "uts",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime MemoryPolicyModeType vocabulary.
+
     MemoryPolicyModeType {
         MpolDefault => "MPOL_DEFAULT",
         MpolBind => "MPOL_BIND",
@@ -114,16 +123,18 @@ crate::string_enum! {
         MpolLocal => "MPOL_LOCAL",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime MemoryPolicyFlagType vocabulary.
+
     MemoryPolicyFlagType {
         MpolFNumaBalancing => "MPOL_F_NUMA_BALANCING",
         MpolFRelativeNodes => "MPOL_F_RELATIVE_NODES",
         MpolFStaticNodes => "MPOL_F_STATIC_NODES",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime LinuxSchedulerPolicy vocabulary.
+
     LinuxSchedulerPolicy {
         SchedOther => "SCHED_OTHER",
         SchedFifo => "SCHED_FIFO",
@@ -134,8 +145,9 @@ crate::string_enum! {
         SchedDeadline => "SCHED_DEADLINE",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime LinuxSchedulerFlag vocabulary.
+
     LinuxSchedulerFlag {
         SchedFlagResetOnFork => "SCHED_FLAG_RESET_ON_FORK",
         SchedFlagReclaim => "SCHED_FLAG_RECLAIM",
@@ -146,16 +158,18 @@ crate::string_enum! {
         SchedFlagUtilClampMax => "SCHED_FLAG_UTIL_CLAMP_MAX",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime FreeBSDSharing vocabulary.
+
     FreeBSDSharing {
         Disable => "disable",
         New => "new",
         Inherit => "inherit",
     }
 }
+
 crate::string_enum! {
-    /// OCI runtime ContainerState vocabulary.
+
     ContainerState {
         Creating => "creating",
         Created => "created",

@@ -1,11 +1,10 @@
-//! Count logical file sizes, including restore copies and unfinished capture staging.
+use std::{fs, io, path::Path};
 
 use super::{DISK_HEADROOM, STORAGE_BUDGET, invalid, open_file};
 use crate::{
     host,
     supervisor::{self, SupervisorConfig},
 };
-use std::{fs, io, path::Path};
 
 pub(crate) fn reserve(root: &Path, additional: u64) -> io::Result<()> {
     let directory = root.join("checkpoints");
@@ -46,6 +45,7 @@ pub(crate) fn used(root: &Path) -> io::Result<u64> {
             }
         }
     }
+
     let attempts = root.join("attempts");
     if attempts.try_exists()? {
         for attempt in fs::read_dir(attempts)? {
@@ -53,6 +53,7 @@ pub(crate) fn used(root: &Path) -> io::Result<u64> {
             if !attempt.file_type()?.is_dir() {
                 return Err(invalid("unexpected attempt directory entry"));
             }
+
             let config: SupervisorConfig =
                 match host::read_json(&attempt.path().join("supervisor.json")) {
                     Ok(config) => config,

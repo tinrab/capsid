@@ -11,10 +11,6 @@ use crate::{
     layout::{input_error, invalid},
 };
 
-/// Extract the outer OCI transport archive in an isolated builder staging area.
-///
-/// Only layout metadata and regular SHA-256 blob files are accepted. Layer
-/// filesystems are handled separately by umoci, never by this transport reader.
 pub fn unpack_transport(
     source: impl Read,
     destination: &Path,
@@ -29,22 +25,27 @@ pub fn unpack_transport(
         if files > limits.files {
             return Err(invalid("transport entry limit exceeded"));
         }
+
         let path = normalized(Path::new(OsStr::from_bytes(&entry.path)))?;
         if path == Path::new("manifest.json") {
             return Err(invalid(
                 "Docker-save archives are unsupported; export an OCI layout archive",
             ));
         }
+
         if entry.header.entry_type().is_dir() {
             if !matches!(path.to_str(), Some("" | "blobs" | "blobs/sha256")) {
                 return Err(invalid("unexpected transport directory"));
             }
+
             fs::create_dir_all(destination.join(path))?;
             return Ok(());
         }
+
         if !entry.header.entry_type().is_file() {
             return Err(invalid("transport links and special files are unsupported"));
         }
+
         let valid = matches!(path.to_str(), Some("oci-layout" | "index.json"))
             || path
                 .strip_prefix("blobs/sha256")
@@ -54,16 +55,19 @@ pub fn unpack_transport(
         if !valid {
             return Err(invalid("unexpected OCI transport path"));
         }
+
         total = total
             .checked_add(entry.size)
             .ok_or_else(|| invalid("transport size overflow"))?;
         if total > limits.source_bytes {
             return Err(invalid("transport byte limit exceeded"));
         }
+
         let target = destination.join(path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
+
         let mut output = File::options().write(true).create_new(true).open(target)?;
         let mut buffer = [0_u8; 64 * 1024];
         loop {
@@ -74,6 +78,7 @@ pub fn unpack_transport(
             if count == 0 {
                 break;
             }
+
             output.write_all(&buffer[..count])?;
         }
         Ok(())
@@ -102,7 +107,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pax_paths_cannot_escape_and_duplicate_files_cannot_overwrite()
+    fn test_pax_paths_cannot_escape_and_duplicate_files_cannot_overwrite()
     -> Result<(), Box<dyn std::error::Error>> {
         for (path, count) in [("../outside", 1), ("/outside", 1), ("index.json", 2)] {
             let mut writer = tar::Builder::new(Vec::new());
@@ -126,8 +131,8 @@ mod tests {
     }
 
     #[test]
-    fn source_budget_includes_headers_and_trailing_data() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn test_source_budget_includes_headers_and_trailing_data()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut writer = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_ustar();
         header.set_size(1);
@@ -150,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn truncated_tar_headers_are_input_failures_not_filesystem_failures()
+    fn test_truncated_tar_headers_are_input_failures_not_filesystem_failures()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let Err(error) = unpack_transport(
@@ -165,9 +170,10 @@ mod tests {
     }
 
     #[test]
-    fn operating_system_read_failures_retain_their_cause() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn test_operating_system_read_failures_retain_their_cause()
+    -> Result<(), Box<dyn std::error::Error>> {
         struct FailedRead;
+
         impl Read for FailedRead {
             fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
                 Err(std::io::Error::from_raw_os_error(5))

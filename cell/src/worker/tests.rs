@@ -1,3 +1,5 @@
+use std::{error::Error, num::NonZeroU64, process::Command, slice, thread, time::Duration};
+
 use super::*;
 use crate::{
     admission, cluster,
@@ -15,10 +17,9 @@ use crate::{
     supervisor::{ProcessState, Snapshot},
     versions,
 };
-use std::{error::Error, num::NonZeroU64, process::Command, slice, thread, time::Duration};
 
 #[test]
-fn transient_admission_preserves_attempt_without_allocation_and_allows_cancellation()
+fn test_transient_admission_preserves_attempt_without_allocation_and_allows_cancellation()
 -> Result<(), Box<dyn Error>> {
     let (root, mut worker, spec, _) = admission_fixture()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -72,7 +73,8 @@ fn transient_admission_preserves_attempt_without_allocation_and_allows_cancellat
 }
 
 #[test]
-fn permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Result<(), Box<dyn Error>> {
+fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure()
+-> Result<(), Box<dyn Error>> {
     let (root, mut worker, spec, path) = admission_fixture()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
@@ -100,7 +102,7 @@ fn permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Result<()
 }
 
 #[test]
-fn pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen()
+fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen()
 -> Result<(), Box<dyn Error>> {
     let (root, mut worker, mut spec, _) = admission_fixture()?;
     spec.secret_environment.insert(
@@ -164,7 +166,7 @@ fn pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen()
 }
 
 #[test]
-fn startup_rejection_category_survives_operation_completion_and_controller_reopen()
+fn test_startup_rejection_category_survives_operation_completion_and_controller_reopen()
 -> Result<(), Box<dyn Error>> {
     let (root, _worker, spec, _) = admission_fixture()?;
     let path = root.path().join("classified.db");
@@ -351,7 +353,7 @@ fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Resul
 }
 
 #[test]
-fn worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn Error>> {
+fn test_worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn Error>> {
     let (_root, mut worker, mut spec, _) = admission_fixture()?;
     worker.reserve_auxiliary(None);
     let error = worker
@@ -521,7 +523,7 @@ fn test_peer_networking_is_charged_to_local_admission_and_reported_as_a_host_res
 }
 
 #[test]
-fn unavailable_key_preserves_preparation_attempt_and_allows_stop_without_spawning()
+fn test_unavailable_key_preserves_preparation_attempt_and_allows_stop_without_spawning()
 -> Result<(), Box<dyn Error>> {
     let (root, mut worker, mut spec, _path) = admission_fixture()?;
     spec.secret_environment.insert(
@@ -564,7 +566,7 @@ fn unavailable_key_preserves_preparation_attempt_and_allows_stop_without_spawnin
 }
 
 #[test]
-fn stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key()
+fn test_stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key()
 -> Result<(), Box<dyn Error>> {
     let (root, mut worker, mut spec, _path) = admission_fixture()?;
     spec.secret_environment.insert(
@@ -589,6 +591,7 @@ fn stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key()
     assert!(worker.children[0].wait()?.success());
     Ok(())
 }
+
 use crate::domain::{OperationKind, ProcessIdentity, RequestId, ResourceLimits};
 
 fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathBuf), Box<dyn Error>>
@@ -614,7 +617,7 @@ fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathB
 }
 
 #[test]
-fn readiness_admission_reads_only_metadata_while_boot_loader_still_rejects_missing_artifacts()
+fn test_readiness_admission_reads_only_metadata_while_boot_loader_still_rejects_missing_artifacts()
 -> Result<(), Box<dyn Error>> {
     let (_root, worker, spec, path) = admission_fixture()?;
     worker.validate(&spec)?;
@@ -699,7 +702,7 @@ fn uncreated_attempt(
 }
 
 #[test]
-fn network_memory_is_reserved_until_termination_proof_and_stays_released()
+fn test_network_memory_is_reserved_until_termination_proof_and_stays_released()
 -> Result<(), Box<dyn Error>> {
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
     let mut isolated_spec = instance.spec.clone();
@@ -773,7 +776,7 @@ fn network_memory_is_reserved_until_termination_proof_and_stays_released()
 }
 
 #[test]
-fn unknown_outcome_releases_resources_only_after_actual_termination_proof()
+fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
 -> Result<(), Box<dyn Error>> {
     for vmm in [
         None,
@@ -853,7 +856,7 @@ fn unknown_outcome_releases_resources_only_after_actual_termination_proof()
 }
 
 #[test]
-fn dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outcome()
+fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outcome()
 -> Result<(), Box<dyn Error>> {
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
     let mut child = TestProcess(Command::new("sleep").arg("30").spawn()?);
@@ -938,14 +941,15 @@ fn test_group_cpu_reservation_requires_current_attempt_termination_proof()
 }
 
 #[test]
-fn not_started_snapshot_proves_no_vmm_was_created() -> Result<(), Box<dyn Error>> {
+fn test_not_started_snapshot_proves_no_vmm_was_created() -> Result<(), Box<dyn Error>> {
     let (_files, mut worker, instance, snapshot) = uncreated_attempt(Default::default())?;
     worker.confirm_stopped(&instance, &Some(snapshot))?;
     Ok(())
 }
 
 #[test]
-fn starting_without_a_child_identity_retains_uncertain_execution() -> Result<(), Box<dyn Error>> {
+fn test_starting_without_a_child_identity_retains_uncertain_execution() -> Result<(), Box<dyn Error>>
+{
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(Default::default())?;
     snapshot.runtime = ProcessState::Starting;
     assert!(worker.confirm_stopped(&instance, &Some(snapshot)).is_err());
@@ -953,7 +957,7 @@ fn starting_without_a_child_identity_retains_uncertain_execution() -> Result<(),
 }
 
 #[test]
-fn lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal()
+fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal()
 -> Result<(), Box<dyn Error>> {
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(Default::default())?;
     snapshot.runtime = ProcessState::Running {
@@ -989,7 +993,8 @@ fn lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal()
 }
 
 #[test]
-fn missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result<(), Box<dyn Error>> {
+fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result<(), Box<dyn Error>>
+{
     for action in [OperationKind::Stop, OperationKind::Remove] {
         let (_files, mut worker, instance, _snapshot) = uncreated_attempt(EgressPolicy::None)?;
         let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
@@ -1048,7 +1053,7 @@ fn missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result<(), 
 }
 
 #[test]
-fn interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone()
+fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone()
 -> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
@@ -1132,7 +1137,7 @@ fn interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone()
 }
 
 #[test]
-fn workload_completion_cannot_hide_previous_attempts_from_removal_and_restart_checks()
+fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_restart_checks()
 -> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");

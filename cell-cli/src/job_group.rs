@@ -1,21 +1,20 @@
-//! Job groups use the selected controller without a client-side execution queue.
+use std::{
+    io,
+    num::NonZeroU16,
+    path::PathBuf,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
 
-use std::io;
-use std::num::NonZeroU16;
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::time::{Duration, Instant};
-
-use cell::client::Client;
-use cell::domain::RequestId;
-use cell::job_group::{
-    CreateRequest, Group, Inspection, MutationRequest, Progress, Spec, SubmitRequest,
+use cell::{
+    client::Client,
+    domain::RequestId,
+    job_group::{CreateRequest, Group, Inspection, MutationRequest, Progress, Spec, SubmitRequest},
 };
 use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Create an empty queue with an immutable simultaneous-execution limit.
     Create {
         name: String,
         #[arg(long)]
@@ -25,7 +24,7 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Accept a new ordinary job from TOML without waiting for its execution.
+
     Submit {
         target: String,
         file: PathBuf,
@@ -34,14 +33,16 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// List groups that still own their names.
+
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect member identities, admission, individual results, and uncertainty.
-    Inspect { target: String },
-    /// Wait for the currently selected member runs without launching new work.
+
+    Inspect {
+        target: String,
+    },
+
     Wait {
         target: String,
         #[arg(long,default_value_t=300,value_parser=clap::value_parser!(u64).range(1..=86400))]
@@ -49,7 +50,7 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Persist cancellation; queued members never launch and active members stop.
+
     Cancel {
         target: String,
         #[arg(long)]
@@ -57,7 +58,7 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Remove inactive members and release the name after confirmed cleanup.
+
     Rm {
         target: String,
         #[arg(long)]
@@ -188,6 +189,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     display(&response, json)?;
                     return Ok(ExitCode::from(code));
                 }
+
                 if Instant::now() >= deadline {
                     display(&response, json)?;
                     eprintln!(
@@ -195,6 +197,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     );
                     return Ok(ExitCode::from(124));
                 }
+
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }

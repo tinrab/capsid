@@ -1,33 +1,26 @@
-//! Bounded application readiness policy and observations, separate from process exit.
-
-use serde::{Deserialize, Serialize};
 use std::fmt::{Display, Formatter, Result};
 
-/// Capability for monitored HTTP readiness and publication gating.
+use serde::{Deserialize, Serialize};
+
 pub const VERSION: u32 = crate::VERSION;
 
-/// Result of one check. Response bodies and headers are never retained.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckResult {
-    /// A successful file or HTTP check.
     Success,
-    /// The configured file is absent or not a regular file.
+
     FileMissing,
-    /// The guest loopback connection failed.
+
     ConnectionFailed,
-    /// The complete check exceeded its deadline.
+
     Timeout,
-    /// HTTP framing was invalid or exceeded the header limit.
+
     InvalidResponse,
-    /// The endpoint returned a status outside 200..299.
-    HttpStatus {
-        /// HTTP status code.
-        code: u16,
-    },
-    /// No recent check result is available.
+
+    HttpStatus { code: u16 },
+
     Stale,
-    /// The check worker stopped unexpectedly.
+
     WorkerStopped,
 }
 
@@ -48,21 +41,18 @@ impl Display for CheckResult {
     }
 }
 
-/// Current readiness and bounded consecutive check counters.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
-    /// Whether new published connections may reach this application.
     pub ready: bool,
-    /// Consecutive successes, capped at the configured success threshold.
+
     pub successes: u16,
-    /// Consecutive failures, capped at the configured failure threshold.
+
     pub failures: u16,
-    /// Last check result or monitor availability diagnostic; initially absent.
+
     pub last_result: Option<CheckResult>,
 }
 
 impl Status {
-    /// Apply one result without turning readiness failure into application exit.
     pub fn observe(&mut self, result: CheckResult, success_threshold: u16, failure_threshold: u16) {
         if result == CheckResult::Success {
             self.failures = 0;
@@ -77,10 +67,10 @@ impl Status {
                 self.ready = false;
             }
         }
+
         self.last_result = Some(result);
     }
 
-    /// A synchronous file observation with no hysteresis.
     pub fn file(present: bool) -> Self {
         let mut status = Self::default();
         status.observe(
@@ -101,7 +91,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn readiness_requires_success_and_withdraws_only_at_the_failure_threshold() {
+    fn test_readiness_requires_success_and_withdraws_only_at_the_failure_threshold() {
         let mut status = Status::default();
         status.observe(CheckResult::Success, 2, 3);
         assert!(!status.ready);

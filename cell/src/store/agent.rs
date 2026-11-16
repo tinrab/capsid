@@ -1,11 +1,11 @@
-//! A restarted agent never reuses a previous process generation.
+use std::{io::Error, num::NonZeroU64};
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{StoreError, WorkerJournal};
 use crate::domain::{AgentId, AgentTag};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::{io::Error, num::NonZeroU64};
 
-pub(super) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), StoreError> {
+pub(crate) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), StoreError> {
     let row: Option<(i64, Option<String>, i64)> = connection
         .query_row(
             "SELECT generation,agent,controller_epoch FROM agent_state WHERE id=1",
@@ -33,7 +33,7 @@ pub(super) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), S
     }
 }
 
-pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
+pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch("CREATE TABLE agent_state(id INTEGER PRIMARY KEY CHECK(id=1),
         generation INTEGER NOT NULL CHECK(generation>=0),agent TEXT,controller_epoch INTEGER NOT NULL CHECK(controller_epoch>=0),
         CHECK((generation=0 AND agent IS NULL) OR (generation>0 AND agent IS NOT NULL)));
@@ -62,11 +62,13 @@ impl WorkerJournal {
                 "node role cannot run the requested agent".into(),
             ));
         }
+
         if super::node::read_cluster(&tx)?.is_none() {
             return Err(StoreError::Conflict(
                 "worker agent requires enrolled cluster ownership".into(),
             ));
         }
+
         let (previous, epoch) = read(&tx)?;
         let generation = previous
             .map_or(0, |v| v.generation.get())
@@ -97,6 +99,7 @@ impl WorkerJournal {
         if agent.is_none() || epoch.get() < current || epoch.get() > i64::MAX as u64 {
             return Err(StoreError::Conflict("controller epoch moved backwards or is invalid; restore accepted controller history".into()));
         }
+
         tx.execute(
             "UPDATE agent_state SET controller_epoch=?1 WHERE id=1",
             [i64::try_from(epoch.get()).map_err(Error::other)?],
@@ -109,10 +112,11 @@ impl WorkerJournal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
     #[test]
-    fn generation_and_controller_fence_survive_reopen() -> Result {
+    fn test_generation_and_controller_fence_survive_reopen() -> Result {
         let root = tempfile::tempdir()?;
         let path = root.path().join("worker.db");
         let mut journal = WorkerJournal::open(&path)?;
@@ -138,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn damaged_modern_agent_history_is_not_reinitialized() -> Result {
+    fn test_damaged_modern_agent_history_is_not_reinitialized() -> Result {
         for damage in [
             "DROP TABLE agent_state",
             "DELETE FROM agent_state",

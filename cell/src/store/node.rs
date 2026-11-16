@@ -1,4 +1,4 @@
-//! Worker identity migrates atomically with its execution journal.
+use std::{fs, io::ErrorKind, path::Path};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -7,9 +7,8 @@ use crate::{
     cluster::Role,
     domain::{ClusterId, NodeId},
 };
-use std::{fs, io::ErrorKind, path::Path};
 
-pub(super) fn read_identity(connection: &Connection) -> Result<NodeId, StoreError> {
+pub(crate) fn read_identity(connection: &Connection) -> Result<NodeId, StoreError> {
     connection
         .query_row("SELECT node FROM node_identity WHERE id=1", [], |row| {
             row.get::<_, String>(0)
@@ -24,7 +23,7 @@ pub(super) fn read_identity(connection: &Connection) -> Result<NodeId, StoreErro
         .map_err(|_| StoreError::Conflict("worker node identity is invalid".into()))
 }
 
-pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
+pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
         "CREATE TABLE node_identity(id INTEGER PRIMARY KEY CHECK(id=1), node TEXT NOT NULL);
          CREATE TABLE node_cluster(
@@ -41,14 +40,14 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub(super) fn read_role(connection: &Connection) -> Result<Role, StoreError> {
+pub(crate) fn read_role(connection: &Connection) -> Result<Role, StoreError> {
     let role: String =
         connection.query_row("SELECT role FROM node_role WHERE id=1", [], |r| r.get(0))?;
     role.parse()
         .map_err(|_| StoreError::Conflict("node role is invalid".into()))
 }
 
-pub(super) fn read_cluster(
+pub(crate) fn read_cluster(
     connection: &Connection,
 ) -> Result<Option<(ClusterId, String)>, StoreError> {
     let record: Option<(Option<String>, Option<String>)> = connection
@@ -86,6 +85,7 @@ pub(crate) fn cluster_worker(root: &Path) -> Result<bool, StoreError> {
         }
         Ok(_) => {}
     }
+
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(read_cluster(&connection)?.is_some())
 }
@@ -105,6 +105,7 @@ impl WorkerJournal {
                 "standalone controller ownership cannot be merged into a worker".into(),
             ));
         }
+
         match read_cluster(&tx)? {
             Some((existing, expected))
                 if existing != cluster || expected != ca || read_role(&tx)? != role =>
@@ -129,10 +130,11 @@ impl WorkerJournal {
                 )?;
             }
         }
+
         tx.commit()?;
         Ok(())
     }
-    /// Stable worker identity, retained independently of controller projections.
+
     pub fn node_id(&self) -> Result<NodeId, StoreError> {
         read_identity(&self.connection)
     }
@@ -151,6 +153,7 @@ pub(crate) fn check_worker_cluster(
             "worker journal must be a regular file".into(),
         ));
     }
+
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     if read_identity(&connection)? != node
         || read_cluster(&connection)? != Some((cluster, ca.to_owned()))
@@ -163,9 +166,6 @@ pub(crate) fn check_worker_cluster(
     Ok(())
 }
 
-/// Inspect an existing worker journal before enrollment without creating or
-/// migrating it. Empty standalone journals may be claimed once; retained
-/// cluster authority and execution records may not be rewritten by a retry.
 pub(crate) fn check_enrollment_state(
     root: &Path,
     cluster: ClusterId,
@@ -183,6 +183,7 @@ pub(crate) fn check_enrollment_state(
             "worker journal must be a regular file".into(),
         ));
     }
+
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     if let Some((retained, retained_ca)) = read_cluster(&connection)?
         && (retained != cluster || retained_ca != ca || read_role(&connection)? != role)
@@ -191,6 +192,7 @@ pub(crate) fn check_enrollment_state(
             "worker journal belongs to a different cluster authority or role".into(),
         ));
     }
+
     let attempts: bool =
         connection.query_row("SELECT EXISTS(SELECT 1 FROM attempts)", [], |row| {
             row.get(0)
@@ -210,7 +212,7 @@ mod tests {
     type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
     #[test]
-    fn worker_identity_survives_reopen_and_controller_rebuild() -> Result {
+    fn test_worker_identity_survives_reopen_and_controller_rebuild() -> Result {
         let root = tempfile::tempdir()?;
         let path = root.path().join("worker.db");
         let mut controller =
@@ -233,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn modern_missing_or_malformed_identity_is_not_regenerated() -> Result {
+    fn test_modern_missing_or_malformed_identity_is_not_regenerated() -> Result {
         for damage in [
             "DROP TABLE node_identity",
             "DELETE FROM node_identity",
@@ -260,10 +262,11 @@ mod tests {
 #[cfg(test)]
 mod role_tests {
     use super::*;
+
     type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
     #[test]
-    fn enrolled_proxy_role_cannot_change_or_start_a_worker_agent() -> Result {
+    fn test_enrolled_proxy_role_cannot_change_or_start_a_worker_agent() -> Result {
         let root = tempfile::tempdir()?;
         let path = root.path().join("worker.db");
         let cluster = ClusterId::new();
@@ -284,7 +287,7 @@ mod role_tests {
     }
 
     #[test]
-    fn modern_role_damage_is_rejected_before_migration_can_recreate_it() -> Result {
+    fn test_modern_role_damage_is_rejected_before_migration_can_recreate_it() -> Result {
         for damage in ["DELETE FROM node_role", "DROP TABLE node_role"] {
             let root = tempfile::tempdir()?;
             let path = root.path().join("worker.db");

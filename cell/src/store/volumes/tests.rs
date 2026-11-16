@@ -1,6 +1,7 @@
+use std::{error::Error, num::NonZeroU64};
+
 use super::*;
 use crate::{cluster::sessions::Session, domain::RequestId, volume::VolumeSpec};
-use std::{error::Error, num::NonZeroU64};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -14,7 +15,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         let mut source = ControllerStore::open(&root.path().join("controller.db"))?;
         let mut worker = WorkerJournal::open(&root.path().join("worker.db"))?;
@@ -48,14 +49,15 @@ impl Fixture {
             volume,
         })
     }
+
     fn snapshot(&self) -> std::result::Result<Snapshot, StoreError> {
         self.source.volume_snapshot(self.cluster, self.session.node)
     }
 }
 
 #[test]
-fn worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewound() -> Result {
-    let mut f = Fixture::new()?;
+fn test_worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewound() -> Result {
+    let mut f = Fixture::create()?;
     let creating = f.snapshot()?;
     f.worker.accept_volumes(f.session, &creating)?;
     f.worker
@@ -81,8 +83,9 @@ fn worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewound() 
 }
 
 #[test]
-fn removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurrect_storage() -> Result {
-    let mut f = Fixture::new()?;
+fn test_removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurrect_storage()
+-> Result {
+    let mut f = Fixture::create()?;
     let creating = f.snapshot()?;
     f.worker.accept_volumes(f.session, &creating)?;
     f.worker
@@ -121,8 +124,8 @@ fn removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurrect_st
 }
 
 #[test]
-fn lost_projection_and_ready_volume_without_history_fail_before_reprovisioning() -> Result {
-    let mut f = Fixture::new()?;
+fn test_lost_projection_and_ready_volume_without_history_fail_before_reprovisioning() -> Result {
+    let mut f = Fixture::create()?;
     let mut snapshot = f.snapshot()?;
     snapshot.volumes[0].state = VolumeState::Ready;
     assert!(f.worker.accept_volumes(f.session, &snapshot).is_err());
@@ -136,8 +139,8 @@ fn lost_projection_and_ready_volume_without_history_fail_before_reprovisioning()
 }
 
 #[test]
-fn malformed_catalogues_and_observations_preserve_original_allocation() -> Result {
-    let mut f = Fixture::new()?;
+fn test_malformed_catalogues_and_observations_preserve_original_allocation() -> Result {
+    let mut f = Fixture::create()?;
     let original = f.snapshot()?;
     let mut duplicate = original.clone();
     duplicate.volumes.push(f.volume.clone());

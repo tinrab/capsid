@@ -1,5 +1,3 @@
-//! Authorize one fixed client-to-storage stream; guest bytes carry no authority.
-
 use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
 use axum::{
@@ -118,6 +116,7 @@ pub(crate) fn authorize(
     {
         return Err(denied());
     }
+
     super::storage::check_instance(&storage)?;
     Ok((attachment, storage))
 }
@@ -194,6 +193,7 @@ pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> io::Result<Unix
         DataResponse::Connected { grant } if grant == authority.id => {}
         _ => return Err(denied()),
     }
+
     let socket = wire.into_socket();
     socket.set_read_timeout(None)?;
     socket.set_write_timeout(None)?;
@@ -229,6 +229,7 @@ pub(crate) async fn backend(plan: Plan, broker: Arc<Broker>) -> io::Result<Attac
 }
 
 struct Handshake(tokio::task::JoinHandle<()>);
+
 impl Drop for Handshake {
     fn drop(&mut self) {
         self.0.abort();
@@ -247,6 +248,7 @@ where
     if bytes.len() > 4096 {
         return Err(io::Error::other("workspace source request exceeds bound"));
     }
+
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(io::Error::other)?;
@@ -322,8 +324,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tokio::io::AsyncWriteExt as _;
+
+    use super::*;
 
     #[tokio::test]
     async fn test_storage_eof_ends_a_stream_with_a_peer_write_half_open() -> io::Result<()> {

@@ -1,4 +1,4 @@
-//! Publish a management variant through the existing verified artifact store.
+use std::{io, path::Path};
 
 use crate::{
     domain::TransferId,
@@ -6,7 +6,6 @@ use crate::{
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     supervisor::ManagementRuntime,
 };
-use std::{io, path::Path};
 
 pub(crate) struct Prepared {
     pub image: Option<String>,
@@ -63,12 +62,14 @@ pub(crate) fn prepare(
         {
             continue;
         }
+
         let source = [&image.kernel, &image.runtime, &image.application]
             .into_iter()
             .find(|artifact| artifact.sha256() == object.digest.hex())
             .ok_or_else(|| io::Error::other("management variant lost a declared artifact"))?;
         writer.publish(object, source.path())?;
     }
+
     image::import_manifest(root, &id, &manifest, &writer).map_err(io::Error::other)?;
     writer.finish()?;
     let temporary_bytes = cell_files::MAX_BYTES

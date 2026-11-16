@@ -53,7 +53,7 @@ fn config(docker: &Docker) -> SupervisorConfig {
 }
 
 #[test]
-fn containers_run_the_agent_without_a_network_and_with_only_host_selected_mounts()
+fn test_containers_run_the_agent_without_a_network_and_with_only_host_selected_mounts()
 -> Result<(), Box<dyn Error>> {
     let docker = Docker {
         socket: "/run/docker.sock".into(),
@@ -122,7 +122,7 @@ fn containers_run_the_agent_without_a_network_and_with_only_host_selected_mounts
 }
 
 #[test]
-fn gvisor_instances_use_the_probed_runtime_and_are_refused_without_one()
+fn test_gvisor_instances_use_the_probed_runtime_and_are_refused_without_one()
 -> Result<(), Box<dyn Error>> {
     let mut docker = Docker {
         socket: "/run/docker.sock".into(),
@@ -157,7 +157,7 @@ fn gvisor_instances_use_the_probed_runtime_and_are_refused_without_one()
 }
 
 #[test]
-fn the_host_nvidia_driver_version_comes_from_the_kernel_module_banner() {
+fn test_the_host_nvidia_driver_version_comes_from_the_kernel_module_banner() {
     let banner = "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  615.78.08  \
                   Release Build  (nixbld@)\nGCC version:  gcc version 15.3.0 (GCC)\n";
     assert_eq!(driver_version(banner).as_deref(), Some("615.78.08"));

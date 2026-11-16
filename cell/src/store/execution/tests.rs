@@ -1,3 +1,5 @@
+use std::{error::Error, fs};
+
 use super::*;
 use crate::{
     domain::{
@@ -8,13 +10,12 @@ use crate::{
     store::ControllerStore,
     versions,
 };
-use std::{error::Error, fs};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
 fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     f.journal.accept_execution(&f.delivery)?;
     let receipt = f.journal.execution_receipt()?;
     f.delivery.command.sequence = NonZeroU64::new(2).ok_or("sequence")?;
@@ -39,10 +40,10 @@ struct Fixture {
 }
 
 #[test]
-fn pending_diagnostics_survive_worker_reopen_and_only_changes_advance_observation_order() -> Result
-{
+fn test_pending_diagnostics_survive_worker_reopen_and_only_changes_advance_observation_order()
+-> Result {
     use crate::domain::PendingReason;
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     f.journal.accept_execution(&f.delivery)?;
     let instance = &f.delivery.command.instance;
     let memory = ObservedState::Pending {
@@ -82,7 +83,7 @@ fn pending_diagnostics_survive_worker_reopen_and_only_changes_advance_observatio
 }
 
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         fs::create_dir(root.path().join("worker"))?;
         let mut source = ControllerStore::open(&root.path().join("source.db"))?;
@@ -120,9 +121,9 @@ impl Fixture {
 }
 
 #[test]
-fn deliveries_with_another_protocol_version_are_refused() -> Result {
+fn test_deliveries_with_another_protocol_version_are_refused() -> Result {
     for version in [0, versions::CLUSTER + 1] {
-        let mut f = Fixture::new()?;
+        let mut f = Fixture::create()?;
         f.delivery.command.protocol = version;
         assert!(f.journal.accept_execution(&f.delivery).is_err());
         assert!(f.journal.execution_receipt()?.is_none());
@@ -131,8 +132,8 @@ fn deliveries_with_another_protocol_version_are_refused() -> Result {
 }
 
 #[test]
-fn secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_command() -> Result {
-    let mut f = Fixture::new()?;
+fn test_secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_command() -> Result {
+    let mut f = Fixture::create()?;
     f.journal.accept_execution(&f.delivery)?;
     let instance = f.delivery.command.instance.clone();
     assert_eq!(
@@ -165,9 +166,9 @@ fn secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_command() -
 }
 
 #[test]
-fn command_replay_and_stale_observation_ack_preserve_newer_facts_without_controller_state() -> Result
-{
-    let mut f = Fixture::new()?;
+fn test_command_replay_and_stale_observation_ack_preserve_newer_facts_without_controller_state()
+-> Result {
+    let mut f = Fixture::create()?;
     let receipt = f.journal.accept_execution(&f.delivery)?;
     let first = f.journal.execution_observations()?.remove(0);
     let id = first.instance.id;
@@ -225,8 +226,8 @@ fn command_replay_and_stale_observation_ack_preserve_newer_facts_without_control
 }
 
 #[test]
-fn command_identity_fences_wrong_sessions_gaps_and_conflicting_retries() -> Result {
-    let mut f = Fixture::new()?;
+fn test_command_identity_fences_wrong_sessions_gaps_and_conflicting_retries() -> Result {
+    let mut f = Fixture::create()?;
     let receipt = f.journal.accept_execution(&f.delivery)?;
     let mut changed = f.delivery.clone();
     changed.command.instance.desired = DesiredState::Stopped;
@@ -254,8 +255,8 @@ fn command_identity_fences_wrong_sessions_gaps_and_conflicting_retries() -> Resu
 }
 
 #[test]
-fn a_new_attempt_requires_termination_proof_and_cannot_resurrect_an_older_attempt() -> Result {
-    let mut f = Fixture::new()?;
+fn test_a_new_attempt_requires_termination_proof_and_cannot_resurrect_an_older_attempt() -> Result {
+    let mut f = Fixture::create()?;
     f.journal.accept_execution(&f.delivery)?;
     let original = f.delivery.command.instance.clone();
     let mut start = f.delivery.clone();
@@ -311,8 +312,8 @@ fn a_new_attempt_requires_termination_proof_and_cannot_resurrect_an_older_attemp
 }
 
 #[test]
-fn an_unknown_outcome_restarts_once_termination_is_confirmed() -> Result {
-    let mut f = Fixture::new()?;
+fn test_an_unknown_outcome_restarts_once_termination_is_confirmed() -> Result {
+    let mut f = Fixture::create()?;
     f.journal.accept_execution(&f.delivery)?;
     let original = f.delivery.command.instance.clone();
     let mut start = f.delivery.clone();
@@ -348,8 +349,8 @@ fn an_unknown_outcome_restarts_once_termination_is_confirmed() -> Result {
 }
 
 #[test]
-fn automatic_completion_waits_for_controller_removal_and_retains_bounded_logs() -> Result {
-    let mut f = Fixture::new()?;
+fn test_automatic_completion_waits_for_controller_removal_and_retains_bounded_logs() -> Result {
+    let mut f = Fixture::create()?;
     f.delivery.command.instance.spec.auto_remove = true;
     f.journal.accept_execution(&f.delivery)?;
     let instance = f.delivery.command.instance.clone();
@@ -411,7 +412,7 @@ fn automatic_completion_waits_for_controller_removal_and_retains_bounded_logs() 
 }
 
 #[test]
-fn damaged_modern_execution_projection_is_refused_before_initialization() -> Result {
+fn test_damaged_modern_execution_projection_is_refused_before_initialization() -> Result {
     for mutation in [
         "DROP TABLE execution_head",
         "DELETE FROM execution_head",
@@ -419,7 +420,7 @@ fn damaged_modern_execution_projection_is_refused_before_initialization() -> Res
         "DROP TABLE execution_attempts",
         "DROP TABLE execution_outbox",
     ] {
-        let f = Fixture::new()?;
+        let f = Fixture::create()?;
         let path = f.root.path().join("worker/worker.db");
         f.journal.connection.execute_batch(mutation)?;
         drop(f.journal);
@@ -433,9 +434,9 @@ fn damaged_modern_execution_projection_is_refused_before_initialization() -> Res
 }
 
 #[test]
-fn unrecognized_live_or_terminated_attempts_remain_fenced_until_owned_resources_are_removed()
+fn test_unrecognized_live_or_terminated_attempts_remain_fenced_until_owned_resources_are_removed()
 -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let mut record = WorkerRecord {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
@@ -456,8 +457,8 @@ fn unrecognized_live_or_terminated_attempts_remain_fenced_until_owned_resources_
 }
 
 #[test]
-fn termination_proof_updates_the_outbox_even_when_application_state_is_unchanged() -> Result {
-    let mut f = Fixture::new()?;
+fn test_termination_proof_updates_the_outbox_even_when_application_state_is_unchanged() -> Result {
+    let mut f = Fixture::create()?;
     f.journal.accept_execution(&f.delivery)?;
     let instance = f.delivery.command.instance.clone();
     let mut record = WorkerRecord {
@@ -497,8 +498,8 @@ fn termination_proof_updates_the_outbox_even_when_application_state_is_unchanged
 }
 
 #[test]
-fn removed_execution_ownership_cannot_be_reused_by_a_new_command() -> Result {
-    let mut f = Fixture::new()?;
+fn test_removed_execution_ownership_cannot_be_reused_by_a_new_command() -> Result {
+    let mut f = Fixture::create()?;
     f.journal.save(&WorkerRecord {
         instance: InstanceId::new(),
         attempt: f.delivery.command.instance.attempt,

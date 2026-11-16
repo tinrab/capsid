@@ -1,4 +1,14 @@
-//! Administrator-only restricted-network catalogue operations.
+use std::{io, num::NonZeroU64, sync::Arc, time::Duration};
+
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::Response,
+};
+use serde::Deserialize;
+use serde_json::Value;
 
 use super::{Action, ApiError, ApiState, Message};
 use crate::{
@@ -13,18 +23,8 @@ use crate::{
     versions,
     worker::Worker,
 };
-use axum::{
-    Json,
-    body::Bytes,
-    extract::{Path, Query, State},
-    http::StatusCode,
-    response::Response,
-};
-use serde::Deserialize;
-use serde_json::Value;
-use std::{io, num::NonZeroU64, sync::Arc, time::Duration};
 
-pub(super) fn local_owner(
+pub(crate) fn local_owner(
     worker: &Worker,
     store: &ControllerStore,
     handle: &Handle,
@@ -41,7 +41,7 @@ pub(super) fn local_owner(
     Ok(())
 }
 
-pub(super) fn credential_value(
+pub(crate) fn credential_value(
     worker: &Worker,
     store: &ControllerStore,
     key: Option<&HostKey>,
@@ -53,6 +53,7 @@ pub(super) fn credential_value(
             "unsupported broker credential contract".into(),
         ));
     }
+
     local_owner(worker, store, &request.handle)?;
     let key = key.ok_or_else(|| {
         ApiError(
@@ -110,7 +111,7 @@ impl AsRef<[u8]> for CredentialBody {
     }
 }
 
-pub(super) async fn credential(
+pub(crate) async fn credential(
     State(state): State<ApiState>,
     request: axum::extract::Request,
 ) -> Result<Response, ApiError> {
@@ -130,7 +131,7 @@ pub(super) async fn credential(
         .into_response())
 }
 
-pub(super) async fn local(
+pub(crate) async fn local(
     State(state): State<ApiState>,
     request: axum::extract::Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -138,14 +139,14 @@ pub(super) async fn local(
     state.call(Action::EgressLocal(Box::new(request))).await
 }
 
-pub(super) async fn grant(
+pub(crate) async fn grant(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::EgressGrant(id)).await
 }
 
-pub(super) async fn revoke(
+pub(crate) async fn revoke(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
     Json(request): Json<RevokeRequest>,
@@ -153,14 +154,14 @@ pub(super) async fn revoke(
     state.call(Action::EgressRevoke(id, request)).await
 }
 
-pub(super) async fn inspection(
+pub(crate) async fn inspection(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::EgressInspection(id)).await
 }
 
-pub(super) async fn status(
+pub(crate) async fn status(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
@@ -169,12 +170,12 @@ pub(super) async fn status(
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct OperationsPage {
+pub(crate) struct OperationsPage {
     after: Option<RequestId>,
     state: OperationFilter,
 }
 
-pub(super) async fn operations(
+pub(crate) async fn operations(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
     Query(page): Query<OperationsPage>,
@@ -186,11 +187,11 @@ pub(super) async fn operations(
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Page {
+pub(crate) struct Page {
     after: Option<String>,
 }
 
-pub(super) async fn list(
+pub(crate) async fn list(
     State(state): State<ApiState>,
     Query(page): Query<Page>,
 ) -> Result<Json<Value>, ApiError> {
@@ -203,7 +204,7 @@ pub(super) async fn list(
     state.call(Action::EgressList(page.after)).await
 }
 
-pub(super) async fn put(
+pub(crate) async fn put(
     State(state): State<ApiState>,
     Json(request): Json<PutRequest>,
 ) -> Result<Json<Value>, ApiError> {
@@ -211,21 +212,21 @@ pub(super) async fn put(
     state.call(Action::EgressPut(request)).await
 }
 
-pub(super) async fn remove(
+pub(crate) async fn remove(
     State(state): State<ApiState>,
     Json(request): Json<RemoveRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::EgressRemove(request)).await
 }
 
-pub(super) async fn inspect(
+pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::EgressNamed(name)).await
 }
 
-pub(super) async fn revision(
+pub(crate) async fn revision(
     State(state): State<ApiState>,
     Path((id, revision)): Path<(uuid::Uuid, NonZeroU64)>,
 ) -> Result<Json<Value>, ApiError> {

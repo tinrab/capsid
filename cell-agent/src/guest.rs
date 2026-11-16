@@ -1,8 +1,3 @@
-//! The local Cell socket, spliced to the host over the agent's transport.
-//!
-//! The agent forwards bytes only. The host attaches this VM's identity and
-//! enforces bindings, so nothing the application sends can change who it is.
-
 use std::{
     fs,
     io::{self, Read, Write},
@@ -18,14 +13,14 @@ use std::{
     thread,
 };
 
-use crate::{platform, transport::Transport};
 use cell_protocol::{
     boot::{CONTAINER_PROXY, EGRESS_PORT, Platform},
     guest::{LOOPBACK, MAX_CONNECTIONS, PORT, SOCKET},
 };
 use nix::mount::{MsFlags, mount};
 
-/// Serve the local socket.
+use crate::{platform, transport::Transport};
+
 pub(crate) fn start(transport: &Transport) -> io::Result<()> {
     let socket = platform::application_root().join(SOCKET.trim_start_matches('/'));
     let directory = socket
@@ -43,6 +38,7 @@ pub(crate) fn start(transport: &Transport) -> io::Result<()> {
             Some("mode=0755,size=64k"),
         )?;
     }
+
     let unix = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o666))?;
     let tcp = TcpListener::bind(LOOPBACK)?;
@@ -55,8 +51,6 @@ pub(crate) fn start(transport: &Transport) -> io::Result<()> {
     Ok(())
 }
 
-/// Serve the restricted egress proxy on container loopback, where an
-/// application without a network expects it.
 pub(crate) fn start_proxy(transport: &Transport) -> io::Result<()> {
     let tcp = TcpListener::bind(CONTAINER_PROXY)?;
     let active = Arc::new(AtomicUsize::new(0));
@@ -77,20 +71,22 @@ fn serve<S: Local>(
             active.fetch_sub(1, Ordering::AcqRel);
             continue;
         }
+
         let active = Arc::clone(active);
         let transport = transport.clone();
         thread::spawn(move || {
             if let Err(error) = splice(local, &transport, port) {
                 eprintln!("local socket: {error}");
             }
+
             active.fetch_sub(1, Ordering::AcqRel);
         });
     }
 }
 
-/// A local client connection the agent splices to the host.
 trait Local: Read + Write + Send + Sized + 'static {
     fn try_clone(&self) -> io::Result<Self>;
+
     fn shutdown(&self, how: Shutdown) -> io::Result<()>;
 }
 
@@ -98,6 +94,7 @@ impl Local for UnixStream {
     fn try_clone(&self) -> io::Result<Self> {
         UnixStream::try_clone(self)
     }
+
     fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         UnixStream::shutdown(self, how)
     }
@@ -107,6 +104,7 @@ impl Local for TcpStream {
     fn try_clone(&self) -> io::Result<Self> {
         TcpStream::try_clone(self)
     }
+
     fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         TcpStream::shutdown(self, how)
     }

@@ -1,10 +1,11 @@
-//! CLI private network catalogue and explicit attachment selection.
-use super::{Commands, print_json};
-use crate::args::NetworkCommands;
-use cell::client::Client;
 use std::{io, process::ExitCode};
 
-pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
+use cell::client::Client;
+
+use super::{Commands, print_json};
+use crate::args::NetworkCommands;
+
+pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
     let Commands::Network { command } = command else {
         return Err(io::Error::other("expected network command"));
     };
@@ -46,7 +47,8 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
     }
     Ok(ExitCode::SUCCESS)
 }
-pub(super) async fn attachment(
+
+pub(crate) async fn attachment(
     client: &Client,
     target: Option<String>,
     provide: Vec<cell::private_network::ServicePort>,

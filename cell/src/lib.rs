@@ -1,5 +1,3 @@
-//! Local microVM management and host qualification for Cell.
-
 #[cfg(target_os = "linux")]
 mod admission;
 #[cfg(target_os = "linux")]

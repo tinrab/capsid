@@ -19,7 +19,7 @@ use super::{
 use crate::{Error, FailureKind, Result, Stream, behaviour::BehaviourEvent};
 
 impl Driver {
-    pub(super) async fn run(mut self) -> Result<()> {
+    pub(crate) async fn run(mut self) -> Result<()> {
         let result = self.drive().await;
         self.cancelled.cancel();
         self.commands.close();
@@ -40,6 +40,7 @@ impl Driver {
                     relay.traffic = budget.snapshot();
                 }
             }
+
             status.stopped = true;
             status.failures = self.failures.snapshot();
         });
@@ -98,6 +99,7 @@ impl Driver {
                         return;
                     }
                 }
+
                 // Every pending open owns a pool permit. Completed task records
                 // must not reject a protected open whose permit is available.
                 self.open(PendingOpen {
@@ -137,6 +139,7 @@ impl Driver {
                         }
                     });
                 }
+
                 let _ = reply.send(result);
             }
             Command::Publish {
@@ -185,6 +188,7 @@ impl Driver {
                 if let Some(gossip) = self.swarm.behaviour_mut().gossip.as_mut() {
                     gossip.remove_explicit_peer(&peer);
                 }
+
                 let _ = self.swarm.disconnect_peer_id(peer);
                 self.retries.remove(&peer);
                 let _ = reply.send(Ok(()));
@@ -204,14 +208,17 @@ impl Driver {
         if reply.is_closed() {
             return;
         }
+
         if deadline <= Instant::now() {
             let _ = reply.send(Err(Error::Timeout));
             return;
         }
+
         if !self.swarm.behaviour().allow.allowed_peers().contains(&peer) {
             let _ = reply.send(Err(Error::Unauthorized));
             return;
         }
+
         let connection = self.connections.iter().find_map(|(id, connection)| {
             (connection.peer == peer && connection.network_verified).then_some(*id)
         });
@@ -267,6 +274,7 @@ impl Driver {
             );
             return;
         }
+
         let management = self.validated.management_protocols.contains(&protocol);
         let priority = self.validated.config.priority(&protocol);
         let Ok(permit) = self.pools.try_acquire(management, priority) else {
@@ -349,6 +357,7 @@ impl Driver {
                 if let Some(peer) = peer_id {
                     self.retries.entry(peer).or_default().failed();
                 }
+
                 self.failure(
                     peer_id,
                     FailureKind::Connection,
@@ -373,12 +382,15 @@ impl Driver {
                                 });
                             }
                         }
+
                         relay = true;
                     }
                 }
+
                 if !relay {
                     return Err(Error::Protocol("TCP listener closed"));
                 }
+
                 self.failure(
                     None,
                     FailureKind::Relay,
@@ -397,6 +409,7 @@ impl Driver {
                     );
                     return Ok(());
                 }
+
                 let name =
                     self.validated.protocols.iter().find_map(|(name, wire)| {
                         (wire == &incoming.protocol).then(|| name.clone())
@@ -441,6 +454,7 @@ impl Driver {
                     if let Some(connection) = self.connections.get_mut(&connection_id) {
                         connection.network_verified = true;
                     }
+
                     self.update_connections();
                 } else {
                     let pending = mem::take(&mut self.pending_opens);
@@ -451,6 +465,7 @@ impl Driver {
                             self.pending_opens.push_back(open);
                         }
                     }
+
                     let _ = self.swarm.disconnect_peer_id(peer_id);
                     self.failure(
                         Some(peer_id),
@@ -521,6 +536,7 @@ impl Driver {
                     gossipsub::MessageAcceptance::Reject,
                 );
             }
+
             self.failure(
                 Some(via),
                 FailureKind::Validation,
@@ -528,6 +544,7 @@ impl Driver {
             );
             return;
         }
+
         let Some(topic) = topic else {
             return;
         };
@@ -568,6 +585,7 @@ impl Driver {
         if !accepted {
             self.failures.record(FailureKind::Validation);
         }
+
         let result = if accepted {
             gossipsub::MessageAcceptance::Accept
         } else {
@@ -586,6 +604,7 @@ impl Driver {
         for open in pending {
             self.open(open);
         }
+
         for (peer, config) in &self.validated.peers {
             if config.addresses.is_empty()
                 || self.swarm.is_connected(peer)
@@ -593,10 +612,12 @@ impl Driver {
             {
                 continue;
             }
+
             let retry = self.retries.entry(*peer).or_default();
             if retry.next > Instant::now() {
                 continue;
             }
+
             retry.next = Instant::now() + Duration::from_secs(30);
             let options = DialOpts::peer_id(*peer)
                 .condition(PeerCondition::DisconnectedAndNotDialing)
@@ -606,6 +627,7 @@ impl Driver {
                 retry.failed();
             }
         }
+
         for (address, listener) in &mut self.relay_listeners {
             if listener.id.is_none() && listener.retry.next <= Instant::now() {
                 match self
@@ -617,6 +639,7 @@ impl Driver {
                 }
             }
         }
+
         let retries = self
             .retries
             .iter()

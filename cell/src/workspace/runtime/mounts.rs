@@ -1,5 +1,3 @@
-//! Reconcile immutable guest mount intent independently of server-side fencing.
-
 use std::{
     collections::BTreeMap,
     io,
@@ -27,6 +25,7 @@ enum Route {
     Local(Channel),
     Remote(Target),
 }
+
 #[derive(Clone, Copy)]
 enum Action {
     Probe,
@@ -34,6 +33,7 @@ enum Action {
     Inspect,
     Unmount { force: bool },
 }
+
 #[derive(Clone)]
 struct Work {
     attachment: Attachment,
@@ -41,13 +41,14 @@ struct Work {
     route: Route,
     action: Action,
 }
+
 struct Pending {
     work: Work,
     result: oneshot::Receiver<io::Result<Observation>>,
     task: tokio::task::JoinHandle<()>,
 }
 
-pub(super) struct Jobs {
+pub(crate) struct Jobs {
     handle: tokio::runtime::Handle,
     broker: Arc<Broker>,
     pending: BTreeMap<WorkspaceAttachmentId, Pending>,
@@ -56,7 +57,7 @@ pub(super) struct Jobs {
 }
 
 impl Jobs {
-    pub(super) fn new(handle: tokio::runtime::Handle, broker: Arc<Broker>) -> Self {
+    pub(crate) fn new(handle: tokio::runtime::Handle, broker: Arc<Broker>) -> Self {
         Self {
             handle,
             broker,
@@ -65,7 +66,8 @@ impl Jobs {
             cursor: 0,
         }
     }
-    pub(super) fn poll(&mut self, root: &Path, store: &mut ControllerStore) -> io::Result<()> {
+
+    pub(crate) fn poll(&mut self, root: &Path, store: &mut ControllerStore) -> io::Result<()> {
         let finished: Vec<_> = self
             .pending
             .iter()
@@ -92,9 +94,11 @@ impl Jobs {
                     )
                     .map_err(io::Error::other)?;
             }
+
             self.next
                 .insert(id, Instant::now() + Duration::from_millis(500));
         }
+
         let values = store
             .reconciling_workspace_attachments()
             .map_err(io::Error::other)?;
@@ -103,11 +107,13 @@ impl Jobs {
         if values.is_empty() {
             return Ok(());
         }
+
         let start = self.cursor % values.len();
         for index in 0..values.len() {
             if self.pending.len() >= 4 {
                 break;
             }
+
             let position = (start + index) % values.len();
             let value = store
                 .workspace_attachment(values[position].id)
@@ -125,6 +131,7 @@ impl Jobs {
             {
                 continue;
             }
+
             let instance = store
                 .get(&value.instance.to_string())
                 .map_err(io::Error::other)?;
@@ -134,6 +141,7 @@ impl Jobs {
             {
                 continue;
             }
+
             let action = if value.execution.grant == Grant::Revoked {
                 if value.execution.mount == MountState::Pending {
                     store
@@ -269,6 +277,7 @@ impl Jobs {
         Ok(())
     }
 }
+
 impl Drop for Jobs {
     fn drop(&mut self) {
         for job in self.pending.values() {
@@ -319,6 +328,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
             "guest runtime does not support dynamic workspace mounts",
         ));
     }
+
     if let Action::Unmount { force } = work.action {
         let current = control(
             work,
@@ -339,6 +349,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
                     "guest cleanup status changed the accepted mount",
                 ));
             }
+
             if status.state == workspace::MountState::Detached
                 || (status.state == workspace::MountState::Detaching && !force)
             {
@@ -361,6 +372,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
             }
         }
     }
+
     let action = match work.action {
         Action::Probe => {
             return Err(io::Error::other(
@@ -406,6 +418,7 @@ fn apply(store: &mut ControllerStore, work: &Work, observation: Observation) -> 
             "guest mount receipt changed accepted identity or target",
         ));
     }
+
     let state = match status.state {
         workspace::MountState::Mounting | workspace::MountState::Detaching => return Ok(()),
         workspace::MountState::Mounted => MountState::Mounted,

@@ -1,14 +1,5 @@
-//! HTTP handlers for images.
+use std::{fs, io, path::PathBuf, sync::Arc, time::Duration};
 
-use super::{Action, ApiError, ApiState};
-use crate::{
-    domain::{RequestId, TransferId},
-    fault, image,
-    preparation::ImportRequest,
-    pruning::PruneRequest,
-    pull::PullRequest,
-    storage::{ObjectSpec, WriterKind},
-};
 use axum::{
     Json,
     body::Body,
@@ -19,10 +10,19 @@ use cell_image::builder::MAX_SOURCE_BYTES;
 use futures_util::StreamExt;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{fs, io, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{io::AsyncWriteExt, sync::oneshot};
 
-pub(super) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>, ApiError> {
+use super::{Action, ApiError, ApiState};
+use crate::{
+    domain::{RequestId, TransferId},
+    fault, image,
+    preparation::ImportRequest,
+    pruning::PruneRequest,
+    pull::PullRequest,
+    storage::{ObjectSpec, WriterKind},
+};
+
+pub(crate) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>, ApiError> {
     headers
         .get("x-cell-transfer")
         .map(|value| {
@@ -40,7 +40,7 @@ pub(super) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>, ApiErr
         .transpose()
 }
 
-pub(super) async fn upload(
+pub(crate) async fn upload(
     State(s): State<ApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -59,7 +59,7 @@ pub(super) async fn upload(
     })?
 }
 
-pub(super) enum ArtifactDestination {
+pub(crate) enum ArtifactDestination {
     Cached,
     Staged {
         file: tokio::fs::File,
@@ -67,7 +67,7 @@ pub(super) enum ArtifactDestination {
     },
 }
 
-pub(super) async fn receive_artifact(
+pub(crate) async fn receive_artifact(
     s: ApiState,
     id: String,
     headers: HeaderMap,
@@ -79,6 +79,7 @@ pub(super) async fn receive_artifact(
             "invalid artifact content ID".to_owned(),
         ));
     }
+
     let length: u64 = headers
         .get("content-length")
         .and_then(|v| v.to_str().ok())
@@ -95,6 +96,7 @@ pub(super) async fn receive_artifact(
             "artifact must contain 1 byte to 4 GiB".to_owned(),
         ));
     }
+
     let permit = Arc::clone(&s.uploads).try_acquire_owned().map_err(|_| {
         ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -172,17 +174,20 @@ pub(super) async fn receive_artifact(
                 "artifact exceeds declared length".to_owned(),
             ));
         }
+
         hash.update(&chunk);
         if let ArtifactDestination::Staged { file, .. } = &mut destination {
             file.write_all(&chunk).await?;
         }
     }
+
     if count != length || format!("{:x}", hash.finalize()) != id {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
             "artifact size or checksum mismatch".to_owned(),
         ));
     }
+
     let temporary = match destination {
         ArtifactDestination::Cached => None,
         ArtifactDestination::Staged { file, temporary } => {
@@ -205,21 +210,21 @@ pub(super) async fn receive_artifact(
     ))
 }
 
-pub(super) async fn pull_image(
+pub(crate) async fn pull_image(
     State(state): State<ApiState>,
     Json(request): Json<PullRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::Pull(request)).await
 }
 
-pub(super) async fn pull_status(
+pub(crate) async fn pull_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::PullStatus(id)).await
 }
 
-pub(super) async fn import_image(
+pub(crate) async fn import_image(
     State(state): State<ApiState>,
     headers: HeaderMap,
     Json(request): Json<ImportRequest>,
@@ -229,14 +234,14 @@ pub(super) async fn import_image(
         .await
 }
 
-pub(super) async fn prune(
+pub(crate) async fn prune(
     State(state): State<ApiState>,
     Json(request): Json<PruneRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::Prune(request)).await
 }
 
-pub(super) async fn prune_status(
+pub(crate) async fn prune_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
 ) -> Result<Json<Value>, ApiError> {

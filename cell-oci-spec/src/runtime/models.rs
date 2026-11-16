@@ -3,60 +3,59 @@
 use super::*;
 use crate::{Validate, ValidationError};
 use serde::{Deserialize, Serialize};
-/// OCI runtime Spec data. Call `validate()` after editing.
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spec {
-    /// Version of the Open Container Initiative Runtime Specification with which the bundle complies.
     #[serde(rename = "ociVersion")]
     pub version: String,
-    /// Process configures the container process.
+
     #[serde(rename = "process", default, skip_serializing_if = "Option::is_none")]
     pub process: Option<Process>,
-    /// Root configures the container's root filesystem.
+
     #[serde(rename = "root", default, skip_serializing_if = "Option::is_none")]
     pub root: Option<Root>,
-    /// Hostname configures the container's hostname.
+
     #[serde(rename = "hostname", default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
-    /// Domainname configures the container's domainname.
+
     #[serde(
         rename = "domainname",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub domainname: Option<String>,
-    /// Mounts configures additional mounts (on top of Root).
+
     #[serde(rename = "mounts", default, skip_serializing_if = "Option::is_none")]
     pub mounts: Option<Vec<Mount>>,
-    /// Hooks configures callbacks for container lifecycle events.
+
     #[serde(rename = "hooks", default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<Hooks>,
-    /// Annotations contains arbitrary metadata for the container.
+
     #[serde(
         rename = "annotations",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub annotations: Option<std::collections::BTreeMap<String, String>>,
-    /// Linux is platform-specific configuration for Linux based containers.
+
     #[serde(rename = "linux", default, skip_serializing_if = "Option::is_none")]
     pub linux: Option<Linux>,
-    /// Solaris is platform-specific configuration for Solaris based containers.
+
     #[serde(rename = "solaris", default, skip_serializing_if = "Option::is_none")]
     pub solaris: Option<Solaris>,
-    /// Windows is platform-specific configuration for Windows based containers.
+
     #[serde(rename = "windows", default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<Windows>,
-    /// VM specifies configuration for virtual-machine-based containers.
+
     #[serde(rename = "vm", default, skip_serializing_if = "Option::is_none")]
     pub vm: Option<Vm>,
-    /// ZOS is platform-specific configuration for z/OS based containers.
+
     #[serde(rename = "zos", default, skip_serializing_if = "Option::is_none")]
     pub zos: Option<ZOS>,
-    /// FreeBSD is platform-specific configuration for FreeBSD based containers.
+
     #[serde(rename = "freebsd", default, skip_serializing_if = "Option::is_none")]
     pub freebsd: Option<FreeBSD>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -115,33 +114,29 @@ impl Validate for Spec {
     }
 }
 
-/// OCI runtime Scheduler data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scheduler {
-    /// Policy represents the scheduling policy (e.g., SCHED_FIFO, SCHED_RR, SCHED_OTHER).
     #[serde(rename = "policy")]
     pub policy: LinuxSchedulerPolicy,
-    /// Nice is the nice value for the process, which affects its priority.
+
     #[serde(rename = "nice", default, skip_serializing_if = "Option::is_none")]
     pub nice: Option<i32>,
-    /// Priority represents the static priority of the process.
+
     #[serde(rename = "priority", default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<i32>,
-    /// Flags is an array of scheduling flags.
+
     #[serde(rename = "flags", default, skip_serializing_if = "Option::is_none")]
     pub flags: Option<Vec<LinuxSchedulerFlag>>,
-    /// The following ones are used by the DEADLINE scheduler.
-    /// Runtime is the amount of time in nanoseconds during which the process
-    /// is allowed to run in a given period.
+
     #[serde(rename = "runtime", default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<u64>,
-    /// Deadline is the absolute deadline for the process to complete its execution.
+
     #[serde(rename = "deadline", default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<u64>,
-    /// Period is the length of the period in nanoseconds used for determining the process runtime.
+
     #[serde(rename = "period", default, skip_serializing_if = "Option::is_none")]
     pub period: Option<u64>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -170,95 +165,92 @@ impl Validate for Scheduler {
     }
 }
 
-/// OCI runtime Process data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Process {
-    /// Terminal creates an interactive terminal for the container.
     #[serde(rename = "terminal", default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<bool>,
-    /// ConsoleSize specifies the size of the console.
+
     #[serde(
         rename = "consoleSize",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub console_size: Option<Box>,
-    /// User specifies user information for the process.
+
     #[serde(rename = "user", default, skip_serializing_if = "Option::is_none")]
     pub user: Option<User>,
-    /// Args specifies the binary and arguments for the application to execute.
+
     #[serde(rename = "args", default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
-    /// CommandLine specifies the full command line for the application to execute on Windows.
+
     #[serde(
         rename = "commandLine",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub command_line: Option<String>,
-    /// Env populates the process environment for the process.
+
     #[serde(rename = "env", default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Vec<String>>,
-    /// Cwd is the current working directory for the process and must be
-    /// relative to the container's root.
+
     #[serde(rename = "cwd")]
     pub cwd: String,
-    /// Capabilities are Linux capabilities that are kept for the process.
+
     #[serde(
         rename = "capabilities",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub capabilities: Option<LinuxCapabilities>,
-    /// Rlimits specifies rlimit options to apply to the process.
+
     #[serde(rename = "rlimits", default, skip_serializing_if = "Option::is_none")]
     pub rlimits: Option<Vec<PosixRlimit>>,
-    /// NoNewPrivileges controls whether additional privileges could be gained by processes in the container.
+
     #[serde(
         rename = "noNewPrivileges",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub no_new_privileges: Option<bool>,
-    /// ApparmorProfile specifies the apparmor profile for the container.
+
     #[serde(
         rename = "apparmorProfile",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub apparmor_profile: Option<String>,
-    /// Specify an oom_score_adj for the container.
+
     #[serde(
         rename = "oomScoreAdj",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub oom_score_adj: Option<i64>,
-    /// Scheduler specifies the scheduling attributes for a process
+
     #[serde(rename = "scheduler", default, skip_serializing_if = "Option::is_none")]
     pub scheduler: Option<Scheduler>,
-    /// SelinuxLabel specifies the selinux context that the container process is run as.
+
     #[serde(
         rename = "selinuxLabel",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub selinux_label: Option<String>,
-    /// IOPriority contains the I/O priority settings for the cgroup.
+
     #[serde(
         rename = "ioPriority",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub io_priority: Option<LinuxIoPriority>,
-    /// ExecCPUAffinity specifies CPU affinity for exec processes.
+
     #[serde(
         rename = "execCPUAffinity",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub exec_cpu_affinity: Option<ExecCpuAffinity>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -329,29 +321,27 @@ impl Validate for Process {
     }
 }
 
-/// OCI runtime LinuxCapabilities data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LinuxCapabilities {
-    /// Bounding is the set of capabilities checked by the kernel.
     #[serde(rename = "bounding", default, skip_serializing_if = "Option::is_none")]
     pub bounding: Option<Vec<String>>,
-    /// Effective is the set of capabilities checked by the kernel.
+
     #[serde(rename = "effective", default, skip_serializing_if = "Option::is_none")]
     pub effective: Option<Vec<String>>,
-    /// Inheritable is the capabilities preserved across execve.
+
     #[serde(
         rename = "inheritable",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub inheritable: Option<Vec<String>>,
-    /// Permitted is the limiting superset for effective capabilities.
+
     #[serde(rename = "permitted", default, skip_serializing_if = "Option::is_none")]
     pub permitted: Option<Vec<String>>,
-    /// Ambient is the ambient set of capabilities that are kept.
+
     #[serde(rename = "ambient", default, skip_serializing_if = "Option::is_none")]
     pub ambient: Option<Vec<String>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -386,16 +376,14 @@ impl Validate for LinuxCapabilities {
     }
 }
 
-/// OCI runtime LinuxIOPriority data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxIoPriority {
-    /// class field.
     #[serde(rename = "class")]
     pub class: IOPriorityClass,
-    /// priority field.
+
     #[serde(rename = "priority")]
     pub priority: i64,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -410,16 +398,14 @@ impl Validate for LinuxIoPriority {
     }
 }
 
-/// OCI runtime CPUAffinity data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ExecCpuAffinity {
-    /// initial field.
     #[serde(rename = "initial", default, skip_serializing_if = "Option::is_none")]
     pub initial: Option<String>,
-    /// final field.
+
     #[serde(rename = "final", default, skip_serializing_if = "Option::is_none")]
     pub final_affinity: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -436,16 +422,14 @@ impl Validate for ExecCpuAffinity {
     }
 }
 
-/// OCI runtime Box data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Box {
-    /// Height is the vertical dimension of a box.
     #[serde(rename = "height")]
     pub height: u32,
-    /// Width is the horizontal dimension of a box.
+
     #[serde(rename = "width")]
     pub width: u32,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -458,29 +442,27 @@ impl Validate for Box {
     }
 }
 
-/// OCI runtime User data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct User {
-    /// UID is the user id.
     #[serde(rename = "uid", default, skip_serializing_if = "Option::is_none")]
     pub uid: Option<u32>,
-    /// GID is the group id.
+
     #[serde(rename = "gid", default, skip_serializing_if = "Option::is_none")]
     pub gid: Option<u32>,
-    /// Umask is the umask for the init process.
+
     #[serde(rename = "umask", default, skip_serializing_if = "Option::is_none")]
     pub umask: Option<u32>,
-    /// AdditionalGids are additional group ids set for the container's process.
+
     #[serde(
         rename = "additionalGids",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub additional_gids: Option<Vec<u32>>,
-    /// Username is the user name.
+
     #[serde(rename = "username", default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -503,16 +485,14 @@ impl Validate for User {
     }
 }
 
-/// OCI runtime Root data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Root {
-    /// Path is the absolute path to the container's root filesystem.
     #[serde(rename = "path")]
     pub path: String,
-    /// Readonly makes the root filesystem for the container readonly before the process is executed.
+
     #[serde(rename = "readonly", default, skip_serializing_if = "Option::is_none")]
     pub readonly: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -527,37 +507,34 @@ impl Validate for Root {
     }
 }
 
-/// OCI runtime Mount data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mount {
-    /// Destination is the absolute path where the mount will be placed in the container.
     #[serde(rename = "destination")]
     pub destination: String,
-    /// Type specifies the mount kind.
+
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
-    /// Source specifies the source path of the mount.
+
     #[serde(rename = "source", default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// Options are fstab style mount options.
+
     #[serde(rename = "options", default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<String>>,
-    /// UID/GID mappings used for changing file owners w/o calling chown, fs should support it.
-    /// Every mount point could have its own mapping.
+
     #[serde(
         rename = "uidMappings",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub uid_mappings: Option<Vec<LinuxIdMapping>>,
-    /// gidMappings field.
+
     #[serde(
         rename = "gidMappings",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub gid_mappings: Option<Vec<LinuxIdMapping>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -592,22 +569,20 @@ impl Validate for Mount {
     }
 }
 
-/// OCI runtime Hook data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hook {
-    /// path field.
     #[serde(rename = "path")]
     pub path: String,
-    /// args field.
+
     #[serde(rename = "args", default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
-    /// env field.
+
     #[serde(rename = "env", default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Vec<String>>,
-    /// timeout field.
+
     #[serde(rename = "timeout", default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<i64>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -624,50 +599,38 @@ impl Validate for Hook {
     }
 }
 
-/// OCI runtime Hooks data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Hooks {
-    /// Prestart is Deprecated. Prestart is a list of hooks to be run before the container process is executed.
-    /// It is called in the Runtime Namespace
-    ///
-    /// Deprecated: use [Hooks.CreateRuntime], [Hooks.CreateContainer], and
-    /// [Hooks.StartContainer] instead, which allow more granular hook control
-    /// during the create and start phase.
     #[serde(rename = "prestart", default, skip_serializing_if = "Option::is_none")]
     pub prestart: Option<Vec<Hook>>,
-    /// CreateRuntime is a list of hooks to be run after the container has been created but before pivot_root or any equivalent operation has been called
-    /// It is called in the Runtime Namespace
+
     #[serde(
         rename = "createRuntime",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub create_runtime: Option<Vec<Hook>>,
-    /// CreateContainer is a list of hooks to be run after the container has been created but before pivot_root or any equivalent operation has been called
-    /// It is called in the Container Namespace
+
     #[serde(
         rename = "createContainer",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub create_container: Option<Vec<Hook>>,
-    /// StartContainer is a list of hooks to be run after the start operation is called but before the container process is started
-    /// It is called in the Container Namespace
+
     #[serde(
         rename = "startContainer",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub start_container: Option<Vec<Hook>>,
-    /// Poststart is a list of hooks to be run after the container process is started.
-    /// It is called in the Runtime Namespace
+
     #[serde(rename = "poststart", default, skip_serializing_if = "Option::is_none")]
     pub poststart: Option<Vec<Hook>>,
-    /// Poststop is a list of hooks to be run after the container process exits.
-    /// It is called in the Runtime Namespace
+
     #[serde(rename = "poststop", default, skip_serializing_if = "Option::is_none")]
     pub poststop: Option<Vec<Hook>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -706,113 +669,107 @@ impl Validate for Hooks {
     }
 }
 
-/// OCI runtime Linux data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Linux {
-    /// UIDMapping specifies user mappings for supporting user namespaces.
     #[serde(
         rename = "uidMappings",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub uid_mappings: Option<Vec<LinuxIdMapping>>,
-    /// GIDMapping specifies group mappings for supporting user namespaces.
+
     #[serde(
         rename = "gidMappings",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub gid_mappings: Option<Vec<LinuxIdMapping>>,
-    /// Sysctl are a set of key value pairs that are set for the container on start
+
     #[serde(rename = "sysctl", default, skip_serializing_if = "Option::is_none")]
     pub sysctl: Option<std::collections::BTreeMap<String, String>>,
-    /// Resources contain cgroup information for handling resource constraints
-    /// for the container
+
     #[serde(rename = "resources", default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<LinuxResources>,
-    /// CgroupsPath specifies the path to cgroups that are created and/or joined by the container.
-    /// The path is expected to be relative to the cgroups mountpoint.
-    /// If resources are specified, the cgroups at CgroupsPath will be updated based on resources.
+
     #[serde(
         rename = "cgroupsPath",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub cgroups_path: Option<String>,
-    /// Namespaces contains the namespaces that are created and/or joined by the container
+
     #[serde(
         rename = "namespaces",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub namespaces: Option<Vec<LinuxNamespace>>,
-    /// Devices are a list of device nodes that are created for the container
+
     #[serde(rename = "devices", default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<LinuxDevice>>,
-    /// NetDevices are key-value pairs, keyed by network device name on the host, moved to the container's network namespace.
+
     #[serde(
         rename = "netDevices",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub net_devices: Option<std::collections::BTreeMap<String, LinuxNetDevice>>,
-    /// Seccomp specifies the seccomp security settings for the container.
+
     #[serde(rename = "seccomp", default, skip_serializing_if = "Option::is_none")]
     pub seccomp: Option<LinuxSeccomp>,
-    /// RootfsPropagation is the rootfs mount propagation mode for the container.
+
     #[serde(
         rename = "rootfsPropagation",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub rootfs_propagation: Option<String>,
-    /// MaskedPaths masks over the provided paths inside the container.
+
     #[serde(
         rename = "maskedPaths",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub masked_paths: Option<Vec<String>>,
-    /// ReadonlyPaths sets the provided paths as RO inside the container.
+
     #[serde(
         rename = "readonlyPaths",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub readonly_paths: Option<Vec<String>>,
-    /// MountLabel specifies the selinux context for the mounts in the container.
+
     #[serde(
         rename = "mountLabel",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub mount_label: Option<String>,
-    /// IntelRdt contains Intel Resource Director Technology (RDT) information for
-    /// handling resource constraints and monitoring metrics (e.g., L3 cache, memory bandwidth) for the container
+
     #[serde(rename = "intelRdt", default, skip_serializing_if = "Option::is_none")]
     pub intel_rdt: Option<LinuxIntelRdt>,
-    /// MemoryPolicy contains NUMA memory policy for the container.
+
     #[serde(
         rename = "memoryPolicy",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub memory_policy: Option<LinuxMemoryPolicy>,
-    /// Personality contains configuration for the Linux personality syscall
+
     #[serde(
         rename = "personality",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub personality: Option<LinuxPersonality>,
-    /// TimeOffsets specifies the offset for supporting time namespaces.
+
     #[serde(
         rename = "timeOffsets",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub time_offsets: Option<std::collections::BTreeMap<String, LinuxTimeOffset>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -893,17 +850,14 @@ impl Validate for Linux {
     }
 }
 
-/// OCI runtime LinuxNamespace data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxNamespace {
-    /// Type is the type of namespace
     #[serde(rename = "type")]
     pub kind: LinuxNamespaceType,
-    /// Path is a path to an existing namespace persisted on disk that can be joined
-    /// and is of the same type
+
     #[serde(rename = "path", default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -916,19 +870,17 @@ impl Validate for LinuxNamespace {
     }
 }
 
-/// OCI runtime LinuxIDMapping data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxIdMapping {
-    /// ContainerID is the starting UID/GID in the container
     #[serde(rename = "containerID")]
     pub container_id: u32,
-    /// HostID is the starting UID/GID on the host to be mapped to 'ContainerID'
+
     #[serde(rename = "hostID")]
     pub host_id: u32,
-    /// Size is the number of IDs to be mapped
+
     #[serde(rename = "size")]
     pub size: u32,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -946,16 +898,14 @@ impl Validate for LinuxIdMapping {
     }
 }
 
-/// OCI runtime LinuxTimeOffset data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LinuxTimeOffset {
-    /// Secs is the offset of clock (in secs) in the container
     #[serde(rename = "secs", default, skip_serializing_if = "Option::is_none")]
     pub secs: Option<i64>,
-    /// Nanosecs is the additional offset for Secs (in nanosecs)
+
     #[serde(rename = "nanosecs", default, skip_serializing_if = "Option::is_none")]
     pub nanosecs: Option<u32>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -970,19 +920,17 @@ impl Validate for LinuxTimeOffset {
     }
 }
 
-/// OCI runtime POSIXRlimit data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PosixRlimit {
-    /// Type of the rlimit to set
     #[serde(rename = "type")]
     pub kind: PosixRlimitType,
-    /// Hard is the hard limit for the specified type
+
     #[serde(rename = "hard")]
     pub hard: u64,
-    /// Soft is the soft limit for the specified type
+
     #[serde(rename = "soft")]
     pub soft: u64,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -996,17 +944,14 @@ impl Validate for PosixRlimit {
     }
 }
 
-/// OCI runtime LinuxHugepageLimit data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxHugepageLimit {
-    /// Pagesize is the hugepage size.
-    /// Format: "&lt;size&gt;&lt;unit-prefix&gt;B' (e.g. 64KB, 2MB, 1GB, etc.).
     #[serde(rename = "pageSize")]
     pub page_size: String,
-    /// Limit is the limit of "hugepagesize" hugetlb reservations (if supported) or usage.
+
     #[serde(rename = "limit")]
     pub limit: u64,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1021,16 +966,14 @@ impl Validate for LinuxHugepageLimit {
     }
 }
 
-/// OCI runtime LinuxInterfacePriority data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxInterfacePriority {
-    /// Name is the name of the network interface
     #[serde(rename = "name")]
     pub name: String,
-    /// Priority for the interface
+
     #[serde(rename = "priority")]
     pub priority: u32,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1045,16 +988,14 @@ impl Validate for LinuxInterfacePriority {
     }
 }
 
-/// OCI runtime LinuxBlockIODevice data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxBlockIODevice {
-    /// Major is the device's major number.
     #[serde(rename = "major")]
     pub major: i64,
-    /// Minor is the device's minor number.
+
     #[serde(rename = "minor")]
     pub minor: i64,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1067,26 +1008,24 @@ impl Validate for LinuxBlockIODevice {
     }
 }
 
-/// OCI runtime LinuxWeightDevice data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxWeightDevice {
-    /// Major is the device's major number.
     #[serde(rename = "major")]
     pub major: i64,
-    /// Minor is the device's minor number.
+
     #[serde(rename = "minor")]
     pub minor: i64,
-    /// Weight is the bandwidth rate for the device.
+
     #[serde(rename = "weight", default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<u16>,
-    /// LeafWeight is the bandwidth rate for the device while competing with the cgroup's child cgroups, CFQ scheduler only
+
     #[serde(
         rename = "leafWeight",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub leaf_weight: Option<u16>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1106,19 +1045,17 @@ impl Validate for LinuxWeightDevice {
     }
 }
 
-/// OCI runtime LinuxThrottleDevice data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxThrottleDevice {
-    /// Major is the device's major number.
     #[serde(rename = "major")]
     pub major: i64,
-    /// Minor is the device's minor number.
+
     #[serde(rename = "minor")]
     pub minor: i64,
-    /// Rate is the IO rate limit per cgroup per device
+
     #[serde(rename = "rate")]
     pub rate: u64,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1132,55 +1069,53 @@ impl Validate for LinuxThrottleDevice {
     }
 }
 
-/// OCI runtime LinuxBlockIO data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LinuxBlockIO {
-    /// Specifies per cgroup weight
     #[serde(rename = "weight", default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<u16>,
-    /// Specifies tasks' weight in the given cgroup while competing with the cgroup's child cgroups, CFQ scheduler only
+
     #[serde(
         rename = "leafWeight",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub leaf_weight: Option<u16>,
-    /// Weight per cgroup per device, can override BlkioWeight
+
     #[serde(
         rename = "weightDevice",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub weight_device: Option<Vec<LinuxWeightDevice>>,
-    /// IO read rate limit per cgroup per device, bytes per second
+
     #[serde(
         rename = "throttleReadBpsDevice",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub throttle_read_bps_device: Option<Vec<LinuxThrottleDevice>>,
-    /// IO write rate limit per cgroup per device, bytes per second
+
     #[serde(
         rename = "throttleWriteBpsDevice",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub throttle_write_bps_device: Option<Vec<LinuxThrottleDevice>>,
-    /// IO read rate limit per cgroup per device, IO per second
+
     #[serde(
         rename = "throttleReadIOPSDevice",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub throttle_read_iops_device: Option<Vec<LinuxThrottleDevice>>,
-    /// IO write rate limit per cgroup per device, IO per second
+
     #[serde(
         rename = "throttleWriteIOPSDevice",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub throttle_write_iops_device: Option<Vec<LinuxThrottleDevice>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1221,65 +1156,55 @@ impl Validate for LinuxBlockIO {
     }
 }
 
-/// OCI runtime LinuxMemory data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LinuxMemory {
-    /// Memory limit (in bytes).
     #[serde(rename = "limit", default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
-    /// Memory reservation or soft_limit (in bytes).
+
     #[serde(
         rename = "reservation",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub reservation: Option<i64>,
-    /// Total memory limit (memory + swap).
+
     #[serde(rename = "swap", default, skip_serializing_if = "Option::is_none")]
     pub swap: Option<i64>,
-    /// Kernel memory limit (in bytes).
-    ///
-    /// Deprecated: kernel-memory limits are not supported in cgroups v2, and
-    /// were obsoleted in [kernel v5.4]. This field should no longer be used,
-    /// as it may be ignored by runtimes.
-    ///
-    /// [kernel v5.4]: <https://github.com/torvalds/linux/commit/0158115f702b0ba208ab0>
+
     #[serde(rename = "kernel", default, skip_serializing_if = "Option::is_none")]
     pub kernel: Option<i64>,
-    /// Kernel memory limit for tcp (in bytes)
+
     #[serde(rename = "kernelTCP", default, skip_serializing_if = "Option::is_none")]
     pub kernel_tcp: Option<i64>,
-    /// How aggressive the kernel will swap memory pages.
+
     #[serde(
         rename = "swappiness",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub swappiness: Option<u64>,
-    /// DisableOOMKiller disables the OOM killer for out of memory conditions
+
     #[serde(
         rename = "disableOOMKiller",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub disable_oom_killer: Option<bool>,
-    /// Enables hierarchical memory accounting
+
     #[serde(
         rename = "useHierarchy",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub use_hierarchy: Option<bool>,
-    /// CheckBeforeUpdate enables checking if a new memory limit is lower
-    /// than the current usage during update, and if so, rejecting the new
-    /// limit.
+
     #[serde(
         rename = "checkBeforeUpdate",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub check_before_update: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1324,46 +1249,43 @@ impl Validate for LinuxMemory {
     }
 }
 
-/// OCI runtime LinuxCPU data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LinuxCpu {
-    /// CPU shares (relative weight (ratio) vs. other cgroups with cpu shares).
     #[serde(rename = "shares", default, skip_serializing_if = "Option::is_none")]
     pub shares: Option<u64>,
-    /// CPU hardcap limit (in usecs). Allowed cpu time in a given period.
+
     #[serde(rename = "quota", default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<i64>,
-    /// CPU hardcap burst limit (in usecs). Allowed accumulated cpu time additionally for burst in a
-    /// given period.
+
     #[serde(rename = "burst", default, skip_serializing_if = "Option::is_none")]
     pub burst: Option<u64>,
-    /// CPU period to be used for hardcapping (in usecs).
+
     #[serde(rename = "period", default, skip_serializing_if = "Option::is_none")]
     pub period: Option<u64>,
-    /// How much time realtime scheduling may use (in usecs).
+
     #[serde(
         rename = "realtimeRuntime",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub realtime_runtime: Option<i64>,
-    /// CPU period to be used for realtime scheduling (in usecs).
+
     #[serde(
         rename = "realtimePeriod",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub realtime_period: Option<u64>,
-    /// CPUs to use within the cpuset. Default is to use any CPU available.
+
     #[serde(rename = "cpus", default, skip_serializing_if = "Option::is_none")]
     pub cpus: Option<String>,
-    /// List of memory nodes in the cpuset. Default is to use any available memory node.
+
     #[serde(rename = "mems", default, skip_serializing_if = "Option::is_none")]
     pub mems: Option<String>,
-    /// cgroups are configured with minimum weight, 0: default behavior, 1: SCHED_IDLE.
+
     #[serde(rename = "idle", default, skip_serializing_if = "Option::is_none")]
     pub idle: Option<i64>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1400,13 +1322,11 @@ impl Validate for LinuxCpu {
     }
 }
 
-/// OCI runtime LinuxPids data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LinuxPids {
-    /// Maximum number of PIDs. Default is "no limit".
     #[serde(rename = "limit", default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1418,20 +1338,18 @@ impl Validate for LinuxPids {
     }
 }
 
-/// OCI runtime LinuxNetwork data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LinuxNetwork {
-    /// Set class identifier for container's network packets
     #[serde(rename = "classID", default, skip_serializing_if = "Option::is_none")]
     pub class_id: Option<u32>,
-    /// Set priority of network traffic for container
+
     #[serde(
         rename = "priorities",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub priorities: Option<Vec<LinuxInterfacePriority>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1448,24 +1366,22 @@ impl Validate for LinuxNetwork {
     }
 }
 
-/// OCI runtime LinuxRdma data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LinuxRdma {
-    /// Maximum number of HCA handles that can be opened. Default is "no limit".
     #[serde(
         rename = "hcaHandles",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub hca_handles: Option<u32>,
-    /// Maximum number of HCA objects that can be created. Default is "no limit".
+
     #[serde(
         rename = "hcaObjects",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub hca_objects: Option<u32>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1482,43 +1398,39 @@ impl Validate for LinuxRdma {
     }
 }
 
-/// OCI runtime LinuxResources data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LinuxResources {
-    /// Devices configures the device allowlist.
     #[serde(rename = "devices", default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<LinuxDeviceCgroup>>,
-    /// Memory restriction configuration
+
     #[serde(rename = "memory", default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<LinuxMemory>,
-    /// CPU resource restriction configuration
+
     #[serde(rename = "cpu", default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<LinuxCpu>,
-    /// Task resource restriction configuration.
+
     #[serde(rename = "pids", default, skip_serializing_if = "Option::is_none")]
     pub pids: Option<LinuxPids>,
-    /// BlockIO restriction configuration
+
     #[serde(rename = "blockIO", default, skip_serializing_if = "Option::is_none")]
     pub block_io: Option<LinuxBlockIO>,
-    /// Hugetlb limits (in bytes). Default to reservation limits if supported.
+
     #[serde(
         rename = "hugepageLimits",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub hugepage_limits: Option<Vec<LinuxHugepageLimit>>,
-    /// Network restriction configuration
+
     #[serde(rename = "network", default, skip_serializing_if = "Option::is_none")]
     pub network: Option<LinuxNetwork>,
-    /// Rdma resource restriction configuration.
-    /// Limits are a set of key value pairs that define RDMA resource limits,
-    /// where the key is device name and value is resource limits.
+
     #[serde(rename = "rdma", default, skip_serializing_if = "Option::is_none")]
     pub rdma: Option<std::collections::BTreeMap<String, LinuxRdma>>,
-    /// Unified resources.
+
     #[serde(rename = "unified", default, skip_serializing_if = "Option::is_none")]
     pub unified: Option<std::collections::BTreeMap<String, String>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1561,31 +1473,29 @@ impl Validate for LinuxResources {
     }
 }
 
-/// OCI runtime LinuxDevice data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxDevice {
-    /// Path to the device.
     #[serde(rename = "path")]
     pub path: String,
-    /// Device type, block, char, etc.
+
     #[serde(rename = "type")]
     pub kind: LinuxDeviceType,
-    /// Major is the device's major number.
+
     #[serde(rename = "major", default, skip_serializing_if = "Option::is_none")]
     pub major: Option<i64>,
-    /// Minor is the device's minor number.
+
     #[serde(rename = "minor", default, skip_serializing_if = "Option::is_none")]
     pub minor: Option<i64>,
-    /// FileMode permission bits for the device.
+
     #[serde(rename = "fileMode", default, skip_serializing_if = "Option::is_none")]
     pub file_mode: Option<u32>,
-    /// UID of the device.
+
     #[serde(rename = "uid", default, skip_serializing_if = "Option::is_none")]
     pub uid: Option<u32>,
-    /// Gid of the device.
+
     #[serde(rename = "gid", default, skip_serializing_if = "Option::is_none")]
     pub gid: Option<u32>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1608,13 +1518,11 @@ impl Validate for LinuxDevice {
     }
 }
 
-/// OCI runtime LinuxNetDevice data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LinuxNetDevice {
-    /// Name of the device in the container namespace
     #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1626,25 +1534,23 @@ impl Validate for LinuxNetDevice {
     }
 }
 
-/// OCI runtime LinuxDeviceCgroup data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxDeviceCgroup {
-    /// Allow or deny
     #[serde(rename = "allow")]
     pub allow: bool,
-    /// Device type, block, char, etc.
+
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<LinuxDeviceType>,
-    /// Major is the device's major number.
+
     #[serde(rename = "major", default, skip_serializing_if = "Option::is_none")]
     pub major: Option<i64>,
-    /// Minor is the device's minor number.
+
     #[serde(rename = "minor", default, skip_serializing_if = "Option::is_none")]
     pub minor: Option<i64>,
-    /// Cgroup access permissions format, rwm.
+
     #[serde(rename = "access", default, skip_serializing_if = "Option::is_none")]
     pub access: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1663,16 +1569,14 @@ impl Validate for LinuxDeviceCgroup {
     }
 }
 
-/// OCI runtime LinuxPersonality data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxPersonality {
-    /// Domain for the personality
     #[serde(rename = "domain")]
     pub domain: LinuxPersonalityDomain,
-    /// Additional flags
+
     #[serde(rename = "flags", default, skip_serializing_if = "Option::is_none")]
     pub flags: Option<Vec<LinuxPersonalityFlag>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1685,36 +1589,34 @@ impl Validate for LinuxPersonality {
     }
 }
 
-/// OCI runtime Solaris data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Solaris {
-    /// SMF FMRI which should go "online" before we start the container process.
     #[serde(rename = "milestone", default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<String>,
-    /// Maximum set of privileges any process in this container can obtain.
+
     #[serde(rename = "limitpriv", default, skip_serializing_if = "Option::is_none")]
     pub limitpriv: Option<String>,
-    /// The maximum amount of shared memory allowed for this container.
+
     #[serde(
         rename = "maxShmMemory",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub max_shm_memory: Option<String>,
-    /// Specification for automatic creation of network resources for this container.
+
     #[serde(rename = "anet", default, skip_serializing_if = "Option::is_none")]
     pub anet: Option<Vec<SolarisAnet>>,
-    /// Set limit on the amount of CPU time that can be used by container.
+
     #[serde(rename = "cappedCPU", default, skip_serializing_if = "Option::is_none")]
     pub capped_cpu: Option<SolarisCappedCPU>,
-    /// The physical and swap caps on the memory that can be used by this container.
+
     #[serde(
         rename = "cappedMemory",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub capped_memory: Option<SolarisCappedMemory>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1751,13 +1653,11 @@ impl Validate for Solaris {
     }
 }
 
-/// OCI runtime SolarisCappedCPU data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SolarisCappedCPU {
-    /// ncpus field.
     #[serde(rename = "ncpus", default, skip_serializing_if = "Option::is_none")]
     pub ncpus: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1769,16 +1669,14 @@ impl Validate for SolarisCappedCPU {
     }
 }
 
-/// OCI runtime SolarisCappedMemory data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SolarisCappedMemory {
-    /// physical field.
     #[serde(rename = "physical", default, skip_serializing_if = "Option::is_none")]
     pub physical: Option<String>,
-    /// swap field.
+
     #[serde(rename = "swap", default, skip_serializing_if = "Option::is_none")]
     pub swap: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1793,47 +1691,45 @@ impl Validate for SolarisCappedMemory {
     }
 }
 
-/// OCI runtime SolarisAnet data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SolarisAnet {
-    /// Specify a name for the automatically created VNIC datalink.
     #[serde(rename = "linkname", default, skip_serializing_if = "Option::is_none")]
     pub linkname: Option<String>,
-    /// Specify the link over which the VNIC will be created.
+
     #[serde(rename = "lowerLink", default, skip_serializing_if = "Option::is_none")]
     pub lower_link: Option<String>,
-    /// The set of IP addresses that the container can use.
+
     #[serde(
         rename = "allowedAddress",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub allowed_address: Option<String>,
-    /// Specifies whether allowedAddress limitation is to be applied to the VNIC.
+
     #[serde(
         rename = "configureAllowedAddress",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub configure_allowed_address: Option<String>,
-    /// The value of the optional default router.
+
     #[serde(rename = "defrouter", default, skip_serializing_if = "Option::is_none")]
     pub defrouter: Option<String>,
-    /// Enable one or more types of link protection.
+
     #[serde(
         rename = "linkProtection",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub link_protection: Option<String>,
-    /// Set the VNIC's macAddress
+
     #[serde(
         rename = "macAddress",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub mac_address: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1876,42 +1772,40 @@ impl Validate for SolarisAnet {
     }
 }
 
-/// OCI runtime Windows data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Windows {
-    /// LayerFolders contains a list of absolute paths to directories containing image layers.
     #[serde(rename = "layerFolders")]
     pub layer_folders: Vec<String>,
-    /// Devices are the list of devices to be mapped into the container.
+
     #[serde(rename = "devices", default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<WindowsDevice>>,
-    /// Resources contains information for handling resource constraints for the container.
+
     #[serde(rename = "resources", default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<WindowsResources>,
-    /// CredentialSpec contains a JSON object describing a group Managed Service Account (gMSA) specification.
+
     #[serde(
         rename = "credentialSpec",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub credential_spec: Option<serde_json::Value>,
-    /// Servicing indicates if the container is being started in a mode to apply a Windows Update servicing operation.
+
     #[serde(rename = "servicing", default, skip_serializing_if = "Option::is_none")]
     pub servicing: Option<bool>,
-    /// IgnoreFlushesDuringBoot indicates if the container is being started in a mode where disk writes are not flushed during its boot process.
+
     #[serde(
         rename = "ignoreFlushesDuringBoot",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub ignore_flushes_during_boot: Option<bool>,
-    /// HyperV contains information for running a container with Hyper-V isolation.
+
     #[serde(rename = "hyperv", default, skip_serializing_if = "Option::is_none")]
     pub hyperv: Option<WindowsHyperV>,
-    /// Network restriction configuration.
+
     #[serde(rename = "network", default, skip_serializing_if = "Option::is_none")]
     pub network: Option<WindowsNetwork>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1956,16 +1850,14 @@ impl Validate for Windows {
     }
 }
 
-/// OCI runtime WindowsDevice data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowsDevice {
-    /// Device identifier: interface class GUID, etc.
     #[serde(rename = "id")]
     pub id: String,
-    /// Device identifier type: "class", etc.
+
     #[serde(rename = "idType")]
     pub id_type: String,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -1980,19 +1872,17 @@ impl Validate for WindowsDevice {
     }
 }
 
-/// OCI runtime WindowsResources data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct WindowsResources {
-    /// Memory restriction configuration.
     #[serde(rename = "memory", default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<WindowsMemoryResources>,
-    /// CPU resource restriction configuration.
+
     #[serde(rename = "cpu", default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<WindowsCPUResources>,
-    /// Storage restriction configuration.
+
     #[serde(rename = "storage", default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<WindowsStorageResources>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2008,13 +1898,11 @@ impl Validate for WindowsResources {
     }
 }
 
-/// OCI runtime WindowsMemoryResources data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct WindowsMemoryResources {
-    /// Memory limit in bytes.
     #[serde(rename = "limit", default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u64>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2026,32 +1914,20 @@ impl Validate for WindowsMemoryResources {
     }
 }
 
-/// OCI runtime WindowsCPUResources data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct WindowsCPUResources {
-    /// Count is the number of CPUs available to the container. It represents the
-    /// fraction of the configured processor `count` in a container in relation
-    /// to the processors available in the host. The fraction ultimately
-    /// determines the portion of processor cycles that the threads in a
-    /// container can use during each scheduling interval, as the number of
-    /// cycles per 10,000 cycles.
     #[serde(rename = "count", default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
-    /// Shares limits the share of processor time given to the container relative
-    /// to other workloads on the processor. The processor `shares` (`weight` at
-    /// the platform level) is a value between 0 and 10000.
+
     #[serde(rename = "shares", default, skip_serializing_if = "Option::is_none")]
     pub shares: Option<u16>,
-    /// Maximum determines the portion of processor cycles that the threads in a
-    /// container can use during each scheduling interval, as the number of
-    /// cycles per 10,000 cycles. Set processor `maximum` to a percentage times
-    /// 100.
+
     #[serde(rename = "maximum", default, skip_serializing_if = "Option::is_none")]
     pub maximum: Option<u16>,
-    /// Set of CPUs to affinitize for this container.
+
     #[serde(rename = "affinity", default, skip_serializing_if = "Option::is_none")]
     pub affinity: Option<Vec<WindowsCPUGroupAffinity>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2073,16 +1949,14 @@ impl Validate for WindowsCPUResources {
     }
 }
 
-/// OCI runtime WindowsCPUGroupAffinity data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowsCPUGroupAffinity {
-    /// CPU mask relative to this CPU group.
     #[serde(rename = "mask")]
     pub mask: u64,
-    /// Processor group the mask refers to, as returned by GetLogicalProcessorInformationEx.
+
     #[serde(rename = "group")]
     pub group: u32,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2095,23 +1969,21 @@ impl Validate for WindowsCPUGroupAffinity {
     }
 }
 
-/// OCI runtime WindowsStorageResources data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct WindowsStorageResources {
-    /// Specifies maximum Iops for the system drive.
     #[serde(rename = "iops", default, skip_serializing_if = "Option::is_none")]
     pub iops: Option<u64>,
-    /// Specifies maximum bytes per second for the system drive.
+
     #[serde(rename = "bps", default, skip_serializing_if = "Option::is_none")]
     pub bps: Option<u64>,
-    /// Sandbox size specifies the minimum size of the system drive in bytes.
+
     #[serde(
         rename = "sandboxSize",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub sandbox_size: Option<u64>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2127,45 +1999,43 @@ impl Validate for WindowsStorageResources {
     }
 }
 
-/// OCI runtime WindowsNetwork data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct WindowsNetwork {
-    /// List of HNS endpoints that the container should connect to.
     #[serde(
         rename = "endpointList",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub endpoint_list: Option<Vec<String>>,
-    /// Specifies if unqualified DNS name resolution is allowed.
+
     #[serde(
         rename = "allowUnqualifiedDNSQuery",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub allow_unqualified_dns_query: Option<bool>,
-    /// Comma separated list of DNS suffixes to use for name resolution.
+
     #[serde(
         rename = "DNSSearchList",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub dns_search_list: Option<Vec<String>>,
-    /// Name (ID) of the container that we will share with the network stack.
+
     #[serde(
         rename = "networkSharedContainerName",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub network_shared_container_name: Option<String>,
-    /// name (ID) of the network namespace that will be used for the container.
+
     #[serde(
         rename = "networkNamespace",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub network_namespace: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2200,17 +2070,15 @@ impl Validate for WindowsNetwork {
     }
 }
 
-/// OCI runtime WindowsHyperV data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct WindowsHyperV {
-    /// UtilityVMPath is an optional path to the image used for the Utility VM.
     #[serde(
         rename = "utilityVMPath",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub utility_vm_path: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2224,19 +2092,17 @@ impl Validate for WindowsHyperV {
     }
 }
 
-/// OCI runtime IOMems data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IoMemoryRange {
-    /// Guest Frame Number to map the iomem range. If GFN is not specified, the mapping will be done to the same Frame Number as was provided in FirstMFN.
     #[serde(rename = "firstGFN", default, skip_serializing_if = "Option::is_none")]
     pub first_gfn: Option<u64>,
-    /// Physical page number of iomem regions.
+
     #[serde(rename = "firstMFN")]
     pub first_mfn: u64,
-    /// Number of pages to be mapped.
+
     #[serde(rename = "nrMFNs")]
     pub nr_mfns: u64,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2256,32 +2122,30 @@ impl Validate for IoMemoryRange {
     }
 }
 
-/// OCI runtime HWConfig data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct HardwareConfig {
-    /// Path to the container device-tree file that should be passed to the VM configuration.
     #[serde(
         rename = "deviceTree",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub device_tree: Option<String>,
-    /// Number of virtual cpus for the VM.
+
     #[serde(rename = "vcpus", default, skip_serializing_if = "Option::is_none")]
     pub vcpus: Option<u32>,
-    /// Maximum memory in bytes allocated to the VM.
+
     #[serde(rename = "memory", default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<u64>,
-    /// Host device tree nodes to passthrough to the VM.
+
     #[serde(rename = "dtdevs", default, skip_serializing_if = "Option::is_none")]
     pub dtdevs: Option<Vec<String>>,
-    /// Allow auto-translated domains to access specific hardware I/O memory pages.
+
     #[serde(rename = "iomems", default, skip_serializing_if = "Option::is_none")]
     pub iomems: Option<Vec<IoMemoryRange>>,
-    /// Allows VM to access specific physical IRQs.
+
     #[serde(rename = "irqs", default, skip_serializing_if = "Option::is_none")]
     pub irqs: Option<Vec<u32>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2303,26 +2167,24 @@ impl Validate for HardwareConfig {
     }
 }
 
-/// OCI runtime VM data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Vm {
-    /// Hypervisor specifies hypervisor-related configuration for virtual-machine-based containers.
     #[serde(
         rename = "hypervisor",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub hypervisor: Option<VmHypervisor>,
-    /// Kernel specifies kernel-related configuration for virtual-machine-based containers.
+
     #[serde(rename = "kernel")]
     pub kernel: VmKernel,
-    /// Image specifies guest image related configuration for virtual-machine-based containers.
+
     #[serde(rename = "image", default, skip_serializing_if = "Option::is_none")]
     pub image: Option<VmImage>,
-    /// Hardware configuration that should be passed to the VM.
+
     #[serde(rename = "hwConfig", default, skip_serializing_if = "Option::is_none")]
     pub hw_config: Option<HardwareConfig>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2344,20 +2206,18 @@ impl Validate for Vm {
     }
 }
 
-/// OCI runtime VMHypervisor data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmHypervisor {
-    /// Path is the host path to the hypervisor used to manage the virtual machine.
     #[serde(rename = "path")]
     pub path: String,
-    /// Parameters specifies parameters to pass to the hypervisor.
+
     #[serde(
         rename = "parameters",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub parameters: Option<Vec<String>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2372,23 +2232,21 @@ impl Validate for VmHypervisor {
     }
 }
 
-/// OCI runtime VMKernel data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmKernel {
-    /// Path is the host path to the kernel used to boot the virtual machine.
     #[serde(rename = "path")]
     pub path: String,
-    /// Parameters specifies parameters to pass to the kernel.
+
     #[serde(
         rename = "parameters",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub parameters: Option<Vec<String>>,
-    /// InitRD is the host path to an initial ramdisk to be used by the kernel.
+
     #[serde(rename = "initrd", default, skip_serializing_if = "Option::is_none")]
     pub initrd: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2404,16 +2262,14 @@ impl Validate for VmKernel {
     }
 }
 
-/// OCI runtime VMImage data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmImage {
-    /// Path is the host path to the root image that the VM kernel would boot into.
     #[serde(rename = "path")]
     pub path: String,
-    /// Format is the root image format type (e.g. "qcow2", "raw", "vhd", etc).
+
     #[serde(rename = "format", default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2426,47 +2282,45 @@ impl Validate for VmImage {
     }
 }
 
-/// OCI runtime LinuxSeccomp data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxSeccomp {
-    /// defaultAction field.
     #[serde(rename = "defaultAction")]
     pub default_action: LinuxSeccompAction,
-    /// defaultErrnoRet field.
+
     #[serde(
         rename = "defaultErrnoRet",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub default_errno_ret: Option<u64>,
-    /// architectures field.
+
     #[serde(
         rename = "architectures",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub architectures: Option<Vec<Arch>>,
-    /// flags field.
+
     #[serde(rename = "flags", default, skip_serializing_if = "Option::is_none")]
     pub flags: Option<Vec<LinuxSeccompFilterFlag>>,
-    /// listenerPath field.
+
     #[serde(
         rename = "listenerPath",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub listener_path: Option<String>,
-    /// listenerMetadata field.
+
     #[serde(
         rename = "listenerMetadata",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub listener_metadata: Option<String>,
-    /// syscalls field.
+
     #[serde(rename = "syscalls", default, skip_serializing_if = "Option::is_none")]
     pub syscalls: Option<Vec<LinuxSyscall>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2507,22 +2361,20 @@ impl Validate for LinuxSeccomp {
     }
 }
 
-/// OCI runtime LinuxSeccompArg data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxSeccompArg {
-    /// index field.
     #[serde(rename = "index")]
     pub index: u64,
-    /// value field.
+
     #[serde(rename = "value")]
     pub value: u64,
-    /// valueTwo field.
+
     #[serde(rename = "valueTwo", default, skip_serializing_if = "Option::is_none")]
     pub value_two: Option<u64>,
-    /// op field.
+
     #[serde(rename = "op")]
     pub op: LinuxSeccompOperator,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2539,22 +2391,20 @@ impl Validate for LinuxSeccompArg {
     }
 }
 
-/// OCI runtime LinuxSyscall data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxSyscall {
-    /// names field.
     #[serde(rename = "names")]
     pub names: Vec<String>,
-    /// action field.
+
     #[serde(rename = "action")]
     pub action: LinuxSeccompAction,
-    /// errnoRet field.
+
     #[serde(rename = "errnoRet", default, skip_serializing_if = "Option::is_none")]
     pub errno_ret: Option<u64>,
-    /// args field.
+
     #[serde(rename = "args", default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<LinuxSeccompArg>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2571,47 +2421,35 @@ impl Validate for LinuxSyscall {
     }
 }
 
-/// OCI runtime LinuxIntelRdt data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LinuxIntelRdt {
-    /// The identity for RDT Class of Service
     #[serde(rename = "closID", default, skip_serializing_if = "Option::is_none")]
     pub clos_id: Option<String>,
-    /// Schemata specifies the complete schemata to be written as is to the
-    /// schemata file in resctrl fs. Each element represents a single line in the schemata file.
-    /// NOTE: This will overwrite schemas specified in the L3CacheSchema and/or
-    /// MemBwSchema fields.
+
     #[serde(rename = "schemata", default, skip_serializing_if = "Option::is_none")]
     pub schemata: Option<Vec<String>>,
-    /// The schema for L3 cache id and capacity bitmask (CBM)
-    /// Format: "L3:&lt;cache_id0&gt;=&lt;cbm0&gt;;&lt;cache_id1&gt;=&lt;cbm1&gt;;..."
-    /// NOTE: Should not be specified if Schemata is non-empty.
+
     #[serde(
         rename = "l3CacheSchema",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub l3_cache_schema: Option<String>,
-    /// The schema of memory bandwidth per L3 cache id
-    /// Format: "MB:&lt;cache_id0&gt;=bandwidth0;&lt;cache_id1&gt;=bandwidth1;..."
-    /// The unit of memory bandwidth is specified in "percentages" by
-    /// default, and in "MBps" if MBA Software Controller is enabled.
-    /// NOTE: Should not be specified if Schemata is non-empty.
+
     #[serde(
         rename = "memBwSchema",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub mem_bw_schema: Option<String>,
-    /// EnableMonitoring enables resctrl monitoring for the container. This will
-    /// create a dedicated resctrl monitoring group for the container.
+
     #[serde(
         rename = "enableMonitoring",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub enable_monitoring: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2646,20 +2484,17 @@ impl Validate for LinuxIntelRdt {
     }
 }
 
-/// OCI runtime LinuxMemoryPolicy data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxMemoryPolicy {
-    /// Mode for the set_mempolicy syscall.
     #[serde(rename = "mode")]
     pub mode: MemoryPolicyModeType,
-    /// Nodes representing the nodemask for the set_mempolicy syscall in comma separated ranges format.
-    /// Format: "&lt;node0&gt;-&lt;node1&gt;,&lt;node2&gt;,&lt;node3&gt;-&lt;node4&gt;,..."
+
     #[serde(rename = "nodes", default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<String>,
-    /// Flags for the set_mempolicy syscall.
+
     #[serde(rename = "flags", default, skip_serializing_if = "Option::is_none")]
     pub flags: Option<Vec<MemoryPolicyFlagType>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2673,17 +2508,15 @@ impl Validate for LinuxMemoryPolicy {
     }
 }
 
-/// OCI runtime ZOS data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ZOS {
-    /// Namespaces contains the namespaces that are created and/or joined by the container
     #[serde(
         rename = "namespaces",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub namespaces: Option<Vec<ZOSNamespace>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2697,17 +2530,14 @@ impl Validate for ZOS {
     }
 }
 
-/// OCI runtime ZOSNamespace data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZOSNamespace {
-    /// Type is the type of namespace
     #[serde(rename = "type")]
     pub kind: ZOSNamespaceType,
-    /// Path is a path to an existing namespace persisted on disk that can be joined
-    /// and is of the same type
+
     #[serde(rename = "path", default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2720,16 +2550,14 @@ impl Validate for ZOSNamespace {
     }
 }
 
-/// OCI runtime FreeBSD data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FreeBSD {
-    /// Devices which are accessible in the container
     #[serde(rename = "devices", default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<Vec<FreeBSDDevice>>,
-    /// Jail definition for this container
+
     #[serde(rename = "jail", default, skip_serializing_if = "Option::is_none")]
     pub jail: Option<FreeBSDJail>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2744,16 +2572,14 @@ impl Validate for FreeBSD {
     }
 }
 
-/// OCI runtime FreeBSDDevice data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FreeBSDDevice {
-    /// Path to the device, relative to /dev.
     #[serde(rename = "path")]
     pub path: String,
-    /// FileMode permission bits for the device.
+
     #[serde(rename = "mode", default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<u32>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2766,61 +2592,58 @@ impl Validate for FreeBSDDevice {
     }
 }
 
-/// OCI runtime FreeBSDJail data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FreeBSDJail {
-    /// Parent jail name - this can be used to share a single vnet
-    /// across several containers
     #[serde(rename = "parent", default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    /// Whether to use parent UTS names or override in the container
+
     #[serde(rename = "host", default, skip_serializing_if = "Option::is_none")]
     pub host: Option<FreeBSDSharing>,
-    /// IPv4 address sharing for the container
+
     #[serde(rename = "ip4", default, skip_serializing_if = "Option::is_none")]
     pub ip4: Option<FreeBSDSharing>,
-    /// IPv4 addresses for the container
+
     #[serde(rename = "ip4Addr", default, skip_serializing_if = "Option::is_none")]
     pub ip4_addr: Option<Vec<String>>,
-    /// IPv6 address sharing for the container
+
     #[serde(rename = "ip6", default, skip_serializing_if = "Option::is_none")]
     pub ip6: Option<FreeBSDSharing>,
-    /// IPv6 addresses for the container
+
     #[serde(rename = "ip6Addr", default, skip_serializing_if = "Option::is_none")]
     pub ip6_addr: Option<Vec<String>>,
-    /// Which network stack to use for the container
+
     #[serde(rename = "vnet", default, skip_serializing_if = "Option::is_none")]
     pub vnet: Option<FreeBSDSharing>,
-    /// If set, Ip4Addr and Ip6Addr addresses will be added to this interface
+
     #[serde(rename = "interface", default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
-    /// List interfaces to be moved to the container's vnet
+
     #[serde(
         rename = "vnetInterfaces",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub vnet_interfaces: Option<Vec<String>>,
-    /// SystemV IPC message sharing for the container
+
     #[serde(rename = "sysvmsg", default, skip_serializing_if = "Option::is_none")]
     pub sysvmsg: Option<FreeBSDSharing>,
-    /// SystemV semaphore message sharing for the container
+
     #[serde(rename = "sysvsem", default, skip_serializing_if = "Option::is_none")]
     pub sysvsem: Option<FreeBSDSharing>,
-    /// SystemV memory sharing for the container
+
     #[serde(rename = "sysvshm", default, skip_serializing_if = "Option::is_none")]
     pub sysvshm: Option<FreeBSDSharing>,
-    /// Mount visibility (see jail(8) for details)
+
     #[serde(
         rename = "enforceStatfs",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub enforce_statfs: Option<i64>,
-    /// Jail capabilities
+
     #[serde(rename = "allow", default, skip_serializing_if = "Option::is_none")]
     pub allow: Option<FreeBSDJailAllow>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2879,49 +2702,47 @@ impl Validate for FreeBSDJail {
     }
 }
 
-/// OCI runtime FreeBSDJailAllow data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FreeBSDJailAllow {
-    /// setHostname field.
     #[serde(
         rename = "setHostname",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub set_hostname: Option<bool>,
-    /// rawSockets field.
+
     #[serde(
         rename = "rawSockets",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub raw_sockets: Option<bool>,
-    /// chflags field.
+
     #[serde(rename = "chflags", default, skip_serializing_if = "Option::is_none")]
     pub chflags: Option<bool>,
-    /// mount field.
+
     #[serde(rename = "mount", default, skip_serializing_if = "Option::is_none")]
     pub mount: Option<Vec<String>>,
-    /// quotas field.
+
     #[serde(rename = "quotas", default, skip_serializing_if = "Option::is_none")]
     pub quotas: Option<bool>,
-    /// socketAf field.
+
     #[serde(rename = "socketAf", default, skip_serializing_if = "Option::is_none")]
     pub socket_af: Option<bool>,
-    /// mlock field.
+
     #[serde(rename = "mlock", default, skip_serializing_if = "Option::is_none")]
     pub mlock: Option<bool>,
-    /// reservedPorts field.
+
     #[serde(
         rename = "reservedPorts",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub reserved_ports: Option<bool>,
-    /// suser field.
+
     #[serde(rename = "suser", default, skip_serializing_if = "Option::is_none")]
     pub suser: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -2964,32 +2785,30 @@ impl Validate for FreeBSDJailAllow {
     }
 }
 
-/// OCI runtime State data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
-    /// Version is the version of the specification that is supported.
     #[serde(rename = "ociVersion")]
     pub version: String,
-    /// ID is the container ID
+
     #[serde(rename = "id")]
     pub id: String,
-    /// Status is the runtime status of the container.
+
     #[serde(rename = "status")]
     pub status: ContainerState,
-    /// Pid is the process ID for the container process.
+
     #[serde(rename = "pid", default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<i64>,
-    /// Bundle is the path to the container's bundle directory.
+
     #[serde(rename = "bundle")]
     pub bundle: String,
-    /// Annotations are key values associated with the container.
+
     #[serde(
         rename = "annotations",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub annotations: Option<std::collections::BTreeMap<String, String>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -3013,27 +2832,23 @@ impl Validate for State {
     }
 }
 
-/// OCI runtime ContainerProcessState data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerProcessState {
-    /// Version is the version of the specification that is supported.
     #[serde(rename = "ociVersion")]
     pub version: String,
-    /// Fds is a string array containing the names of the file descriptors passed.
-    /// The index of the name in this array corresponds to index of the file
-    /// descriptor in the `SCM_RIGHTS` array.
+
     #[serde(rename = "fds")]
     pub fds: Vec<String>,
-    /// Pid is the process ID as seen by the runtime.
+
     #[serde(rename = "pid")]
     pub pid: i64,
-    /// Opaque metadata.
+
     #[serde(rename = "metadata", default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<String>,
-    /// State of the container.
+
     #[serde(rename = "state")]
     pub state: State,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }

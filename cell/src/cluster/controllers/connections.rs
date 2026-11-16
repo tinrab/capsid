@@ -1,6 +1,3 @@
-//! One reused TLS connection per peer controller for Raft and artifacts, so
-//! heartbeats do not pay a TCP and TLS handshake each.
-
 use std::{
     collections::BTreeMap,
     io,
@@ -28,13 +25,9 @@ use crate::{
 
 type Sender = SendRequest<Full<Bytes>>;
 
-/// Idle connections by controller root and peer address.
 static IDLE: Mutex<BTreeMap<(PathBuf, SocketAddr), Sender>> = Mutex::new(BTreeMap::new());
 
-/// Send one request to the controller at `address` and return its body.
-/// A request on a reused connection that fails is sent again on a new one,
-/// so `path` must name a request that is safe to repeat.
-pub(super) async fn request(
+pub(crate) async fn request(
     root: &Path,
     identity: &Identity,
     address: SocketAddr,
@@ -47,6 +40,7 @@ pub(super) async fn request(
             "controller request exceeds its size limit",
         ));
     }
+
     let key = (root.to_owned(), address);
     let idle = IDLE
         .lock()
@@ -57,6 +51,7 @@ pub(super) async fn request(
     {
         return finish(key, result);
     }
+
     let sender = tokio::time::timeout(transport::REQUEST_TIMEOUT, open(root, identity, address))
         .await
         .map_err(|_| {
@@ -66,7 +61,6 @@ pub(super) async fn request(
     finish(key, result)
 }
 
-/// Keep the connection for the next request, then report the response.
 fn finish(
     key: (PathBuf, SocketAddr),
     (sender, status, bytes): (Sender, StatusCode, Bytes),
@@ -125,9 +119,8 @@ async fn exchange(
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "controller request timed out"))?
 }
 
-/// Idle connections this controller keeps open.
 #[cfg(test)]
-pub(super) fn idle(root: &Path) -> usize {
+pub(crate) fn idle(root: &Path) -> usize {
     IDLE.lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .keys()

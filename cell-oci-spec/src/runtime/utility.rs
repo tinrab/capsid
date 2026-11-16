@@ -1,6 +1,5 @@
-//! Retained convenience vocabularies from oci-spec-rs; see PROVENANCE.md.
 crate::string_enum! {
-    /// Linux capability wire names.
+
     Capability {
         AuditControl => "CAP_AUDIT_CONTROL",
         AuditRead => "CAP_AUDIT_READ",
@@ -45,8 +44,9 @@ crate::string_enum! {
         WakeAlarm => "CAP_WAKE_ALARM",
     }
 }
+
 crate::string_enum! {
-    /// POSIX resource limit names.
+
     PosixRlimitType {
         RlimitCpu => "RLIMIT_CPU",
         RlimitFsize => "RLIMIT_FSIZE",
@@ -66,9 +66,10 @@ crate::string_enum! {
         RlimitRttime => "RLIMIT_RTTIME",
     }
 }
+
 crate::string_enum! {
-    /// Linux device kind.
+
     LinuxDeviceType { A => "a", B => "b", C => "c", U => "u", P => "p", }
 }
-/// Ordered capability values. Runtime support is a caller responsibility.
+
 pub type Capabilities = Vec<Capability>;

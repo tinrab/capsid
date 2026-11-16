@@ -1,10 +1,11 @@
 use std::{ffi::OsString, io, os::unix::ffi::OsStrExt, path::PathBuf, str};
 
-use crate::output;
 use cell::{
     client::Client,
     domain::{AttemptId, Instance, RequestId},
 };
+
+use crate::output;
 
 enum Endpoint {
     Local(PathBuf),

@@ -1,3 +1,5 @@
+use std::{error::Error, fs, mem, num::NonZeroU64};
+
 use super::*;
 use crate::{
     domain::{AgentTag, CleanupState, ClusterId, NodeId, ResourceLimits, WorkerRecord},
@@ -8,7 +10,6 @@ use crate::{
     versions,
     worker::{DriverPaths, Worker},
 };
-use std::{error::Error, fs, mem, num::NonZeroU64};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -71,6 +72,7 @@ impl Fixture {
         f.pump()?;
         Ok(f)
     }
+
     fn delivery(&self, command: Command) -> Delivery {
         Delivery {
             cluster: self.cluster,
@@ -80,6 +82,7 @@ impl Fixture {
             command,
         }
     }
+
     fn pump(&mut self) -> Result {
         for _ in 0..32 {
             let command = self
@@ -104,6 +107,7 @@ impl Fixture {
         }
         Err("command/observation loop did not converge".into())
     }
+
     fn finish(&mut self) -> Result {
         let current = self.journal.execution_instance(self.id)?;
         let directory = self
@@ -134,6 +138,7 @@ impl Fixture {
         )?;
         self.pump()
     }
+
     fn fill(&mut self) -> Result {
         self.finish()?;
         for _ in 0..HISTORY_CAPACITY {
@@ -144,13 +149,14 @@ impl Fixture {
         }
         Ok(())
     }
+
     fn count(&self) -> Result<usize> {
         Ok(retention::history_count(&self.source.connection, self.id)?)
     }
 }
 
 #[test]
-fn cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_return() -> Result {
+fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_return() -> Result {
     let mut f = Fixture::create()?;
     f.fill()?;
     assert_eq!(f.count()?, 16);
@@ -205,7 +211,7 @@ fn cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_return
 }
 
 #[test]
-fn collection_without_grant_or_for_current_or_predecessor_is_rejected() -> Result {
+fn test_collection_without_grant_or_for_current_or_predecessor_is_rejected() -> Result {
     let mut f = Fixture::create()?;
     f.fill()?;
     let current = f.journal.execution_instance(f.id)?;
@@ -264,7 +270,8 @@ fn collection_without_grant_or_for_current_or_predecessor_is_rejected() -> Resul
 }
 
 #[test]
-fn filesystem_error_holds_the_grant_and_other_history_and_retry_budget_stay_intact() -> Result {
+fn test_filesystem_error_holds_the_grant_and_other_history_and_retry_budget_stay_intact() -> Result
+{
     let mut f = Fixture::create()?;
     f.fill()?;
     let jail = f.root.path().join("worker/jails/firecracker");
@@ -287,7 +294,7 @@ fn filesystem_error_holds_the_grant_and_other_history_and_retry_budget_stay_inta
 }
 
 #[test]
-fn repeated_retained_starts_keep_runtime_history_and_files_bounded() -> Result {
+fn test_repeated_retained_starts_keep_runtime_history_and_files_bounded() -> Result {
     let mut f = Fixture::create()?;
     f.finish()?;
     for _ in 0..40 {

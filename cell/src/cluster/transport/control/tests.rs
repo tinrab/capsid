@@ -1,12 +1,14 @@
+use std::error::Error;
+
+use tokio::io::AsyncReadExt as _;
+use tokio_rustls::TlsConnector;
+
 use super::*;
 use crate::{
     cluster::{self, peers::BindRequest},
     domain::RequestId,
     supervisor,
 };
-use std::error::Error;
-use tokio::io::AsyncReadExt as _;
-use tokio_rustls::TlsConnector;
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 

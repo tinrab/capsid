@@ -1,5 +1,3 @@
-//! Fair shares of a global byte allowance for currently demanding I/O directions.
-
 use std::{
     collections::BTreeMap,
     io,
@@ -10,7 +8,7 @@ use tokio::time::Instant;
 
 use crate::traffic::{IO_CHUNK, QUANTUM};
 
-pub(super) struct Traffic {
+pub(crate) struct Traffic {
     capacity: u64,
     state: Mutex<State>,
 }
@@ -71,7 +69,7 @@ impl Traffic {
     }
 }
 
-pub(super) struct Ticket {
+pub(crate) struct Ticket {
     traffic: Arc<Traffic>,
     id: u64,
 }
@@ -88,6 +86,7 @@ impl Ticket {
                 demand.used = 0;
             }
         }
+
         let demand = state
             .directions
             .get_mut(&self.id)
@@ -147,6 +146,7 @@ impl Ticket {
                 demand.used = demand.used.saturating_sub(unused);
             }
         }
+
         if let Some(demand) = state.directions.get_mut(&self.id) {
             // Pending socket I/O registers its own wakeup. It needs no byte share
             // until that wakeup polls this direction again.

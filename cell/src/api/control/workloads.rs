@@ -1,4 +1,4 @@
-//! Declared jobs and services, rollouts, scaling, and autoscaling.
+use serde_json::Value;
 
 use super::Owners;
 use crate::{
@@ -7,9 +7,8 @@ use crate::{
     store::{Resource, StoreError},
     workload::{Http, Placement, RevisionInspection, runtime, sources},
 };
-use serde_json::Value;
 
-pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
         root,
         worker,
@@ -30,12 +29,14 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     .transpose()?;
                 return encode(inspection);
             }
+
             store.validate_private_attachment(request.spec.private_network.as_ref())?;
             if request.spec.private_network.is_some()
                 && matches!(request.spec.placement, Placement::Local)
             {
                 crate::egress::preflight_private()?;
             }
+
             if !request.spec.secret_environment.is_empty() {
                 store.check_secret_bindings(
                     secret_key,
@@ -43,6 +44,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     &request.spec.environment,
                 )?;
             }
+
             if !request.spec.publish.is_empty() {
                 match store.workload(&request.spec.name) {
                     Ok(_) => {}
@@ -59,6 +61,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     Err(error) => return Err(error.into()),
                 }
             }
+
             let source = sources::select_template(root, worker, store, &request.spec)?;
             let workload =
                 store.deploy_workload_with_source(request.request_id, request.spec, source)?;

@@ -148,7 +148,8 @@ impl Fixture {
 }
 
 #[test]
-fn terminal_startup_rejection_finishes_an_on_failure_job_without_allocating_a_retry() -> Result {
+fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating_a_retry() -> Result
+{
     let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture.observe(ObservedState::Failed {
@@ -181,7 +182,7 @@ fn terminal_startup_rejection_finishes_an_on_failure_job_without_allocating_a_re
 
 #[test]
 #[cfg(feature = "fault-injection")]
-fn blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_start() -> Result {
+fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_start() -> Result {
     let mut fixture = Fixture::create()?;
     let flag = fixture.state.join("faults/worker_admission_busy");
     fs::create_dir_all(flag.parent().ok_or("missing faults directory")?)?;
@@ -233,7 +234,7 @@ fn blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_start(
 }
 
 #[test]
-fn preparation_survives_controller_reopen_without_spending_attempts_or_timeout() -> Result {
+fn test_preparation_survives_controller_reopen_without_spending_attempts_or_timeout() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture.poll(2000)?;
@@ -283,7 +284,7 @@ fn preparation_survives_controller_reopen_without_spending_attempts_or_timeout()
 }
 
 #[test]
-fn manual_stop_during_preparation_does_not_spend_an_application_attempt() -> Result {
+fn test_manual_stop_during_preparation_does_not_spend_an_application_attempt() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture
@@ -303,7 +304,7 @@ fn manual_stop_during_preparation_does_not_spend_an_application_attempt() -> Res
 }
 
 #[test]
-fn unknown_preparation_is_charged_once_and_never_automatically_retried() -> Result {
+fn test_unknown_preparation_is_charged_once_and_never_automatically_retried() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture.observe(ObservedState::Unknown {
@@ -323,7 +324,7 @@ fn unknown_preparation_is_charged_once_and_never_automatically_retried() -> Resu
 }
 
 #[test]
-fn lost_worker_during_preparation_retains_uncertainty_after_reconnection() -> Result {
+fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() -> Result {
     let node = NodeId::new();
     let mut fixture = Fixture::on(Some(node))?;
     fixture.poll(1000)?;
@@ -360,7 +361,7 @@ fn lost_worker_during_preparation_retains_uncertainty_after_reconnection() -> Re
 }
 
 #[test]
-fn automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_waits() -> Result {
+fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_waits() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture.observe(ObservedState::Running {

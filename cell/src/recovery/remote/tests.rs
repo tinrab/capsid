@@ -1,3 +1,5 @@
+use std::{error::Error, fs, num::NonZeroU64};
+
 use super::*;
 use crate::{
     disk::{Disk, DiskClaims},
@@ -7,7 +9,6 @@ use crate::{
     store::ControllerStore,
     volume::{Filesystem, VolumeSpec, VolumeState},
 };
-use std::{error::Error, fs, num::NonZeroU64};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -19,7 +20,8 @@ fn spec() -> std::result::Result<InstanceSpec, serde_json::Error> {
 }
 
 #[test]
-fn requested_stop_requires_accepted_remote_termination_and_retains_disk_dependency() -> Result {
+fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dependency() -> Result
+{
     let root = tests::node()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let node = NodeId::new();
@@ -69,7 +71,7 @@ fn requested_stop_requires_accepted_remote_termination_and_retains_disk_dependen
 }
 
 #[test]
-fn rolled_back_projection_cannot_hide_new_remote_execution() -> Result {
+fn test_rolled_back_projection_cannot_hide_new_remote_execution() -> Result {
     let root = tests::node()?;
     let path = root.path().join("controller.db");
     let old = fs::read(&path)?;
@@ -89,7 +91,7 @@ fn rolled_back_projection_cannot_hide_new_remote_execution() -> Result {
 }
 
 #[test]
-fn remote_deletion_ignores_controller_disk_release_and_retains_storage_dependency() -> Result {
+fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_dependency() -> Result {
     let root = tests::node()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let node = NodeId::new();
@@ -129,7 +131,7 @@ fn remote_deletion_ignores_controller_disk_release_and_retains_storage_dependenc
 }
 
 #[test]
-fn remote_failure_requires_cleanup_even_when_controller_local_claim_is_available() -> Result {
+fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_available() -> Result {
     let root = tests::node()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let volume = store.create_volume_on(
@@ -166,7 +168,7 @@ fn remote_failure_requires_cleanup_even_when_controller_local_claim_is_available
 }
 
 #[test]
-fn remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> Result {
+fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> Result {
     let root = tests::node()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let volume = store.create_volume_on(

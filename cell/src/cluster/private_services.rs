@@ -1,4 +1,25 @@
-//! Private TCP streams use worker mTLS and fresh authorization at both gateways.
+use std::{
+    fs::{self, Permissions},
+    io,
+    num::NonZeroU64,
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use axum::http::Method;
+use cell_protocol::{forwarding, read_frame, write_frame};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    net::{UnixListener, UnixStream},
+    sync::{Semaphore, watch},
+    task::JoinSet,
+};
+use tokio_rustls::TlsConnector;
+use tokio_util::sync::CancellationToken;
 
 use super::{
     attachments::direct::{read, write},
@@ -16,29 +37,8 @@ use crate::{
     runtime::Channel,
     store::{ControllerStore, WorkerJournal},
 };
-use axum::http::Method;
-use cell_protocol::{forwarding, read_frame, write_frame};
-use serde::{Deserialize, Serialize};
-use std::{
-    fs::{self, Permissions},
-    io,
-    num::NonZeroU64,
-    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
-use tokio::{
-    net::{UnixListener, UnixStream},
-    sync::{Semaphore, watch},
-    task::JoinSet,
-};
-use tokio_rustls::TlsConnector;
-use tokio_util::sync::CancellationToken;
 
-pub(super) const ALPN: &[u8] = b"cell-private-service-v1";
+pub(crate) const ALPN: &[u8] = b"cell-private-service-v1";
 const PLAN_MILLIS: u64 = 5_000;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -76,7 +76,6 @@ pub(crate) fn capable(report: &Inspection) -> bool {
     report.has(Capability::PrivateNetworks) && super::ingress::capable(report)
 }
 
-/// Admission uses current advertised reachability, before acquiring images.
 pub(crate) fn require(root: &Path, node: NodeId) -> io::Result<()> {
     let (_, nodes) = super::worker_inventory(root)?
         .ok_or_else(|| denied("private worker requires a cluster"))?;
@@ -92,7 +91,7 @@ pub(crate) fn require(root: &Path, node: NodeId) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn execute(
+pub(crate) fn execute(
     root: &Path,
     store: &ControllerStore,
     registry: &mut Registry<'_>,
@@ -171,10 +170,12 @@ pub(super) fn execute(
                     "private route belongs to another destination session",
                 ));
             }
+
             let remaining = dial.expires_ms.saturating_sub(crate::host::unix_millis()?);
             if remaining == 0 || remaining > PLAN_MILLIS {
                 return Err(denied("private connection authorization expired"));
             }
+
             let target = store
                 .check_private_destination(
                     &dial.source,
@@ -212,11 +213,12 @@ pub(crate) fn socket(root: &Path) -> PathBuf {
     root.join("private.sock")
 }
 
-pub(super) struct Task {
+pub(crate) struct Task {
     current: watch::Sender<Option<Session>>,
     stop: CancellationToken,
     task: tokio::task::JoinHandle<io::Result<()>>,
 }
+
 impl Task {
     pub async fn start(root: PathBuf) -> io::Result<Self> {
         let path = socket(&root);
@@ -227,11 +229,13 @@ impl Task {
                 {
                     return Err(denied("private gateway path is not an owned socket"));
                 }
+
                 fs::remove_file(&path)?;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
+
         let listener = UnixListener::bind(&path)?;
         fs::set_permissions(&path, Permissions::from_mode(0o600))?;
         let (current, session) = watch::channel(None);
@@ -267,6 +271,7 @@ impl Task {
                     }
                 }
             }
+
             connections.abort_all();
             while connections.join_next().await.is_some() {}
             drop(listener);
@@ -278,12 +283,15 @@ impl Task {
             task,
         })
     }
+
     pub fn update(&self, session: Option<Session>) {
         self.current.send_replace(session);
     }
+
     pub fn context(&self) -> watch::Receiver<Option<Session>> {
         self.current.subscribe()
     }
+
     pub fn check(&self) -> io::Result<()> {
         if self.task.is_finished() {
             Err(io::Error::other("private worker gateway stopped"))
@@ -291,11 +299,13 @@ impl Task {
             Ok(())
         }
     }
+
     pub async fn shutdown(mut self) -> io::Result<()> {
         self.stop.cancel();
         (&mut self.task).await.map_err(io::Error::other)?
     }
 }
+
 impl Drop for Task {
     fn drop(&mut self) {
         self.stop.cancel();
@@ -315,6 +325,7 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
     if instance.worker != Some(session.node) {
         return Err(denied("private source belongs to another worker"));
     }
+
     crate::private_network::verify_source(root, &instance, &source)?;
     let dial: Dial = control(
         root,
@@ -334,6 +345,7 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
             "controller returned a different private caller or destination",
         ));
     }
+
     let member = load_membership(root)?;
     let mut config = pki::client(
         &member.cluster,
@@ -351,6 +363,7 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
         if remote.get_ref().1.alpn_protocol() != Some(ALPN) {
             return Err(denied("private worker ALPN mismatch"));
         }
+
         write(&mut remote, &dial).await?;
         let accepted: forwarding::Response = read(&mut remote).await?;
         if !accepted.accepted
@@ -375,7 +388,7 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
     super::ingress::relay(&mut stream, &mut remote).await
 }
 
-pub(super) async fn incoming<T>(
+pub(crate) async fn incoming<T>(
     root: PathBuf,
     mut stream: tokio_rustls::server::TlsStream<T>,
     current: watch::Receiver<Option<Session>>,
@@ -435,6 +448,7 @@ fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream>
     {
         return Err(denied("private destination attempt is no longer active"));
     }
+
     let directory = root.join("attempts").join(dial.attempt.to_string());
     let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
     let status: supervisor::Snapshot = host::read_json(&directory.join("status.json"))?;
@@ -463,6 +477,7 @@ fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream>
             "private destination requires the current ready application VM",
         ));
     }
+
     let mut guest =
         Channel::of(root, &config).connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
     write_frame(
@@ -480,6 +495,7 @@ fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream>
     {
         return Err(denied("private guest rejected the connection"));
     }
+
     let stream: std::os::unix::net::UnixStream = guest.into_socket().into();
     stream.set_nonblocking(true)?;
     Ok(stream)

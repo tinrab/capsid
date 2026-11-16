@@ -1,4 +1,6 @@
-//! Host capacity admission and reservation ownership for every start path.
+use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
+
+use rustix::fs::MetadataExt;
 
 use super::Worker;
 use crate::{
@@ -14,11 +16,8 @@ use crate::{
     restart, retention,
     runtime::docker,
 };
-use rustix::fs::MetadataExt;
-use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
 
 impl Worker {
-    /// Account for builder and management VMs before application admission.
     pub(crate) fn reserve_auxiliary(&mut self, resources: Option<Reservations>) {
         self.reserved_auxiliary = resources;
     }
@@ -37,7 +36,6 @@ impl Worker {
         )
     }
 
-    /// Retain the peer runtime's admission promise for this worker's lifetime.
     pub(crate) fn reserve_peer_network(
         &mut self,
         reservation: Option<cell_p2p::MemoryReservation>,
@@ -50,6 +48,7 @@ impl Worker {
                     "invalid peer networking memory reservation",
                 ));
             }
+
             let extra = reservation
                 .memory_mib
                 .saturating_sub(self.peer_network.map_or(0, |old| old.memory_mib));
@@ -60,11 +59,11 @@ impl Worker {
                 ));
             }
         }
+
         self.peer_network = reservation;
         Ok(())
     }
 
-    /// Configure networking on the same actor that admits local work.
     pub(crate) fn configure_peer_profile(
         &mut self,
         config: &cell_p2p::Config,
@@ -99,7 +98,6 @@ impl Worker {
         self.reserved_acquisitions = resources;
     }
 
-    /// What a registry acquisition waits for, or `None` when it fits now.
     pub(crate) fn acquisition_wait(&self, all: &[Instance]) -> io::Result<Option<PendingReason>> {
         let Some(auxiliary) = self.auxiliary() else {
             return Ok(Some(PendingReason::ReservationsUnavailable));
@@ -165,9 +163,7 @@ impl Worker {
         )
     }
 
-    /// A journal reservation precedes preparation and every external launch.
-    /// Unadmitted intent owns no compute; missing recovery proof stays reserved.
-    pub(super) fn holds_reservation(&self, instance: &Instance) -> io::Result<bool> {
+    pub(crate) fn holds_reservation(&self, instance: &Instance) -> io::Result<bool> {
         if let Some(record) = self
             .journal
             .get(instance.attempt)
@@ -180,6 +176,7 @@ impl Worker {
             }
             return Ok(record.cleanup == CleanupState::Pending);
         }
+
         if matches!(
             instance.observed,
             ObservedState::Pending {
@@ -200,7 +197,6 @@ impl Worker {
         Ok(true)
     }
 
-    /// Commit the capacity claim before preparation, serialized by the worker actor.
     pub(crate) fn reserve_attempt(&mut self, instance: &Instance) -> io::Result<()> {
         if let Some(record) = self
             .journal
@@ -232,8 +228,6 @@ impl Worker {
             .map_err(io::Error::other)
     }
 
-    /// Held application promises used by every admission path. Existing backing
-    /// files already consume free disk; queued intent does not reserve resources.
     pub(crate) fn reservations(
         &self,
         instances: &[Instance],
@@ -248,9 +242,11 @@ impl Worker {
             {
                 continue;
             }
+
             if !self.holds_reservation(instance)? {
                 continue;
             }
+
             let path = self
                 .root
                 .join("instances")
@@ -275,7 +271,6 @@ impl Worker {
         Ok(resources)
     }
 
-    /// Serialized with application and helper admission by the control actor.
     pub(crate) fn reserve_upload(
         &mut self,
         bytes: u64,
@@ -301,7 +296,7 @@ impl Worker {
         self.uploads.claim(bytes, reserved)
     }
 
-    pub(super) fn reserved_cpus(
+    pub(crate) fn reserved_cpus(
         &self,
         all: &[Instance],
         exclude: Option<InstanceId>,
@@ -315,15 +310,17 @@ impl Worker {
             {
                 continue;
             }
+
             if !self.holds_reservation(instance)? {
                 continue;
             }
+
             cpus = cpus.saturating_add(u64::from(instance.spec.resources.vcpus));
         }
         Ok(cpus)
     }
 
-    pub(super) fn admit_cpus(
+    pub(crate) fn admit_cpus(
         &self,
         resources: &ResourceLimits,
         all: &[Instance],
@@ -338,9 +335,7 @@ impl Worker {
         Ok(())
     }
 
-    /// GPUs stay with an instance until it is removed, as its container's
-    /// devices do, so every retained local instance holds its GPUs.
-    pub(super) fn admit_gpus(
+    pub(crate) fn admit_gpus(
         &self,
         resources: &ResourceLimits,
         all: &[Instance],
@@ -349,6 +344,7 @@ impl Worker {
         if resources.gpus == 0 {
             return Ok(());
         }
+
         let local = self.journal.node_id().map_err(io::Error::other)?;
         let held: usize = all
             .iter()
@@ -365,7 +361,7 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) fn admit(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
+    pub(crate) fn admit(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
         self.admit_gpus(&instance.spec.resources, all, Some(instance.id))?;
         let reserved = self.reservations(all, Some(instance.id))?;
@@ -401,11 +397,11 @@ impl Worker {
             }))
     }
 
-    /// Shared preconditions for explicit and policy-driven retained-instance starts.
     pub(crate) fn restart_ready(&self, instance: &Instance) -> io::Result<bool> {
         if !self.instance_terminated(instance)? {
             return Ok(false);
         }
+
         if instance.spec.runtime == Runtime::Docker {
             if !docker::exists(&self.paths.docker()?.socket, instance.id)?
                 && !restart::unallocated_admission(instance)
@@ -415,9 +411,11 @@ impl Worker {
                     "retained instance container is missing; refusing to create an empty replacement",
                 ));
             }
+
             self.validate(&instance.spec)?;
             return Ok(true);
         }
+
         let disk = self
             .root
             .join("instances")
@@ -442,11 +440,11 @@ impl Worker {
             }
             Err(error) => return Err(error),
         }
+
         self.validate(&instance.spec)?;
         Ok(true)
     }
 
-    /// Keep capacity pressure from creating a stream of failed restart attempts.
     pub(crate) fn admit_restart(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
         retention::admit_metadata(&self.root)?;
         fault::restart_capacity(&self.root, instance.attempt)?;
@@ -462,7 +460,7 @@ impl Worker {
         )
     }
 
-    pub(super) fn admit_resources(
+    pub(crate) fn admit_resources(
         &self,
         spec: &InstanceSpec,
         reserved: Reservations,
@@ -479,7 +477,7 @@ impl Worker {
         )
     }
 
-    pub(super) fn admit_capacity(
+    pub(crate) fn admit_capacity(
         &self,
         needed: u64,
         reserved: Reservations,
@@ -499,6 +497,7 @@ impl Worker {
         {
             return Err(PendingReason::MemoryCapacity.into_io());
         }
+
         let disk = rustix::fs::statvfs(&self.root)?;
         let available = disk.f_bavail.saturating_mul(disk.f_frsize);
         if !shared.fits_disk(available, disk_mib.saturating_mul(1024 * 1024)) {

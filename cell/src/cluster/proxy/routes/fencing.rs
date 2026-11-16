@@ -1,62 +1,54 @@
-//! Administrator assertions of an external fence, bound to inspected ownership.
+use std::{io, num::NonZeroU64};
+
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 
 use super::{Registry, conflict, digest, invalid, load, now};
 use crate::domain::{AgentTag, NodeId, WorkloadId};
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
-use std::{io, num::NonZeroU64};
 
-/// Public snapshot of one proxy's retained listener ownership.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ownership {
-    /// Enrolled proxy identity.
     pub node: NodeId,
-    /// Service whose listeners are retained.
+
     pub workload: WorkloadId,
-    /// Durable process incarnation that owned these listeners.
+
     pub agent: AgentTag,
-    /// Last accepted route observation sequence.
+
     pub sequence: NonZeroU64,
-    /// Controller generation that accepted the retained observation.
+
     pub controller_epoch: NonZeroU64,
-    /// Whether listener ownership has been released.
+
     pub closed: bool,
-    /// Whether all credentials for this identity are denied.
+
     pub revoked: bool,
-    /// Digest of the exact retained record. Any accepted observation changes it.
+
     pub sha256: String,
-    /// Retained external fencing receipt, if an operator accepted one.
+
     pub fence: Option<FenceReceipt>,
 }
 
-/// Assert that external action has stopped the inspected proxy and its relays.
-/// Revocation alone cannot establish this fact. The controller records the
-/// operator's evidence, but cannot verify a remote machine's external fence.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FenceRequest {
-    /// Exact ownership digest returned by inspection before external fencing.
     pub expected_sha256: String,
-    /// Operator description or reference identifying the external fencing action.
+
     pub evidence: String,
 }
 
-/// Durable receipt for revocation and release committed in one transaction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FenceReceipt {
-    /// Enrolled proxy identity.
     pub node: NodeId,
-    /// Service whose listeners are retained.
+
     pub workload: WorkloadId,
-    /// Durable process incarnation that owned these listeners.
+
     pub agent: AgentTag,
-    /// Exact ownership digest returned by inspection before external fencing.
+
     pub expected_sha256: String,
-    /// Operator description or reference identifying the external fencing action.
+
     pub evidence: String,
-    /// Controller Unix timestamp in seconds when the fence was accepted.
+
     pub fenced_at: i64,
 }
 
@@ -108,10 +100,7 @@ fn record_sha(tx: &Transaction<'_>, node: NodeId) -> io::Result<String> {
     })
 }
 
-pub(in crate::cluster) fn inspect(
-    registry: &mut Registry<'_>,
-    node: NodeId,
-) -> io::Result<Ownership> {
+pub(crate) fn inspect(registry: &mut Registry<'_>, node: NodeId) -> io::Result<Ownership> {
     let tx = registry
         .connection
         .transaction()
@@ -134,7 +123,7 @@ pub(in crate::cluster) fn inspect(
     })
 }
 
-pub(in crate::cluster) fn fence(
+pub(crate) fn fence(
     registry: &mut Registry<'_>,
     node: NodeId,
     request: FenceRequest,
@@ -152,6 +141,7 @@ pub(in crate::cluster) fn fence(
             "fencing requires a lowercase SHA-256 ownership digest and 1..=1024 bytes of external fencing evidence without control characters",
         ));
     }
+
     let request_sha = digest(&serde_json::to_vec(&request).map_err(io::Error::other)?);
     let tx = registry
         .connection
@@ -166,16 +156,19 @@ pub(in crate::cluster) fn fence(
         }
         return Ok(receipt);
     }
+
     if record_sha(&tx, node)? != request.expected_sha256 {
         return Err(conflict(
             "proxy ownership changed after inspection; inspect and externally fence its current actor before retrying",
         ));
     }
+
     let mut record =
         load(&tx, node)?.ok_or_else(|| io::Error::other("proxy ownership disappeared"))?;
     if record.closed {
         return Err(conflict("proxy listeners have already been released"));
     }
+
     let receipt = FenceReceipt {
         node,
         workload: record.workload,

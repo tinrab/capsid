@@ -1,4 +1,4 @@
-//! One candidate, durable promotion, acknowledged routing, and confirmed cleanup.
+use std::{io, path::Path};
 
 use super::{Replica, UpdatePhase, UpdateStrategy, Workload};
 use crate::{
@@ -10,9 +10,7 @@ use crate::{
     store::{ControllerStore, StoreError},
     worker::Worker,
 };
-use std::{io, path::Path};
 
-/// Cleanup uses stable child requests and waits for instance-owned resource removal.
 pub(crate) fn remove_launch(
     root: &Path,
     worker: &Worker,
@@ -33,9 +31,11 @@ pub(crate) fn remove_launch(
                     }
                     return Ok(false);
                 }
+
                 if !worker.instance_terminated(&instance)? {
                     return Ok(false);
                 }
+
                 let directory = root.join("attempts").join(instance.attempt.to_string());
                 let read = |name: &str| -> io::Result<RetainedLog> {
                     match host::read_json(&directory.join(name)) {
@@ -60,6 +60,7 @@ pub(crate) fn remove_launch(
         }
         return Ok(false);
     }
+
     if let Some(intent) = store.run_intent(request)?
         && matches!(intent.state, RunState::Pending { .. })
     {
@@ -82,7 +83,7 @@ fn ready(instance: &Instance) -> bool {
             && matches!(instance.observed, ObservedState::Running { .. })
 }
 
-pub(super) fn poll(
+pub(crate) fn poll(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
@@ -171,11 +172,13 @@ fn advance(
             io::Error::other("serving instance was manually stopped during rollout").into(),
         );
     }
+
     match &rollout.phase {
         UpdatePhase::Preparing { .. } => {
             if fault::run_blocked(root, "rollout_accepted", rollout.selection.run_request)? {
                 return Ok(());
             }
+
             if let Some(_candidate) = &candidate {
                 store.advance_rollout(
                     workload.id,
@@ -188,6 +191,7 @@ fn advance(
                 )?;
                 return Ok(());
             }
+
             if rollout.settings.strategy == UpdateStrategy::StopBeforeStart {
                 store.service_request(old.id, rollout.stop, OperationKind::Stop)?;
                 if !matches!(
@@ -196,6 +200,7 @@ fn advance(
                 ) {
                     return Ok(());
                 }
+
                 let terminated = if old.worker.is_some() {
                     store.remote_restart_ready(&old)?
                 } else {
@@ -209,6 +214,7 @@ fn advance(
                     .into());
                 }
             }
+
             let revision = store.workload_revision(rollout.selection.revision)?;
             if fault::run_blocked(root, "rollout_capacity", rollout.selection.run_request)? {
                 return Err(io::Error::new(
@@ -217,6 +223,7 @@ fn advance(
                 )
                 .into());
             }
+
             if matches!(revision.spec.placement, super::Placement::Local) {
                 worker.admit_replacement(
                     &revision.spec.run(revision.id).resources,
@@ -227,6 +234,7 @@ fn advance(
                     &store.list()?,
                 )?;
             }
+
             store.request_revision_source(revision.id)?;
             if fault::run_blocked(root, "rollout_before_create", rollout.selection.run_request)? {
                 return Ok(());
@@ -266,6 +274,7 @@ fn advance(
             if fault::run_blocked(root, "rollout_created", rollout.selection.run_request)? {
                 return Ok(());
             }
+
             let candidate =
                 candidate.ok_or_else(|| io::Error::other("candidate instance disappeared"))?;
             if deadline.boot_id != now.boot_id || deadline.reached_by(&now) {
@@ -279,6 +288,7 @@ fn advance(
                 if fault::run_blocked(root, "rollout_ready", rollout.selection.run_request)? {
                     return Ok(());
                 }
+
                 store.advance_rollout(
                     workload.id,
                     replica.id,
@@ -303,6 +313,7 @@ fn advance(
             if fault::run_blocked(root, "rollout_promoted", rollout.selection.run_request)? {
                 return Ok(());
             }
+
             let candidate =
                 candidate.ok_or_else(|| io::Error::other("promoted candidate disappeared"))?;
             if store.manually_stopped(&candidate)? {
@@ -315,12 +326,14 @@ fn advance(
                 )?;
                 return Ok(());
             }
+
             if !ready(&candidate) {
                 return Err(io::Error::other(
                     "promoted candidate lost readiness before retirement",
                 )
                 .into());
             }
+
             let revision = store.workload_revision(rollout.selection.revision)?;
             if !revision.spec.publish.is_empty() {
                 let Some(publication) = crate::publication::acknowledged(root, workload.id)? else {

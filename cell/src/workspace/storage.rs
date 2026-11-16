@@ -1,5 +1,3 @@
-//! Fixed, execution-scoped RPCs to a trusted storage application.
-
 use std::{io, path::Path, time::Duration};
 
 use cell_protocol::workspace::{CONTROL_PORT, StorageRequest, StorageResponse, VERSION};
@@ -58,6 +56,7 @@ pub(crate) fn execution_endpoint(
             "workspace storage execution does not have a matching live supervisor and VM",
         ));
     }
+
     let ProcessState::Running { process } = snapshot.runtime else {
         return Err(io::Error::other("workspace endpoint VM is not running"));
     };
@@ -70,6 +69,7 @@ pub(crate) fn exchange(channel: &Channel, request: &StorageRequest) -> io::Resul
             "unsupported workspace storage request version",
         ));
     }
+
     let mut wire = channel.connect(CONTROL_PORT, Duration::from_secs(3))?;
     cell_protocol::write_frame(&mut wire, request)?;
     let response: StorageResponse = cell_protocol::read_frame(&mut wire)?;

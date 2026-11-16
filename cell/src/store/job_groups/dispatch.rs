@@ -1,4 +1,4 @@
-//! Compare execution observations before releasing or reserving durable slots.
+use rusqlite::{TransactionBehavior, params};
 
 use super::{
     ControllerStore, Membership, StoreError, job_group, members, membership, next_order, ordinal,
@@ -12,9 +12,7 @@ use crate::{
     store::jobs,
     workload::{Lifecycle, State as ReplicaState},
 };
-use rusqlite::{TransactionBehavior, params};
 
-/// External termination evidence is useful only while its database preconditions hold.
 pub(crate) struct Observation {
     pub member: Membership,
     pub run: Run,
@@ -37,7 +35,6 @@ fn same_instance(left: Option<&Instance>, right: Option<&Instance>) -> bool {
 }
 
 impl ControllerStore {
-    /// Apply current termination proof and reserve at most one bounded dispatch batch.
     pub(crate) fn reconcile_job_groups(
         &mut self,
         observations: &[Observation],
@@ -61,12 +58,14 @@ impl ControllerStore {
             {
                 continue;
             }
+
             let workload = workloads::find(&tx, &member.workload.to_string())?;
             if workload.job != Some(observation.run.id)
                 || jobs::read(&tx, observation.run.id)? != observation.run
             {
                 continue;
             }
+
             let replica = workload.job_replica().ok_or_else(|| {
                 StoreError::Conflict("group member lost its finite-job allocation".into())
             })?;
@@ -74,6 +73,7 @@ impl ControllerStore {
             if !same_instance(instance.as_ref(), observation.instance.as_ref()) {
                 continue;
             }
+
             let safe_to_release = workload.state == Lifecycle::Removed
                 || observation.terminated
                     && match &observation.run.state {
@@ -92,6 +92,7 @@ impl ControllerStore {
                     )?;
                     member.queue_order = ordinal(order)?;
                 }
+
                 tx.execute(
                     "UPDATE job_group_members SET slot_run=NULL,slot_order=NULL WHERE workload=?1",
                     [member.workload.to_string()],
@@ -99,6 +100,7 @@ impl ControllerStore {
                 member.slot = None;
                 member.slot_order = None;
             }
+
             let ready = match &observation.run.state {
                 JobState::Pending => replica.state == ReplicaState::Pending && instance.is_none(),
                 JobState::Retrying { plan, .. } => {
@@ -118,6 +120,7 @@ impl ControllerStore {
                 eligible.push((member, observation.run.id));
             }
         }
+
         eligible.sort_by_key(|(member, _)| member.queue_order);
         let mut last: u64 = groups
             .iter()
@@ -131,6 +134,7 @@ impl ControllerStore {
                 if group.state != State::Active {
                     continue;
                 }
+
                 let occupied: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM job_group_members WHERE group_id=?1 AND slot_run IS
                     NOT NULL",
@@ -148,6 +152,7 @@ impl ControllerStore {
                     break;
                 }
             }
+
             let Some((group, candidate)) = selection else {
                 break;
             };
@@ -166,6 +171,7 @@ impl ControllerStore {
             groups[group].last_dispatch = last;
             save(&tx, &groups[group])?;
         }
+
         for group in &mut groups {
             let members = members(&tx, Some(group.id))?;
             let mut all_finished = true;
@@ -182,6 +188,7 @@ impl ControllerStore {
                     member.slot.is_none() && matches!(run.state, JobState::Finished { .. });
                 all_removed &= workload.state == Lifecycle::Removed;
             }
+
             let next = match group.state {
                 State::Cancelling if all_finished => Some(State::Cancelled),
                 State::Removing if all_removed => Some(State::Removed),
@@ -192,6 +199,7 @@ impl ControllerStore {
                 save(&tx, group)?;
             }
         }
+
         tx.commit()?;
         Ok(())
     }

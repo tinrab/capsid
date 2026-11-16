@@ -2,13 +2,11 @@ use std::{collections::BTreeMap, io, num::NonZeroU16, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-/// Supported Linux non-realtime stop signal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub struct StopSignal(u8);
 
 impl StopSignal {
-    /// Linux signal number, validated at construction.
     pub fn number(self) -> i32 {
         i32::from(self.0)
     }
@@ -89,32 +87,27 @@ impl FromStr for StopSignal {
     }
 }
 
-/// An explicitly configured application readiness probe. Absence means that no
-/// application readiness has been established, even after successful launch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ReadinessProbe {
-    /// A regular file inside the application's filesystem.
     File {
-        /// Absolute guest path.
         path: String,
     },
-    /// HTTP GET on guest IPv4 loopback. Only 200..299 succeeds; redirects fail.
+
     Http {
-        /// Guest loopback TCP port.
         port: NonZeroU16,
-        /// Origin-form path and optional query. No host or scheme is accepted.
+
         path: String,
-        /// Minimum time between check starts, in milliseconds.
+
         #[serde(default = "default_interval")]
         interval_ms: u64,
-        /// Deadline for connect, request, and complete response headers.
+
         #[serde(default = "default_timeout")]
         timeout_ms: u64,
-        /// Successes needed before admitting new connections.
+
         #[serde(default = "default_success")]
         success_threshold: u16,
-        /// Failures needed to withdraw new connections after readiness.
+
         #[serde(default = "default_failure")]
         failure_threshold: u16,
     },
@@ -123,18 +116,20 @@ pub enum ReadinessProbe {
 fn default_interval() -> u64 {
     1_000
 }
+
 fn default_timeout() -> u64 {
     500
 }
+
 fn default_success() -> u16 {
     1
 }
+
 fn default_failure() -> u16 {
     3
 }
 
 impl ReadinessProbe {
-    /// Parse the compact CLI HTTP probe, with the documented default timing.
     pub fn http(input: &str) -> io::Result<Self> {
         let (port, path) = input
             .split_once(':')
@@ -153,7 +148,6 @@ impl ReadinessProbe {
         Ok(probe)
     }
 
-    /// Validate bounded check input before acquisition, persistence, or guest launch.
     pub fn validate(&self) -> io::Result<()> {
         match self {
             Self::File { path } => validate_path(path),
@@ -176,6 +170,7 @@ impl ReadinessProbe {
                         "HTTP readiness requires an ASCII origin-form path of at most 2048 bytes, without spaces, fragments, or control characters",
                     ));
                 }
+
                 if !(100..=60_000).contains(interval_ms)
                     || !(50..=5_000).contains(timeout_ms)
                     || timeout_ms > interval_ms
@@ -192,17 +187,15 @@ impl ReadinessProbe {
     }
 }
 
-/// Resolved process settings persisted with an instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessSettings {
-    /// Absolute directory inside the application filesystem.
     pub working_directory: String,
-    /// Image-local user or UID, optionally followed by a group or GID.
+
     pub user: String,
-    /// Signal sent before the grace deadline and forced termination.
+
     pub stop_signal: StopSignal,
-    /// Optional application readiness check, separate from agent readiness.
+
     pub readiness: Option<ReadinessProbe>,
 }
 
@@ -218,7 +211,6 @@ impl Default for ProcessSettings {
 }
 
 impl ProcessSettings {
-    /// Validate untrusted process metadata before launch or durable creation.
     pub fn validate(&self) -> io::Result<()> {
         validate_path(&self.working_directory)?;
         validate_user(&self.user)?;
@@ -229,26 +221,22 @@ impl ProcessSettings {
     }
 }
 
-/// Explicit changes to an exec process. Omitted settings inherit the already
-/// resolved identity and launch context rather than looking up the main user again.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExecOverrides {
-    /// Optional image-local identity override.
     pub user: Option<String>,
-    /// Optional absolute guest directory override.
+
     pub working_directory: Option<String>,
-    /// Explicit environment values merged over the instance environment.
+
     pub environment: BTreeMap<String, String>,
 }
 
 impl ExecOverrides {
-    /// Validate optional identity and path syntax. Command validation also bounds
-    /// the merged environment before process creation.
     pub fn validate(&self) -> io::Result<()> {
         if let Some(user) = &self.user {
             validate_user(user)?;
         }
+
         if let Some(path) = &self.working_directory {
             validate_path(path)?;
         }
@@ -291,7 +279,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn readiness_accepts_only_bounded_loopback_http_paths_and_timing() -> io::Result<()> {
+    fn test_readiness_accepts_only_bounded_loopback_http_paths_and_timing() -> io::Result<()> {
         assert!(ReadinessProbe::http("8080:/health?check=ready").is_ok());
         for input in [
             "0:/health",
@@ -326,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_stop_signals_at_text_and_wire_boundaries() -> io::Result<()> {
+    fn test_validates_stop_signals_at_text_and_wire_boundaries() -> io::Result<()> {
         assert_eq!("SIGUSR1".parse::<StopSignal>()?.number(), 10);
         assert_eq!("TERM".parse::<StopSignal>()?, "15".parse()?);
         for value in ["0", "32", "64", "-1", "SIGBOGUS"] {
@@ -337,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_user_ids_and_relative_working_directories() {
+    fn test_rejects_invalid_user_ids_and_relative_working_directories() {
         for user in [
             "",
             ":0",

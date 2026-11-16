@@ -5,7 +5,7 @@ use crate::{
 };
 
 #[test]
-fn rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
+fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::workload::{AcquisitionState, Spec, State, UpdatePhase};
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
@@ -108,8 +108,9 @@ fn rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
     );
     Ok(())
 }
+
 #[test]
-fn remote_routes_bind_source_worker_service_and_current_destination_attempt()
+fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
@@ -189,14 +190,16 @@ fn remote_routes_bind_source_worker_service_and_current_destination_attempt()
     );
     Ok(())
 }
+
 fn spec() -> Result<NetworkSpec, std::io::Error> {
     Ok(NetworkSpec {
         name: "app".parse()?,
         services: vec!["db:5432".parse()?],
     })
 }
+
 #[test]
-fn authorization_checks_the_current_caller_network_port_and_ready_target()
+fn test_authorization_checks_the_current_caller_network_port_and_ready_target()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let mut definition = spec()?;
@@ -328,7 +331,7 @@ fn authorization_checks_the_current_caller_network_port_and_ready_target()
 }
 
 #[test]
-fn workload_declarations_pin_networks_before_launch_and_reject_unknown_references()
+fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_references()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
@@ -365,8 +368,9 @@ fn workload_declarations_pin_networks_before_launch_and_reject_unknown_reference
     );
     Ok(())
 }
+
 #[test]
-fn catalogue_reopens_and_replays_without_reusing_names_or_addresses()
+fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("controller.db");
@@ -404,8 +408,9 @@ fn catalogue_reopens_and_replays_without_reusing_names_or_addresses()
     assert!(store.private_network(&first.id.to_string()).is_err());
     Ok(())
 }
+
 #[test]
-fn invalid_attachments_do_not_reserve_instances_and_retained_attachments_block_removal()
+fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_block_removal()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&dir.path().join("controller.db"))?;

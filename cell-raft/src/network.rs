@@ -1,5 +1,3 @@
-//! Raft RPCs as serializable requests, carried by any [`Transport`].
-
 use std::{error::Error, future::Future, io};
 
 use openraft::{
@@ -15,19 +13,16 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{BasicNode, NodeId, Raft, TypeConfig, base64};
 
-/// One Raft RPC.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
-    /// Replicate entries or heartbeat.
     AppendEntries(AppendEntriesRequest<TypeConfig>),
-    /// Request a vote.
+
     Vote(VoteRequest<NodeId>),
-    /// Send one snapshot chunk.
+
     InstallSnapshot(Chunk),
 }
 
-/// A snapshot chunk, with its bytes in base64 rather than a JSON number array.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Chunk {
     vote: Vote<NodeId>,
@@ -71,24 +66,19 @@ impl From<Chunk> for InstallSnapshotRequest<TypeConfig> {
     }
 }
 
-/// The receiving member's reply to one [`Request`].
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Response {
-    /// Reply to [`Request::AppendEntries`].
     AppendEntries(Result<AppendEntriesResponse<NodeId>, RaftError<NodeId>>),
-    /// Reply to [`Request::Vote`].
+
     Vote(Result<VoteResponse<NodeId>, RaftError<NodeId>>),
-    /// Reply to [`Request::InstallSnapshot`].
+
     InstallSnapshot(
         Result<InstallSnapshotResponse<NodeId>, RaftError<NodeId, InstallSnapshotError>>,
     ),
 }
 
-/// Delivers a request to another member and returns its response. Delivery
-/// failure is an `io::Error`; Raft retries and tolerates loss and reordering.
 pub trait Transport: Clone + Send + Sync + 'static {
-    /// Send `request` to member `target` at `node`.
     fn call(
         &self,
         target: NodeId,
@@ -97,7 +87,6 @@ pub trait Transport: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = io::Result<Response>> + Send;
 }
 
-/// Handle a request that arrived from another member.
 pub async fn serve(raft: &Raft, request: Request) -> Response {
     match request {
         Request::AppendEntries(request) => {
@@ -110,19 +99,16 @@ pub async fn serve(raft: &Raft, request: Request) -> Response {
     }
 }
 
-/// Connects members through a [`Transport`].
 pub struct Network<T> {
     transport: T,
 }
 
 impl<T> Network<T> {
-    /// Use `transport` for every peer.
     pub fn new(transport: T) -> Self {
         Self { transport }
     }
 }
 
-/// One peer connection.
 pub struct Connection<T> {
     transport: T,
     target: NodeId,

@@ -5,7 +5,6 @@ use std::{
     path::Path,
 };
 
-use crate::platform;
 use cell_protocol::boot::Platform;
 use nix::unistd::{Gid, Uid};
 use rustix::{
@@ -14,8 +13,10 @@ use rustix::{
     io::Errno,
 };
 
+use crate::platform;
+
 #[derive(Clone)]
-pub(super) struct Identity {
+pub(crate) struct Identity {
     pub uid: Uid,
     pub gid: Gid,
     pub groups: Vec<Gid>,
@@ -39,6 +40,7 @@ fn owner_directory() -> io::Result<OwnedFd> {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(error) => return Err(error.into()),
     }
+
     let root = rustix::fs::openat(
         &data,
         ".cell-identity",
@@ -54,7 +56,7 @@ fn owner_directory() -> io::Result<OwnedFd> {
     Ok(root)
 }
 
-pub(super) fn remember_owner(user: &str, identity: &Identity) -> io::Result<()> {
+pub(crate) fn remember_owner(user: &str, identity: &Identity) -> io::Result<()> {
     let directory = owner_directory()?;
     let temporary = format!(".owner-{}", uuid::Uuid::new_v4());
     let mut file = File::from(rustix::fs::openat(
@@ -85,7 +87,7 @@ pub(super) fn remember_owner(user: &str, identity: &Identity) -> io::Result<()> 
     result
 }
 
-pub(super) fn management_owner(user: &str) -> io::Result<cell_files::Owner> {
+pub(crate) fn management_owner(user: &str) -> io::Result<cell_files::Owner> {
     let directory = owner_directory()?;
     let file = match rustix::fs::openat(
         &directory,
@@ -109,6 +111,7 @@ pub(super) fn management_owner(user: &str) -> io::Result<cell_files::Owner> {
     {
         return Err(io::Error::other("invalid retained application identity"));
     }
+
     let saved: SavedOwner =
         serde_json::from_reader(File::from(file).take(4097)).map_err(io::Error::other)?;
     if saved.user != user {
@@ -119,10 +122,7 @@ pub(super) fn management_owner(user: &str) -> io::Result<cell_files::Owner> {
     cell_files::Owner::create(saved.uid, saved.gid)
 }
 
-/// Every account-file and readiness lookup is rooted in the application, even
-/// when its image uses absolute symlinks. No host or management account database
-/// participates in image user resolution.
-pub(super) struct ApplicationRoot(OwnedFd);
+pub(crate) struct ApplicationRoot(OwnedFd);
 
 impl ApplicationRoot {
     pub fn initialize_clone(&self, attempt: &str) -> io::Result<()> {
@@ -131,6 +131,7 @@ impl ApplicationRoot {
             Ok(()) | Err(Errno::EXIST) => {}
             Err(error) => return Err(error.into()),
         }
+
         let directory =
             self.open_in_root("/etc", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC)?;
         let temporary = format!(".cell-machine-id-{attempt}");
@@ -152,6 +153,7 @@ impl ApplicationRoot {
             Ok(()) | Err(Errno::EXIST) => {}
             Err(error) => return Err(error.into()),
         }
+
         let directory =
             self.open_in_root("/etc", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC)?;
         let temporary = format!(".cell-resolv-{attempt}");
@@ -169,12 +171,6 @@ impl ApplicationRoot {
         File::from(directory).sync_all()
     }
 
-    /// Open `path` resolved inside the application root.
-    ///
-    /// Workaround: gVisor does not implement `openat2`. A container's
-    /// application root is the container's own root, where ordinary
-    /// resolution cannot climb out either, so plain `openat` keeps the
-    /// guarantee there. Magic links stay inside the same sandbox.
     fn open_in_root(&self, path: &str, flags: OFlags) -> io::Result<OwnedFd> {
         match rustix::fs::openat2(
             &self.0,
@@ -253,12 +249,14 @@ impl ApplicationRoot {
             if fields.len() != 7 {
                 return Err(io::Error::other("invalid image passwd record"));
             }
+
             let uid = account_id(fields[2])?;
             let gid = account_id(fields[3])?;
             if numeric.map_or(fields[0] == user, |id| uid == id) && entry.is_none() {
                 entry = Some((fields[0].to_owned(), uid, gid));
             }
         }
+
         let uid = numeric
             .or_else(|| entry.as_ref().map(|(_, uid, _)| *uid))
             .ok_or_else(|| {
@@ -278,6 +276,7 @@ impl ApplicationRoot {
             if fields.len() != 4 {
                 return Err(io::Error::other("invalid image group record"));
             }
+
             let gid = account_id(fields[2])?;
             if group == Some(fields[0]) {
                 named_gid = Some(gid);
@@ -290,6 +289,7 @@ impl ApplicationRoot {
                 supplementary.insert(gid);
             }
         }
+
         let gid = match group {
             Some(group) => numeric_id(group)?.or(named_gid).ok_or_else(|| {
                 io::Error::other("image group was not found in application /etc/group")
@@ -335,11 +335,12 @@ fn account_id(value: &str) -> io::Result<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{fs, os::unix::fs::symlink};
 
+    use super::*;
+
     #[test]
-    fn managed_dns_replaces_a_symlink_without_modifying_its_target() -> io::Result<()> {
+    fn test_managed_dns_replaces_a_symlink_without_modifying_its_target() -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         fs::create_dir(temporary.path().join("etc"))?;
         fs::write(temporary.path().join("sentinel"), "unchanged")?;
@@ -358,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn managed_dns_preserves_other_files_linked_to_the_original_resolver() -> io::Result<()> {
+    fn test_managed_dns_preserves_other_files_linked_to_the_original_resolver() -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         fs::create_dir(temporary.path().join("etc"))?;
         fs::write(temporary.path().join("sentinel"), "unchanged")?;
@@ -375,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn resolves_image_accounts_and_explicit_group_removes_supplementary_membership()
+    fn test_resolves_image_accounts_and_explicit_group_removes_supplementary_membership()
     -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         fs::create_dir(temporary.path().join("etc"))?;
@@ -401,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn absolute_account_symlinks_remain_inside_the_application() -> io::Result<()> {
+    fn test_absolute_account_symlinks_remain_inside_the_application() -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         fs::create_dir(temporary.path().join("etc"))?;
         fs::write(

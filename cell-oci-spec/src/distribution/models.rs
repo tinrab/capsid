@@ -3,13 +3,12 @@
 use super::*;
 use crate::{Validate, ValidationError};
 use serde::{Deserialize, Serialize};
-/// OCI distribution ErrorResponse data. Call `validate()` after editing.
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorResponse {
-    /// errors field.
     #[serde(rename = "errors")]
     pub errors: Vec<ErrorInfo>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -21,19 +20,17 @@ impl Validate for ErrorResponse {
     }
 }
 
-/// OCI distribution ErrorInfo data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorInfo {
-    /// code field.
     #[serde(rename = "code")]
     pub code: ErrorCode,
-    /// message field.
+
     #[serde(rename = "message", default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// detail field.
+
     #[serde(rename = "detail", default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<serde_json::Value>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -49,13 +46,11 @@ impl Validate for ErrorInfo {
     }
 }
 
-/// OCI distribution RepositoryList data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositoryList {
-    /// repositories field.
     #[serde(rename = "repositories")]
     pub repositories: Vec<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -69,16 +64,14 @@ impl Validate for RepositoryList {
     }
 }
 
-/// OCI distribution TagList data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagList {
-    /// name field.
     #[serde(rename = "name")]
     pub name: String,
-    /// tags field.
+
     #[serde(rename = "tags", deserialize_with = "crate::json::null_vec")]
     pub tags: Vec<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }

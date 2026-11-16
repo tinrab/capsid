@@ -1,14 +1,16 @@
-//! Async byte stream over the existing bounded guest TCP-forwarding data frames.
-
-use std::io;
-use std::pin::Pin;
-use std::task::{Context, Poll, ready};
+use std::{
+    io,
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
 
 use cell_protocol::forwarding::DATA_LIMIT;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::UnixStream;
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::UnixStream,
+};
 
-pub(super) struct Transport {
+pub(crate) struct Transport {
     stream: UnixStream,
     header: [u8; 4],
     header_read: usize,
@@ -21,7 +23,7 @@ pub(super) struct Transport {
 }
 
 impl Transport {
-    pub(super) fn new(stream: UnixStream) -> Self {
+    pub(crate) fn new(stream: UnixStream) -> Self {
         Self {
             stream,
             header: [0; 4],
@@ -44,8 +46,10 @@ impl Transport {
             if count == 0 {
                 return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
             }
+
             self.output_start += count;
         }
+
         self.output_start = 0;
         self.output_end = 0;
         Poll::Ready(Ok(()))
@@ -62,6 +66,7 @@ impl AsyncRead for Transport {
         if this.read_eof || bytes.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
+
         if this.remaining == 0 {
             while this.header_read < 4 {
                 let mut header = ReadBuf::new(&mut this.header[this.header_read..]);
@@ -70,8 +75,10 @@ impl AsyncRead for Transport {
                 if count == 0 {
                     return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
                 }
+
                 this.header_read += count;
             }
+
             this.remaining = u32::from_be_bytes(this.header) as usize;
             this.header_read = 0;
             if this.remaining > DATA_LIMIT {
@@ -85,6 +92,7 @@ impl AsyncRead for Transport {
                 return Poll::Ready(Ok(()));
             }
         }
+
         let limit = bytes.remaining().min(this.remaining);
         let count = {
             let mut payload = ReadBuf::new(bytes.initialize_unfilled_to(limit));
@@ -94,6 +102,7 @@ impl AsyncRead for Transport {
         if count == 0 {
             return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
         }
+
         this.remaining -= count;
         bytes.advance(count);
         Poll::Ready(Ok(()))
@@ -110,11 +119,13 @@ impl AsyncWrite for Transport {
         if this.write_eof {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
+
         ready!(this.flush_frame(cx))?;
         let count = bytes.len().min(DATA_LIMIT);
         if count == 0 {
             return Poll::Ready(Ok(0));
         }
+
         this.output[..4].copy_from_slice(&(count as u32).to_be_bytes());
         this.output[4..count + 4].copy_from_slice(&bytes[..count]);
         this.output_end = count + 4;
@@ -135,6 +146,7 @@ impl AsyncWrite for Transport {
             this.output_end = 4;
             this.write_eof = true;
         }
+
         ready!(this.flush_frame(cx))?;
         Pin::new(&mut this.stream).poll_shutdown(cx)
     }
@@ -142,8 +154,9 @@ impl AsyncWrite for Transport {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
 
     #[tokio::test]
     async fn test_http_transport_bounds_writes_and_preserves_fragmented_headers_and_half_close()

@@ -1,10 +1,3 @@
-//! Ephemeral application environments with immutable secret selections.
-
-use crate::{
-    domain::{self, AttemptId, InstanceId, InstanceSpec},
-    private_network::Attachment,
-    versions,
-};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, io, mem,
@@ -14,11 +7,14 @@ use std::{
 
 use zeroize::{Zeroize, Zeroizing};
 
-/// Environment names mapped to immutable encrypted value revisions.
-/// Names and references may be retained; decrypted values must not be retained.
+use crate::{
+    domain::{self, AttemptId, InstanceId, InstanceSpec},
+    private_network::Attachment,
+    versions,
+};
+
 pub use crate::domain::SecretBindings as Bindings;
 
-/// Check references and environment ownership before resolving any value.
 pub fn validate_bindings(
     bindings: &Bindings,
     ordinary: &BTreeMap<String, String>,
@@ -28,10 +24,12 @@ pub fn validate_bindings(
             "combined application environment exceeds 128 entries",
         ));
     }
+
     for (name, reference) in bindings {
         if name.is_empty() || name.len() > 128 || name.contains(['=', '\0']) {
             return Err(invalid("invalid secret environment name"));
         }
+
         if ordinary.contains_key(name) {
             return Err(invalid("secret and ordinary environment names overlap"));
         }
@@ -42,10 +40,6 @@ pub fn validate_bindings(
     Ok(())
 }
 
-/// Temporary resolved environment for a single authorized guest launch.
-///
-/// Has no serialization or clone implementation. Values are redacted in debug
-/// output and erased on drop, including when resolution fails partway through.
 pub struct LaunchEnvironment {
     values: BTreeMap<String, String>,
 }
@@ -63,20 +57,17 @@ impl LaunchEnvironment {
                 "secret environment value exceeds 4096 bytes or contains NUL",
             ));
         }
+
         let value = std::str::from_utf8(bytes)
             .map_err(|_| invalid("secret environment values must be UTF-8"))?;
         self.values.insert(name.to_owned(), value.to_owned());
         Ok(())
     }
 
-    /// Borrow plaintext only at the authorized launch transport boundary.
-    /// The caller must not persist or log these values or their copies.
     pub fn expose(&self) -> &BTreeMap<String, String> {
         &self.values
     }
 
-    /// Apply host-selected proxy settings before validating or handing off launch
-    /// input. Erase replaced values because they may have come from managed secrets.
     pub(crate) fn configure_proxy(&mut self, endpoint: &str, private: Option<&Attachment>) {
         for key in [
             "HTTP_PROXY",
@@ -93,33 +84,35 @@ impl LaunchEnvironment {
                 old.zeroize();
             }
         }
+
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
             self.values.insert(key.into(), format!("http://{endpoint}"));
         }
+
         let mut bypass = BTreeSet::from(["127.0.0.1", "172.30.0.1", "localhost"]);
         for permission in private.into_iter().flat_map(|attachment| &attachment.allow) {
             bypass.insert(permission.service.as_str());
         }
+
         let bypass = bypass.into_iter().collect::<Vec<_>>().join(",");
         for key in ["NO_PROXY", "no_proxy"] {
             self.values.insert(key.into(), bypass.clone());
         }
+
         self.configure_broker(endpoint);
     }
 
-    /// Point the guest at the gateway's broker routes without proxying other traffic.
     pub(crate) fn configure_broker(&mut self, endpoint: &str) {
         if let Some(mut old) = self.values.remove("CELL_BROKER_URL") {
             old.zeroize();
         }
+
         self.values.insert(
             "CELL_BROKER_URL".into(),
             format!("http://{endpoint}/broker"),
         );
     }
 
-    /// Validate the complete application input and actual encoded guest frame.
-    /// The fixed-length attempt UUID has the same wire size as a real attempt.
     pub(crate) fn validate_launch(
         &self,
         argv: &[String],
@@ -130,6 +123,7 @@ impl LaunchEnvironment {
         if argv.is_empty() || argv[0].is_empty() {
             return Err(invalid("invalid application command"));
         }
+
         settings.validate()?;
         let mut request = cell_protocol::GuestRequest {
             version: cell_protocol::VERSION,
@@ -263,6 +257,7 @@ pub(crate) fn decode_launch_environment(
     if bytes.len() > cell_protocol::MAX_FRAME_BYTES {
         return Err(invalid("secret delivery exceeds the frame limit"));
     }
+
     let incoming = serde_json::from_slice(bytes).map_err(|_| invalid("invalid secret delivery"))?;
     validate_incoming(incoming, instance, attempt, spec)
 }
@@ -279,6 +274,7 @@ fn validate_incoming(
     {
         return Err(invalid("private secret handoff has the wrong identity"));
     }
+
     validate_bindings(&spec.secret_environment, &spec.env)?;
     if incoming.env.len() != spec.env.len() + spec.secret_environment.len()
         || spec
@@ -294,6 +290,7 @@ fn validate_incoming(
             "private secret handoff does not match the retained environment",
         ));
     }
+
     let environment = LaunchEnvironment {
         values: mem::take(&mut incoming.env),
     };

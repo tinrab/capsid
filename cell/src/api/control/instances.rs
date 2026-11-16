@@ -1,4 +1,5 @@
-//! Instances, runs, attempts, exec, copy, and logs.
+use axum::http::StatusCode;
+use serde_json::Value;
 
 use super::{Owners, remote_attachment_guard, remote_run_options, remote_spec_options};
 use crate::{
@@ -18,10 +19,8 @@ use crate::{
     storage::ArtifactCache,
     supervisor::SupervisorConfig,
 };
-use axum::http::StatusCode;
-use serde_json::Value;
 
-pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
         root,
         worker,
@@ -51,6 +50,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     "TCP attachment requires a running, ready instance".into(),
                 ));
             }
+
             if !instance
                 .spec
                 .published_ports
@@ -59,6 +59,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             {
                 return Err(ApiError(StatusCode::FORBIDDEN, "guest port is not declared for this instance; declare a TCP publication when creating it".into()));
             }
+
             let directory = root.join("attempts").join(instance.attempt.to_string());
             if let Some(node) = instance.worker {
                 return encode(tcp::Selection::Remote {
@@ -69,6 +70,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     },
                 });
             }
+
             let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
             encode(tcp::Selection::Local {
                 endpoint: GuestEndpoint {
@@ -88,6 +90,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     &request.run.environment,
                 )?;
             }
+
             if let Some(node) = request.worker
                 && store.creation(request.request_id)?.is_none()
                 && store.run_intent(request.request_id)?.is_none()
@@ -97,6 +100,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 if !request.run.secret_environment.is_empty() {
                     cluster::require_secret_worker(root, node)?;
                 }
+
                 remote_run_options(&request.run)?;
             }
             encode(runs::start(
@@ -121,6 +125,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 }
                 return encode(creation);
             }
+
             store.validate_private_attachment(request.spec.private_network.as_ref())?;
             if let Some(node) = request.worker {
                 cluster::require_worker(root, node)?;
@@ -128,11 +133,14 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 if request.spec.private_network.is_some() {
                     private_services::require(root, node)?;
                 }
+
                 if !request.spec.secret_environment.is_empty() {
                     cluster::require_secret_worker(root, node)?;
                 }
+
                 remote_spec_options(&request.spec)?;
             }
+
             store.check_secret_bindings(
                 secret_key,
                 &request.spec.secret_environment,
@@ -144,6 +152,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             } else {
                 worker.validate(&request.spec)?;
             }
+
             let creation = store.create_on(request.request_id, request.spec, request.worker)?;
             if let Some(transfer) = transfer {
                 guard.consume(transfer)?;
@@ -166,6 +175,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             )? {
                 return encode(StartReply::Accepted { operation });
             }
+
             if instance.desired != DesiredState::Stopped
                 || !matches!(
                     instance.observed,
@@ -174,6 +184,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             {
                 return Err(ApiError(StatusCode::CONFLICT, "start requires a stopped or failed instance; stop and confirm termination first".into()));
             }
+
             if request
                 .expected_attempt
                 .is_some_and(|id| id != instance.attempt)
@@ -183,12 +194,14 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     "instance attempt changed".into(),
                 ));
             }
+
             if management.busy(instance.id) {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
                     "instance is in use by a file-management operation".into(),
                 ));
             }
+
             let ready = if instance.worker.is_some() {
                 store.remote_restart_ready(&instance)?
             } else {
@@ -199,6 +212,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     instance: instance.id,
                 });
             }
+
             if let Some(node) = instance.worker {
                 cluster::require_worker(root, node)?;
                 cluster::egress::require(root, node, instance.spec.egress)?;
@@ -209,6 +223,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     cluster::require_secret_worker(root, node)?;
                 }
             }
+
             store.check_secret_bindings(
                 secret_key,
                 &instance.spec.secret_environment,
@@ -226,6 +241,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             {
                 return encode(operation);
             }
+
             if request
                 .expected_attempt
                 .is_some_and(|id| id != instance.attempt)
@@ -235,6 +251,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     "instance attempt changed".into(),
                 ));
             }
+
             if action == OperationKind::Remove && management.busy(instance.id) {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
@@ -254,6 +271,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                             .into(),
                     ));
                 }
+
                 if instance.desired != DesiredState::Absent
                     && instance.observed != ObservedState::Removed
                     && let Some(receipt) = store.cached_management_upload(
@@ -264,6 +282,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 {
                     return encode(CopyTarget::Complete { receipt });
                 }
+
                 if !matches!(instance.observed, ObservedState::Running { .. }) {
                     if instance.desired != DesiredState::Stopped
                         || !matches!(
@@ -276,6 +295,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                             "copy requires a running or confirmed stopped instance".into(),
                         ));
                     }
+
                     let report=cluster::placement_candidates(root,&Default::default())?.into_iter()
                     .find(|candidate|candidate.node==node && candidate.report.has(Capability::Management))
                     .ok_or_else(||ApiError(StatusCode::CONFLICT,"stopped remote copy requires an online worker with management support".into()))?.report;
@@ -284,6 +304,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                             instance: instance.id,
                         });
                     }
+
                     let prepared = preparation::prepare(
                         root,
                         &instance.spec.image,
@@ -309,6 +330,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                         },
                     });
                 }
+
                 cluster::attachments::require_copy(root, node)?;
                 let target = Target {
                     node,
@@ -321,10 +343,12 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 }
                 return encode(CopyTarget::Remote { target });
             }
+
             let id = request.request_id;
             if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
                 store.bind_copy(id, instance.id, &request.action)?;
             }
+
             if !matches!(instance.observed, ObservedState::Running { .. }) {
                 if instance.desired == DesiredState::Absent
                     || !matches!(
@@ -337,17 +361,20 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                         "copy requires a running or confirmed stopped instance".into(),
                     ));
                 }
+
                 if !worker.instance_terminated(&instance)? {
                     return encode(CopyTarget::Waiting {
                         instance: instance.id,
                     });
                 }
+
                 let attempt = management.start(&instance, id, worker, &store.list()?)?;
                 return encode(CopyTarget::Managed {
                     attempt,
                     staging: root.join("management").join(attempt.to_string()),
                 });
             }
+
             let directory = root.join("attempts").join(instance.attempt.to_string());
             remote_attachment_guard(&instance)?;
             let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;

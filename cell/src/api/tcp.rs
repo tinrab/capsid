@@ -1,14 +1,3 @@
-//! Authorized, bounded TCP attachment to a declared port in a specific VM boot.
-
-use super::{Action, ApiError, ApiState, GuestEndpoint, attachments};
-use crate::cluster::attachments::{Operation, Target};
-use axum::{
-    body::Body,
-    extract::{Path, State},
-    http::StatusCode,
-    response::Response,
-};
-use serde::{Deserialize, Serialize};
 use std::{
     io,
     num::NonZeroU16,
@@ -20,7 +9,19 @@ use std::{
     time::Duration,
 };
 
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::StatusCode,
+    response::Response,
+};
+use serde::{Deserialize, Serialize};
+
+use super::{Action, ApiError, ApiState, GuestEndpoint, attachments};
+use crate::cluster::attachments::{Operation, Target};
+
 struct Cancel(Arc<AtomicBool>);
+
 impl Drop for Cancel {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
@@ -29,12 +30,12 @@ impl Drop for Cancel {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Selection {
+pub(crate) enum Selection {
     Local { endpoint: GuestEndpoint },
     Remote { target: Target },
 }
 
-pub(super) async fn attach(
+pub(crate) async fn attach(
     State(state): State<ApiState>,
     Path((target, port)): Path<(String, NonZeroU16)>,
     mut request: axum::extract::Request,
@@ -57,6 +58,7 @@ pub(super) async fn attach(
             "TCP attachment requires a cell-tcp-v1 HTTP upgrade".into(),
         ));
     }
+
     let permit = Arc::clone(&state.sessions)
         .try_acquire_owned()
         .map_err(|_| {
@@ -77,6 +79,7 @@ pub(super) async fn attach(
                     "remote TCP requires a client supporting delegated attachments".into(),
                 ));
             }
+
             let plan = state
                 .cluster
                 .attachment_plan((*state.root).clone(), target.node)
@@ -122,6 +125,7 @@ pub(super) async fn attach(
                 "guest TCP attachment rejected for the selected attempt and port",
             ));
         }
+
         let (raw, relay) = UnixStream::pair()?;
         raw.set_nonblocking(true)?;
         let relay = OwnedFd::from(relay).into();
@@ -149,6 +153,7 @@ pub(super) async fn attach(
             {
                 cancel.0.store(true, Ordering::Release);
             }
+
             let _ = codec.await;
         }
     });

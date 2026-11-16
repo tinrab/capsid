@@ -1,3 +1,8 @@
+use std::{error::Error, sync::Arc};
+
+use rcgen::KeyPair;
+use registry::Registry;
+
 use super::*;
 use crate::{
     host,
@@ -6,14 +11,11 @@ use crate::{
     testing::free_address,
     versions,
 };
-use rcgen::KeyPair;
-use registry::Registry;
-use std::{error::Error, sync::Arc};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
-fn management_endpoints_require_explicit_private_addresses_and_ports() -> Result {
+fn test_management_endpoints_require_explicit_private_addresses_and_ports() -> Result {
     for value in [
         "0.0.0.0:9000",
         "127.0.0.1:0",
@@ -35,7 +37,8 @@ fn management_endpoints_require_explicit_private_addresses_and_ports() -> Result
 }
 
 #[test]
-fn issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_verification() -> Result {
+fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_verification() -> Result
+{
     use rustls::{pki_types::UnixTime, server::WebPkiClientVerifier};
     let identity = pki::bootstrap(NodeId::new(), endpoint()?)?;
     let node = NodeId::new();
@@ -98,7 +101,7 @@ fn issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_verifica
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn lost_enrollment_and_renewal_responses_recover_the_original_certificates() -> Result {
+async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certificates() -> Result {
     use axum::http::Method;
     let root = tempfile::tempdir()?;
     let service = Service::default();
@@ -179,7 +182,7 @@ fn endpoint() -> io::Result<Endpoint> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn copied_credentials_cannot_replace_another_workers_journal_identity() -> Result {
+async fn test_copied_credentials_cannot_replace_another_workers_journal_identity() -> Result {
     let root = tempfile::tempdir()?;
     let service = Service::default();
     service
@@ -205,6 +208,7 @@ async fn copied_credentials_cannot_replace_another_workers_journal_identity() ->
     service.shutdown().await;
     Ok(())
 }
+
 fn enrollment(grant: &Grant, node: NodeId) -> io::Result<Enrollment> {
     Ok(Enrollment {
         cluster: grant.cluster.id,
@@ -216,8 +220,8 @@ fn enrollment(grant: &Grant, node: NodeId) -> io::Result<Enrollment> {
 }
 
 #[test]
-fn bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_foreign_endpoints() -> Result
-{
+fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_foreign_endpoints()
+-> Result {
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
     let address = endpoint()?;
@@ -241,7 +245,7 @@ fn bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_foreign_en
 }
 
 #[test]
-fn interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
+fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("cluster");
     supervisor::private_directory(&directory)?;
@@ -265,7 +269,7 @@ fn interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
 }
 
 #[test]
-fn enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificate() -> Result {
+fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificate() -> Result {
     let root = tempfile::tempdir()?;
     let identity = initialize(
         root.path(),
@@ -317,7 +321,7 @@ fn enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificate() -
 }
 
 #[test]
-fn rejected_certificates_do_not_consume_tokens_or_leave_partial_node_ownership() -> Result {
+fn test_rejected_certificates_do_not_consume_tokens_or_leave_partial_node_ownership() -> Result {
     let root = tempfile::tempdir()?;
     let identity = initialize(
         root.path(),
@@ -356,7 +360,7 @@ fn rejected_certificates_do_not_consume_tokens_or_leave_partial_node_ownership()
 }
 
 #[test]
-fn renewal_replays_the_same_certificate_and_revocation_denies_all_generations() -> Result {
+fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generations() -> Result {
     let root = tempfile::tempdir()?;
     let identity = initialize(
         root.path(),
@@ -413,8 +417,8 @@ fn renewal_replays_the_same_certificate_and_revocation_denies_all_generations() 
 }
 
 #[test]
-fn worker_binding_survives_credential_loss_and_cannot_change_cluster_or_become_standalone() -> Result
-{
+fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_become_standalone()
+-> Result {
     let root = tempfile::tempdir()?;
     let mut journal = WorkerJournal::open(&root.path().join("worker.db"))?;
     let cluster = ClusterId::new();
@@ -452,7 +456,7 @@ fn worker_binding_survives_credential_loss_and_cannot_change_cluster_or_become_s
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_tls_enrollment_rotation_controller_restart_and_revocation() -> Result {
+async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -> Result {
     use axum::http::Method;
     let root = tempfile::tempdir()?;
     let service = Service::default();

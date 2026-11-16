@@ -1,13 +1,3 @@
-use super::*;
-use crate::{
-    domain::{
-        DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, ResourceLimits,
-        Runtime,
-    },
-    store::{ControllerStore, WorkerJournal, check_controller_binding},
-};
-use cell_raft::APPLIED_TABLE;
-use rusqlite::backup::Backup;
 use std::{
     error::Error,
     fs::File,
@@ -16,6 +6,18 @@ use std::{
     process::{Command, Stdio},
     thread,
     time::Instant,
+};
+
+use cell_raft::APPLIED_TABLE;
+use rusqlite::backup::Backup;
+
+use super::*;
+use crate::{
+    domain::{
+        DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, ResourceLimits,
+        Runtime,
+    },
+    store::{ControllerStore, WorkerJournal, check_controller_binding},
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
@@ -58,7 +60,7 @@ fn restore_database(saved: &Path, path: &Path) -> Result {
 }
 
 #[test]
-fn worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Result {
+fn test_worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Result {
     let root = tempfile::tempdir()?;
     let first = ControllerStore::open(&root.path().join("first.db"))?;
     let second = ControllerStore::open(&root.path().join("second.db"))?;
@@ -78,7 +80,7 @@ fn worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Result 
 }
 
 #[test]
-fn another_roots_history_is_rejected_before_controller_open() -> Result {
+fn test_another_roots_history_is_rejected_before_controller_open() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let store = ControllerStore::open(&path)?;
@@ -97,7 +99,7 @@ fn another_roots_history_is_rejected_before_controller_open() -> Result {
 }
 
 #[test]
-fn an_empty_staged_worker_database_is_not_modified_by_binding_preflight() -> Result {
+fn test_an_empty_staged_worker_database_is_not_modified_by_binding_preflight() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("worker.db");
     File::create(&path)?;
@@ -108,7 +110,7 @@ fn an_empty_staged_worker_database_is_not_modified_by_binding_preflight() -> Res
 }
 
 #[test]
-fn missing_worker_binding_is_not_treated_as_a_fresh_initialization() -> Result {
+fn test_missing_worker_binding_is_not_treated_as_a_fresh_initialization() -> Result {
     for mutation in [
         "DELETE FROM controller_authority",
         "DROP TABLE controller_authority",
@@ -128,7 +130,7 @@ fn missing_worker_binding_is_not_treated_as_a_fresh_initialization() -> Result {
 }
 
 #[test]
-fn a_restored_old_database_replays_every_committed_change() -> Result {
+fn test_a_restored_old_database_replays_every_committed_change() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let saved = root.path().join("old.db");
@@ -166,7 +168,7 @@ fn a_restored_old_database_replays_every_committed_change() -> Result {
 }
 
 #[test]
-fn missing_database_is_rebuilt_but_a_missing_log_is_not_replaced() -> Result {
+fn test_missing_database_is_rebuilt_but_a_missing_log_is_not_replaced() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -186,7 +188,7 @@ fn missing_database_is_rebuilt_but_a_missing_log_is_not_replaced() -> Result {
 }
 
 #[test]
-fn another_controllers_log_is_rejected() -> Result {
+fn test_another_controllers_log_is_rejected() -> Result {
     let root = tempfile::tempdir()?;
     let first = root.path().join("first.db");
     let second = root.path().join("second.db");
@@ -203,7 +205,7 @@ fn another_controllers_log_is_rejected() -> Result {
 }
 
 #[test]
-fn a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result {
+fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -241,7 +243,7 @@ fn rows(connection: &Connection) -> std::result::Result<i64, StoreError> {
 }
 
 #[test]
-fn snapshots_rebuild_a_database_older_than_the_retained_log() -> Result {
+fn test_snapshots_rebuild_a_database_older_than_the_retained_log() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let saved = root.path().join("old.db");
@@ -261,7 +263,7 @@ fn snapshots_rebuild_a_database_older_than_the_retained_log() -> Result {
 }
 
 #[test]
-fn unaccepted_writes_are_rejected_and_rolled_back_savepoints_stay_absent() -> Result {
+fn test_unaccepted_writes_are_rejected_and_rolled_back_savepoints_stay_absent() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = probe(&path)?;
@@ -284,7 +286,7 @@ fn unaccepted_writes_are_rejected_and_rolled_back_savepoints_stay_absent() -> Re
 }
 
 #[test]
-fn offline_inspection_requires_every_committed_change_to_be_applied() -> Result {
+fn test_offline_inspection_requires_every_committed_change_to_be_applied() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let saved = root.path().join("old.db");
@@ -304,7 +306,7 @@ fn offline_inspection_requires_every_committed_change_to_be_applied() -> Result 
 }
 
 #[test]
-fn crash_child() -> Result {
+fn test_crash_child() -> Result {
     let Some(path) = std::env::var_os("CELL_AUTHORITY_TEST_PATH") else {
         return Ok(());
     };
@@ -325,7 +327,7 @@ fn crash_child() -> Result {
 }
 
 #[test]
-fn sigkill_at_acceptance_boundaries_keeps_only_accepted_changes() -> Result {
+fn test_sigkill_at_acceptance_boundaries_keeps_only_accepted_changes() -> Result {
     for boundary in ["before_acceptance", "after_acceptance"] {
         let root = tempfile::tempdir()?;
         let path = root.path().join("controller.db");
@@ -367,7 +369,7 @@ fn sigkill_at_acceptance_boundaries_keeps_only_accepted_changes() -> Result {
 }
 
 #[test]
-fn second_owner_child() -> Result {
+fn test_second_owner_child() -> Result {
     let Some(path) = std::env::var_os("CELL_OWNER_TEST_PATH") else {
         return Ok(());
     };
@@ -379,7 +381,7 @@ fn second_owner_child() -> Result {
 }
 
 #[test]
-fn one_process_shares_the_group_and_another_process_is_refused() -> Result {
+fn test_one_process_shares_the_group_and_another_process_is_refused() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut first = ControllerStore::open(&path)?;

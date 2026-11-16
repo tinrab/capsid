@@ -1,11 +1,3 @@
-//! Prepared images replicated between controllers, so whichever controller
-//! leads can serve every image its intent references to workers.
-//!
-//! Images are content addressed: a manifest is named by its digest and names
-//! its objects by theirs, so a copy from any controller is verified, not
-//! trusted. Each controller fetches what it lacks from its peers, the leader
-//! first, and publishes it through the same cache as a local preparation.
-
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
@@ -24,23 +16,20 @@ use crate::{
     store::{Replicated, referenced_images},
 };
 
-/// Artifact requests between controllers.
-pub(in crate::cluster) const PATH: &str = "/controller/v1/artifact";
-/// How often a controller looks for referenced images it lacks.
+pub(crate) const PATH: &str = "/controller/v1/artifact";
+
 const INTERVAL: Duration = Duration::from_secs(2);
 
-/// One image's manifest, or one chunk of one of its objects.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::cluster) struct Fetch {
+pub(crate) struct Fetch {
     image: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     object: Option<String>,
     offset: u64,
 }
 
-/// Serve a manifest or object chunk to an authorized controller.
-pub(in crate::cluster) fn serve(root: &Path, body: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn serve(root: &Path, body: &[u8]) -> io::Result<Vec<u8>> {
     let fetch: Fetch = serde_json::from_slice(body)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid artifact request"))?;
     if !valid_content_id(&fetch.image) {
@@ -49,6 +38,7 @@ pub(in crate::cluster) fn serve(root: &Path, body: &[u8]) -> io::Result<Vec<u8>>
             "invalid image identity",
         ));
     }
+
     let directory = root.join("images").join(&fetch.image);
     let manifest = std::fs::read(directory.join("prepared.json"))?;
     let Some(object) = fetch.object else {
@@ -70,20 +60,21 @@ pub(in crate::cluster) fn serve(root: &Path, body: &[u8]) -> io::Result<Vec<u8>>
             "artifact offset exceeds content",
         ));
     }
+
     let mut file = File::open(directory.join(&object))?;
     if file.metadata()?.len() != spec.bytes {
         return Err(io::Error::other(
             "cached artifact length differs from its manifest",
         ));
     }
+
     file.seek(SeekFrom::Start(fetch.offset))?;
     let mut bytes = Vec::with_capacity(CHUNK_BYTES);
     file.take(CHUNK_BYTES as u64).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
-/// Keep this controller's prepared images complete until the listener stops.
-pub(in crate::cluster) async fn run(root: PathBuf) {
+pub(crate) async fn run(root: PathBuf) {
     let mut last = None;
     loop {
         let error = replicate(&root).await.err().map(|error| error.to_string());
@@ -93,12 +84,12 @@ pub(in crate::cluster) async fn run(root: PathBuf) {
                 error.as_deref().unwrap_or_default()
             );
         }
+
         last = error;
         tokio::time::sleep(INTERVAL).await;
     }
 }
 
-/// Fetch every referenced image this controller lacks.
 async fn replicate(root: &Path) -> io::Result<()> {
     let (missing, peers) = {
         let root = root.to_owned();
@@ -124,6 +115,7 @@ async fn replicate(root: &Path) -> io::Result<()> {
     if missing.is_empty() || peers.is_empty() {
         return Ok(());
     }
+
     let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
     let mut failure = None;
     for image in missing {
@@ -159,7 +151,6 @@ async fn request(
     connections::request(root, identity, address, PATH, fetch).await
 }
 
-/// Copy one image from `peer`, verifying the manifest and every object.
 async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> io::Result<()> {
     let manifest = request(
         root,
@@ -199,6 +190,7 @@ async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> io:
         if cached {
             continue;
         }
+
         let mut staging =
             tokio::task::block_in_place(|| tempfile::NamedTempFile::new_in(writer.staging()?))?;
         let mut offset = 0;
@@ -221,9 +213,11 @@ async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> io:
                     "artifact chunk length differs from its manifest",
                 ));
             }
+
             tokio::task::block_in_place(|| staging.write_all(&bytes))?;
             offset += bytes.len() as u64;
         }
+
         tokio::task::block_in_place(|| -> io::Result<()> {
             staging.as_file().sync_all()?;
             // Publication verifies the object's digest.

@@ -1,10 +1,3 @@
-//! Policy decisions reuse ordinary start admission, disk fencing, and supervision.
-//!
-//! A remote instance restarts on the worker that ran it, once that worker
-//! reports the previous attempt terminated and its resources are released. An
-//! unreachable worker never proves termination, so the plan waits; moving a
-//! service elsewhere belongs to cluster failover.
-
 use std::{collections::BTreeMap, io, path::Path};
 
 use crate::{
@@ -33,17 +26,17 @@ pub(crate) fn poll(
     }) {
         return Ok(());
     }
+
     for instance in &instances {
         if instance.spec.restart.is_never() || instance.desired == DesiredState::Absent {
             continue;
         }
+
         advance(root, worker, store, management, instance, &now)?;
     }
     Ok(())
 }
 
-/// Whether the attempt's VM and resources are released: from the local
-/// worker journal, or from the remote worker's reported cleanup.
 fn terminated(worker: &Worker, store: &ControllerStore, instance: &Instance) -> io::Result<bool> {
     if instance.worker.is_some() {
         store
@@ -54,8 +47,6 @@ fn terminated(worker: &Worker, store: &ControllerStore, instance: &Instance) -> 
     }
 }
 
-/// Check that a restart fits: on this host's capacity, or on the instance's
-/// own worker. Remote placement is checked again when the start commits.
 fn admit(
     root: &Path,
     worker: &Worker,
@@ -85,6 +76,7 @@ fn save(store: &mut ControllerStore, instance: &Instance, control: Control) -> i
     if control == instance.restart {
         return Ok(());
     }
+
     store
         .observe_restart(instance.id, instance.attempt, &instance.restart, control)
         .map_err(io::Error::other)?;
@@ -149,6 +141,7 @@ fn advance(
             if fault::run_blocked(root, "restart_scheduled", plan.start_request)? {
                 return Ok(());
             }
+
             if plan.not_before.boot_id != now.boot_id {
                 let mut control = instance.restart.clone();
                 let mut rebased = plan.clone();
@@ -159,6 +152,7 @@ fn advance(
                 };
                 return save(store, instance, control);
             }
+
             if matches!(instance.observed, ObservedState::Unknown { .. })
                 && instance.desired == DesiredState::Running
                 && !terminated(worker, store, instance)?
@@ -168,21 +162,26 @@ fn advance(
                     .map_err(io::Error::other)?;
                 return Ok(());
             }
+
             if !plan.not_before.reached_by(now) {
                 return Ok(());
             }
+
             if management.busy(instance.id) {
                 return wait(store, instance, plan, Waiting::Management);
             }
+
             if !terminated(worker, store, instance)? {
                 return wait(store, instance, plan, Waiting::Termination);
             }
+
             if !store
                 .history_has_capacity(instance.id)
                 .map_err(io::Error::other)?
             {
                 return wait(store, instance, plan, Waiting::History);
             }
+
             let candidates = match admit(root, worker, store, instance) {
                 Ok(candidates) => candidates,
                 Err(error) => {
@@ -214,9 +213,11 @@ fn advance(
                     return save(store, instance, control);
                 }
             }
+
             if fault::run_blocked(root, "restart_ready", plan.start_request)? {
                 return Ok(());
             }
+
             let started = match store.start_restart(instance.id, plan, now, &candidates) {
                 Ok(started) => started,
                 // Placement on the instance's worker can be full, or the worker draining.

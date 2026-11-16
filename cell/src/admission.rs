@@ -1,5 +1,3 @@
-//! Resource promises shared by application, builder, and management admission.
-
 use std::{
     fs::File,
     io,
@@ -13,9 +11,6 @@ use std::{
 
 const HEADROOM_MIB: u64 = 512;
 
-/// Memory budgets and disk space that active work can still consume.
-/// Allocated files already reduce filesystem free space; individual owners may
-/// conservatively retain their complete disk budget until termination.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Reservations {
     pub memory_mib: u64,
@@ -70,8 +65,6 @@ pub(crate) fn host_memory() -> io::Result<(u64, u64)> {
     Ok((field("MemTotal:")?, field("MemAvailable:")?))
 }
 
-/// Only the control actor creates promises. Blocking allocation tasks can
-/// release them after fallocate, or abandon them before any further writes.
 #[derive(Default)]
 pub(crate) struct UploadBudget {
     pending: Arc<AtomicU64>,
@@ -109,8 +102,6 @@ impl UploadBudget {
     }
 }
 
-/// A staging promise follows its blocking allocation task even if its async
-/// caller disconnects. Once consumed, the full file is charged to statvfs.
 pub(crate) struct UploadAllocation {
     pending: Arc<AtomicU64>,
     bytes: u64,
@@ -144,7 +135,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn staging_promise_becomes_a_fully_allocated_file_before_it_is_released() -> io::Result<()> {
+    fn test_staging_promise_becomes_a_fully_allocated_file_before_it_is_released() -> io::Result<()>
+    {
         let mut budget = UploadBudget::default();
         let claim = budget.claim(4097, 8192)?;
         assert_eq!(budget.reservations().disk_bytes, 8192);
@@ -157,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_allocation_abandons_only_its_own_future_promise() -> io::Result<()> {
+    fn test_failed_allocation_abandons_only_its_own_future_promise() -> io::Result<()> {
         let mut budget = UploadBudget::default();
         let retained = budget.claim(4096, 4096)?;
         let failed = budget.claim(8192, 8192)?;
@@ -173,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn application_and_builder_promises_share_the_inclusive_headroom_boundary() {
+    fn test_application_and_builder_promises_share_the_inclusive_headroom_boundary() {
         let applications = Reservations {
             memory_mib: 256,
             disk_bytes: 64 * 1024 * 1024,
@@ -191,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn overflow_cannot_make_an_unrepresentable_reservation_fit() {
+    fn test_overflow_cannot_make_an_unrepresentable_reservation_fit() {
         let reserved = Reservations {
             memory_mib: u64::MAX,
             disk_bytes: u64::MAX,

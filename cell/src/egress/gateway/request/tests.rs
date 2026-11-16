@@ -1,6 +1,7 @@
+use std::{collections::BTreeMap, error::Error};
+
 use super::*;
 use crate::egress::gateway::PROXY_ADDRESS;
-use std::{collections::BTreeMap, error::Error};
 
 fn routes() -> Result<BTreeMap<String, BrokerRoute>> {
     let route: BrokerRoute = serde_json::from_value(serde_json::json!({
@@ -14,7 +15,7 @@ fn routes() -> Result<BTreeMap<String, BrokerRoute>> {
 }
 
 #[test]
-fn broker_rewrites_only_the_granted_route_and_removes_caller_authority() -> Result {
+fn test_broker_rewrites_only_the_granted_route_and_removes_caller_authority() -> Result {
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static(PROXY_ADDRESS));
     for (name, value) in [
@@ -67,7 +68,7 @@ fn broker_rewrites_only_the_granted_route_and_removes_caller_authority() -> Resu
 }
 
 #[test]
-fn broker_denies_encoded_paths_unknown_routes_methods_and_authority_overrides() -> Result {
+fn test_broker_denies_encoded_paths_unknown_routes_methods_and_authority_overrides() -> Result {
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static(PROXY_ADDRESS));
     let routes = routes()?;
@@ -116,8 +117,8 @@ fn broker_denies_encoded_paths_unknown_routes_methods_and_authority_overrides() 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 #[test]
-fn proxy_target_uses_a_canonical_origin_authority_and_strips_proxy_and_forwarding_headers() -> Result
-{
+fn test_proxy_target_uses_a_canonical_origin_authority_and_strips_proxy_and_forwarding_headers()
+-> Result {
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static("EXAMPLE.com"));
     headers.insert(
@@ -147,7 +148,7 @@ fn proxy_target_uses_a_canonical_origin_authority_and_strips_proxy_and_forwardin
 }
 
 #[test]
-fn ambiguous_host_fields_framing_and_upgrade_tokens_are_rejected() -> Result {
+fn test_ambiguous_host_fields_framing_and_upgrade_tokens_are_rejected() -> Result {
     let uri: Uri = "http://example.com/".parse()?;
     let mut baseline = HeaderMap::new();
     baseline.insert(header::HOST, HeaderValue::from_static("example.com"));
@@ -180,7 +181,7 @@ fn ambiguous_host_fields_framing_and_upgrade_tokens_are_rejected() -> Result {
 }
 
 #[test]
-fn connect_requires_an_exact_matching_authority_without_a_request_body() -> Result {
+fn test_connect_requires_an_exact_matching_authority_without_a_request_body() -> Result {
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static("example.com"));
     let prepared = prepare(&Method::CONNECT, &"example.com:443".parse()?, &headers)?;

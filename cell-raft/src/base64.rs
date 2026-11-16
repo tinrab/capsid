@@ -1,5 +1,3 @@
-//! Standard base64, used to carry binary changesets in JSON commands.
-
 use std::io;
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -28,12 +26,14 @@ pub(crate) fn decode(text: &str) -> io::Result<Vec<u8>> {
     if !text.len().is_multiple_of(4) {
         return Err(invalid());
     }
+
     let mut output = Vec::with_capacity(text.len() / 4 * 3);
     for chunk in text.as_bytes().chunks(4) {
         let padding = chunk.iter().rev().take_while(|byte| **byte == b'=').count();
         if padding > 2 {
             return Err(invalid());
         }
+
         let mut value = 0u32;
         for (index, byte) in chunk.iter().enumerate() {
             let digit = if index >= 4 - padding {
@@ -46,6 +46,7 @@ pub(crate) fn decode(text: &str) -> io::Result<Vec<u8>> {
             };
             value |= digit << (18 - 6 * index);
         }
+
         let bytes = value.to_be_bytes();
         output.extend_from_slice(&bytes[1..4 - padding]);
     }
@@ -55,7 +56,7 @@ pub(crate) fn decode(text: &str) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn round_trips_every_length() {
+    fn test_round_trips_every_length() {
         for length in 0..64 {
             let bytes: Vec<u8> = (0..length).map(|value| (value * 37) as u8).collect();
             assert_eq!(super::decode(&super::encode(&bytes)).ok(), Some(bytes));

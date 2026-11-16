@@ -1,12 +1,11 @@
-//! Shared admission for incoming and outgoing streams, with bounded control waiters.
-
 use std::sync::Arc;
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::time::Instant;
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::Instant,
+};
 
-use crate::config::Validated;
-use crate::{Error, Result};
+use crate::{Error, Result, config::Validated};
 
 pub(crate) struct Permits {
     _stream: OwnedSemaphorePermit,

@@ -1,4 +1,6 @@
-//! Reconcile accepted checkpoint intent without repeating guest execution or restore admission.
+use std::{fs, io, path::Path};
+
+use serde::Deserialize;
 
 use super::{CaptureIntent, Manifest, Record, State, directory, invalid};
 use crate::{
@@ -9,8 +11,6 @@ use crate::{
     versions,
     worker::Worker,
 };
-use serde::Deserialize;
-use std::{fs, io, path::Path};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,9 +80,11 @@ pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) ->
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error),
                 }
+
                 if root.join("checkpoints").try_exists()? {
                     fs::File::open(root.join("checkpoints"))?.sync_all()?;
                 }
+
                 record.manifest = None;
                 record.state = State::Deleted;
             }
@@ -111,6 +113,7 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
         if failure.version != versions::STATE {
             return Err(invalid("unsupported checkpoint failure receipt"));
         }
+
         record.last_error = Some(failure.error.clone());
         record.state = State::Failed {
             error: failure.error,
@@ -118,12 +121,14 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
         };
         return Ok(());
     }
+
     let snapshot: Snapshot = host::read_json(&attempt.join("status.json"))?;
     if snapshot.attempt != record.source_attempt {
         return Err(invalid(
             "checkpoint source observation changed attempt identity",
         ));
     }
+
     let manifest_file = directory(root, record.id).join("manifest.json");
     let old_boot = snapshot.host_boot_id != host::boot_id()?;
     let terminated = old_boot
@@ -142,12 +147,14 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
             {
                 return Err(invalid("checkpoint manifest changed its accepted owner"));
             }
+
             let config: SupervisorConfig = host::read_json(&attempt.join("supervisor.json"))?;
             if manifest.spec != config.spec {
                 return Err(invalid(
                     "checkpoint manifest changed instance configuration",
                 ));
             }
+
             manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
             Ok(manifest)
         })();

@@ -1,3 +1,5 @@
+use std::error::Error;
+
 use super::*;
 use crate::{
     checkpoint::Artifact,
@@ -10,7 +12,6 @@ use crate::{
     template::{CreateRequest, Manifest, State},
     versions,
 };
-use std::error::Error;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -19,6 +20,7 @@ struct Fixture {
     store: ControllerStore,
     pool: Record,
 }
+
 impl Fixture {
     fn create() -> Result<Self> {
         let directory = tempfile::tempdir()?;
@@ -76,6 +78,7 @@ impl Fixture {
             pool,
         })
     }
+
     fn ready_member(&mut self) -> Result<(Member, Instance)> {
         let member = self
             .store
@@ -113,6 +116,7 @@ impl Fixture {
         let ready = super::member(&self.store.connection, member.run_request)?;
         Ok((ready, self.store.get(&instance.id.to_string())?))
     }
+
     fn claim(&mut self) -> Result<Claim> {
         Ok(self.store.claim_pool(
             "agents",

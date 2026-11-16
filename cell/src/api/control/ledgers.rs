@@ -1,4 +1,4 @@
-//! Ledger catalogue and operator entries.
+use serde_json::Value;
 
 use super::Owners;
 use crate::{
@@ -6,9 +6,8 @@ use crate::{
     guest, host,
     ledger::Writer,
 };
-use serde_json::Value;
 
-pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners { root, store, .. } = owners;
     match action {
         Action::LedgerCreate(request) => {

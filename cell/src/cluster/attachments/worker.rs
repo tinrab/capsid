@@ -1,4 +1,14 @@
-//! Worker-owned attachment execution with no controller database or inbound port.
+use std::{
+    collections::BTreeMap,
+    io,
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
+
+use axum::http::Method;
+use tokio::{io::AsyncWriteExt, sync::watch, task::JoinSet};
 
 use super::{
     super::{sessions::Session, transport, worker::load_membership},
@@ -16,22 +26,13 @@ use crate::{
     worker::ManagementHandle,
     workspace::{data::NODE_LIMIT, storage},
 };
-use axum::http::Method;
-use std::{
-    collections::BTreeMap,
-    io,
-    os::unix::net::UnixStream,
-    path::{Path, PathBuf},
-    thread,
-    time::Duration,
-};
-use tokio::{io::AsyncWriteExt, sync::watch, task::JoinSet};
 
 pub(crate) struct Task {
     session: watch::Sender<Option<Session>>,
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
+
 impl Task {
     pub(crate) fn start(root: PathBuf, management: ManagementHandle) -> Self {
         let (session, mut current) = watch::channel(None);
@@ -46,6 +47,7 @@ impl Task {
                         active.remove(&id);
                     }
                 }
+
                 let selected = *current.borrow_and_update();
                 if let Some(session) = selected {
                     let polling = async {
@@ -80,9 +82,11 @@ impl Task {
                             if active.values().filter(|value| **value == data).count() >= limit {
                                 continue;
                             }
+
                             if active.insert(ticket.id, data).is_some() {
                                 continue;
                             }
+
                             let directory = root.clone();
                             let management = management.clone();
                             channels.spawn(async move {
@@ -103,6 +107,7 @@ impl Task {
                     _=tokio::time::sleep(Duration::from_millis(100))=>{},
                 }
             }
+
             channels.abort_all();
             while channels.join_next().await.is_some() {}
         });
@@ -112,6 +117,7 @@ impl Task {
             task,
         }
     }
+
     pub(crate) fn direct(&self, management: ManagementHandle) -> super::direct::worker::Context {
         super::direct::worker::Context {
             current: self.session.subscribe(),
@@ -129,13 +135,14 @@ impl Task {
             }
         });
     }
+
     pub(crate) async fn shutdown(self) {
         let _ = self.stop.send(true);
         let _ = self.task.await;
     }
 }
 
-pub(super) enum Prepared {
+pub(crate) enum Prepared {
     Tcp(UnixStream),
     Managed {
         request: cell_protocol::copy::Request,
@@ -163,10 +170,11 @@ fn validate_workspace_action(action: &cell_protocol::GuestAction) -> io::Result<
     Ok(())
 }
 
-pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Result<Prepared> {
+pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Result<Prepared> {
     if let Operation::WorkspaceClient { action, .. } = &ticket.operation {
         validate_workspace_action(action)?;
     }
+
     let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
     if journal.node_id().map_err(io::Error::other)? != ticket.target.node
         || ticket.target.node != session.node
@@ -176,6 +184,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             "attachment belongs to another node",
         ));
     }
+
     let instance = journal.execution_instance(ticket.target.instance)?;
     if let Operation::ManagedCopy { request_id, action } = &ticket.operation {
         cell_files::validate_copy_action(action)?;
@@ -211,6 +220,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             staging: root.join("management").join(intent.id.to_string()),
         });
     }
+
     if !journal
         .execution_attempts(instance.id)?
         .iter()
@@ -221,6 +231,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             "attachment attempt is not in accepted worker intent",
         ));
     }
+
     let directory = root
         .join("attempts")
         .join(ticket.target.attempt.to_string());
@@ -241,12 +252,14 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         cell_protocol::write_frame(&mut bytes, &log.chunk(offset))?;
         return Ok(Prepared::Result(bytes));
     }
+
     if instance.attempt != ticket.target.attempt || instance.desired != DesiredState::Running {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "attachment attempt is no longer current and running",
         ));
     }
+
     let snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
     if snapshot.attempt != ticket.target.attempt
         || snapshot.host_boot_id != host::boot_id()?
@@ -257,6 +270,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             "attachment VM supervisor is not live",
         ));
     }
+
     let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
     let socket = Channel::of(root, &config);
     match &ticket.operation {
@@ -281,6 +295,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     "workspace data ticket changed authority",
                 ));
             }
+
             let channel = storage::endpoint(root, &instance)?;
             Ok(Prepared::WorkspaceData(crate::workspace::data::admit(
                 &channel, grant,
@@ -293,6 +308,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     "workspace RPC differs from the authorized storage execution",
                 ));
             }
+
             let channel = storage::endpoint(root, &instance)?;
             let response = storage::exchange(&channel, request)?;
             let mut bytes = Vec::new();
@@ -317,6 +333,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     "TCP attachment requires the current ready attempt and declared port",
                 ));
             }
+
             let mut wire = socket.connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
             cell_protocol::write_frame(
                 &mut wire,
@@ -333,6 +350,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             {
                 return Err(io::Error::other("guest rejected declared TCP attachment"));
             }
+
             let socket: UnixStream = wire.into_socket().into();
             socket.set_read_timeout(None)?;
             socket.set_write_timeout(None)?;
@@ -372,6 +390,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     "guest action is not an authorized attachment operation",
                 ));
             }
+
             let result = socket.request(ticket.target.attempt, request_id, action.clone())?;
             let mut bytes = Vec::new();
             cell_protocol::write_frame(&mut bytes, &result)?;
@@ -420,9 +439,7 @@ async fn serve(
     answer(root, session, ticket, channel, management).await
 }
 
-/// The one post-claim step shared by brokered and direct attachments: prepare the guest
-/// side, report the outcome in a single handshake frame, then transfer.
-pub(super) async fn answer<
+pub(crate) async fn answer<
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 >(
     root: &Path,
@@ -547,6 +564,7 @@ fn wait_management_image(
         if cancel.is_cancelled() {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
+
         let intent = journal
             .management_intents()?
             .into_iter()
@@ -569,6 +587,7 @@ fn wait_management_image(
                 "management grant closed before image installation",
             ));
         }
+
         if intent.runtime_image.as_ref().is_none_or(|image| {
             root.join("images")
                 .join(image)
@@ -577,6 +596,7 @@ fn wait_management_image(
         }) {
             return Ok(());
         }
+
         thread::sleep(Duration::from_millis(100));
     }
 }

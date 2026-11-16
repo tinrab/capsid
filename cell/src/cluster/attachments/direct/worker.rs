@@ -1,10 +1,3 @@
-use super::{Action, Grant, Reply, Request, Ticket, read};
-use crate::{
-    client::Stream,
-    cluster::{self, transport, worker::load_membership},
-    worker::ManagementHandle,
-};
-use axum::http::Method;
 use std::{
     io,
     os::fd::{AsFd, OwnedFd},
@@ -12,7 +5,16 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+
+use axum::http::Method;
 use tokio::sync::watch;
+
+use super::{Action, Grant, Reply, Request, Ticket, read};
+use crate::{
+    client::Stream,
+    cluster::{self, transport, worker::load_membership},
+    worker::ManagementHandle,
+};
 
 #[derive(Clone)]
 pub(crate) struct Context {
@@ -53,11 +55,12 @@ async fn disconnected(descriptor: Arc<OwnedFd>) -> io::Result<()> {
         ) {
             return Ok(());
         }
+
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
-pub(in crate::cluster) async fn serve<T>(
+pub(crate) async fn serve<T>(
     root: PathBuf,
     mut stream: tokio_rustls::server::TlsStream<T>,
     mut context: Context,
@@ -95,6 +98,7 @@ where
             "attachment certificate differs from this worker or its admission lifetime",
         ));
     }
+
     let descriptor = Arc::new(stream.get_ref().0.as_fd().try_clone_to_owned()?);
     let ticket: Ticket = tokio::time::timeout(Duration::from_secs(3), read(&mut stream))
         .await
@@ -108,6 +112,7 @@ where
             "attachment payload differs from its signed operation",
         ));
     }
+
     let mut request = Request {
         session: selected,
         ticket: ticket.id,
@@ -119,6 +124,7 @@ where
             if control(&root, &request).await?.ready {
                 return Ok::<(), io::Error>(());
             }
+
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
@@ -132,6 +138,7 @@ where
         let _ = control(&root, &request).await;
         return Err(error);
     }
+
     request.action = Action::Check;
     let disconnect_on_fin = !matches!(
         &ticket.operation,

@@ -1,3 +1,7 @@
+use std::{error::Error, num::NonZeroU64};
+
+use serde_json::json;
+
 use super::*;
 use crate::{
     domain::{AttemptId, InstanceSpec, Isolation, NamedCreation, OperationKind, Runtime},
@@ -5,8 +9,6 @@ use crate::{
     ledger::Binding,
     workload::AcquisitionState,
 };
-use serde_json::json;
-use std::{error::Error, num::NonZeroU64};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -71,7 +73,7 @@ fn denied(result: std::result::Result<(String, Workload), StoreError>) -> bool {
 }
 
 #[test]
-fn children_stay_within_their_parents_budget_and_replay_by_request() -> Result {
+fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     store.create_ledger(
@@ -144,7 +146,7 @@ fn children_stay_within_their_parents_budget_and_replay_by_request() -> Result {
 }
 
 #[test]
-fn children_run_on_their_parents_runtime_and_isolation() -> Result {
+fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     store.create_ledger(
@@ -168,7 +170,7 @@ fn children_run_on_their_parents_runtime_and_isolation() -> Result {
 }
 
 #[test]
-fn a_sandbox_without_a_budget_cannot_start_children() -> Result {
+fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     store.create_ledger(
@@ -188,7 +190,7 @@ fn a_sandbox_without_a_budget_cannot_start_children() -> Result {
 }
 
 #[test]
-fn children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
+fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     store.create_ledger(
@@ -217,7 +219,6 @@ fn budget_of(cpu: u16, memory: u32) -> Budget {
     }
 }
 
-/// Start `child`'s replica as the workload runtime would, with its budget.
 fn bind(
     store: &mut ControllerStore,
     child: &Workload,
@@ -255,7 +256,7 @@ fn lead(name: &str, children: Budget) -> std::result::Result<Spec, serde_json::E
 }
 
 #[test]
-fn nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() -> Result {
+fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     store.create_ledger(
@@ -300,7 +301,7 @@ fn nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() -> Resu
 }
 
 #[test]
-fn trees_stop_four_levels_below_the_operators_sandbox() -> Result {
+fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     store.create_ledger(
@@ -329,7 +330,7 @@ fn trees_stop_four_levels_below_the_operators_sandbox() -> Result {
 }
 
 #[test]
-fn children_never_reach_policies_or_brokers_their_parent_lacks() {
+fn test_children_never_reach_policies_or_brokers_their_parent_lacks() {
     use crate::egress::{EgressPolicy, access::Reference};
     let reference = |id| Reference {
         id: uuid::Uuid::from_u128(id),
@@ -358,7 +359,7 @@ fn children_never_reach_policies_or_brokers_their_parent_lacks() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn commands_reach_only_a_parents_own_running_children_in_their_current_attempt() -> Result {
+fn test_commands_reach_only_a_parents_own_running_children_in_their_current_attempt() -> Result {
     use crate::{
         guest::{ChildOperation, GuestCall, GuestOperation, execute},
         runs::RunError,

@@ -7,7 +7,6 @@ use std::{
     time::Duration,
 };
 
-use crate::{admission::Permits, traffic::Traffic};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     time::{Instant, Sleep},
@@ -17,10 +16,8 @@ use tokio_util::{
     sync::CancellationToken,
 };
 
-/// A leased, binary byte stream with an absolute deadline and byte budget.
-///
-/// Dropping it resets unfinished I/O and releases its stream permit. Write shutdown
-/// half-closes the stream; reads may continue until response completion or deadline.
+use crate::{admission::Permits, traffic::Traffic};
+
 pub struct Stream {
     inner: Compat<libp2p::Stream>,
     read: Guard,
@@ -51,7 +48,6 @@ impl Stream {
         }
     }
 
-    /// Send one length-prefixed binary frame. Does not imply remote processing.
     pub async fn write_frame(&mut self, bytes: &[u8]) -> io::Result<()> {
         if bytes.len() > self.frame_bytes {
             return Err(io::Error::new(
@@ -59,13 +55,13 @@ impl Stream {
                 "frame exceeds configured limit",
             ));
         }
+
         let length = u32::try_from(bytes.len()).map_err(io::Error::other)?;
         self.write_u32(length).await?;
         self.write_all(bytes).await?;
         self.flush().await
     }
 
-    /// Read exactly one bounded frame without waiting for peer EOF afterward.
     pub async fn read_frame(&mut self) -> io::Result<Vec<u8>> {
         let length = self.read_u32().await? as usize;
         if length > self.frame_bytes {
@@ -74,6 +70,7 @@ impl Stream {
                 "frame exceeds configured limit",
             ));
         }
+
         let mut bytes = vec![0; length];
         self.read_exact(&mut bytes).await?;
         Ok(bytes)
@@ -125,6 +122,7 @@ impl Guard {
                 "peer runtime cancelled stream",
             ));
         }
+
         if self.deadline.as_mut().poll(cx).is_ready() {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -147,6 +145,7 @@ impl Guard {
         if count > 0 {
             return Poll::Ready(Ok(count));
         }
+
         self.ready.as_mut().reset(next);
         if self.ready.as_mut().poll(cx).is_ready() {
             cx.waker().wake_by_ref();
@@ -165,9 +164,11 @@ impl AsyncRead for Stream {
         if buffer.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
+
         if self.remaining == 0 {
             return Poll::Ready(Err(io::Error::other("peer stream byte budget exhausted")));
         }
+
         let maximum = usize::try_from(self.remaining)
             .unwrap_or(usize::MAX)
             .min(buffer.remaining());
@@ -192,9 +193,11 @@ impl AsyncWrite for Stream {
         if bytes.is_empty() {
             return Poll::Ready(Ok(0));
         }
+
         if self.remaining == 0 {
             return Poll::Ready(Err(io::Error::other("peer stream byte budget exhausted")));
         }
+
         let maximum = usize::try_from(self.remaining)
             .unwrap_or(usize::MAX)
             .min(bytes.len());

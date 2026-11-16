@@ -1,19 +1,20 @@
-//! Trusted feasibility fixture: serve one chrooted SFTP session over vsock.
+use std::{
+    collections::BTreeMap,
+    env,
+    fs::{self, File},
+    io::{self, Read as _, Write as _},
+    net::Shutdown,
+    os::{fd::OwnedFd, unix::process::CommandExt as _},
+    path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
-use std::collections::BTreeMap;
-use std::env;
-use std::fs::{self, File};
-use std::io::{self, Read as _, Write as _};
-use std::net::Shutdown;
-use std::os::fd::OwnedFd;
-use std::os::unix::process::CommandExt as _;
-use std::path::Path;
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
-
-use nix::sys::quota::{self, Dqblk, QuotaType, QuotaValidFlags};
-use nix::unistd::{self, Gid, Uid};
+use nix::{
+    sys::quota::{self, Dqblk, QuotaType, QuotaValidFlags},
+    unistd::{self, Gid, Uid},
+};
 use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
 
 fn mount_client(port: u32, target: &str, remote: &str, options: &str) -> io::Result<()> {
@@ -77,6 +78,7 @@ fn mount_client(port: u32, target: &str, remote: &str, options: &str) -> io::Res
     if child.try_wait()?.is_none() {
         child.kill()?;
     }
+
     child.wait()?;
     drop(input);
     let _ = stream.shutdown(Shutdown::Both);
@@ -126,6 +128,7 @@ fn open_disconnected(path: &str, ready: &str, release: &str) -> io::Result<()> {
             "open-handle fixture requires a nonempty file",
         ));
     }
+
     fs::write(ready, b"ready")?;
     let deadline = Instant::now() + Duration::from_secs(30);
     while !Path::new(release).try_exists()? {
@@ -135,6 +138,7 @@ fn open_disconnected(path: &str, ready: &str, release: &str) -> io::Result<()> {
                 "open-handle release missing",
             ));
         }
+
         thread::sleep(Duration::from_millis(10));
     }
     match file.read(&mut byte) {
@@ -150,6 +154,7 @@ fn main() -> io::Result<()> {
     if args.len() == 3 && args[1] == "journal-counts" {
         return journal_counts(&args[2]);
     }
+
     if args.len() == 4 && args[1] == "journal-session" {
         let journal = journal(&args[2])?;
         let session = journal
@@ -162,9 +167,11 @@ fn main() -> io::Result<()> {
         );
         return Ok(());
     }
+
     if args.len() == 5 && args[1] == "assert-open-disconnected" {
         return open_disconnected(&args[2], &args[3], &args[4]);
     }
+
     if args.len() == 4 && args[1] == "assert-data-denied" {
         let mut wire = VsockStream::connect_with_cid_port(
             VMADDR_CID_HOST,
@@ -196,6 +203,7 @@ fn main() -> io::Result<()> {
             Err(error) => Err(error),
         };
     }
+
     if args.len() == 3 && args[1] == "quota-status" {
         let limit = quota::quotactl_get(QuotaType::USRQUOTA, args[2].as_str(), 65534)?;
         println!(
@@ -209,6 +217,7 @@ fn main() -> io::Result<()> {
         );
         return Ok(());
     }
+
     if args.len() == 5 && args[1] == "quota" {
         let mut limit = Dqblk::default();
         let bytes = args[3].parse::<u64>().map_err(io::Error::other)?;
@@ -223,6 +232,7 @@ fn main() -> io::Result<()> {
         )?;
         return Ok(());
     }
+
     if args.len() == 6 && args[1] == "mount" {
         return mount_client(
             args[2].parse().map_err(io::Error::other)?,
@@ -231,6 +241,7 @@ fn main() -> io::Result<()> {
             &args[5],
         );
     }
+
     if args.len() == 3 && args[1] == "assert-disconnected" {
         return match fs::read(&args[2]) {
             Err(error) if matches!(error.raw_os_error(), Some(5 | 107)) => {
@@ -242,15 +253,18 @@ fn main() -> io::Result<()> {
             ))),
         };
     }
+
     if args.len() == 4 && args[1] == "publish" {
         let temporary = format!("{}.tmp", args[2]);
         fs::write(&temporary, args[3].as_bytes())?;
         File::open(&temporary)?.sync_all()?;
         return fs::rename(&temporary, &args[2]);
     }
+
     if args.len() != 4 || !matches!(args[3].as_str(), "writer" | "reader") {
         return Err(io::Error::other("usage: probe ROOT PORT writer|reader"));
     }
+
     let port = args[2].parse::<u32>().map_err(io::Error::other)?;
     let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, port)?;
     listener.set_nonblocking(true)?;
@@ -266,6 +280,7 @@ fn main() -> io::Result<()> {
                 if Instant::now() >= deadline {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "no fixture client"));
                 }
+
                 thread::sleep(Duration::from_millis(10));
             }
             Err(error) => return Err(error),
@@ -286,6 +301,7 @@ fn main() -> io::Result<()> {
     if args[3] == "reader" {
         command.arg("-R");
     }
+
     let error = command
         .env_clear()
         .stdin(Stdio::from(input))

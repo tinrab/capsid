@@ -1,5 +1,3 @@
-//! Exercise installed defaults and local startup through the real executable.
-
 #![cfg(target_os = "linux")]
 
 use std::{
@@ -145,7 +143,7 @@ impl Installed {
 }
 
 #[test]
-fn installed_local_context_discovers_its_socket() -> Result<(), Box<dyn Error>> {
+fn test_installed_local_context_discovers_its_socket() -> Result<(), Box<dyn Error>> {
     let installed = Installed::create()?;
     let output = installed.run(&["context", "inspect", "local"])?;
     assert!(
@@ -162,7 +160,8 @@ fn installed_local_context_discovers_its_socket() -> Result<(), Box<dyn Error>> 
 }
 
 #[test]
-fn up_uses_installed_service_and_ignores_active_remote_context() -> Result<(), Box<dyn Error>> {
+fn test_up_uses_installed_service_and_ignores_active_remote_context() -> Result<(), Box<dyn Error>>
+{
     let installed = Installed::create()?;
     assert!(
         installed
@@ -205,7 +204,7 @@ fn up_uses_installed_service_and_ignores_active_remote_context() -> Result<(), B
 }
 
 #[test]
-fn changing_service_requires_an_explicit_socket() -> Result<(), Box<dyn Error>> {
+fn test_changing_service_requires_an_explicit_socket() -> Result<(), Box<dyn Error>> {
     let installed = Installed::create()?;
     let output = installed.run(&["up", "--unit", "another.service"])?;
     assert_eq!(output.status.code(), Some(1));
@@ -215,7 +214,7 @@ fn changing_service_requires_an_explicit_socket() -> Result<(), Box<dyn Error>> 
 }
 
 #[test]
-fn linked_receipt_is_rejected_instead_of_switching_targets() -> Result<(), Box<dyn Error>> {
+fn test_linked_receipt_is_rejected_instead_of_switching_targets() -> Result<(), Box<dyn Error>> {
     let installed = Installed::create()?;
     let receipt = installed.root.path().join("installation.json");
     fs::rename(&receipt, installed.root.path().join("other.json"))?;
@@ -227,7 +226,7 @@ fn linked_receipt_is_rejected_instead_of_switching_targets() -> Result<(), Box<d
 }
 
 #[test]
-fn uninstalled_up_explains_how_to_install() -> Result<(), Box<dyn Error>> {
+fn test_uninstalled_up_explains_how_to_install() -> Result<(), Box<dyn Error>> {
     let output = execute(Command::new(env!("CARGO_BIN_EXE_cell")).arg("up"))?;
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--user --diagnostic-unjailed"));
@@ -235,7 +234,7 @@ fn uninstalled_up_explains_how_to_install() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn up_rejects_a_socket_owned_by_a_different_process() -> Result<(), Box<dyn Error>> {
+fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result<(), Box<dyn Error>> {
     let installed = Installed::create()?;
     let server = installed.health(br#"{"api_version":1,"mode":"diagnostic_unjailed"}"#, 1)?;
     let output = execute(installed.command().arg("up").env("CELL_TEST_MAIN_PID", "1"))?;
@@ -248,7 +247,7 @@ fn up_rejects_a_socket_owned_by_a_different_process() -> Result<(), Box<dyn Erro
 }
 
 #[test]
-fn up_rejects_an_unsupported_health_api_version() -> Result<(), Box<dyn Error>> {
+fn test_up_rejects_an_unsupported_health_api_version() -> Result<(), Box<dyn Error>> {
     let installed = Installed::create()?;
     let server = installed.health(br#"{"api_version":99,"mode":"diagnostic_unjailed"}"#, 1)?;
     let output = installed.run(&["up"])?;
@@ -259,7 +258,7 @@ fn up_rejects_an_unsupported_health_api_version() -> Result<(), Box<dyn Error>> 
 }
 
 #[test]
-fn up_rejects_a_mode_that_differs_from_its_installation() -> Result<(), Box<dyn Error>> {
+fn test_up_rejects_a_mode_that_differs_from_its_installation() -> Result<(), Box<dyn Error>> {
     let installed = Installed::create()?;
     let server = installed.health(br#"{"api_version":1,"mode":"jailed"}"#, 1)?;
     let output = installed.run(&["up"])?;
@@ -270,7 +269,7 @@ fn up_rejects_a_mode_that_differs_from_its_installation() -> Result<(), Box<dyn 
 }
 
 #[test]
-fn fifo_receipt_is_rejected_without_waiting_for_a_writer() -> Result<(), Box<dyn Error>> {
+fn test_fifo_receipt_is_rejected_without_waiting_for_a_writer() -> Result<(), Box<dyn Error>> {
     let installed = Installed::create()?;
     let receipt = installed.root.path().join("installation.json");
     fs::remove_file(&receipt)?;

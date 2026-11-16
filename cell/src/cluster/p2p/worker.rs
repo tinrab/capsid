@@ -1,10 +1,3 @@
-//! Worker ownership of peer streams and current Cell authorization leases.
-
-use crate::{
-    cluster::{self, peers, sessions::Session},
-    node::Ingress,
-    versions,
-};
 use std::{io, path::PathBuf};
 
 use cell_p2p::PeerId;
@@ -15,8 +8,13 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::Network;
+use crate::{
+    cluster::{self, peers, sessions::Session},
+    node::Ingress,
+    versions,
+};
 
-pub(in crate::cluster) struct Task {
+pub(crate) struct Task {
     peer: PeerId,
     stop: CancellationToken,
     task: JoinHandle<io::Result<()>>,
@@ -38,6 +36,7 @@ impl Task {
         if direct.is_some() {
             network.require_data()?;
         }
+
         // Leave capacity for the authority checks and the worker's control reports.
         let data_streams = status
             .limits
@@ -112,6 +111,7 @@ fn report_stream(result: Result<io::Result<()>, tokio::task::JoinError>, failure
                 error.to_string().chars().take(512).collect::<String>()
             );
         }
+
         *failures = failures.saturating_add(1);
     }
 }

@@ -1,13 +1,12 @@
-//! Shared workspaces and their attachments.
+use serde_json::Value;
 
 use super::Owners;
 use crate::{
     api::{Action, ApiError, encode},
     workspace::data,
 };
-use serde_json::Value;
 
-pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners { root, store, .. } = owners;
     match action {
         Action::WorkspaceCreate(request) => encode(store.create_workspace(request)?),

@@ -1,12 +1,3 @@
-//! Update only tables whose boot, attempt, and subnet ownership match the journal.
-
-use super::{Lease, NetworkLease, SLOTS, command};
-use crate::{
-    cluster, host,
-    supervisor::{ProcessState, Snapshot},
-    versions,
-};
-use rustix::fs::MetadataExt;
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -16,7 +7,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(in crate::egress) fn apply_existing(
+use rustix::fs::MetadataExt;
+
+use super::{Lease, NetworkLease, SLOTS, command};
+use crate::{
+    cluster, host,
+    supervisor::{ProcessState, Snapshot},
+    versions,
+};
+
+pub(crate) fn apply_existing(
     root: &Path,
     addresses: &BTreeSet<Ipv4Addr>,
     apply: bool,
@@ -35,6 +35,7 @@ pub(in crate::egress) fn apply_existing(
         if count >= usize::from(SLOTS) {
             return Err(io::Error::other("too many network attempt directories"));
         }
+
         let directory = entry?.path();
         let lease: Lease = match cluster::private_read(&directory.join("network.json")) {
             Ok(lease) => lease,
@@ -44,6 +45,7 @@ pub(in crate::egress) fn apply_existing(
         if lease.host_boot_id != boot || !lease.public_egress && lease.restricted.is_none() {
             continue;
         }
+
         if directory.file_name().and_then(|name| name.to_str()) != Some(&lease.attempt.to_string())
             || lease.schema_version != versions::STATE
             || lease.slot >= SLOTS
@@ -51,11 +53,14 @@ pub(in crate::egress) fn apply_existing(
         {
             return Err(io::Error::other("invalid node network lease ownership"));
         }
+
         leases.push((directory, lease));
     }
+
     if leases.is_empty() {
         return Ok(());
     }
+
     let tables: serde_json::Value =
         serde_json::from_slice(&command(&[], &["nft", "-json", "list", "tables"], None)?)?;
     for (directory, lease) in leases {
@@ -84,9 +89,11 @@ pub(in crate::egress) fn apply_existing(
                     "execution may be live without its node protection table",
                 ));
             }
+
             // A preparing supervisor refreshes protection after creating its table.
             continue;
         }
+
         if addresses.contains(&lease.options.dns_upstream) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -139,6 +146,7 @@ fn merged_set(
             "refusing to update foreign network protection",
         ));
     }
+
     let protected =
         set("protected4").ok_or_else(|| io::Error::other("missing node protection set"))?;
     let mut merged = addresses.clone();
@@ -156,6 +164,7 @@ fn merged_set(
             merged.insert(address.parse().map_err(io::Error::other)?);
         }
     }
+
     if merged.len() > 4096 {
         return Err(io::Error::other("too many node protection elements"));
     }
@@ -181,14 +190,16 @@ fn update(lease: &Lease, addresses: &BTreeSet<Ipv4Addr>, prefix: &[String]) -> i
             lease.table()
         ));
     }
+
     command(prefix, &["nft", "-f", "-"], Some(&policy))?;
     Ok(())
 }
 
-pub(super) fn refresh(network: &NetworkLease) -> io::Result<()> {
+pub(crate) fn refresh(network: &NetworkLease) -> io::Result<()> {
     if !network.lease.public_egress && network.lease.restricted.is_none() {
         return Ok(());
     }
+
     let root = network
         .directory
         .parent()
@@ -202,6 +213,7 @@ pub(super) fn refresh(network: &NetworkLease) -> io::Result<()> {
             "network DNS upstream is protected",
         ));
     }
+
     if !addresses.is_empty() {
         update(&network.lease, &addresses, &network.node_prefix())?;
     }
@@ -211,12 +223,11 @@ pub(super) fn refresh(network: &NetworkLease) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::egress::NetworkOptions;
-    use crate::egress::linux::AttemptId;
+    use crate::egress::{NetworkOptions, linux::AttemptId};
 
     #[test]
-    fn update_preserves_old_protections_and_requires_table_and_subnet_ownership() -> io::Result<()>
-    {
+    fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership()
+    -> io::Result<()> {
         let lease = Lease {
             schema_version: versions::STATE,
             restricted: None,

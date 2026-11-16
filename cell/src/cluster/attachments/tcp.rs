@@ -1,12 +1,11 @@
-//! Translate authorized raw TCP attachment bytes to the existing guest framing.
-
-use std::io;
-use std::time::Duration;
+use std::{io, time::Duration};
 
 use cell_protocol::forwarding::DATA_LIMIT;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio::sync::watch;
-use tokio::time::Instant;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
+    sync::watch,
+    time::Instant,
+};
 
 const IDLE: Duration = Duration::from_secs(300);
 const LIFETIME: Duration = Duration::from_secs(24 * 3600);
@@ -21,7 +20,7 @@ async fn idle(mut activity: watch::Receiver<Instant>) {
     }
 }
 
-pub(super) async fn relay<A, B>(raw: &mut A, framed: &mut B) -> io::Result<()>
+pub(crate) async fn relay<A, B>(raw: &mut A, framed: &mut B) -> io::Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
@@ -41,6 +40,7 @@ where
                     outgoing.flush().await?;
                     return Ok::<_, io::Error>(());
                 }
+
                 outgoing.write_all(&buffer[..count]).await?;
                 outgoing.flush().await?;
                 activity.send_replace(Instant::now());
@@ -55,12 +55,14 @@ where
                     destination.shutdown().await?;
                     return Ok::<_, io::Error>(());
                 }
+
                 if count > buffer.len() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "oversized TCP data frame",
                     ));
                 }
+
                 incoming.read_exact(&mut buffer[..count]).await?;
                 destination.write_all(&buffer[..count]).await?;
                 destination.flush().await?;

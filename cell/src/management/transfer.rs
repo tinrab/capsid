@@ -1,10 +1,3 @@
-//! Staged management copy shared by standalone controllers and enrolled workers.
-use crate::runtime::{Channel, DeadlineStream};
-use cell_files::Snapshot;
-use cell_protocol::{
-    copy::{self, Ack, Action as CopyAction, Receipt, Response},
-    read_frame, write_frame,
-};
 use std::{
     io::{self, Read},
     net::Shutdown,
@@ -14,18 +7,26 @@ use std::{
     thread::{self, Builder},
     time::Duration,
 };
+
+use cell_files::Snapshot;
+use cell_protocol::{
+    copy::{self, Ack, Action as CopyAction, Receipt, Response},
+    read_frame, write_frame,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     time::Sleep,
 };
 use tokio_util::{io::SyncIoBridge, sync::CancellationToken};
 
+use crate::runtime::{Channel, DeadlineStream};
+
 pub(crate) trait Control {
     fn ready(&self) -> io::Result<Channel>;
+
     fn finish(&self, receipt: Option<&Receipt>) -> io::Result<()>;
 }
 
-/// Call on a blocking thread. The owner must outlive this call, including errors.
 pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
     inner: T,
     staging: PathBuf,
@@ -123,6 +124,7 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
             if let Some(snapshot) = snapshot {
                 snapshot.send(&mut wire)?;
             }
+
             write_frame(
                 &mut wire,
                 &Response::Complete {
@@ -215,6 +217,7 @@ struct DeadlineIo<T> {
     deadline: Pin<Box<Sleep>>,
     cancel: Pin<Box<tokio_util::sync::WaitForCancellationFutureOwned>>,
 }
+
 impl<T> DeadlineIo<T> {
     fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
         if Future::poll(self.cancel.as_mut(), cx).is_ready() {
@@ -227,6 +230,7 @@ impl<T> DeadlineIo<T> {
         }
     }
 }
+
 impl<T: AsyncRead + Unpin> AsyncRead for DeadlineIo<T> {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -240,6 +244,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for DeadlineIo<T> {
         Pin::new(&mut this.inner).poll_read(cx, buffer)
     }
 }
+
 impl<T: AsyncWrite + Unpin> AsyncWrite for DeadlineIo<T> {
     fn poll_write(
         self: Pin<&mut Self>,
@@ -252,6 +257,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for DeadlineIo<T> {
         }
         Pin::new(&mut this.inner).poll_write(cx, bytes)
     }
+
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         if let Err(error) = this.check(cx) {
@@ -259,6 +265,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for DeadlineIo<T> {
         }
         Pin::new(&mut this.inner).poll_flush(cx)
     }
+
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
     }

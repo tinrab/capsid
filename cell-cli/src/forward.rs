@@ -1,15 +1,14 @@
-//! Loopback listener with one authorized API attachment for each TCP connection.
-
-use cell::{
-    client::Client,
-    domain::{DesiredState, Instance, ObservedState},
-};
 use std::{
     io,
     net::{Ipv4Addr, SocketAddrV4},
     num::NonZeroU16,
     str::FromStr,
     sync::Arc,
+};
+
+use cell::{
+    client::Client,
+    domain::{DesiredState, Instance, ObservedState},
 };
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 
@@ -18,8 +17,10 @@ pub struct Ports {
     local: u16,
     guest: NonZeroU16,
 }
+
 impl FromStr for Ports {
     type Err = String;
+
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let (local, guest) = value
             .split_once(':')
@@ -47,6 +48,7 @@ pub async fn resolve(client: &Client, target: &str, guest: NonZeroU16) -> io::Re
             "forward requires an instance name or UUID",
         ));
     }
+
     let instance: Instance = client.get(&format!("/v1/instances/{target}")).await?;
     if !matches!(
         instance.observed,
@@ -58,6 +60,7 @@ pub async fn resolve(client: &Client, target: &str, guest: NonZeroU16) -> io::Re
             "forward requires a running, ready instance",
         ));
     }
+
     if !instance
         .spec
         .published_ports
@@ -110,6 +113,7 @@ async fn listen(client: Client, instance: Instance, ports: Ports) -> io::Result<
             }
         }
     }
+
     streams.shutdown().await;
     Ok(())
 }
@@ -117,8 +121,9 @@ async fn listen(client: Client, instance: Instance, ports: Ports) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn forwarding_has_no_arbitrary_host_destination_or_public_bind_address() {
+    fn test_forwarding_has_no_arbitrary_host_destination_or_public_bind_address() {
         assert!("0:80".parse::<Ports>().is_ok());
         for value in [
             "host:80",

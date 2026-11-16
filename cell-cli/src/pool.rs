@@ -1,12 +1,9 @@
-//! Local warm sandbox pools and disposable exclusive leases.
-
 use std::{
     fs::File,
     io::{self, Read as _, Write as _},
     path::PathBuf,
 };
 
-use crate::output;
 use cell::{
     client::Client,
     domain::{AttemptId, RequestId},
@@ -14,31 +11,34 @@ use cell::{
 };
 use clap::Subcommand;
 
+use crate::output;
+
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Accept a local pool declaration and start filling it in the background.
     Create {
         file: PathBuf,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// List retained active pools and their capacity settings.
+
     Ls,
-    /// Inspect source ownership, members, live claims, and admission waits.
-    Inspect { target: String },
-    /// Refuse new claims and stop replenishment while preserving active leases.
+
+    Inspect {
+        target: String,
+    },
+
     Pause {
         target: String,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// Resume claims and replenishment, clearing failure backoff.
+
     Resume {
         target: String,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// Change capacity while preserving existing leases.
+
     Resize {
         target: String,
         #[arg(long)]
@@ -48,7 +48,7 @@ pub enum Commands {
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// Remove the pool after leases finish, or explicitly terminate them now.
+
     Rm {
         target: String,
         #[arg(long)]
@@ -56,7 +56,7 @@ pub enum Commands {
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// Claim a ready sandbox. Default output is its instance ID for existing commands.
+
     Claim {
         target: String,
         #[arg(long)]
@@ -68,22 +68,27 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Retrieve a lease by immutable identity or original claim request ID.
-    Lease { target: String },
-    /// Release and destroy a claimed sandbox. Repeating release is safe.
+
+    Lease {
+        target: String,
+    },
+
     Release {
         target: String,
         #[arg(long)]
         expected_attempt: Option<AttemptId>,
     },
-    /// Cancel an uncommitted claim. A committed lease requires explicit release.
-    Cancel { target: String },
+
+    Cancel {
+        target: String,
+    },
 }
 
 fn pool_path(target: &str) -> io::Result<String> {
     cell::domain::validate_instance_selector(target)?;
     Ok(format!("/v1/pools/{target}"))
 }
+
 fn claim_path(target: &str) -> io::Result<String> {
     let _: RequestId = target.parse().map_err(|_| {
         io::Error::new(
@@ -93,6 +98,7 @@ fn claim_path(target: &str) -> io::Result<String> {
     })?;
     Ok(format!("/v1/pool-claims/{target}"))
 }
+
 async fn mutate(
     client: &Client,
     target: &str,
@@ -109,6 +115,7 @@ async fn mutate(
         .await?;
     crate::print_json(&result)
 }
+
 fn millis(seconds: u64) -> io::Result<u64> {
     seconds
         .checked_mul(1000)
@@ -126,6 +133,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
                     "pool declaration exceeds 64 KiB",
                 ));
             }
+
             let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
             let spec: pool::Spec = toml::from_str(text).map_err(io::Error::other)?;
             spec.validate()?;

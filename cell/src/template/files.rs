@@ -1,16 +1,3 @@
-//! Copy opaque stopped disks under existing leases; never inspect guest files on the host.
-
-use crate::{
-    admission::Reservations,
-    checkpoint::{Artifact, open_file},
-    disk::{Disk, DiskLease},
-    domain::{InstanceSpec, RunSpec},
-    fault, host,
-    image::PreparedImage,
-    storage::ArtifactCache,
-    store::ControllerStore,
-    supervisor, versions,
-};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read as _, Write as _},
@@ -23,10 +10,20 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use super::{DISK_HEADROOM, Manifest, Record};
+use crate::{
+    admission::Reservations,
+    checkpoint::{Artifact, open_file},
+    disk::{Disk, DiskLease},
+    domain::{InstanceSpec, RunSpec},
+    fault, host,
+    image::PreparedImage,
+    storage::ArtifactCache,
+    store::ControllerStore,
+    supervisor, versions,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Select immutable boot input and defaults without accepting a consumer yet.
 pub(crate) fn select(
     root: &Path,
     record: &Record,
@@ -38,6 +35,7 @@ pub(crate) fn select(
             "template is not ready or is being deleted",
         ));
     }
+
     let image = image(root, &record.image)?;
     let spec = record.resolve(run, &image)?;
     let manifest = cell_image::ContentDigest::read(open_file(
@@ -50,8 +48,8 @@ pub(crate) fn directory(root: &Path, id: Uuid) -> PathBuf {
     root.join("templates").join(id.to_string())
 }
 
-/// Independent of the controller lifetime and outside the directory being collected.
 pub(crate) struct Lock(File);
+
 impl Lock {
     pub(crate) fn acquire(root: &Path, id: Uuid) -> io::Result<Self> {
         Self::open(root, id, false)
@@ -87,6 +85,7 @@ impl Lock {
         Ok(Self(file))
     }
 }
+
 impl Drop for Lock {
     fn drop(&mut self) {
         let _ = self.0.unlock();
@@ -132,7 +131,6 @@ pub(crate) fn headroom(root: &Path, bytes: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Capture staging shares the same admission budget as pending VM and builder disks.
 pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> io::Result<Reservations> {
     let mut disk_bytes = 0_u64;
     for record in store.template_operations().map_err(io::Error::other)? {
@@ -141,6 +139,7 @@ pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> io::Result<R
         {
             continue;
         }
+
         let mut allocated = 0_u64;
         for name in ["disk.tmp", "private.ext4"] {
             match fs::symlink_metadata(directory(root, record.id).join(name)) {
@@ -152,6 +151,7 @@ pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> io::Result<R
                 Err(error) => return Err(error),
             }
         }
+
         disk_bytes = disk_bytes.saturating_add(
             (2 * u64::from(record.writable_mib) * 1024 * 1024).saturating_sub(allocated),
         );
@@ -182,9 +182,11 @@ pub(crate) fn capture(root: &Path, record: &Record) -> io::Result<Manifest> {
                     "published template differs from accepted capture ownership",
                 ));
             }
+
             verify(root, record.id, &manifest)?;
             return Ok(manifest);
         }
+
         headroom(root, u64::from(record.writable_mib) * 1024 * 1024)?;
         let path = root
             .join("instances")
@@ -196,6 +198,7 @@ pub(crate) fn capture(root: &Path, record: &Record) -> io::Result<Manifest> {
                 "template source private disk does not match accepted capacity",
             ));
         }
+
         let private_disk = copy(
             input,
             &destination.join("disk.tmp"),
@@ -232,6 +235,7 @@ pub(crate) fn verify(root: &Path, id: Uuid, manifest: &Manifest) -> io::Result<(
             "template manifest identity or version mismatch",
         ));
     }
+
     let image = image(root, &manifest.image)?;
     manifest.kernel.verify(image.kernel.path())?;
     manifest.runtime.verify(image.runtime.path())?;
@@ -241,7 +245,6 @@ pub(crate) fn verify(root: &Path, id: Uuid, manifest: &Manifest) -> io::Result<(
         .verify(&directory(root, id).join("private.ext4"))
 }
 
-/// Called by the ordinary supervisor while it owns the new instance's disk claim.
 pub(crate) fn instantiate(
     root: &Path,
     id: Uuid,
@@ -258,6 +261,7 @@ pub(crate) fn instantiate(
             "template clone configuration differs from its accepted image or private disk",
         ));
     }
+
     copy(
         open_file(&directory(root, id).join("private.ext4"))?,
         &destination.with_extension("template.tmp"),
@@ -278,6 +282,7 @@ fn copy(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+
     let size = source.metadata()?.len();
     let mut output = OpenOptions::new()
         .write(true)
@@ -297,22 +302,27 @@ fn copy(
                 "template disk copy deadline expired",
             ));
         }
+
         let count = source.read(&mut buffer)?;
         if count == 0 {
             break;
         }
+
         total = total
             .checked_add(count as u64)
             .ok_or_else(|| io::Error::other("template disk size overflow"))?;
         if total > size {
             return Err(io::Error::other("template source grew during copy"));
         }
+
         output.write_all(&buffer[..count])?;
         hash.update(&buffer[..count]);
     }
+
     if total != size {
         return Err(io::Error::other("template source changed during copy"));
     }
+
     let actual = Artifact {
         size_bytes: size,
         sha256: format!("{:x}", hash.finalize()),
@@ -322,6 +332,7 @@ fn copy(
             "template disk changed during clone preparation",
         ));
     }
+
     output.sync_all()?;
     fs::rename(staging, destination)?;
     File::open(
@@ -340,6 +351,7 @@ pub(crate) fn remove(root: &Path, id: Uuid) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+
     if root.join("templates").try_exists()? {
         File::open(root.join("templates"))?.sync_all()?;
     }

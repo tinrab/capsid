@@ -1,12 +1,3 @@
-//! Prepare isolated restore inputs and resume the guest behind its identity barrier.
-
-use super::{Manifest, TIMEOUT, capture, directory, firecracker, invalid, open_file, validate};
-use crate::{
-    host,
-    supervisor::{RuntimeMode, SupervisorConfig},
-};
-use cell_protocol::checkpoint::{Action, Phase};
-use sha2::{Digest as _, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read as _, Write as _},
@@ -16,9 +7,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) use super::RestoreSource as Intent;
+use cell_protocol::checkpoint::{Action, Phase};
+use sha2::{Digest as _, Sha256};
 
-/// Called only after the worker proves the attempt and all disk writers terminated.
+pub(crate) use super::RestoreSource as Intent;
+use super::{Manifest, TIMEOUT, capture, directory, firecracker, invalid, open_file, validate};
+use crate::{
+    host,
+    supervisor::{RuntimeMode, SupervisorConfig},
+};
+
 pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> io::Result<()> {
     let vm = crate::supervisor::runtime_dir(root, config);
     let mut files = vec!["checkpoint-stage/memory", "checkpoint-stage/machine"];
@@ -30,6 +28,7 @@ pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> io::Resu
             "private.ext4",
         ]);
     }
+
     for name in files {
         match fs::remove_file(vm.join(name)) {
             Ok(()) => {}
@@ -37,10 +36,12 @@ pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> io::Resu
             Err(error) => return Err(error),
         }
     }
+
     if vm.try_exists()? {
         if vm.join("checkpoint-stage").try_exists()? {
             File::open(vm.join("checkpoint-stage"))?.sync_all()?;
         }
+
         File::open(vm)?.sync_all()?;
     }
     Ok(())
@@ -65,6 +66,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> io::
             "checkpoint does not authorize this instance, attempt, or configuration",
         ));
     }
+
     manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
     for (source, name, expected) in [
         (directory.join("memory"), "restore-memory", &manifest.memory),
@@ -81,6 +83,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> io::
     ] {
         copy(&source, &vm.join(name), expected)?;
     }
+
     for name in ["restore-memory", "restore-machine"] {
         let file = open_file(&vm.join(name))?;
         if config.mode == RuntimeMode::Jailed {
@@ -90,8 +93,10 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> io::
                 Some(rustix::fs::Gid::from_raw(65534)),
             )?;
         }
+
         file.set_permissions(fs::Permissions::from_mode(0o400))?;
     }
+
     if config.mode == RuntimeMode::Jailed {
         let file = open_file(&vm.join("restore-private"))?;
         rustix::fs::fchown(
@@ -100,6 +105,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> io::
             Some(rustix::fs::Gid::from_raw(65534)),
         )?;
     }
+
     let private = root.join("instances").join(config.instance.to_string());
     fs::rename(vm.join("restore-private"), private.join("private.ext4"))?;
     File::open(private)?.sync_all()?;
@@ -125,17 +131,21 @@ fn copy(source: &Path, target: &Path, expected: &super::Artifact) -> io::Result<
                 "checkpoint restore copy deadline expired",
             ));
         }
+
         let count = source.read(&mut buffer)?;
         if count == 0 {
             break;
         }
+
         copied += count as u64;
         if copied > expected.size_bytes {
             return Err(invalid("checkpoint file grew during restore"));
         }
+
         digest.update(&buffer[..count]);
         target.write_all(&buffer[..count])?;
     }
+
     if copied != expected.size_bytes || format!("{:x}", digest.finalize()) != expected.sha256 {
         return Err(invalid("checkpoint file changed during restore"));
     }
@@ -156,8 +166,10 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> io::Result<()> {
                 "restored VMM API did not become available",
             ));
         }
+
         thread::sleep(Duration::from_millis(20));
     }
+
     let file = |name: &str| {
         if config.mode == RuntimeMode::Jailed {
             format!("/{name}")
@@ -206,6 +218,7 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> io::Result<()> {
             }
         }
     }
+
     let status = capture::guest(
         config,
         vm,

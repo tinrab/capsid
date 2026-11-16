@@ -1,4 +1,6 @@
-//! Read-only, bounded administrator inspection of pinned authority and evidence.
+use std::collections::BTreeMap;
+
+use rusqlite::{Connection, params};
 
 use super::{ControllerStore, StoreError, conflict, execution, load, operation, policy, resolve};
 use crate::{
@@ -11,8 +13,6 @@ use crate::{
         },
     },
 };
-use rusqlite::{Connection, params};
-use std::collections::BTreeMap;
 
 fn balances(limits: &Limits, usage: &Usage) -> Allowance {
     Allowance {
@@ -37,6 +37,7 @@ fn page(
             ));
         }
     }
+
     let mut query = connection.prepare(&operation_query(filter))?;
     let mut operations = query
         .query_map(
@@ -57,7 +58,7 @@ fn page(
     Ok(OperationPage { operations, next })
 }
 
-pub(super) fn operation_query(filter: OperationFilter) -> String {
+pub(crate) fn operation_query(filter: OperationFilter) -> String {
     // Predicates are fixed by the enum. State/outcome indexes keep closed history
     // out of open/uncertain queries; ID ranges avoid rescanning preceding pages.
     let (index, predicate) = match filter {
@@ -84,8 +85,6 @@ pub(super) fn operation_query(filter: OperationFilter) -> String {
 }
 
 impl ControllerStore {
-    /// Inspect effective pins and retained balances without renewing or authorizing
-    /// network I/O. Revoked and superseded executions remain inspectable.
     pub fn inspect_egress_grant(
         &self,
         id: EgressGrantId,
@@ -94,6 +93,7 @@ impl ControllerStore {
         if now_millis < 0 {
             return Err(conflict("invalid network inspection time"));
         }
+
         let tx = self.connection.unchecked_transaction()?;
         let grant = load(&tx, id)?;
         let policy = policy(&tx, &grant)?;
@@ -136,10 +136,12 @@ impl ControllerStore {
                 },
             );
         }
+
         let open = page(&tx, id, OperationFilter::Open, None)?;
         if open.next.is_some() || usize::from(grant.usage.active) != open.operations.len() {
             return Err(conflict("network cleanup accounting is inconsistent"));
         }
+
         tx.commit()?;
         Ok(Inspection {
             grant,
@@ -152,8 +154,6 @@ impl ControllerStore {
         })
     }
 
-    /// Read at most 64 operations in ID order from one grant, including after
-    /// revocation/removal. A cursor from a different grant is rejected.
     pub fn egress_operations(
         &self,
         id: EgressGrantId,

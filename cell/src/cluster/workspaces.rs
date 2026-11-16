@@ -1,5 +1,3 @@
-//! Worker mTLS authenticates the source; the controller selects storage authority.
-
 use std::{io, num::NonZeroU64, path::Path, sync::Arc};
 
 use serde::{Deserialize, Serialize};
@@ -16,12 +14,12 @@ use crate::{
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Request {
-    pub(super) session: Session,
-    pub(super) source: Source,
+pub(crate) struct Request {
+    pub(crate) session: Session,
+    pub(crate) source: Source,
 }
 
-pub(super) fn execute(
+pub(crate) fn execute(
     root: &Path,
     store: &ControllerStore,
     registry: &mut Registry<'_>,

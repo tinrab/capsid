@@ -1,5 +1,3 @@
-//! Reuse durable run acquisition and ordinary instance teardown.
-
 use std::{io, path::Path};
 
 use crate::{
@@ -140,15 +138,18 @@ pub(crate) fn poll(
     if let Some((epoch, nodes)) = cluster::worker_inventory(root)? {
         store.observe_worker_availability(epoch, &host::boot_time()?, &nodes)?;
     }
+
     for workload in store.dispatch_workloads()? {
         if workload.state == super::Lifecycle::Removed {
             continue;
         }
+
         store.reconcile_workload(workload.id)?;
         let workload = store.workload(&workload.id.to_string())?;
         for replica in &workload.replicas {
             poll_replica(root, worker, store, management, &workload, replica)?;
         }
+
         let current = store.workload(&workload.id.to_string())?;
         if current.state == super::Lifecycle::Deleting
             && current
@@ -180,6 +181,7 @@ fn poll_replica(
     {
         return super::updates::poll(root, worker, store, management, workload, replica);
     }
+
     let revision = store.workload_revision(replica.revision)?;
     match &replica.state {
         State::Pending if workload.state == super::Lifecycle::Active => {
@@ -191,6 +193,7 @@ fn poll_replica(
                 )?;
                 return Ok(());
             }
+
             if revision.spec.has_exclusive_storage()
                 && workload.replicas.iter().any(|other| {
                     other.id != replica.id
@@ -204,6 +207,7 @@ fn poll_replica(
                 )?;
                 return Ok(());
             }
+
             if workload.managed_publications() && !revision.spec.publish.is_empty() {
                 let publication = crate::publication::inspect(root, workload.id)?;
                 if !publication.bound {
@@ -218,9 +222,11 @@ fn poll_replica(
                     return Ok(());
                 }
             }
+
             if fault::run_blocked(root, "workload_accepted", replica.run_request)? {
                 return Ok(());
             }
+
             let state = match super::sources::launch(
                 root,
                 worker,
@@ -275,6 +281,7 @@ fn poll_replica(
             if fault::run_blocked(root, "scale_withdrawing", replica.run_request)? {
                 return Ok(());
             }
+
             let launches = replica.retirement_launches();
             let instances = launches
                 .iter()
@@ -322,6 +329,7 @@ fn poll_replica(
                     if fault::run_blocked(root, "scale_draining", replica.run_request)? {
                         return Ok(());
                     }
+
                     let connected = publication.as_ref().is_some_and(|publication| {
                         instances.iter().any(|instance| {
                             publication
@@ -335,6 +343,7 @@ fn poll_replica(
                     if connected && deadline.boot_id == now.boot_id && !deadline.reached_by(&now) {
                         return Ok(());
                     }
+
                     let mut done = true;
                     for (request, stop, remove) in launches {
                         done &= super::updates::remove_launch(
@@ -356,6 +365,7 @@ fn poll_replica(
             if fault::run_blocked(root, "workload_deleting", replica.run_request)? {
                 return Ok(());
             }
+
             let mut done = true;
             for (request, stop, remove) in replica.retirement_launches() {
                 done &= super::updates::remove_launch(root, worker, store, request, stop, remove)?;

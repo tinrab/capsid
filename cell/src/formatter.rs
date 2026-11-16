@@ -1,5 +1,3 @@
-//! A fixed native formatter with parent-death fencing and a durable start gate.
-
 use std::{
     io::{self, Read},
     os::unix::process::CommandExt,
@@ -13,7 +11,6 @@ use crate::{
     host,
 };
 
-/// Internal entrypoint. No arbitrary executable or caller-selected disk path.
 pub fn run(
     root: &Path,
     instance: InstanceId,
@@ -29,11 +26,13 @@ pub fn run(
             "formatter supervisor changed before authorization",
         ));
     }
+
     let mut token = [0];
     io::stdin().read_exact(&mut token)?;
     if token != *b"G" {
         return Err(io::Error::other("invalid formatter authorization"));
     }
+
     disk::authorize_formatter(root, instance, attempt, &owner)?;
     let path = root
         .join("instances")

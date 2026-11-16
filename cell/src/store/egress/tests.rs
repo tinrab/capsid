@@ -1,10 +1,11 @@
+use std::{error::Error, fs, path::Path};
+
 use super::*;
 use crate::{
     domain::{NamedCreation, PreparationId, SecretReference},
     egress::access::{Destination, Limits, Operation, Permission, Policy},
     workload::{AcquisitionState, Spec},
 };
-use std::{error::Error, fs, path::Path};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -26,7 +27,7 @@ fn policy(host: &str) -> std::io::Result<Definition> {
 }
 
 #[test]
-fn replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> Result {
+fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -75,7 +76,7 @@ fn replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> Resul
 }
 
 #[test]
-fn changed_replays_and_stale_mutations_leave_current_policy_intact() -> Result {
+fn test_changed_replays_and_stale_mutations_leave_current_policy_intact() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let request = RequestId::new();
     let first = store.put_egress(request, "agent", None, policy("example.com:443")?)?;
@@ -111,7 +112,7 @@ fn changed_replays_and_stale_mutations_leave_current_policy_intact() -> Result {
 }
 
 #[test]
-fn invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
+fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let request = RequestId::new();
     let mut invalid = policy("example.com:443")?;
@@ -128,9 +129,8 @@ fn invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Result {
-    use crate::egress::access::BrokerRoute;
-    use crate::secrets::HostKey;
+fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Result {
+    use crate::{egress::access::BrokerRoute, secrets::HostKey};
 
     let root = tempfile::tempdir()?;
     let key_path = root.path().join("host.key");
@@ -179,7 +179,7 @@ fn broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Resu
 }
 
 #[test]
-fn catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
+fn test_catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     for index in 0..65 {
         store.put_egress(
@@ -199,9 +199,11 @@ fn catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
 }
 
 #[test]
-fn declarations_and_creation_keep_the_selected_revision_after_catalogue_changes() -> Result {
-    use crate::domain::{InstanceSpec, RunSource, RunSpec};
-    use crate::egress::EgressPolicy;
+fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_changes() -> Result {
+    use crate::{
+        domain::{InstanceSpec, RunSource, RunSpec},
+        egress::EgressPolicy,
+    };
 
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let first = store.put_egress(
@@ -282,9 +284,11 @@ fn declarations_and_creation_keep_the_selected_revision_after_catalogue_changes(
 }
 
 #[test]
-fn missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -> Result {
-    use crate::domain::{RunSource, RunSpec};
-    use crate::egress::EgressPolicy;
+fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -> Result {
+    use crate::{
+        domain::{RunSource, RunSpec},
+        egress::EgressPolicy,
+    };
 
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let selected = Reference {

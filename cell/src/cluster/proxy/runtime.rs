@@ -1,4 +1,17 @@
-//! One enrolled proxy process owns its listeners and reports their drain barrier.
+use std::{
+    collections::BTreeMap,
+    io,
+    num::NonZeroU64,
+    path::Path,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use axum::http::Method;
+use serde::{Deserialize, Serialize};
 
 use super::{
     super::{Role, now, private_read, transport, worker},
@@ -13,19 +26,6 @@ use crate::{
     store::WorkerJournal,
     versions,
 };
-use axum::http::Method;
-use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    io,
-    num::NonZeroU64,
-    path::Path,
-    sync::{
-        Arc, RwLock,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,40 +34,38 @@ struct Definition {
     ports: Vec<PublishedPort>,
 }
 
-/// Public local process status. Route capabilities and keys are stored separately.
 #[derive(Serialize, Deserialize)]
 pub struct Status {
-    /// Stable enrolled proxy identity.
     pub node: NodeId,
-    /// Durable process incarnation.
+
     pub agent: AgentTag,
-    /// Host kernel that owns the process identity.
+
     pub host_boot_id: String,
-    /// Exact process identity, never a PID alone.
+
     pub process: ProcessIdentity,
-    /// Pinned workload, once the controller accepts the initial subscription.
+
     pub workload: Option<WorkloadId>,
-    /// Last received controller incarnation.
+
     pub controller_epoch: u64,
-    /// Last installed route generation, absent while blocked.
+
     pub generation: Option<u64>,
-    /// Bound listeners and installed route, independent of controller connectivity.
+
     pub bound: bool,
-    /// Whether the most recent control request succeeded.
+
     pub connected: bool,
-    /// Captured handshakes and open connections by attempt.
+
     pub connections: BTreeMap<AttemptId, u32>,
-    /// Bounded control or route diagnostic.
+
     pub error: Option<String>,
 }
 
-/// Inspect retained proxy status without contacting the controller or starting a process.
 pub fn status(root: &Path) -> io::Result<Status> {
     let member = worker::load_membership_as(root, Role::Proxy)?;
     let mut status: Status = private_read(&root.join("proxy-status.json"))?;
     if status.node != member.certificate.member.node {
         return Err(io::Error::other("proxy status belongs to another node"));
     }
+
     if status.host_boot_id != host::boot_id()? || !host::process_is_live(&status.process)? {
         status.bound = false;
         status.connected = false;
@@ -76,8 +74,6 @@ pub fn status(root: &Path) -> io::Result<Status> {
     Ok(status)
 }
 
-/// Retry listener-release confirmation after the owning process has stopped.
-/// This never starts a listener or discards another proxy incarnation's ownership.
 pub async fn release(root: &Path) -> io::Result<()> {
     let _lock = worker::lock(root)?;
     let member = worker::load_membership_as(root, Role::Proxy)?;
@@ -89,6 +85,7 @@ pub async fn release(root: &Path) -> io::Result<()> {
             "stop this proxy process before confirming listener release",
         ));
     }
+
     let close = Close {
         version: versions::CLUSTER,
         agent: status.agent,
@@ -135,6 +132,7 @@ fn validate(
             "proxy route changed identity or moved backwards",
         ));
     }
+
     for target in &snapshot.route.targets {
         let config = snapshot
             .ingress
@@ -153,8 +151,6 @@ fn validate(
     crate::ports::validate(ports)
 }
 
-/// Serve one published cluster service through direct authenticated worker connections.
-/// Startup requires controller authorization. Cached routes remain usable during later outages.
 pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Result<()> {
     crate::ports::validate(&ports)?;
     if ports.is_empty() || service.is_empty() || service.len() > 128 {
@@ -162,17 +158,20 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
             "proxy requires a service and explicit publications",
         ));
     }
+
     let _lock = worker::lock(root)?;
     if super::super::present(&root.join("recovery.pending.json"))? {
         return Err(io::Error::other(
             "finish pending proxy credential recovery before serving",
         ));
     }
+
     if root.join("relay-definition.json").try_exists()? {
         return Err(io::Error::other(
             "attachment relay state cannot become a service proxy; enroll a separate identity",
         ));
     }
+
     let mut member = worker::load_membership_as(root, Role::Proxy)?;
     let control = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -182,11 +181,13 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
     if let Some(network) = &mut network {
         network.reject_incoming();
     }
+
     let result = (|| {
         if super::super::present(&root.join("renewal.pending.json"))? {
             control.block_on(worker::renew_as_locked(root, Role::Proxy))?;
             member = worker::load_membership_as(root, Role::Proxy)?;
         }
+
         if network.is_some() {
             control.block_on(peers::bind_locked(root, Role::Proxy))?;
         }
@@ -214,6 +215,7 @@ fn serve_running(
     } else {
         host::atomic_json(&file, &definition)?;
     }
+
     let mut journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
     let (agent, mut epoch) = journal.begin_proxy().map_err(io::Error::other)?;
     let client = super::super::ingress::Client::create()?;
@@ -245,6 +247,7 @@ fn serve_running(
             ));
         }
     }
+
     let mut status = Status {
         node: member.certificate.member.node,
         agent,
@@ -280,6 +283,7 @@ fn serve_running(
                     }
                 }
             }
+
             let request = pending.get_or_insert_with(|| Poll {
                 version: versions::CLUSTER,
                 agent,
@@ -319,10 +323,12 @@ fn serve_running(
                     if !snapshot.controllers.is_empty() {
                         worker::save_controllers(root, &snapshot.controllers)?;
                     }
+
                     previous = Some(snapshot.clone());
                     if snapshot.stop {
                         break;
                     }
+
                     accepted = Some(snapshot);
                 }
                 Err(error)
@@ -340,15 +346,18 @@ fn serve_running(
                     status.error = Some(error.to_string().chars().take(2048).collect());
                 }
             }
+
             // A failed acceptor is fatal; its consumed error must not become a ready route.
             if let Some(ports) = publications.as_mut() {
                 ports.check()?;
             }
+
             if let Some(snapshot) = accepted.as_ref() {
                 let installed = (|| -> io::Result<()> {
                     for config in &snapshot.ingress {
                         config.install(root)?;
                     }
+
                     let endpoints = snapshot
                         .ingress
                         .iter()
@@ -370,6 +379,7 @@ fn serve_running(
                         ports.start_routed(Arc::clone(&routing))?;
                         publications = Some(ports);
                     }
+
                     *routing
                         .write()
                         .map_err(|_| io::Error::other("proxy routing lock failed"))? =
@@ -405,6 +415,7 @@ fn serve_running(
                     status.error = Some(error.to_string().chars().take(2048).collect());
                 }
             }
+
             host::atomic_json(&root.join("proxy-status.json"), &status)?;
             control.block_on(async { tokio::time::sleep(Duration::from_millis(500)).await });
         }
@@ -413,6 +424,7 @@ fn serve_running(
     if let Err(error) = run {
         failure = Some(error);
     }
+
     // Listener drop joins every relay before releasing the durable controller barrier.
     drop(publications);
     status.bound = false;
@@ -438,6 +450,7 @@ fn serve_running(
             )));
         }
     }
+
     if let Some(error) = failure {
         return Err(error);
     }

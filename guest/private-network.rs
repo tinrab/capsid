@@ -1,4 +1,4 @@
-//! Trusted acceptance application: HTTP -> ordinary DNS/TCP -> PostgreSQL SQL.
+
 use std::{
     io::{self, Read, Write},
     net::{TcpListener, TcpStream, ToSocketAddrs},

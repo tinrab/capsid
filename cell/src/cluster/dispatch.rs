@@ -1,5 +1,15 @@
-//! Worker execution requests run through the existing single controller owner.
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    num::NonZeroU64,
+    path::Path,
+    sync::Arc,
+};
 
+use serde::{Deserialize, Serialize};
+
+use super::{Identity, registry::Registry, sessions::Session};
 use crate::{
     domain::{AttemptId, DesiredState, InstanceId, NodeId},
     error::BoundaryError,
@@ -15,24 +25,13 @@ use crate::{
     store::{ControllerStore, ManagementLease, StoreError},
     workspace::data::{self, Source},
 };
-use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    fs::File,
-    io::{self, Read, Seek, SeekFrom},
-    num::NonZeroU64,
-    path::Path,
-    sync::Arc,
-};
 
-use super::{Identity, registry::Registry, sessions::Session};
-
-pub(super) const CHUNK_BYTES: usize = 1024 * 1024;
-pub(super) const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
+pub(crate) const CHUNK_BYTES: usize = 1024 * 1024;
+pub(crate) const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Poll {
+pub(crate) struct Poll {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,16 +41,18 @@ pub(super) struct Poll {
     pub observation: Option<Observation>,
     pub image: Option<InstanceId>,
 }
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ObservationAck {
+pub(crate) struct ObservationAck {
     pub instance: InstanceId,
     pub attempt: AttemptId,
     pub sequence: NonZeroU64,
 }
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Polled {
+pub(crate) struct Polled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<Vec<Network>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,18 +62,20 @@ pub(super) struct Polled {
     pub delivery: Option<Delivery>,
     pub image: Option<Image>,
 }
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Image {
+pub(crate) struct Image {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<AttemptId>,
     pub instance: InstanceId,
     pub id: String,
     pub manifest: Vec<u8>,
 }
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Asset {
+pub(crate) struct Asset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<AttemptId>,
     pub session: Session,
@@ -81,6 +84,7 @@ pub(super) struct Asset {
     pub digest: String,
     pub offset: u64,
 }
+
 pub(crate) enum Request {
     Egress {
         peer: String,
@@ -234,6 +238,7 @@ pub(crate) fn worker_inventory(root: &Path) -> io::Result<Option<(u64, Vec<super
     if !path.try_exists()? {
         return Ok(None);
     }
+
     let identity: Identity = super::private_read(&path)?;
     let registry = Registry::open(&root.join("cluster"), &identity)?;
     let generation: i64 = registry
@@ -268,6 +273,7 @@ pub(crate) fn placement_candidates(
             {
                 return None;
             }
+
             let report = node.report?;
             placement::labels_match(labels, &report).then_some(Candidate {
                 node: node.id,
@@ -312,6 +318,7 @@ pub(crate) fn execute(
                     "workspace source credential changed its node",
                 ));
             }
+
             data::authorize(store, source, Some(node), false)?;
             Ok(Vec::new())
         }
@@ -352,6 +359,7 @@ pub(crate) fn execute(
                         "worker has no managed environment capability",
                     ));
                 }
+
                 let instance = store
                     .secret_execution_instance(
                         request.session.node,
@@ -401,6 +409,7 @@ pub(crate) fn execute(
                             "worker does not advertise direct attachments",
                         ));
                     }
+
                     let ready = if matches!(request.action, direct::Action::Close) {
                         true
                     } else {
@@ -435,6 +444,7 @@ pub(crate) fn execute(
                             "worker has no volume capability",
                         ));
                     }
+
                     let snapshot = store
                         .volume_snapshot(identity.info.id, request.session.node)
                         .map_err(controller_error)?;
@@ -476,6 +486,7 @@ pub(crate) fn execute(
                         "image poll selects two roles",
                     ));
                 }
+
                 let image = if let Some(id) = request.management_image {
                     if !report.has(Capability::Management) {
                         return Err(io::Error::new(
@@ -483,6 +494,7 @@ pub(crate) fn execute(
                             "worker has no management image capability",
                         ));
                     }
+
                     let lease = management_grant(store, request.session.node, id)?;
                     let image = lease.intent.runtime_image.ok_or_else(|| {
                         io::Error::new(
@@ -555,6 +567,7 @@ pub(crate) fn execute(
                             "worker has no management artifact capability",
                         ));
                     }
+
                     let lease = management_grant(store, request.session.node, id)?;
                     if lease.intent.instance != request.instance {
                         return Err(io::Error::new(
@@ -584,6 +597,7 @@ pub(crate) fn execute(
                         "artifact does not belong to an assigned worker image",
                     ));
                 }
+
                 let path = root
                     .join("images")
                     .join(&request.image)
@@ -606,6 +620,7 @@ pub(crate) fn execute(
                         "artifact offset exceeds content",
                     ));
                 }
+
                 let mut file = File::open(
                     path.parent()
                         .ok_or_else(|| io::Error::other("image has no directory"))?
@@ -616,6 +631,7 @@ pub(crate) fn execute(
                         "cached artifact length differs from its manifest",
                     ));
                 }
+
                 file.seek(SeekFrom::Start(request.offset))?;
                 let mut bytes = Vec::with_capacity(CHUNK_BYTES);
                 file.take(CHUNK_BYTES as u64).read_to_end(&mut bytes)?;

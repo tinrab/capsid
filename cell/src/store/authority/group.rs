@@ -1,10 +1,3 @@
-//! The Raft group member behind a controller, its transport, and leadership.
-
-use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, invalid, lock_path};
-use cell_raft::{
-    BasicNode, NodeId, REJECTED, Raft, Request, Response, ServerState, Timing, Transport,
-    changeset_command,
-};
 use std::{
     collections::BTreeMap,
     fs,
@@ -18,12 +11,18 @@ use std::{
     },
     thread,
 };
+
+use cell_raft::{
+    BasicNode, NodeId, REJECTED, Raft, Request, Response, ServerState, Timing, Transport,
+    changeset_command,
+};
 use tokio::sync::watch;
 
-/// Raft requests to other controllers over the cluster's mutual TLS.
+use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, invalid, lock_path};
+
 #[derive(Clone)]
-pub(super) struct Peers {
-    pub(super) root: PathBuf,
+pub(crate) struct Peers {
+    pub(crate) root: PathBuf,
 }
 
 impl Transport for Peers {
@@ -43,31 +42,27 @@ impl Transport for Peers {
     }
 }
 
-/// How a member starts.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
-    /// A new single-controller group.
+pub(crate) enum Mode {
     Fresh,
-    /// A member restarting from its log.
+
     Existing,
-    /// A member added by the leader that has not yet received state.
+
     Joining,
 }
 
-/// The group's member and the private runtime that drives it. Synchronous
-/// callers wait on a channel, so they may run inside another runtime.
-pub(super) struct Group {
+pub(crate) struct Group {
     runtime: Option<tokio::runtime::Runtime>,
-    pub(super) raft: Raft,
-    /// The term in which this member last confirmed that it leads.
+    pub(crate) raft: Raft,
+
     confirmed: Arc<AtomicU64>,
-    /// Whether this member leads, confirmed for its current term.
+
     leading: watch::Receiver<bool>,
     // One member per log: a second owner would be a second writer.
     _lock: fs::File,
 }
 
-pub(super) fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("cell-raft")
@@ -75,7 +70,7 @@ pub(super) fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
         .build()?)
 }
 
-pub(super) fn wait<T: Send + 'static>(
+pub(crate) fn wait<T: Send + 'static>(
     runtime: &tokio::runtime::Runtime,
     future: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, StoreError> {
@@ -89,7 +84,7 @@ pub(super) fn wait<T: Send + 'static>(
 }
 
 impl Group {
-    pub(super) fn start(
+    pub(crate) fn start(
         databases: &[(&'static str, PathBuf)],
         log: &Path,
         mode: Mode,
@@ -153,6 +148,7 @@ impl Group {
                 // Other voters elect a leader; a joining member waits for one.
                 Mode::Existing | Mode::Joining => return Ok::<_, Error>(raft),
             }
+
             raft.wait(Some(STARTUP))
                 .current_leader(member, "controller leadership")
                 .await
@@ -173,12 +169,11 @@ impl Group {
         })
     }
 
-    /// Leadership transitions, confirmed for each term.
-    pub(super) fn leading(&self) -> watch::Receiver<bool> {
+    pub(crate) fn leading(&self) -> watch::Receiver<bool> {
         self.leading.clone()
     }
 
-    pub(super) fn run<T: Send + 'static>(
+    pub(crate) fn run<T: Send + 'static>(
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Result<T, StoreError> {
@@ -189,8 +184,7 @@ impl Group {
         wait(runtime, future)
     }
 
-    /// An error leaves the outcome uncertain; [`Proposal`] outcomes are certain.
-    pub(super) fn propose(&self, database: &str, changeset: &[u8]) -> Result<Proposal, StoreError> {
+    pub(crate) fn propose(&self, database: &str, changeset: &[u8]) -> Result<Proposal, StoreError> {
         let raft = self.raft.clone();
         let command = changeset_command(database, changeset);
         let proposal = self.run(async move {
@@ -207,22 +201,18 @@ impl Group {
         }
     }
 
-    /// The term in which `member` leads, by its own view. A restarted leader
-    /// can hold this view of a term the group has already left.
-    pub(super) fn claimed_term(&self, member: NodeId) -> Option<u64> {
+    pub(crate) fn claimed_term(&self, member: NodeId) -> Option<u64> {
         let metrics = self.raft.metrics();
         let metrics = metrics.borrow();
         (metrics.current_leader == Some(member) && metrics.state == ServerState::Leader)
             .then_some(metrics.current_term)
     }
 
-    /// Confirm leadership of `term` with a quorum, once per term, and apply
-    /// every change committed before it. Only then may this member act as the
-    /// leader or start a transaction from its own state.
-    pub(super) fn confirm(&self, term: u64) -> bool {
+    pub(crate) fn confirm(&self, term: u64) -> bool {
         if self.confirmed.load(Ordering::Acquire) == term {
             return true;
         }
+
         let raft = self.raft.clone();
         let confirmed = self
             .run(async move { tokio::time::timeout(CONFIRM, raft.ensure_linearizable()).await })
@@ -234,12 +224,11 @@ impl Group {
     }
 }
 
-/// Certain outcomes of proposing a changeset.
-pub(super) enum Proposal {
+pub(crate) enum Proposal {
     Applied,
-    /// This member does not lead; nothing changed.
+
     NotLeader,
-    /// The changeset conflicted with newer state; nothing changed anywhere.
+
     Rejected,
 }
 
@@ -256,8 +245,6 @@ impl Drop for Group {
     }
 }
 
-/// Publish this member's confirmed leadership whenever its Raft view changes.
-/// A newly claimed term is confirmed with a quorum first.
 async fn follow(
     member: NodeId,
     raft: Raft,

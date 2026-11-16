@@ -1,5 +1,3 @@
-//! Verify that local setup cannot delete a regular file selected as a socket path.
-
 #![cfg(target_os = "linux")]
 
 use std::{
@@ -11,7 +9,7 @@ use std::{
 };
 
 #[test]
-fn existing_regular_file_is_rejected_without_replacing_it() -> Result<(), Box<dyn Error>> {
+fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
     let binaries = root.path().join("bin");

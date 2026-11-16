@@ -15,6 +15,7 @@ use crate::{
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
+
 type Members = Arc<Mutex<(BTreeMap<NodeId, Raft>, BTreeSet<NodeId>)>>;
 
 #[derive(Clone)]
@@ -61,8 +62,6 @@ fn extra(root: &Path, id: NodeId) -> PathBuf {
     root.join(format!("extra-{id}.db"))
 }
 
-/// Run `statement` against the member's current state, capture its changeset,
-/// and roll back, as a controller does before proposing.
 fn changeset(path: &Path, statement: &str) -> std::result::Result<String, Box<dyn Error>> {
     changeset_for("main", path, statement)
 }
@@ -140,7 +139,7 @@ async fn member(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn members_apply_the_same_changesets_and_a_lagging_member_installs_a_copy() -> Result {
+async fn test_members_apply_the_same_changesets_and_a_lagging_member_installs_a_copy() -> Result {
     let root = tempfile::tempdir()?;
     let members: Members = Arc::default();
     for id in 1..=3 {
@@ -219,7 +218,8 @@ async fn members_apply_the_same_changesets_and_a_lagging_member_installs_a_copy(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_changeset_from_older_state_is_rejected_by_every_member_without_stopping() -> Result {
+async fn test_a_changeset_from_older_state_is_rejected_by_every_member_without_stopping() -> Result
+{
     let root = tempfile::tempdir()?;
     let members: Members = Arc::default();
     for id in 1..=3 {
@@ -254,7 +254,7 @@ async fn a_changeset_from_older_state_is_rejected_by_every_member_without_stoppi
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_database_behind_the_others_catches_up_without_reapplying_theirs() -> Result {
+async fn test_a_database_behind_the_others_catches_up_without_reapplying_theirs() -> Result {
     let root = tempfile::tempdir()?;
     let members: Members = Arc::default();
     let raft = member(root.path(), &members, 1).await?;
@@ -287,7 +287,7 @@ async fn a_database_behind_the_others_catches_up_without_reapplying_theirs() -> 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_restarted_member_keeps_its_database_and_applied_position() -> Result {
+async fn test_a_restarted_member_keeps_its_database_and_applied_position() -> Result {
     let root = tempfile::tempdir()?;
     let members: Members = Arc::default();
     let raft = member(root.path(), &members, 1).await?;
@@ -346,7 +346,7 @@ impl
 }
 
 #[test]
-fn database_storage_passes_the_openraft_conformance_suite() -> Result {
+fn test_database_storage_passes_the_openraft_conformance_suite() -> Result {
     openraft::testing::Suite::test_all(Builder)?;
     Ok(())
 }

@@ -1,9 +1,3 @@
-//! CLI operations for local service.
-
-use super::{Commands, context, firecracker_paths, installation, output};
-use cell::{
-    api, client::Client, preparation, runtime::Docker, supervisor::RuntimeMode, worker::DriverPaths,
-};
 use std::{
     env,
     fs::File,
@@ -14,7 +8,13 @@ use std::{
     time::Duration,
 };
 
-pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Result<ExitCode> {
+use cell::{
+    api, client::Client, preparation, runtime::Docker, supervisor::RuntimeMode, worker::DriverPaths,
+};
+
+use super::{Commands, context, firecracker_paths, installation, output};
+
+pub(crate) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Result<ExitCode> {
     match command {
         Commands::Daemon {
             state_dir,
@@ -42,6 +42,7 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
                     "DIAGNOSTIC ONLY: trusted fixtures run without jailer or host cgroup containment"
                 );
             }
+
             let guest_assets = match guest_assets
                 .or_else(|| env::var_os("CELL_GUEST_ASSETS").map(PathBuf::from))
             {
@@ -83,6 +84,7 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
             if registry_ca.len() > 16 {
                 return Err(io::Error::other("at most 16 registry CA files are allowed"));
             }
+
             for path in registry_ca {
                 use std::io::Read;
                 let mut pem = Vec::new();
@@ -92,8 +94,10 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
                 if pem.len() > 64 * 1024 {
                     return Err(io::Error::other("registry CA exceeds 64 KiB"));
                 }
+
                 registry_options.root_certificates.push(pem);
             }
+
             api::serve(
                 state_dir,
                 socket.unwrap_or_else(|| context::DEFAULT_SOCKET.into()),
@@ -125,7 +129,7 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
 
 const INSTALL_HELP: &str = "Install a verified Cell archive first: python3 cell-node/libexec/install.py --archive cell-linux-amd64.tar.gz --sha256 SHA256 --user --diagnostic-unjailed. Then use the installed ~/.local/lib/cell/bin/cell. For an existing custom service, pass --user or --system, --unit NAME.service, and --socket /absolute/api.sock.";
 
-pub(super) async fn up(
+pub(crate) async fn up(
     user: bool,
     system: bool,
     unit: Option<String>,
@@ -135,6 +139,7 @@ pub(super) async fn up(
     if installed.is_none() && !user && !system && unit.is_none() {
         return Err(io::Error::other(INSTALL_HELP));
     }
+
     let saved = installed.as_ref().map(|i| &i.service);
     let user = user || (!system && saved.is_some_and(|service| service.user));
     let unit = unit.unwrap_or_else(|| saved.map_or("cell.service", |s| &s.unit).to_owned());
@@ -145,6 +150,7 @@ pub(super) async fn up(
             "the service override differs from this installation; pass --socket /absolute/api.sock for that service",
         ));
     }
+
     let socket = socket.unwrap_or_else(|| {
         saved.map_or_else(|| context::DEFAULT_SOCKET.into(), |s| s.socket.clone())
     });
@@ -163,6 +169,7 @@ pub(super) async fn up(
             "{manager} service {unit} is not installed. {INSTALL_HELP}"
         )));
     }
+
     let expected_mode = saved.filter(|_| matches_installation).map(|s| {
         if s.diagnostic_unjailed {
             RuntimeMode::DiagnosticUnjailed
@@ -184,11 +191,13 @@ pub(super) async fn up(
                 .map_err(|error| io::Error::other(format!("{error}; inspect {journal}")))?;
         }
     }
+
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if readiness(user, &unit, &socket, expected_mode).await? {
                 return Ok::<(), io::Error>(());
             }
+
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
@@ -258,6 +267,7 @@ async fn readiness(
                 }
             }
         }
+
         let active = active.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -310,6 +320,7 @@ async fn readiness(
                 ),
             ));
         }
+
         if expected_mode.is_some_and(|mode| mode != health.mode) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -439,12 +450,14 @@ async fn preflight(installed: &installation::Installation) -> io::Result<()> {
             )),
         }
     }
+
     if !failures.is_empty() {
         return Err(io::Error::other(format!(
             "host prerequisites failed:\n{}",
             failures.join("\n")
         )));
     }
+
     let assets = installed.release.join("share/cell/guests/builder.json");
     preparation::validate_guest_assets(&assets).map_err(|error| {
         io::Error::new(

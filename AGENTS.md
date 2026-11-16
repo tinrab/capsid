@@ -21,16 +21,17 @@ Run Python through `uv`; the justfile does this for every script.
 
 ## Commands
 
-| Task                                                      | Command                                               |
-| --------------------------------------------------------- | ----------------------------------------------------- |
-| Format Rust and Python                                    | `just format` (`just format-check` only checks)       |
-| Type-check every target and feature                       | `just check`                                          |
-| Formatting, links, Ruff, then Clippy with denied lints    | `just lint` (`--fix`, `--package <crate>`)            |
-| Workspace tests and doctests, then host-only Python tests | `just test` (a filter runs only matching Rust tests)  |
-| Build the binaries                                        | `just build`                                          |
-| Run the CLI from the checkout                             | `just run <args>`, such as `just run doctor`          |
-| An acceptance suite                                       | `just test-<suite>`, such as `just test-cli`          |
-| Build the root-capable test VM, then drive it             | `just vm-build`, `just vm up`, `just vm run <recipe>` |
+| Task                                                      | Command                                                        |
+| --------------------------------------------------------- | -------------------------------------------------------------- |
+| Format Rust and Python                                    | `just format` (`just format-check` only checks)                |
+| Type-check every target and feature                       | `just check`                                                   |
+| Formatting, links, Ruff, then Clippy with denied lints    | `just lint` (`--fix`, `--package <crate>`)                     |
+| Workspace tests and doctests, then host-only Python tests | `just test` (a filter runs only matching Rust tests)           |
+| Build the binaries                                        | `just build`                                                   |
+| Run the CLI from the checkout                             | `just run <args>`, such as `just run doctor`                   |
+| An acceptance suite                                       | `just test-<suite>`, such as `just test-cli`                   |
+| Build the root-capable test VM, then drive it             | `just vm-build`, `just vm up`, `just vm run <recipe>`          |
+| Repository syntax rules                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`) |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
 - `just lint` runs `scripts/dev.py` first, which checks formatting, local Markdown links (`scripts/check_docs.py`), and Ruff.
@@ -59,7 +60,9 @@ Run Python through `uv`; the justfile does this for every script.
 - `examples/`: manifests and images for services, jobs, the ledger examples, and the crawler swarm.
 - `scripts/`: fixture builders, the installer, release bundling, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.
+- `xtask`: the `no-slop` checker; it is a workspace member but not a default member, so plain cargo commands skip it.
 - Dependency versions are declared only in the root `[workspace.dependencies]`, and members use `x.workspace = true`; lints also live at the root.
+  `xtask` declares the dependencies only it uses itself.
 
 ## Tests
 
@@ -69,6 +72,28 @@ Run Python through `uv`; the justfile does this for every script.
   `just test` also runs the few Python tests that need neither, such as `scripts/test_scratch.py`.
 - Acceptance suites take a report directory, and write reports and the state of failed runs outside the repository.
 - A test that needs root runs in the test VM, never on the development machine.
+
+## The no-slop checker
+
+`cargo xtask no-slop` must report no findings.
+It reads written Rust syntax without building the crates.
+Its rules live in `xtask/src/no_slop/rules/`, one module per rule, registered in `rules/mod.rs`; levels and exclusions are in `[workspace.metadata.no-slop]` in the root `Cargo.toml`.
+`xtask/src/no_slop/UPSTREAM.md` records where the copy came from, which rules are off and why, and where it differs from upstream.
+
+The rules include:
+
+- test functions start with `test_`;
+- fallible constructors are named `create`, not `new`;
+- error messages start lowercase, unless they open with an acronym such as `HTTP`, and do not end in punctuation;
+- imports are grouped into standard, external, and local roots;
+- sibling declarations are separated by blank lines, and so is a multi-line block from the next statement;
+- a module with child modules lives in `name/mod.rs`, never a sibling `name.rs`;
+- visibility is private, `pub(crate)`, or `pub`, never `pub(super)` or `pub(in …)`;
+- error contracts name a type instead of `String` or `Box<dyn Error>`, which only `main` and trait implementations may return, and errors are not mapped to their display string;
+- lint suppressions name specific lints instead of `warnings` or `clippy::all`;
+- modules and types are named for a responsibility, never `utils`, `helpers`, `Manager`, or `Data`.
+
+Exceptions take the form `// no-slop-allow: <rule> -- <reason>` on the line before the target.
 
 ## This repo is public
 

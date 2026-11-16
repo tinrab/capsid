@@ -3,50 +3,42 @@
 use super::validate_features;
 use crate::{Validate, ValidationError};
 use serde::{Deserialize, Serialize};
-/// OCI features Features data. Call `validate()` after editing.
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Features {
-    /// OCIVersionMin is the minimum OCI Runtime Spec version recognized by the runtime, e.g., "1.0.0".
     #[serde(rename = "ociVersionMin")]
     pub oci_version_min: String,
-    /// OCIVersionMax is the maximum OCI Runtime Spec version recognized by the runtime, e.g., "1.0.2-dev".
+
     #[serde(rename = "ociVersionMax")]
     pub oci_version_max: String,
-    /// Hooks is the list of the recognized hook names, e.g., "createRuntime".
-    /// Nil value means "unknown", not "no support for any hook".
+
     #[serde(rename = "hooks", default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<Vec<String>>,
-    /// MountOptions is the list of the recognized mount options, e.g., "ro".
-    /// Nil value means "unknown", not "no support for any mount option".
-    /// This list does not contain filesystem-specific options passed to mount(2) syscall as (const void *).
+
     #[serde(
         rename = "mountOptions",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub mount_options: Option<Vec<String>>,
-    /// Linux is specific to Linux.
+
     #[serde(rename = "linux", default, skip_serializing_if = "Option::is_none")]
     pub linux: Option<Linux>,
-    /// Annotations contains implementation-specific annotation strings,
-    /// such as the implementation version, and third-party extensions.
+
     #[serde(
         rename = "annotations",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub annotations: Option<std::collections::BTreeMap<String, String>>,
-    /// PotentiallyUnsafeConfigAnnotations the list of the potential unsafe annotations
-    /// that may appear in `config.json`.
-    ///
-    /// A value that ends with "." is interpreted as a prefix of annotations.
+
     #[serde(
         rename = "potentiallyUnsafeConfigAnnotations",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub potentially_unsafe_config_annotations: Option<Vec<String>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -85,62 +77,58 @@ impl Validate for Features {
     }
 }
 
-/// OCI features Linux data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Linux {
-    /// Namespaces is the list of the recognized namespaces, e.g., "mount".
-    /// Nil value means "unknown", not "no support for any namespace".
     #[serde(
         rename = "namespaces",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub namespaces: Option<Vec<String>>,
-    /// Capabilities is the list of the recognized capabilities , e.g., "CAP_SYS_ADMIN".
-    /// Nil value means "unknown", not "no support for any capability".
+
     #[serde(
         rename = "capabilities",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub capabilities: Option<Vec<String>>,
-    /// cgroup field.
+
     #[serde(rename = "cgroup", default, skip_serializing_if = "Option::is_none")]
     pub cgroup: Option<Cgroup>,
-    /// seccomp field.
+
     #[serde(rename = "seccomp", default, skip_serializing_if = "Option::is_none")]
     pub seccomp: Option<Seccomp>,
-    /// apparmor field.
+
     #[serde(rename = "apparmor", default, skip_serializing_if = "Option::is_none")]
     pub apparmor: Option<Apparmor>,
-    /// selinux field.
+
     #[serde(rename = "selinux", default, skip_serializing_if = "Option::is_none")]
     pub selinux: Option<Selinux>,
-    /// intelRdt field.
+
     #[serde(rename = "intelRdt", default, skip_serializing_if = "Option::is_none")]
     pub intel_rdt: Option<IntelRdt>,
-    /// memoryPolicy field.
+
     #[serde(
         rename = "memoryPolicy",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub memory_policy: Option<MemoryPolicy>,
-    /// mountExtensions field.
+
     #[serde(
         rename = "mountExtensions",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub mount_extensions: Option<MountExtensions>,
-    /// netDevices field.
+
     #[serde(
         rename = "netDevices",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub net_devices: Option<NetDevices>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -193,39 +181,27 @@ impl Validate for Linux {
     }
 }
 
-/// OCI features Cgroup data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Cgroup {
-    /// V1 represents whether Cgroup v1 support is compiled in.
-    /// Unrelated to whether the host uses cgroup v1 or not.
-    /// Nil value means "unknown", not "false".
     #[serde(rename = "v1", default, skip_serializing_if = "Option::is_none")]
     pub v1: Option<bool>,
-    /// V2 represents whether Cgroup v2 support is compiled in.
-    /// Unrelated to whether the host uses cgroup v2 or not.
-    /// Nil value means "unknown", not "false".
+
     #[serde(rename = "v2", default, skip_serializing_if = "Option::is_none")]
     pub v2: Option<bool>,
-    /// Systemd represents whether systemd-cgroup support is compiled in.
-    /// Unrelated to whether the host uses systemd or not.
-    /// Nil value means "unknown", not "false".
+
     #[serde(rename = "systemd", default, skip_serializing_if = "Option::is_none")]
     pub systemd: Option<bool>,
-    /// SystemdUser represents whether user-scoped systemd-cgroup support is compiled in.
-    /// Unrelated to whether the host uses systemd or not.
-    /// Nil value means "unknown", not "false".
+
     #[serde(
         rename = "systemdUser",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub systemd_user: Option<bool>,
-    /// Rdma represents whether RDMA cgroup support is compiled in.
-    /// Unrelated to whether the host supports RDMA or not.
-    /// Nil value means "unknown", not "false".
+
     #[serde(rename = "rdma", default, skip_serializing_if = "Option::is_none")]
     pub rdma: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -248,44 +224,34 @@ impl Validate for Cgroup {
     }
 }
 
-/// OCI features Seccomp data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Seccomp {
-    /// Enabled is true if seccomp support is compiled in.
-    /// Nil value means "unknown", not "false".
     #[serde(rename = "enabled", default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Actions is the list of the recognized actions, e.g., "SCMP_ACT_NOTIFY".
-    /// Nil value means "unknown", not "no support for any action".
+
     #[serde(rename = "actions", default, skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<String>>,
-    /// Operators is the list of the recognized operators, e.g., "SCMP_CMP_NE".
-    /// Nil value means "unknown", not "no support for any operator".
+
     #[serde(rename = "operators", default, skip_serializing_if = "Option::is_none")]
     pub operators: Option<Vec<String>>,
-    /// Archs is the list of the recognized archs, e.g., "SCMP_ARCH_X86_64".
-    /// Nil value means "unknown", not "no support for any arch".
+
     #[serde(rename = "archs", default, skip_serializing_if = "Option::is_none")]
     pub archs: Option<Vec<String>>,
-    /// KnownFlags is the list of the recognized filter flags, e.g., "SECCOMP_FILTER_FLAG_LOG".
-    /// Nil value means "unknown", not "no flags are recognized".
+
     #[serde(
         rename = "knownFlags",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub known_flags: Option<Vec<String>>,
-    /// SupportedFlags is the list of the supported filter flags, e.g., "SECCOMP_FILTER_FLAG_LOG".
-    /// This list may be a subset of KnownFlags due to some flags
-    /// not supported by the current kernel and/or libseccomp.
-    /// Nil value means "unknown", not "no flags are supported".
+
     #[serde(
         rename = "supportedFlags",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub supported_flags: Option<Vec<String>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -322,15 +288,11 @@ impl Validate for Seccomp {
     }
 }
 
-/// OCI features Apparmor data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Apparmor {
-    /// Enabled is true if AppArmor support is compiled in.
-    /// Unrelated to whether the host supports AppArmor or not.
-    /// Nil value means "unknown", not "false".
     #[serde(rename = "enabled", default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -344,15 +306,11 @@ impl Validate for Apparmor {
     }
 }
 
-/// OCI features Selinux data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Selinux {
-    /// Enabled is true if SELinux support is compiled in.
-    /// Unrelated to whether the host supports SELinux or not.
-    /// Nil value means "unknown", not "false".
     #[serde(rename = "enabled", default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -366,28 +324,21 @@ impl Validate for Selinux {
     }
 }
 
-/// OCI features IntelRdt data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct IntelRdt {
-    /// Enabled is true if Intel RDT support is compiled in.
-    /// Unrelated to whether the host supports Intel RDT or not.
-    /// Nil value means "unknown", not "false".
     #[serde(rename = "enabled", default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Schemata is true if the "linux.intelRdt.enableMonitoring" field of the
-    /// spec is implemented.
+
     #[serde(rename = "schemata", default, skip_serializing_if = "Option::is_none")]
     pub schemata: Option<bool>,
-    /// Monitoring is true if the "linux.intelRdt.enableMonitoring" field of the
-    /// spec is implemented.
-    /// Nil value means "unknown", not "false".
+
     #[serde(
         rename = "monitoring",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub monitoring: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -407,16 +358,14 @@ impl Validate for IntelRdt {
     }
 }
 
-/// OCI features MemoryPolicy data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MemoryPolicy {
-    /// modes is the list of known memory policy modes, e.g., "MPOL_INTERLEAVE".
     #[serde(rename = "modes", default, skip_serializing_if = "Option::is_none")]
     pub modes: Option<Vec<String>>,
-    /// flags is the list of known memory policy mode flags, e.g., "MPOL_F_STATIC_NODES".
+
     #[serde(rename = "flags", default, skip_serializing_if = "Option::is_none")]
     pub flags: Option<Vec<String>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -429,13 +378,11 @@ impl Validate for MemoryPolicy {
     }
 }
 
-/// OCI features MountExtensions data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MountExtensions {
-    /// IDMap represents the status of idmap mounts support.
     #[serde(rename = "idmap", default, skip_serializing_if = "Option::is_none")]
     pub idmap: Option<IDMap>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -447,15 +394,11 @@ impl Validate for MountExtensions {
     }
 }
 
-/// OCI features IDMap data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct IDMap {
-    /// Enabled represents whether idmap mounts supports is compiled in.
-    /// Unrelated to whether the host supports it or not.
-    /// Nil value means "unknown", not "false".
     #[serde(rename = "enabled", default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -469,14 +412,11 @@ impl Validate for IDMap {
     }
 }
 
-/// OCI features NetDevices data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct NetDevices {
-    /// Enabled is true if network devices support is compiled in.
-    /// Nil value means "unknown", not "false".
     #[serde(rename = "enabled", default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }

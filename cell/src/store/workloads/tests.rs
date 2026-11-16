@@ -1,3 +1,5 @@
+use std::error::Error;
+
 use super::*;
 use crate::{
     domain::{
@@ -7,10 +9,9 @@ use crate::{
     ledger::{Limits, Query, Writer},
     workload::{AcquisitionState, MAX_WORKLOADS, Placement, Source},
 };
-use std::error::Error;
 
 #[test]
-fn declaration_mounts_match_local_or_cluster_storage_before_acceptance()
+fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -65,7 +66,7 @@ fn declaration_mounts_match_local_or_cluster_storage_before_acceptance()
 }
 
 #[test]
-fn replica_updates_preserve_siblings_and_removal_cancels_every_pending_launch()
+fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_launch()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
@@ -209,7 +210,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance, Bo
 }
 
 #[test]
-fn operator_removal_without_a_serialized_source_preserves_its_operation_source()
+fn test_operator_removal_without_a_serialized_source_preserves_its_operation_source()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -239,7 +240,7 @@ fn operator_removal_without_a_serialized_source_preserves_its_operation_source()
 }
 
 #[test]
-fn manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
+fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -269,7 +270,7 @@ fn manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
 }
 
 #[test]
-fn abort_after_promotion_restores_previous_selection_before_candidate_stop()
+fn test_abort_after_promotion_restores_previous_selection_before_candidate_stop()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -337,7 +338,7 @@ fn abort_after_promotion_restores_previous_selection_before_candidate_stop()
 }
 
 #[test]
-fn concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_launch()
+fn test_concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_launch()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
@@ -388,7 +389,7 @@ fn concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_launc
 }
 
 #[test]
-fn rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_roll_again()
+fn test_rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_roll_again()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -440,7 +441,7 @@ fn rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_roll_
 }
 
 #[test]
-fn removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create_it()
+fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create_it()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -500,7 +501,8 @@ fn removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create_it()
 }
 
 #[test]
-fn publisher_ownership_and_memory_survive_deleting_until_removed() -> Result<(), Box<dyn Error>> {
+fn test_publisher_ownership_and_memory_survive_deleting_until_removed() -> Result<(), Box<dyn Error>>
+{
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let mut definition = spec()?;
@@ -541,7 +543,7 @@ fn publisher_ownership_and_memory_survive_deleting_until_removed() -> Result<(),
 }
 
 #[test]
-fn equivalent_reapply_and_lost_response_survive_reopen_without_new_revision()
+fn test_equivalent_reapply_and_lost_response_survive_reopen_without_new_revision()
 -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("controller.db");
@@ -564,7 +566,7 @@ fn equivalent_reapply_and_lost_response_survive_reopen_without_new_revision()
 }
 
 #[test]
-fn changed_input_and_action_conflicts_preserve_the_original_definition()
+fn test_changed_input_and_action_conflicts_preserve_the_original_definition()
 -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
@@ -589,7 +591,8 @@ fn changed_input_and_action_conflicts_preserve_the_original_definition()
 }
 
 #[test]
-fn removal_retries_cannot_delete_a_later_workload_reusing_the_name() -> Result<(), Box<dyn Error>> {
+fn test_removal_retries_cannot_delete_a_later_workload_reusing_the_name()
+-> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
     let deploy = RequestId::new();
@@ -612,7 +615,7 @@ fn removal_retries_cannot_delete_a_later_workload_reusing_the_name() -> Result<(
 }
 
 #[test]
-fn admission_limit_counts_live_declarations_and_does_not_bind_rejected_requests()
+fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requests()
 -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
@@ -645,7 +648,7 @@ fn admission_limit_counts_live_declarations_and_does_not_bind_rejected_requests(
 }
 
 #[test]
-fn removal_cancels_pending_acquisition_in_the_same_commit_before_reconciliation()
+fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconciliation()
 -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("controller.db");
@@ -671,7 +674,8 @@ fn removal_cancels_pending_acquisition_in_the_same_commit_before_reconciliation(
 }
 
 #[test]
-fn events_record_replacements_and_removal_in_the_workload_ledger() -> Result<(), Box<dyn Error>> {
+fn test_events_record_replacements_and_removal_in_the_workload_ledger() -> Result<(), Box<dyn Error>>
+{
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let mut definition = spec()?;
@@ -710,8 +714,8 @@ fn events_record_replacements_and_removal_in_the_workload_ledger() -> Result<(),
 }
 
 #[test]
-fn a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Result<(), Box<dyn Error>>
-{
+fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing()
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let ledger = store.create_ledger(

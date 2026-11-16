@@ -241,14 +241,14 @@ Use the existing module layout. These paths show how responsibilities are divide
 | ------------------------------ | --------------------------------------------------- |
 | `cell/src/lib.rs`              | Host crate module declarations                      |
 | `cell/src/domain.rs`           | Execution identities and lifecycle types            |
-| `cell/src/worker.rs`           | Worker implementation and child-module declarations |
+| `cell/src/worker/mod.rs`       | Worker implementation and child-module declarations |
 | `cell/src/worker/retention.rs` | Retention behavior owned by the worker module       |
 | `cell-cli/src/main.rs`         | CLI entry point and startup coordination            |
 | `cell-protocol/src/lib.rs`     | Shared host and guest messages and framing          |
 
 Keep small private helpers near their callers. A small crate may keep its implementation in `lib.rs`. Introduce a crate or shared module when it establishes a useful boundary or removes real duplication.
 
-Prefer `record.rs` plus `record/child.rs` for new module trees. Existing, consistent `record/mod.rs` layouts are acceptable. Do not introduce `#[path]` merely to produce an unusual file hierarchy. [Rust modules][modules]
+A module with child modules lives in `record/mod.rs` beside `record/child.rs`, never in a sibling `record.rs`; `cargo xtask no-slop` enforces this. Do not introduce `#[path]` merely to produce an unusual file hierarchy. [Rust modules][modules]
 
 ### Separate a module's public surface from its implementation
 
@@ -268,7 +268,7 @@ A parent module with several substantial children should mainly explain and expo
 
 ### Use the narrowest useful visibility
 
-Start with private items. Use `pub(super)` for parent-owned implementation details, `pub(crate)` for a crate-internal interface, and `pub` for the intended external API. Broaden visibility only as far as callers need. Do not make an item public merely for test access.
+Start with private items. Use `pub(crate)` for anything shared within the crate, never `pub(super)` or `pub(in path)`, and `pub` for the intended external API. Broaden visibility only as far as callers need. Do not make an item public merely for test access.
 
 Keep fields private when construction or mutation must preserve an invariant. Public fields are appropriate for a deliberately transparent record with no hidden validity rules. A public method's signature must not accidentally expose a private implementation type or a dependency that callers should not need to know. [Visibility and privacy][visibility]
 

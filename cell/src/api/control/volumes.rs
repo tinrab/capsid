@@ -1,4 +1,6 @@
-//! Named volumes.
+use std::io;
+
+use serde_json::Value;
 
 use super::Owners;
 use crate::{
@@ -9,10 +11,8 @@ use crate::{
     volume::{Inspection, MAX_PROVISIONING_JOBS, Ownership},
     volume_jobs::{self, RESERVATION_MIB},
 };
-use serde_json::Value;
-use std::io;
 
-pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
         root,
         worker,
@@ -27,6 +27,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             {
                 return encode(volume);
             }
+
             if let Some(node) = request.worker {
                 let candidate = cluster::placement_candidates(root, &Default::default())?
                     .into_iter()
@@ -46,12 +47,14 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     Some(node),
                 )?);
             }
+
             volume_jobs::check_backend(root)?;
             if volume_jobs::reservations(root, store)?.memory_mib / RESERVATION_MIB
                 >= MAX_PROVISIONING_JOBS as u64
             {
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "volume provisioning capacity is busy; deleting and failed workers retain their reservations until termination").into());
             }
+
             worker.admit_volume(request.spec.size_mib, &store.list()?)?;
             encode(store.create_volume(request.request_id, request.spec)?)
         }
@@ -75,6 +78,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             if let Some(volume) = store.volume_removal(&target, request)? {
                 return encode(volume);
             }
+
             if store.volume(&target)?.worker.is_none() {
                 volume_jobs::check_backend(root)?;
             }

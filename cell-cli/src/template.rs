@@ -1,11 +1,8 @@
-//! Reusable filesystem templates on the selected local daemon.
-
 use std::{
     io::{self, Write as _},
     time::{Duration, Instant},
 };
 
-use crate::output;
 use cell::{
     client::Client,
     domain::RequestId,
@@ -13,9 +10,10 @@ use cell::{
 };
 use clap::Subcommand;
 
+use crate::output;
+
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Seal the filesystem of an explicitly stopped standalone sandbox.
     Create {
         name: Option<String>,
         #[arg(long = "from")]
@@ -27,14 +25,16 @@ pub enum Commands {
         #[arg(short = 'd', long)]
         detach: bool,
     },
-    /// List templates, sizes, and current ownership waits.
+
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect pinned dependencies, source identity, and accepted consumers.
-    Inspect { target: String },
-    /// Block new clones and collect the template after accepted consumers release it.
+
+    Inspect {
+        target: String,
+    },
+
     Rm {
         target: String,
         #[arg(long)]
@@ -73,6 +73,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
                             eprintln!("Waiting to capture template: {error}");
                             wait_reported = true;
                         }
+
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                     Err(error) => return Err(error),
@@ -88,11 +89,13 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
                         ),
                     ));
                 }
+
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 inspection = client
                     .get(&path(&inspection.record.id.to_string())?)
                     .await?;
             }
+
             show(&inspection, json)?;
             if let State::Failed { reason } = inspection.record.state {
                 return Err(io::Error::other(reason));
@@ -104,6 +107,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             if json {
                 return crate::print_json(&values);
             }
+
             for value in values {
                 show(&value, false)?;
             }

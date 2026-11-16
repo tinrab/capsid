@@ -3,68 +3,59 @@
 use super::*;
 use crate::{Validate, ValidationError};
 use serde::{Deserialize, Serialize};
-/// OCI image ImageConfig data. Call `validate()` after editing.
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ImageConfig {
-    /// User defines the username or UID which the process in the container should run as.
     #[serde(rename = "User", default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// ExposedPorts a set of ports to expose from a container running this image.
+
     #[serde(
         rename = "ExposedPorts",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub exposed_ports: Option<std::collections::BTreeMap<String, crate::EmptyObject>>,
-    /// Env is a list of environment variables to be used in a container.
+
     #[serde(rename = "Env", default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Vec<String>>,
-    /// Entrypoint defines a list of arguments to use as the command to execute when the container starts.
+
     #[serde(
         rename = "Entrypoint",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub entrypoint: Option<Vec<String>>,
-    /// Cmd defines the default arguments to the entrypoint of the container.
+
     #[serde(rename = "Cmd", default, skip_serializing_if = "Option::is_none")]
     pub cmd: Option<Vec<String>>,
-    /// Volumes is a set of directories describing where the process is likely write data specific to a container instance.
+
     #[serde(rename = "Volumes", default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<std::collections::BTreeMap<String, crate::EmptyObject>>,
-    /// WorkingDir sets the current working directory of the entrypoint process in the container.
+
     #[serde(
         rename = "WorkingDir",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub working_dir: Option<String>,
-    /// Labels contains arbitrary metadata for the container.
+
     #[serde(rename = "Labels", default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<std::collections::BTreeMap<String, String>>,
-    /// StopSignal contains the system call signal that will be sent to the container to exit.
+
     #[serde(
         rename = "StopSignal",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub stop_signal: Option<String>,
-    /// ArgsEscaped
-    ///
-    /// Deprecated: This field is present only for legacy compatibility with
-    /// Docker and should not be used by new image builders.  It is used by Docker
-    /// for Windows images to indicate that the `Entrypoint` or `Cmd` or both,
-    /// contains only a single element array, that is a pre-escaped, and combined
-    /// into a single string `CommandLine`. If `true` the value in `Entrypoint` or
-    /// `Cmd` should be used as-is to avoid double escaping.
-    /// <https://github.com/opencontainers/image-spec/pull/892>
+
     #[serde(
         rename = "ArgsEscaped",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub args_escaped: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -111,16 +102,14 @@ impl Validate for ImageConfig {
     }
 }
 
-/// OCI image RootFS data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootFs {
-    /// Type is the type of the rootfs.
     #[serde(rename = "type")]
     pub kind: String,
-    /// DiffIDs is an array of layer content hashes (DiffIDs), in order from bottom-most to top-most.
+
     #[serde(rename = "diff_ids")]
     pub diff_ids: Vec<crate::Digest>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -135,33 +124,31 @@ impl Validate for RootFs {
     }
 }
 
-/// OCI image History data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct History {
-    /// Created is the combined date and time at which the layer was created, formatted as defined by RFC 3339, section 5.6.
     #[serde(rename = "created", default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
-    /// CreatedBy is the command which created the layer.
+
     #[serde(
         rename = "created_by",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub created_by: Option<String>,
-    /// Author is the author of the build point.
+
     #[serde(rename = "author", default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
-    /// Comment is a custom message set when creating the layer.
+
     #[serde(rename = "comment", default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
-    /// EmptyLayer is used to mark if the history item created a filesystem diff.
+
     #[serde(
         rename = "empty_layer",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub empty_layer: Option<bool>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -188,24 +175,20 @@ impl Validate for History {
     }
 }
 
-/// OCI image Image data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageConfiguration {
-    /// Created is the combined date and time at which the image was created, formatted as defined by RFC 3339, section 5.6.
     #[serde(rename = "created", default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
-    /// Author defines the name and/or email address of the person or entity which created and is responsible for maintaining the image.
+
     #[serde(rename = "author", default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
-    /// Architecture field specifies the CPU architecture, for example
-    /// `amd64` or `ppc64le`.
+
     #[serde(rename = "architecture")]
     pub architecture: Arch,
-    /// OS specifies the operating system, for example `linux` or `windows`.
+
     #[serde(rename = "os")]
     pub os: Os,
-    /// OSVersion is an optional field specifying the operating system
-    /// version, for example on Windows `10.0.14393.1066`.
+
     #[serde(
         rename = "os.version",
         default,
@@ -213,8 +196,7 @@ pub struct ImageConfiguration {
         alias = "os_version"
     )]
     pub os_version: Option<String>,
-    /// OSFeatures is an optional field specifying an array of strings,
-    /// each listing a required OS feature (for example on Windows `win32k`).
+
     #[serde(
         rename = "os.features",
         default,
@@ -222,20 +204,19 @@ pub struct ImageConfiguration {
         alias = "os_features"
     )]
     pub os_features: Option<Vec<String>>,
-    /// Variant is an optional field specifying a variant of the CPU, for
-    /// example `v7` to specify ARMv7 when architecture is `arm`.
+
     #[serde(rename = "variant", default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
-    /// Config defines the execution parameters which should be used as a base when running a container using the image.
+
     #[serde(rename = "config", default, skip_serializing_if = "Option::is_none")]
     pub config: Option<ImageConfig>,
-    /// RootFS references the layer content addresses used by the image.
+
     #[serde(rename = "rootfs")]
     pub rootfs: RootFs,
-    /// History describes the history of each layer.
+
     #[serde(rename = "history", default, skip_serializing_if = "Option::is_none")]
     pub history: Option<Vec<History>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -284,46 +265,40 @@ impl Validate for ImageConfiguration {
     }
 }
 
-/// OCI image Descriptor data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Descriptor {
-    /// MediaType is the media type of the object this schema refers to.
     #[serde(rename = "mediaType")]
     pub media_type: MediaType,
-    /// Digest is the digest of the targeted content.
+
     #[serde(rename = "digest")]
     pub digest: crate::Digest,
-    /// Size specifies the size in bytes of the blob.
+
     #[serde(rename = "size")]
     pub size: crate::DescriptorSize,
-    /// URLs specifies a list of URLs from which this object MAY be downloaded
+
     #[serde(rename = "urls", default, skip_serializing_if = "Option::is_none")]
     pub urls: Option<Vec<String>>,
-    /// Annotations contains arbitrary metadata relating to the targeted content.
+
     #[serde(
         rename = "annotations",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub annotations: Option<std::collections::BTreeMap<String, String>>,
-    /// Data is an embedding of the targeted content. This is encoded as a base64
-    /// string when marshalled to JSON (automatically, by encoding/json). If
-    /// present, Data can be used directly to avoid fetching the targeted content.
+
     #[serde(rename = "data", default, skip_serializing_if = "Option::is_none")]
     pub data: Option<String>,
-    /// Platform describes the platform which the image in the manifest runs on.
-    ///
-    /// This should only be used when referring to a manifest.
+
     #[serde(rename = "platform", default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<Platform>,
-    /// ArtifactType is the IANA media type of this artifact.
+
     #[serde(
         rename = "artifactType",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub artifact_type: Option<MediaType>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -362,18 +337,14 @@ impl Validate for Descriptor {
     }
 }
 
-/// OCI image Platform data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Platform {
-    /// Architecture field specifies the CPU architecture, for example
-    /// `amd64` or `ppc64le`.
     #[serde(rename = "architecture")]
     pub architecture: Arch,
-    /// OS specifies the operating system, for example `linux` or `windows`.
+
     #[serde(rename = "os")]
     pub os: Os,
-    /// OSVersion is an optional field specifying the operating system
-    /// version, for example on Windows `10.0.14393.1066`.
+
     #[serde(
         rename = "os.version",
         default,
@@ -381,8 +352,7 @@ pub struct Platform {
         alias = "os_version"
     )]
     pub os_version: Option<String>,
-    /// OSFeatures is an optional field specifying an array of strings,
-    /// each listing a required OS feature (for example on Windows `win32k`).
+
     #[serde(
         rename = "os.features",
         default,
@@ -390,11 +360,10 @@ pub struct Platform {
         alias = "os_features"
     )]
     pub os_features: Option<Vec<String>>,
-    /// Variant is an optional field specifying a variant of the CPU, for
-    /// example `v7` to specify ARMv7 when architecture is `arm`.
+
     #[serde(rename = "variant", default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -429,36 +398,34 @@ impl Validate for Platform {
     }
 }
 
-/// OCI image Index data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageIndex {
-    /// Document schema version, which must be 2.
     #[serde(rename = "schemaVersion")]
     pub schema_version: u32,
-    /// MediaType specifies the type of this document data structure e.g. `application/vnd.oci.image.index.v1+json`
+
     #[serde(rename = "mediaType", default, skip_serializing_if = "Option::is_none")]
     pub media_type: Option<MediaType>,
-    /// ArtifactType specifies the IANA media type of artifact when the manifest is used for an artifact.
+
     #[serde(
         rename = "artifactType",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub artifact_type: Option<MediaType>,
-    /// Manifests references platform specific manifests.
+
     #[serde(rename = "manifests")]
     pub manifests: Vec<Descriptor>,
-    /// Subject is an optional link from the image manifest to another manifest forming an association between the image manifest and the other manifest.
+
     #[serde(rename = "subject", default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<Descriptor>,
-    /// Annotations contains arbitrary metadata for the image index.
+
     #[serde(
         rename = "annotations",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub annotations: Option<std::collections::BTreeMap<String, String>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -497,13 +464,11 @@ impl Validate for ImageIndex {
     }
 }
 
-/// OCI image ImageLayout data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OciLayout {
-    /// imageLayoutVersion field.
     #[serde(rename = "imageLayoutVersion")]
     pub version: String,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
@@ -517,40 +482,37 @@ impl Validate for OciLayout {
     }
 }
 
-/// OCI image Manifest data. Call `validate()` after editing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageManifest {
-    /// Document schema version, which must be 2.
     #[serde(rename = "schemaVersion")]
     pub schema_version: u32,
-    /// MediaType specifies the type of this document data structure e.g. `application/vnd.oci.image.manifest.v1+json`
+
     #[serde(rename = "mediaType", default, skip_serializing_if = "Option::is_none")]
     pub media_type: Option<MediaType>,
-    /// ArtifactType specifies the IANA media type of artifact when the manifest is used for an artifact.
+
     #[serde(
         rename = "artifactType",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub artifact_type: Option<MediaType>,
-    /// Config references a configuration object for a container, by digest.
-    /// The referenced configuration object is a JSON blob that the runtime uses to set up the container.
+
     #[serde(rename = "config")]
     pub config: Descriptor,
-    /// Layers is an indexed list of layers referenced by the manifest.
+
     #[serde(rename = "layers")]
     pub layers: Vec<Descriptor>,
-    /// Subject is an optional link from the image manifest to another manifest forming an association between the image manifest and the other manifest.
+
     #[serde(rename = "subject", default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<Descriptor>,
-    /// Annotations contains arbitrary metadata for the image manifest.
+
     #[serde(
         rename = "annotations",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub annotations: Option<std::collections::BTreeMap<String, String>>,
-    /// Unrecognized properties, retained when re-encoding.
+
     #[serde(flatten, default)]
     pub extensions: crate::Extensions,
 }
