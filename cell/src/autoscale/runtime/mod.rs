@@ -238,7 +238,7 @@ fn evaluate(
                 .collected_at
                 .millis
                 .saturating_sub(old.collected_at.millis)
-                > super::SAMPLE_MAX_AGE_MS
+                > publication::SAMPLE_MAX_AGE_MS
     });
     if changed_owner {
         control.window = None;

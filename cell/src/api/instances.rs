@@ -27,7 +27,7 @@ use crate::{
     domain::{AttemptId, JobRunId, OperationId, OperationKind, RequestId, TransferId},
     host, image,
     job::RetryRequest,
-    network::MAX_ROUTED_ATTEMPTS,
+    publication::routing::MAX_ROUTED_ATTEMPTS,
     retention::HISTORY_CAPACITY,
     storage::WriterKind,
     workload::{DeployRequest, RollbackRequest, ScaleRequest},

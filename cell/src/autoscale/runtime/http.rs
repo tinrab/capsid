@@ -1,7 +1,7 @@
 use std::{cmp::Ordering, io, path::Path};
 
 use crate::{
-    autoscale::{Control, Demand, Direction, HttpDemand, Progress, SAMPLE_MAX_AGE_MS, Source},
+    autoscale::{Control, Demand, Direction, HttpDemand, Progress, Source},
     domain::restart::BootTime,
     publication,
     store::ControllerStore,
@@ -64,7 +64,7 @@ pub(crate) fn observe(
                     .collected_at
                     .millis
                     .saturating_sub(old.collected_at.millis)
-                    > SAMPLE_MAX_AGE_MS
+                    > publication::SAMPLE_MAX_AGE_MS
         }
         _ => true,
     }) {

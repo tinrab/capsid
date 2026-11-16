@@ -66,8 +66,31 @@ impl ErrorLog {
 // Accepts until `stop`, serving at most `limit` connections at once; a
 // connection over the limit is closed at once. Connection errors are logged.
 pub(crate) async fn serve_connections<L, F>(
-    mut listener: L,
+    listener: L,
     limit: usize,
+    stop: CancellationToken,
+    context: &'static str,
+    serve: impl FnMut(L::Stream) -> F,
+) -> Result<()>
+where
+    L: Accept,
+    F: Future<Output = Result<()>> + Send + 'static,
+{
+    serve_with_permits(
+        listener,
+        Arc::new(Semaphore::new(limit)),
+        stop,
+        context,
+        serve,
+    )
+    .await
+}
+
+// As `serve_connections`, with the connection limit shared by every listener
+// that holds the same `permits`.
+pub(crate) async fn serve_with_permits<L, F>(
+    mut listener: L,
+    permits: Arc<Semaphore>,
     stop: CancellationToken,
     context: &'static str,
     mut serve: impl FnMut(L::Stream) -> F,
@@ -76,7 +99,6 @@ where
     L: Accept,
     F: Future<Output = Result<()>> + Send + 'static,
 {
-    let permits = Arc::new(Semaphore::new(limit));
     let errors = Arc::new(ErrorLog::new(context));
     let mut connections = JoinSet::new();
     let result = loop {

@@ -8,10 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     domain::{ProcessIdentity, RequestId, WorkloadId, restart::BootTime},
     error::Error,
+    publication,
     workload::{Kind, MAX_REPLICAS, Placement, PublicationTarget, Template},
 };
-
-pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -158,6 +157,12 @@ pub enum Mode {
     Active,
 
     Paused { reason: String },
+}
+
+impl Mode {
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Active)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,7 +336,7 @@ impl Inspection {
             .map(|collected_at| now.millis - collected_at.millis);
         let sample_max_age_ms = match control.policy.source {
             Source::Queue { report_ttl_ms, .. } => report_ttl_ms,
-            Source::Connections { .. } | Source::Http { .. } => SAMPLE_MAX_AGE_MS,
+            Source::Connections { .. } | Source::Http { .. } => publication::SAMPLE_MAX_AGE_MS,
         };
         Self {
             control,

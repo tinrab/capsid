@@ -75,7 +75,7 @@ async fn forward(context: &Context, client: &Client, mut stream: TcpStream) -> R
                 Ok::<_, Error>(response.verify(&attempt)?)
             })
             .await??;
-            Ok(net::relay(&mut stream, &mut worker).await?)
+            net::relay_framed(&mut stream, &mut worker).await
         }
         GatewayKind::ControllerApi => {
             let route: Route = host::with_deadline(
@@ -90,24 +90,11 @@ async fn forward(context: &Context, client: &Client, mut stream: TcpStream) -> R
                 ));
             }
 
-            let attempt = route.attempt.to_string();
-            let mut guest = host::with_deadline(
-                forwarding::CONNECT_TIMEOUT,
-                "private service connection",
-                async {
-                    let mut guest = route
-                        .channel
-                        .connect_async(cell_protocol::ports::FORWARDING)
-                        .await?;
-                    net::write_frame(&mut guest, &forwarding::Request::new(attempt.clone(), port))
-                        .await?;
-                    let reply: forwarding::Response = net::read_frame(&mut guest).await?;
-                    reply.verify(&attempt)?;
-                    Ok::<_, Error>(guest)
-                },
-            )
-            .await??;
-            Ok(net::relay(&mut stream, &mut guest).await?)
+            let mut guest = route
+                .channel
+                .connect_forwarding(route.attempt, port)
+                .await?;
+            net::relay_framed(&mut stream, &mut guest).await
         }
     }
 }

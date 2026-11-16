@@ -307,6 +307,7 @@ const RESERVED_HEADERS: &[&str] = &[
     "location",
     "x-original-url",
     "x-rewrite-url",
+    "trailer",
     "content-length",
 ];
 

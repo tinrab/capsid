@@ -20,8 +20,10 @@ const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_URI_BYTES: usize = 8 * 1024;
 const AMBIGUOUS: &str = "invalid or ambiguous gateway request";
 
-// Proxy credentials and client-supplied forwarding claims stop at the gateway.
-const PROXY_ONLY: [&str; 6] = [
+// Proxy credentials and client-supplied forwarding claims stop at the gateway,
+// and so do trailers, which it does not forward.
+const PROXY_ONLY: [&str; 7] = [
+    "trailer",
     "proxy-authorization",
     "proxy-authenticate",
     "forwarded",

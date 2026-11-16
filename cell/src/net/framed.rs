@@ -8,7 +8,10 @@ use crate::{
 
 const RECEIPT: &[u8; 4] = b"DONE";
 
-pub(crate) async fn relay<A, B>(raw: &mut A, framed: &mut B) -> Result<()>
+// Relays a raw byte stream over the guest forwarding protocol: length-prefixed
+// data frames, a zero-length frame for end of stream, then a completion
+// receipt in each direction once both directions have ended.
+pub(crate) async fn relay_framed<A, B>(raw: &mut A, framed: &mut B) -> Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
@@ -105,7 +108,7 @@ mod tests {
             Ok(())
         };
         tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::try_join!(relay(&mut raw, &mut framed), operation, backend)
+            tokio::try_join!(relay_framed(&mut raw, &mut framed), operation, backend)
         })
         .await??;
         Ok(())
@@ -116,7 +119,7 @@ mod tests {
         let (_application, mut raw) = tokio::io::duplex(65536);
         let (mut framed, mut guest) = tokio::io::duplex(65536);
         guest.write_u32(u32::MAX).await?;
-        let result = relay(&mut raw, &mut framed).await;
+        let result = relay_framed(&mut raw, &mut framed).await;
         assert_eq!(
             result.err().map(|error| error.category()),
             Some(Category::InvalidInput)

@@ -1,10 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    num::NonZeroU64,
-    path::Path,
-    sync::{Arc, RwLock},
-    time::Duration,
-};
+use std::{collections::BTreeMap, num::NonZeroU64, path::Path, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
@@ -15,14 +9,17 @@ use super::{
 };
 use crate::{
     cluster::{
-        ingress::{self, Client},
+        ingress::{self, Remote},
         p2p::{Network, PeerTraffic},
         transport::Route,
     },
     domain::{AgentTag, AttemptId, NodeId, ProcessIdentity, PublishedPort, WorkloadId},
     error::{Category, Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
-    network::{Backends, Destination, Endpoint, Publications, Routing},
+    publication::{
+        TcpPorts,
+        routing::{Backends, Endpoint, Routing, Upstream},
+    },
     reason,
     store::WorkerJournal,
     versions,
@@ -210,14 +207,13 @@ struct ServiceProxy<'a> {
     definition: Definition,
     member: membership::Membership,
     journal: WorkerJournal,
-    client: Arc<Client>,
     agent: AgentTag,
     epoch: u64,
     sequence: NonZeroU64,
     pending: Option<Poll>,
     observation: Observation,
     routing: Routing,
-    publications: Option<Publications>,
+    publications: Option<TcpPorts>,
     accepted: Option<Snapshot>,
     previous: Option<Snapshot>,
     status: Status,
@@ -261,13 +257,12 @@ impl<'a> ServiceProxy<'a> {
             definition,
             member,
             journal,
-            client: Client::create()?,
             agent: started.tag,
             epoch: started.controller_epoch,
             sequence: NonZeroU64::MIN,
             pending: None,
             observation: Observation::Pending,
-            routing: Arc::new(RwLock::new(Backends::default())),
+            routing: Routing::default(),
             publications: None,
             accepted: None,
             previous,
@@ -328,10 +323,7 @@ impl<'a> ServiceProxy<'a> {
         if self.accepted.is_some()
             && let Err(error) = self.install()
         {
-            *self
-                .routing
-                .write()
-                .map_err(|_| Error::internal("proxy routing lock failed"))? = Backends::default();
+            self.routing.clear();
             self.observation = Observation::Pending;
             self.status.generation = None;
             self.status.error = Some(reason::of(&error));
@@ -431,7 +423,7 @@ impl<'a> ServiceProxy<'a> {
             .iter()
             .map(|config| {
                 Ok(Endpoint {
-                    destination: Destination::Remote(self.client.endpoint(
+                    upstream: Upstream::Remote(Remote::create(
                         self.root,
                         snapshot.workload,
                         &config.target,
@@ -443,22 +435,18 @@ impl<'a> ServiceProxy<'a> {
             })
             .collect::<Result<Vec<_>>>()?;
         if self.publications.is_none() {
-            let mut ports = Publications::bind(&self.definition.ports)?;
-            ports.start_routed(Arc::clone(&self.routing))?;
+            let mut ports = TcpPorts::bind(&self.definition.ports)?;
+            ports.start_routed(self.routing.clone())?;
             self.publications = Some(ports);
         }
 
-        *self
-            .routing
-            .write()
-            .map_err(|_| Error::internal("proxy routing lock failed"))? =
-            Backends::create(endpoints)?;
+        self.routing.replace(Backends::create(endpoints)?);
         ingress::retain(self.root, snapshot.workload, &snapshot.route.targets)?;
         let ports = self
             .publications
             .as_mut()
             .ok_or_else(|| Error::internal("proxy listeners are missing"))?;
-        self.status.connections = ports.connections()?;
+        self.status.connections = ports.connections();
         self.status.generation = Some(snapshot.route.generation);
         self.status.bound = true;
         self.observation = Observation::Serving {

@@ -16,8 +16,8 @@ use crate::{
     fault, host,
     logs::RetainedLog,
     netns::NetworkLease,
-    network::Publications,
     pool::{Deadline, runtime::DEADLINE_FILE},
+    publication::TcpPorts,
     runtime::{Channel, Process, RuntimeConfig},
     secrets::LaunchEnvironment,
     versions,
@@ -140,7 +140,7 @@ pub(crate) fn supervise(
     root: &Path,
     directory: &Path,
     snapshot: &mut Snapshot,
-    publications: &mut Publications,
+    publications: &mut TcpPorts,
     mut network: Option<&mut NetworkLease>,
     mut launch_environment: Option<LaunchEnvironment>,
 ) -> io::Result<()> {
@@ -270,7 +270,7 @@ pub(crate) fn supervise(
                     } else {
                         &[]
                     };
-                    *publications = Publications::bind(ports)?;
+                    *publications = TcpPorts::bind(ports)?;
                     publications.start(channel.clone(), config.attempt)?;
                 }
             }

@@ -1,17 +1,18 @@
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpStream},
     os::unix::net::{UnixListener, UnixStream},
     slice,
-    sync::{RwLock, atomic::AtomicBool, mpsc},
+    sync::{atomic::AtomicBool, mpsc},
+    thread::{self, JoinHandle},
     time::Instant,
 };
 
 use super::*;
 use crate::{
-    network::{Backends, Destination},
+    publication::routing::{Backends, Upstream},
     runtime::Channel,
-    testing::free_address,
+    testing::{self, free_address},
 };
 
 struct TestGuest {
@@ -25,15 +26,7 @@ impl TestGuest {
         let (mut socket, _) = listener.accept()?;
         socket.set_read_timeout(Some(Duration::from_secs(3)))?;
         socket.set_write_timeout(Some(Duration::from_secs(3)))?;
-        let mut line = Vec::new();
-        while !line.ends_with(b"\n") {
-            let mut byte = [0];
-            socket.read_exact(&mut byte)?;
-            line.push(byte[0]);
-        }
-        assert_eq!(line, b"CONNECT 1026\n");
-        socket.write_all(b"OK 1\n")?;
-        let request: cell_protocol::forwarding::Request = cell_protocol::read_frame(&mut socket)?;
+        let request = testing::accept_forwarding(&mut socket)?;
         assert_eq!(request.attempt, attempt.to_string());
         cell_protocol::write_frame(
             &mut socket,
@@ -92,16 +85,16 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
-        destination: Destination::Local(Channel::Vsock { socket: path }),
+    let routing = Routing::create(Backends::create(vec![Endpoint {
+        upstream: Upstream::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
-    }])?));
-    let ports = Publications::bind(slice::from_ref(&binding), &Http::default(), routing)?;
+    }])?);
+    let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing)?;
     ports.policy(&Policy {
         generation: 1,
         accepting: true,
-    })?;
+    });
     let backend = thread::spawn(move || -> io::Result<()> {
         let mut reader = BufReader::new(TestGuest::accept(guest, attempt)?);
         headers(&mut reader)?;
@@ -117,7 +110,7 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
     let mut bytes = [0; 6];
     reader.read_exact(&mut bytes)?;
     assert_eq!(&bytes, b"closed");
-    until(|| Ok(ports.snapshot()?.active.is_empty()))?;
+    until(|| Ok(ports.snapshot().active.is_empty()))?;
     backend
         .join()
         .map_err(|_| io::Error::other("backend thread failed"))??;
@@ -131,16 +124,16 @@ fn test_http_preserves_chunked_request_and_response_trailers() -> io::Result<()>
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
-        destination: Destination::Local(Channel::Vsock { socket: path }),
+    let routing = Routing::create(Backends::create(vec![Endpoint {
+        upstream: Upstream::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
-    }])?));
-    let ports = Publications::bind(slice::from_ref(&binding), &Http::default(), routing)?;
+    }])?);
+    let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing)?;
     ports.policy(&Policy {
         generation: 1,
         accepting: true,
-    })?;
+    });
     let backend = thread::spawn(move || -> io::Result<()> {
         let mut reader = BufReader::new(TestGuest::accept(guest, attempt)?);
         let head = headers(&mut reader)?.to_lowercase();
@@ -225,20 +218,20 @@ fn headers(reader: &mut impl BufRead) -> io::Result<String> {
 #[test]
 fn test_http_waiting_client_disconnect_releases_demand_and_body_reservation() -> io::Result<()> {
     let binding = binding()?;
-    let ports = Publications::bind(
+    let ports = HttpPorts::bind(
         slice::from_ref(&binding),
         &Http::default(),
-        Arc::new(RwLock::new(Backends::default())),
+        Routing::default(),
     )?;
     ports.policy(&Policy {
         generation: 4,
         accepting: true,
-    })?;
+    });
     let mut stream = client(&binding)?;
     stream.write_all(b"GET / HTTP/1.1\r\nHost: local\r\n\r\n")?;
-    until(|| Ok(ports.snapshot()?.waiting == 1))?;
+    until(|| Ok(ports.snapshot().waiting == 1))?;
     drop(stream);
-    until(|| Ok(ports.snapshot()?.waiting == 0))?;
+    until(|| Ok(ports.snapshot().waiting == 0))?;
     assert_eq!(
         ports.shared.bodies.available_permits(),
         Http::default().buffer_bytes as usize
@@ -253,20 +246,16 @@ fn test_http_response_lease_survives_withdrawal_until_the_stream_ends() -> io::R
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
-        destination: Destination::Local(Channel::Vsock { socket: path }),
+    let routing = Routing::create(Backends::create(vec![Endpoint {
+        upstream: Upstream::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
-    }])?));
-    let ports = Publications::bind(
-        slice::from_ref(&binding),
-        &Http::default(),
-        Arc::clone(&routing),
-    )?;
+    }])?);
+    let ports = HttpPorts::bind(slice::from_ref(&binding), &Http::default(), routing.clone())?;
     ports.policy(&Policy {
         generation: 1,
         accepting: true,
-    })?;
+    });
     let (finish, finished) = mpsc::channel();
     let backend = thread::spawn(move || -> io::Result<()> {
         let mut reader = BufReader::new(TestGuest::accept(guest, attempt)?);
@@ -287,16 +276,14 @@ fn test_http_response_lease_survives_withdrawal_until_the_stream_ends() -> io::R
     let mut bytes = [0; 3];
     reader.read_exact(&mut bytes)?;
     assert_eq!(&bytes, b"abc");
-    *routing
-        .write()
-        .map_err(|_| io::Error::other("route lock failed"))? = Backends::default();
-    assert_eq!(ports.snapshot()?.active.get(&attempt), Some(&1));
+    routing.clear();
+    assert_eq!(ports.snapshot().active.get(&attempt), Some(&1));
     finish.send(()).map_err(io::Error::other)?;
     reader.read_exact(&mut bytes)?;
     assert_eq!(&bytes, b"def");
-    until(|| Ok(ports.snapshot()?.active.is_empty()))?;
+    until(|| Ok(ports.snapshot().active.is_empty()))?;
     // Keep-alive remains connected after the response and no longer counts as load.
-    assert_eq!(ports.snapshot()?.waiting, 0);
+    assert_eq!(ports.snapshot().waiting, 0);
     backend
         .join()
         .map_err(|_| io::Error::other("backend thread failed"))??;
@@ -308,7 +295,7 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
 -> io::Result<()> {
     let binding = binding()?;
     let first = Endpoint {
-        destination: Destination::Local(Channel::Vsock {
+        upstream: Upstream::Local(Channel::Vsock {
             socket: "unused".into(),
         }),
         attempt: AttemptId::new(),
@@ -318,18 +305,18 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
         attempt: AttemptId::new(),
         ..first.clone()
     };
-    let routing = Arc::new(RwLock::new(Backends::create(vec![first.clone()])?));
+    let routing = Routing::create(Backends::create(vec![first.clone()])?);
     let limits = Http {
         body_bytes: 1,
         buffer_bytes: 1024,
         max_active: 64,
         ..Http::default()
     };
-    let ports = Publications::bind(slice::from_ref(&binding), &limits, Arc::clone(&routing))?;
+    let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing.clone())?;
     ports.policy(&Policy {
         generation: 1,
         accepting: true,
-    })?;
+    });
     let mut leases = Vec::new();
     let mut cursor = 0;
     for _ in 0..cell_protocol::forwarding::MAX_CONNECTIONS {
@@ -350,11 +337,8 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
         .admit()
         .map_err(|status| io::Error::other(status.to_string()))?;
     assert!(waiting.select(&binding, &mut cursor)?.is_none());
-    assert_eq!(ports.snapshot()?.waiting, 1);
-    *routing
-        .write()
-        .map_err(|_| io::Error::other("route lock failed"))? =
-        Backends::create(vec![first, second.clone()])?;
+    assert_eq!(ports.snapshot().waiting, 1);
+    routing.replace(Backends::create(vec![first, second.clone()])?);
     assert_eq!(
         waiting
             .select(&binding, &mut cursor)?
@@ -363,8 +347,8 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
     );
     drop(waiting);
     drop(leases);
-    assert!(ports.snapshot()?.active.is_empty());
-    assert_eq!(ports.snapshot()?.waiting, 0);
+    assert!(ports.snapshot().active.is_empty());
+    assert_eq!(ports.snapshot().waiting, 0);
     Ok(())
 }
 
@@ -376,20 +360,20 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
-        destination: Destination::Local(Channel::Vsock { socket: path }),
+    let routing = Routing::create(Backends::create(vec![Endpoint {
+        upstream: Upstream::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
-    }])?));
+    }])?);
     let limits = Http {
         response_timeout_ms: 200,
         ..Http::default()
     };
-    let ports = Publications::bind(slice::from_ref(&binding), &limits, routing)?;
+    let ports = HttpPorts::bind(slice::from_ref(&binding), &limits, routing)?;
     ports.policy(&Policy {
         generation: 1,
         accepting: true,
-    })?;
+    });
     let backend = thread::spawn(move || -> io::Result<()> {
         let mut reader = BufReader::new(TestGuest::accept(guest, attempt)?);
         headers(&mut reader)?;
@@ -417,11 +401,11 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
     let mut stream = client(&binding)?;
     socket2::SockRef::from(&stream).set_recv_buffer_size(1024)?;
     stream.write_all(b"GET /large HTTP/1.1\r\nHost: local\r\n\r\n")?;
-    until(|| Ok(ports.snapshot()?.active.get(&attempt) == Some(&1)))?;
-    until(|| Ok(ports.snapshot()?.active.is_empty()))?;
+    until(|| Ok(ports.snapshot().active.get(&attempt) == Some(&1)))?;
+    until(|| Ok(ports.snapshot().active.is_empty()))?;
     assert!(
         ports
-            .snapshot()?
+            .snapshot()
             .failures
             .iter()
             .any(|(category, count)| category.contains("deadline")

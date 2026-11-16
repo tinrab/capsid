@@ -1,5 +1,4 @@
 pub(crate) mod direct;
-mod tcp;
 pub(crate) mod worker;
 
 #[cfg(test)]

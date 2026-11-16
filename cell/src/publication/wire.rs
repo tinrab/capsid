@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     domain::{AttemptId, ProcessIdentity, WorkloadId, restart::BootTime},
     host,
-    network::MAX_ROUTED_ATTEMPTS,
+    publication::routing::MAX_ROUTED_ATTEMPTS,
     versions,
     workload::{HttpInspection, PublicationTarget},
 };

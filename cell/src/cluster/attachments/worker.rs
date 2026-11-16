@@ -23,7 +23,7 @@ use crate::{
     error::{Category, Error, Result},
     host::{self, StateLayout},
     logs::RetainedLog,
-    net::write_frame,
+    net::{self, write_frame},
     reason,
     remote_management::{self, Desired},
     runtime::Channel,
@@ -456,7 +456,7 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
         }
         Prepared::Tcp(socket) => {
             let mut guest = tokio::net::UnixStream::from_std(socket)?;
-            super::tcp::relay(&mut channel, &mut guest).await?;
+            net::relay_framed(&mut channel, &mut guest).await?;
         }
         Prepared::Managed {
             request,

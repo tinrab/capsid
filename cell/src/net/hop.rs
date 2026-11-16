@@ -4,12 +4,12 @@ use crate::error::{Error, Result};
 
 const MAX_NOMINATED: usize = 64;
 
-const HOP_BY_HOP: [&str; 7] = [
+// `Trailer` announces trailer fields end to end, so it is not among them.
+const HOP_BY_HOP: [&str; 6] = [
     "connection",
     "proxy-connection",
     "keep-alive",
     "te",
-    "trailer",
     "transfer-encoding",
     "upgrade",
 ];

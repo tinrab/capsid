@@ -27,8 +27,8 @@ use crate::{
     host::StateLayout,
     image,
     netns::{NetworkLease, NetworkOptions, NetworkPlan, Uplink},
-    network::Publications,
     preparation::assets::Asset,
+    publication::TcpPorts,
     reason,
     runtime::{Channel, Process, RuntimeConfig, docker, firecracker},
     secrets::{self, LaunchEnvironment},
@@ -350,7 +350,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     }
 
     host::atomic_json(&status_path, &snapshot)?;
-    let mut publications = match Publications::bind(host_ports) {
+    let mut publications = match TcpPorts::bind(host_ports) {
         Ok(publications) => publications,
         Err(error) => {
             snapshot.observed = ObservedState::Failed {
@@ -526,6 +526,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     .and_then(|()| {
         publications
             .start(Channel::of(state, &config), attempt)
+            .map_err(io::Error::from)
             .and_then(|()| {
                 if let Purpose::Files { expires_ms, .. } = &config.purpose {
                     return supervise_files(
@@ -598,7 +599,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
 fn publish_observation(
     path: &Path,
     snapshot: &Snapshot,
-    publications: &mut Publications,
+    publications: &mut TcpPorts,
 ) -> io::Result<()> {
     if matches!(
         snapshot.observed,

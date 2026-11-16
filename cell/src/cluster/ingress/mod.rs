@@ -3,7 +3,7 @@ mod remote;
 mod server;
 
 pub(crate) use credentials::{Configuration, export, prepare, retain};
-pub(crate) use remote::{Client, Remote};
+pub(crate) use remote::Remote;
 pub(crate) use server::{listen, serve, server_capable};
 
 use crate::{node::Inspection, versions};

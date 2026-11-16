@@ -1,4 +1,7 @@
 mod http;
+mod listener;
+pub(crate) mod routing;
+mod tcp;
 pub(crate) mod wire;
 
 use std::{
@@ -8,24 +11,26 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Child, Stdio},
-    sync::{Arc, RwLock},
     thread,
     time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
+pub(crate) use tcp::TcpPorts;
 use wire::{Route, Snapshot};
 
+use self::{
+    http::HttpPorts,
+    routing::{Backends, Endpoint, Routing, Upstream},
+};
 use crate::{
-    autoscale::{Mode, SAMPLE_MAX_AGE_MS},
-    cluster::{self, ingress::Client, proxy::routes},
+    cluster::{self, ingress::Remote, proxy::routes},
     domain::{Instance, InstanceId, ProcessIdentity, PublishedPort, WorkloadId, restart::BootTime},
     fault,
     host::{
         self, IgnoreNotFound, StateLayout,
         internal::{Invocation, Task},
     },
-    network::{Backends, Destination, Endpoint, Publications, Routing},
     reason,
     runtime::Channel,
     store::ControllerStore,
@@ -36,6 +41,9 @@ use crate::{
         Workload,
     },
 };
+
+// How old a publisher's connection sample may be before observers ignore it.
+pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 
 pub(crate) struct ConnectionSample {
     pub http: Option<HttpInspection>,
@@ -267,7 +275,7 @@ impl Jobs {
             if revision.spec.launch.published_ports.is_empty() {
                 continue;
             }
-            if let Err(error) = self.one(store, &workload, &revision) {
+            if let Err(error) = self.publish(store, &workload, &revision) {
                 eprintln!("service publisher {}: {error}", workload.id);
             }
         }
@@ -295,7 +303,7 @@ impl Jobs {
         Ok(())
     }
 
-    fn one(
+    fn publish(
         &mut self,
         store: &mut ControllerStore,
         workload: &Workload,
@@ -350,7 +358,7 @@ impl Jobs {
                 accepting: workload.desired_replicas > 0
                     || control
                         .as_ref()
-                        .is_some_and(|control| matches!(control.mode, Mode::Active)),
+                        .is_some_and(|control| control.mode.is_active()),
             };
             let path = dir.join("http-policy.json");
             let current = host::read_json_optional::<http::Policy>(&path)?;
@@ -448,7 +456,6 @@ fn endpoint(
     id: WorkloadId,
     config: &Config,
     target: &PublicationTarget,
-    client: &Arc<Client>,
 ) -> io::Result<Endpoint> {
     use rusqlite::OptionalExtension;
     let connection = rusqlite::Connection::open_with_flags(
@@ -492,7 +499,7 @@ fn endpoint(
             ));
         }
         return Ok(Endpoint {
-            destination: Destination::Remote(client.endpoint(root, id, target, node)?),
+            upstream: Upstream::Remote(Remote::create(root, id, target, node)?),
             attempt: target.attempt,
             ports: instance.spec.published_ports,
         });
@@ -516,24 +523,24 @@ fn endpoint(
     }
     // Verify the immutable launch and current attempt even while the controller is down.
     Ok(Endpoint {
-        destination: Destination::Local(Channel::of(root, &backend)),
+        upstream: Upstream::Local(Channel::of(root, &backend)),
         attempt: target.attempt,
         ports: backend.spec.published_ports,
     })
 }
 
-enum Listeners {
-    Tcp(Publications),
-    Http(http::Publications),
+enum Ports {
+    Tcp(TcpPorts),
+    Http(HttpPorts),
 }
 
-impl Listeners {
+impl Ports {
     fn bind(config: &Config, routing: Routing) -> io::Result<Self> {
         if let Some(limits) = &config.http {
-            return http::Publications::bind(&config.ports, limits, routing).map(Self::Http);
+            return Ok(Self::Http(HttpPorts::bind(&config.ports, limits, routing)?));
         }
 
-        let mut ports = Publications::bind(&config.ports)?;
+        let mut ports = TcpPorts::bind(&config.ports)?;
         ports.start_routed(routing)?;
         Ok(Self::Tcp(ports))
     }
@@ -548,12 +555,12 @@ impl Listeners {
         match self {
             Self::Tcp(ports) => {
                 ports.check()?;
-                Ok((ports.connections()?, None))
+                Ok((ports.connections(), None))
             }
             Self::Http(ports) => {
                 ports.check()?;
-                ports.policy(&host::read_json(policy_path)?)?;
-                let sample = ports.snapshot()?;
+                ports.policy(&host::read_json(policy_path)?);
+                let sample = ports.snapshot();
                 Ok((sample.active.clone(), Some(sample)))
             }
         }
@@ -602,8 +609,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
         error: None,
     };
     host::atomic_json(&dir.join("status.json"), &snapshot)?;
-    let routing: Routing = Arc::new(RwLock::new(Backends::default()));
-    let client = Client::create()?;
+    let routing = Routing::default();
     let mut last_sample = Instant::now();
     let mut last_resolution = Instant::now();
     let mut publications = None;
@@ -621,7 +627,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
             && last_bind.is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(1))
         {
             last_bind = Some(Instant::now());
-            match Listeners::bind(&config, Arc::clone(&routing)) {
+            match Ports::bind(&config, routing.clone()) {
                 Ok(ports) => {
                     publications = Some(ports);
                     snapshot.bound = true;
@@ -651,16 +657,14 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
                         desired
                             .targets
                             .iter()
-                            .map(|target| endpoint(&root, id, &config, target, &client))
+                            .map(|target| endpoint(&root, id, &config, target))
                             .collect::<io::Result<Vec<_>>>()
-                            .and_then(Backends::create)
+                            .and_then(|endpoints| Ok(Backends::create(endpoints)?))
                     };
                     match resolved {
                         Ok(target) => {
                             remote_routes = target.has_remote();
-                            *routing
-                                .write()
-                                .map_err(|_| io::Error::other("routing state failed"))? = target;
+                            routing.replace(target);
                             snapshot.generation = desired.generation;
                             snapshot.targets = desired.targets.clone();
                             if snapshot.bound {
@@ -670,10 +674,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
                             applied = true;
                         }
                         Err(e) => {
-                            *routing
-                                .write()
-                                .map_err(|_| io::Error::other("routing state failed"))? =
-                                Backends::default();
+                            routing.clear();
                             snapshot.targets.clear();
                             snapshot.error = Some(reason::of(&e));
                             applied = false;
@@ -682,9 +683,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
                 }
             }
             _ => {
-                *routing
-                    .write()
-                    .map_err(|_| io::Error::other("routing state failed"))? = Backends::default();
+                routing.clear();
                 snapshot.targets.clear();
                 snapshot.error = Some("publisher route is invalid or moved backwards".into());
                 applied = false;

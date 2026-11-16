@@ -1,6 +1,7 @@
 use std::{
     io::{self, Read, Write},
     net::Shutdown,
+    num::NonZeroU16,
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -9,7 +10,7 @@ use std::{
 use cell_protocol::{
     GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION,
     boot::{guest_socket, host_socket},
-    ports, read_frame, write_frame,
+    forwarding, ports, read_frame, write_frame,
 };
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
@@ -17,6 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     domain::AttemptId,
+    host, net,
     runtime::{RuntimeConfig, docker},
     supervisor::{SupervisorConfig, runtime_dir},
 };
@@ -145,6 +147,29 @@ impl Channel {
 
         accepted(&acknowledgement)?;
         Ok(stream)
+    }
+
+    // Opens the guest's forwarding port for `port` and completes the handshake;
+    // payload bytes may follow at once.
+    pub(crate) async fn connect_forwarding(
+        &self,
+        attempt: AttemptId,
+        port: NonZeroU16,
+    ) -> crate::error::Result<tokio::net::UnixStream> {
+        let attempt = attempt.to_string();
+        host::with_deadline(
+            forwarding::CONNECT_TIMEOUT,
+            "guest forwarding handshake",
+            async {
+                let mut guest = self.connect_async(ports::FORWARDING).await?;
+                net::write_frame(&mut guest, &forwarding::Request::new(attempt.clone(), port))
+                    .await?;
+                let response: forwarding::Response = net::read_frame(&mut guest).await?;
+                response.verify(&attempt)?;
+                Ok(guest)
+            },
+        )
+        .await?
     }
 
     pub fn request(
