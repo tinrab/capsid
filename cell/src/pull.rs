@@ -24,6 +24,7 @@ use crate::{
     client::transport,
     domain::{Instance, PendingReason, PreparationId, RequestId, Runtime, TransferId},
     fault,
+    host::IgnoreNotFound,
     preparation::{Availability, ImageJobs, ImportRequest, PreparationState},
     pruning::Roots,
     secrets::HostKey,
@@ -656,10 +657,8 @@ fn cas(root: &Path, object: &ObjectSpec) -> PathBuf {
 }
 
 fn verified(path: &Path, object: &ObjectSpec) -> io::Result<bool> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
+    let Some(file) = File::open(path).ignore_not_found()? else {
+        return Ok(false);
     };
     if file.metadata()?.len() != object.bytes || ContentDigest::read(file)? != object.digest {
         return Err(io::Error::other(

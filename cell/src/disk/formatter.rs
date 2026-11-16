@@ -3,7 +3,8 @@ use std::{io, path::Path};
 use super::{Disk, GroupPhase, GroupRecord, Owner, read_group};
 use crate::{
     domain::{AttemptId, InstanceId, ProcessIdentity},
-    host, supervisor, versions,
+    host::{self, IgnoreNotFound},
+    supervisor, versions,
 };
 
 pub(crate) fn preparation_group(
@@ -16,10 +17,8 @@ pub(crate) fn preparation_group(
         host_boot_id: snapshot.host_boot_id.clone(),
         supervisor: snapshot.supervisor.clone(),
     };
-    let group = match read_group(root, &owner) {
-        Ok(group) => group,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(group) = read_group(root, &owner).ignore_not_found()? else {
+        return Ok(None);
     };
     if group.version != versions::STATE
         || group.owner != owner

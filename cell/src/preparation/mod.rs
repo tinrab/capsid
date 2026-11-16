@@ -711,11 +711,8 @@ impl ImageJobs {
 
                 self.save(&job)?;
             } else {
-                let snapshot = match host::read_json::<Snapshot>(&directory.join("status.json")) {
-                    Ok(snapshot) => Some(snapshot),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(error),
-                };
+                let snapshot =
+                    host::read_json_optional::<Snapshot>(&directory.join("status.json"))?;
                 if let Some(mut snapshot) = snapshot {
                     if snapshot.id != job.id || snapshot.attempt != job.attempt {
                         return Err(io::Error::other("builder snapshot identity does not match"));
@@ -824,7 +821,7 @@ impl ImageJobs {
                     }
                 }
 
-                File::open(&directory)?.sync_all()?;
+                host::sync_directory(&directory)?;
                 job.cleanup = CleanupState::ResourcesRemoved;
                 self.save(&job)?;
                 continue;
@@ -903,7 +900,7 @@ impl ImageJobs {
                 b"Supervisor must durably claim this image preparation before creating a VMM.\n",
             )?;
             file.sync_all()?;
-            File::open(&directory)?.sync_all()?;
+            host::sync_directory(&directory)?;
         }
 
         let mut command = if self.mode == RuntimeMode::Jailed {

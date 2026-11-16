@@ -3,7 +3,9 @@ use std::{collections::BTreeMap, io, path::Path};
 use crate::{
     cluster,
     domain::{NamedCreation, PullPolicy, RequestId, RevisionId, RunSource, RunStage},
-    fault, image,
+    fault,
+    host::IgnoreNotFound,
+    image,
     preparation::{Availability, ImageJobs, PreparationState, PreparedRecord},
     pruning::Roots,
     pull::{PullJobs, PullRequest, PullState},
@@ -365,11 +367,9 @@ pub(crate) fn cache_roots(
                     rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
                 )
                 .map_err(io::Error::other)?;
-                match crate::pull::get(&connection, pull_request) {
-                    Ok(pull) => pull.preparation,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(error),
-                }
+                crate::pull::get(&connection, pull_request)
+                    .ignore_not_found()?
+                    .and_then(|pull| pull.preparation)
             }
         };
         if let Some(id) = preparation {

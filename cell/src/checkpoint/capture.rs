@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Read as _, Write as _},
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path::Path,
@@ -186,8 +186,8 @@ pub(crate) fn capture(
         application,
     };
     host::atomic_json(&destination.join("manifest.json"), &manifest)?;
-    File::open(&destination)?.sync_all()?;
-    File::open(&checkpoints)?.sync_all()?;
+    host::sync_directory(&destination)?;
+    host::sync_directory(&checkpoints)?;
     Ok(manifest)
 }
 

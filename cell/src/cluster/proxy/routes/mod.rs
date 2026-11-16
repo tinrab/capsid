@@ -11,6 +11,7 @@ use super::super::{
 };
 use crate::{
     domain::{AgentTag, AttemptId, ClusterId, NodeId, WorkloadId},
+    host::IgnoreNotFound,
     ports::PublishedPort,
     publication::wire::Route,
     store::ControllerStore,
@@ -146,11 +147,7 @@ pub(crate) fn merge(
         .join("publishers")
         .join(workload.to_string())
         .join("route.json");
-    let route = match Route::read(&path) {
-        Ok(route) => Some(route),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
+    let route = Route::read(&path).ignore_not_found()?;
     for row in rows.into_iter().filter(|r| !r.closed) {
         let matches = match (&row.observation, &route) {
             (

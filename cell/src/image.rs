@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::domain::{InstanceSpec, RunSpec, Runtime};
+use crate::{
+    domain::{InstanceSpec, RunSpec, Runtime},
+    host,
+};
 
 pub const FIRECRACKER_VERSION: &str = "1.17.0";
 
@@ -603,7 +606,7 @@ pub fn import_manifest(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
         File::open(&path)?.sync_all()?;
-        File::open(&staging)?.sync_all()?;
+        host::sync_directory(&staging)?;
         Ok(())
     })();
     let result = build

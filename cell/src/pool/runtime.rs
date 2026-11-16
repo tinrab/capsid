@@ -23,10 +23,8 @@ pub(crate) fn ready(root: &Path, instance: &Instance) -> io::Result<bool> {
         .join("attempts")
         .join(instance.attempt.to_string())
         .join("status.json");
-    let snapshot: Snapshot = match host::read_json(&status) {
-        Ok(value) => value,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
+    let Some(snapshot): Option<Snapshot> = host::read_json_optional(&status)? else {
+        return Ok(false);
     };
     let ProcessState::Running { process } = &snapshot.runtime else {
         return Ok(false);

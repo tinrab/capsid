@@ -24,7 +24,7 @@ impl<T> IgnoreNotFound<T> for io::Result<T> {
     }
 }
 
-pub fn sync_directory(path: &Path) -> io::Result<()> {
+pub fn sync_directory(path: impl AsRef<Path>) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 

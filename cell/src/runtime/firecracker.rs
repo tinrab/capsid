@@ -196,8 +196,7 @@ pub(crate) fn prepare(
 
         fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))?;
         File::open(&staging)?.sync_all()?;
-        fs::rename(&staging, &disk)?;
-        File::open(&private)?.sync_all()?;
+        host::rename_durable(&staging, &disk)?;
     }
 
     if !root.join("private.ext4").exists() {

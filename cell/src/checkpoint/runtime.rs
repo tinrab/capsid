@@ -5,7 +5,7 @@ use serde::Deserialize;
 use super::{CaptureIntent, Manifest, Record, State, directory, invalid};
 use crate::{
     domain::ObservedState,
-    host,
+    host::{self, IgnoreNotFound},
     store::ControllerStore,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
@@ -75,14 +75,10 @@ pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) ->
             }
             State::Deleting => {
                 let files = directory(root, record.id);
-                match fs::remove_dir_all(&files) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                }
+                fs::remove_dir_all(&files).ignore_not_found()?;
 
                 if root.join("checkpoints").try_exists()? {
-                    fs::File::open(root.join("checkpoints"))?.sync_all()?;
+                    host::sync_directory(root.join("checkpoints"))?;
                 }
 
                 record.manifest = None;

@@ -2,7 +2,7 @@ use std::{fs, io, path::Path};
 
 use super::{DISK_HEADROOM, STORAGE_BUDGET, invalid, open_file};
 use crate::{
-    host,
+    host::{self, IgnoreNotFound},
     supervisor::{self, SupervisorConfig},
 };
 
@@ -24,11 +24,9 @@ pub(crate) fn reserve(root: &Path, additional: u64) -> io::Result<()> {
 }
 
 fn length(path: &Path) -> io::Result<u64> {
-    match open_file(path) {
-        Ok(file) => Ok(file.metadata()?.len()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
-        Err(error) => Err(error),
-    }
+    open_file(path)
+        .ignore_not_found()?
+        .map_or(Ok(0), |file| Ok(file.metadata()?.len()))
 }
 
 pub(crate) fn used(root: &Path) -> io::Result<u64> {
@@ -54,12 +52,11 @@ pub(crate) fn used(root: &Path) -> io::Result<u64> {
                 return Err(invalid("unexpected attempt directory entry"));
             }
 
-            let config: SupervisorConfig =
-                match host::read_json(&attempt.path().join("supervisor.json")) {
-                    Ok(config) => config,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error),
-                };
+            let Some(config): Option<SupervisorConfig> =
+                host::read_json_optional(&attempt.path().join("supervisor.json"))?
+            else {
+                continue;
+            };
             let vm = supervisor::runtime_dir(root, &config);
             for name in [
                 "checkpoint-stage/memory",

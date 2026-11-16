@@ -269,7 +269,7 @@ impl Jobs {
                         fs::remove_dir_all(&path)?;
                     }
 
-                    File::open(self.root.join("volumes"))?.sync_all()?;
+                    host::sync_directory(self.root.join("volumes"))?;
                     store
                         .observe(volume.id, VolumeState::Removed)
                         .map_err(io::Error::other)?;
@@ -287,7 +287,7 @@ impl Jobs {
                                 mode: self.mode,
                             },
                         )?;
-                        File::open(self.root.join("volumes"))?.sync_all()?;
+                        host::sync_directory(self.root.join("volumes"))?;
                     }
 
                     if !dead(&self.root, volume)? {
@@ -557,8 +557,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
 
         let publication: Publication = host::read_json(&proof)?;
         if !data.try_exists()? {
-            fs::rename(&stage, &data)?;
-            File::open(&path)?.sync_all()?;
+            host::rename_durable(&stage, &data)?;
         }
 
         verify_publication(root, id, config.attempt, config.spec.size_mib, &publication)?;

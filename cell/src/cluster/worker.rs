@@ -125,11 +125,7 @@ pub(crate) fn lock(root: &Path) -> io::Result<EnrollmentLock> {
 
 pub(crate) fn remove_synced(path: &Path) -> io::Result<()> {
     fs::remove_file(path)?;
-    File::open(
-        path.parent()
-            .ok_or_else(|| io::Error::other("credential has no parent"))?,
-    )?
-    .sync_all()
+    host::sync_parent(path)
 }
 
 pub(crate) async fn verify_as(membership: &Membership, role: Role) -> io::Result<MemberInfo> {

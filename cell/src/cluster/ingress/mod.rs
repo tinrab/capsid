@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
-    io,
+    fs, io,
     net::SocketAddr,
     num::NonZeroU16,
     os::{fd::AsFd, unix::net::UnixStream},
@@ -33,7 +32,7 @@ use crate::{
         AttemptId, ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RevisionId,
         WorkloadId,
     },
-    host,
+    host::{self, IgnoreNotFound},
     node::{Ingress, Inspection},
     ports::PublishedPort,
     runtime::Channel,
@@ -312,10 +311,8 @@ pub(crate) fn retain(
         .join("publishers")
         .join(workload.to_string())
         .join("ingress");
-    let entries = match fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+    let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
+        return Ok(());
     };
     for entry in entries {
         let entry = entry?;
@@ -347,7 +344,7 @@ pub(crate) fn retain(
             fs::remove_file(file)?;
         }
     }
-    File::open(directory)?.sync_all()
+    host::sync_directory(directory)
 }
 
 pub(crate) fn prepare(

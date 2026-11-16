@@ -20,7 +20,7 @@ use super::{
 use crate::{
     cluster::{p2p::Network, peers},
     domain::{AgentTag, AttemptId, NodeId, ProcessIdentity, WorkloadId},
-    host,
+    host::{self, IgnoreNotFound},
     network::{Backends, Destination, Endpoint, Publications, Routing},
     ports::PublishedPort,
     store::WorkerJournal,
@@ -234,11 +234,8 @@ fn serve_running(
     let routing: Routing = Arc::new(RwLock::new(Backends::default()));
     let mut publications: Option<Publications> = None;
     let mut accepted: Option<Snapshot> = None;
-    let mut previous: Option<Snapshot> = match private_read(&root.join("proxy-route.json")) {
-        Ok(value) => Some(value),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
+    let mut previous: Option<Snapshot> =
+        private_read(&root.join("proxy-route.json")).ignore_not_found()?;
     if let Some(cached) = &previous {
         validate(cached, member, None, &definition.ports)?;
         if cached.epoch.get() > epoch {

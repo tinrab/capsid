@@ -143,11 +143,7 @@ impl ArtifactCache {
         supervisor::private_directory(&cache.directory().join("leases"))?;
         let guard = cache.lock()?;
         let path = cache.directory().join("config.json");
-        let existing = match host::read_json::<Config>(&path) {
-            Ok(config) => Some(config),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
+        let existing = host::read_json_optional::<Config>(&path)?;
         if existing
             .as_ref()
             .is_some_and(|config| config.schema_version != 1)
@@ -340,7 +336,7 @@ impl CacheLock {
         let directory = self.cache.directory().join("leases").join(id.to_string());
         supervisor::private_directory(&directory)?;
         host::atomic_json(&directory.join("record.json"), &lease)?;
-        File::open(self.cache.directory().join("leases"))?.sync_all()?;
+        host::sync_directory(self.cache.directory().join("leases"))?;
         Ok(Writer {
             cache: self.cache.clone(),
             active: Some(directory),
@@ -547,8 +543,8 @@ impl Writer {
             fs::rename(staging, target)?;
         }
 
-        File::open(self.cache.root.join("images"))?.sync_all()?;
-        File::open(directory)?.sync_all()
+        host::sync_directory(self.cache.root.join("images"))?;
+        host::sync_directory(directory)
     }
 
     pub fn staging(&self) -> io::Result<&Path> {
@@ -603,7 +599,7 @@ impl Writer {
             Err(error) => return Err(error),
         }
 
-        File::open(self.cache.root.join("artifacts"))?.sync_all()?;
+        host::sync_directory(self.cache.root.join("artifacts"))?;
         fs::remove_file(temporary)?;
         Ok(())
     }

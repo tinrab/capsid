@@ -114,7 +114,7 @@ impl Jobs {
             fs::remove_dir_all(entry.path())?;
         }
 
-        File::open(&garbage)?.sync_all()?;
+        host::sync_directory(&garbage)?;
         let mut jobs = HashMap::new();
         for entry in fs::read_dir(&directory)? {
             let entry = entry?;
@@ -569,7 +569,7 @@ impl Jobs {
                         b"file-management supervisor bootstrap\n",
                     )?;
                     File::open(directory.join("launch.intent"))?.sync_all()?;
-                    File::open(&directory)?.sync_all()?;
+                    host::sync_directory(&directory)?;
                 }
 
                 if fault::run_blocked(&self.root, "management_bootstrap", job.request)? {
@@ -616,8 +616,8 @@ impl Jobs {
                     }
 
                     fs::rename(active, &garbage)?;
-                    File::open(self.root.join("management"))?.sync_all()?;
-                    File::open(self.root.join("management-gc"))?.sync_all()?;
+                    host::sync_directory(self.root.join("management"))?;
+                    host::sync_directory(self.root.join("management-gc"))?;
                 }
 
                 if fault::run_blocked(&self.root, "management_gc_renamed", job.request)? {
@@ -628,8 +628,8 @@ impl Jobs {
                     fs::remove_dir_all(garbage)?;
                 }
 
-                File::open(self.root.join("management"))?.sync_all()?;
-                File::open(self.root.join("management-gc"))?.sync_all()?;
+                host::sync_directory(self.root.join("management"))?;
+                host::sync_directory(self.root.join("management-gc"))?;
                 return Ok(true);
             }
         }

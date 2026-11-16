@@ -32,7 +32,8 @@ use crate::{
         Attempt, AttemptId, CleanupState, Instance, InstanceId, NodeId, PreparationId,
         ProcessIdentity, VolumeId, WorkerRecord, WorkloadId,
     },
-    host, management,
+    host::{self, IgnoreNotFound},
+    management,
     preparation::Preparation,
     publication,
     volume::{Ownership, Volume, VolumeState},
@@ -349,11 +350,9 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
             .into_iter()
             .map(|identity| Blocker::Process { identity }),
     );
-    let fenced = match fs::symlink_metadata(root.join("recovery.json")) {
-        Ok(_) => true,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-        Err(error) => return Err(error),
-    };
+    let fenced = fs::symlink_metadata(root.join("recovery.json"))
+        .ignore_not_found()?
+        .is_some();
     Ok(Inventory {
         schema_version: versions::STATE,
         state_dir: root,

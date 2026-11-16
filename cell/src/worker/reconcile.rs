@@ -1,6 +1,5 @@
 use std::{
-    fs::{self, File},
-    io,
+    fs, io,
     path::Path,
     process::Command,
     time::{Duration, Instant},
@@ -217,7 +216,7 @@ impl Worker {
                         self.root.join("jails/firecracker"),
                     ] {
                         if parent.exists() {
-                            File::open(parent)?.sync_all()?;
+                            host::sync_directory(parent)?;
                         }
                     }
                     if let Some(mut previous) =
@@ -245,7 +244,7 @@ impl Worker {
                 self.root.join("jails/firecracker"),
             ] {
                 if parent.exists() {
-                    File::open(parent)?.sync_all()?;
+                    host::sync_directory(parent)?;
                 }
             }
 
@@ -340,11 +339,8 @@ impl Worker {
                 ObservedState::Stopped { .. } | ObservedState::Failed { .. }
             ) {
                 let read = |name: &str| -> io::Result<RetainedLog> {
-                    let log: RetainedLog = match host::read_json(&directory.join(name)) {
-                        Ok(log) => log,
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
-                        Err(error) => return Err(error),
-                    };
+                    let log: RetainedLog =
+                        host::read_json_optional(&directory.join(name))?.unwrap_or_default();
                     log.validate()?;
                     Ok(log)
                 };
@@ -723,11 +719,7 @@ impl Worker {
         if self.mode == RuntimeMode::Jailed {
             // The service supervisor handles the normal deadline. systemd remains
             // the authority if a supervisor was killed and only its VMM survived.
-            let snapshot = match host::read_json::<Snapshot>(&directory.join("status.json")) {
-                Ok(snapshot) => Some(snapshot),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
-            };
+            let snapshot = host::read_json_optional::<Snapshot>(&directory.join("status.json"))?;
             if let Some(snapshot) = snapshot
                 && !host::process_is_live(&snapshot.supervisor)?
             {

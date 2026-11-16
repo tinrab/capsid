@@ -11,7 +11,8 @@ use rustix::fs::MetadataExt;
 
 use super::{Lease, NetworkLease, SLOTS, command};
 use crate::{
-    cluster, host,
+    cluster,
+    host::{self, IgnoreNotFound},
     supervisor::{ProcessState, Snapshot},
     versions,
 };
@@ -22,10 +23,8 @@ pub(crate) fn apply_existing(
     apply: bool,
 ) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
-    let entries = match fs::read_dir(root.join("attempts")) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+    let Some(entries) = fs::read_dir(root.join("attempts")).ignore_not_found()? else {
+        return Ok(());
     };
     let boot = host::boot_id()?;
     let namespace = File::open("/proc/thread-self/ns/net")?.metadata()?.ino();
@@ -37,10 +36,10 @@ pub(crate) fn apply_existing(
         }
 
         let directory = entry?.path();
-        let lease: Lease = match cluster::private_read(&directory.join("network.json")) {
-            Ok(lease) => lease,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+        let Some(lease): Option<Lease> =
+            cluster::private_read(&directory.join("network.json")).ignore_not_found()?
+        else {
+            continue;
         };
         if lease.host_boot_id != boot || !lease.public_egress && lease.restricted.is_none() {
             continue;

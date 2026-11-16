@@ -15,7 +15,8 @@ use crate::{
     checkpoint::{Artifact, open_file},
     disk::{Disk, DiskLease},
     domain::{InstanceSpec, RunSpec},
-    fault, host,
+    fault,
+    host::{self, IgnoreNotFound},
     image::PreparedImage,
     storage::ArtifactCache,
     store::ControllerStore,
@@ -220,7 +221,7 @@ pub(crate) fn capture(root: &Path, record: &Record) -> io::Result<Manifest> {
             application: artifact(image.application.path(), image.application.sha256())?,
         };
         host::atomic_json(&published, &manifest)?;
-        File::open(root.join("templates"))?.sync_all()?;
+        host::sync_directory(root.join("templates"))?;
         fault::checkpoint(root, "template_published", record.source_attempt)?;
         Ok(manifest)
     })();
@@ -277,11 +278,7 @@ fn copy(
     destination: &Path,
     expected: Option<&Artifact>,
 ) -> io::Result<Artifact> {
-    match fs::remove_file(staging) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
+    fs::remove_file(staging).ignore_not_found()?;
 
     let size = source.metadata()?.len();
     let mut output = OpenOptions::new()
@@ -334,26 +331,16 @@ fn copy(
     }
 
     output.sync_all()?;
-    fs::rename(staging, destination)?;
-    File::open(
-        destination
-            .parent()
-            .ok_or_else(|| io::Error::other("template copy has no destination directory"))?,
-    )?
-    .sync_all()?;
+    host::rename_durable(staging, destination)?;
     Ok(actual)
 }
 
 pub(crate) fn remove(root: &Path, id: Uuid) -> io::Result<()> {
     let _lock = Lock::acquire(root, id)?;
-    match fs::remove_dir_all(directory(root, id)) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
+    fs::remove_dir_all(directory(root, id)).ignore_not_found()?;
 
     if root.join("templates").try_exists()? {
-        File::open(root.join("templates"))?.sync_all()?;
+        host::sync_directory(root.join("templates"))?;
     }
     Ok(())
 }

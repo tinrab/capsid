@@ -242,11 +242,8 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             "application-log.json"
         };
         // An attempt that has not started its application has no output yet.
-        let log = match host::read_json::<RetainedLog>(&directory.join(name)) {
-            Ok(log) => log,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
-            Err(error) => return Err(error),
-        };
+        let log =
+            host::read_json_optional::<RetainedLog>(&directory.join(name))?.unwrap_or_default();
         log.validate()?;
         let mut bytes = Vec::new();
         cell_protocol::write_frame(&mut bytes, &log.chunk(offset))?;

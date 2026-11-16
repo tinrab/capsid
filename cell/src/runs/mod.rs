@@ -9,7 +9,9 @@ use crate::{
         NamedCreation, NodeId, PullPolicy, RequestId, RunIntent, RunSource, RunSpec, RunStage,
         RunState,
     },
-    fault, image,
+    fault,
+    host::IgnoreNotFound,
+    image,
     preparation::{Availability, ImageJobs, PreparationState},
     pruning::Roots,
     pull::{PullJobs, PullRequest, PullState},
@@ -448,11 +450,9 @@ pub(crate) fn cache_roots(
                 let connection = connection
                     .as_ref()
                     .ok_or_else(|| io::Error::other("registry state connection is missing"))?;
-                match crate::pull::get(connection, *pull_request) {
-                    Ok(pull) => pull.preparation,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(error),
-                }
+                crate::pull::get(connection, *pull_request)
+                    .ignore_not_found()?
+                    .and_then(|pull| pull.preparation)
             }
         };
         if let Some(id) = preparation {

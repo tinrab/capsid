@@ -996,10 +996,9 @@ impl Drop for NetworkLease {
 }
 
 pub fn cleanup(directory: &Path, attempt: AttemptId) -> io::Result<()> {
-    let lease: Lease = match host::read_json(&directory.join("network.json")) {
-        Ok(value) => value,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+    let Some(lease): Option<Lease> = host::read_json_optional(&directory.join("network.json"))?
+    else {
+        return Ok(());
     };
     if lease.attempt != attempt || lease.schema_version != versions::STATE || lease.slot >= SLOTS {
         return Err(io::Error::other("invalid network lease ownership"));

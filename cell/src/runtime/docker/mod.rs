@@ -32,7 +32,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     domain::{InstanceId, Isolation, PendingReason, VolumeId},
-    host,
+    host::{self, IgnoreNotFound},
     image::ContainerImage,
     runtime::{self, Exit},
     supervisor::{SupervisorConfig, private_directory},
@@ -508,10 +508,8 @@ pub(crate) fn forget_image(state: &Path, id: &str, manifest: &ContentDigest) -> 
 
 pub(crate) fn collect_images(socket: &Path, state: &Path) -> io::Result<()> {
     let directory = forgotten_images(state);
-    let entries = match fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+    let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
+        return Ok(());
     };
     for entry in entries {
         let entry = entry?;

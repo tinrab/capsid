@@ -19,7 +19,8 @@ use super::{
 };
 use crate::{
     domain::{AttemptId, ProcessIdentity},
-    host, recovery,
+    host::{self, IgnoreNotFound},
+    recovery,
     supervisor::{ProcessState, RuntimeMode},
 };
 
@@ -207,10 +208,8 @@ fn terminate_tree(worker: Pid) -> io::Result<Option<i32>> {
         let mut children = BTreeSet::new();
         for task in fs::read_dir("/proc/self/task")? {
             let path = task?.path().join("children");
-            let data = match fs::read_to_string(path) {
-                Ok(data) => data,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
+            let Some(data) = fs::read_to_string(path).ignore_not_found()? else {
+                continue;
             };
             for value in data.split_whitespace() {
                 children.insert(value.parse::<u32>().map_err(io::Error::other)?);
@@ -297,10 +296,8 @@ pub(crate) fn observe(
             Err(error) => Err(error),
         }
     };
-    let mut record = match read() {
-        Ok(record) => record,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(mut record) = read().ignore_not_found()? else {
+        return Ok(None);
     };
     validate(&record)?;
     if record.host_boot_id != boot {

@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, PreparationId, RequestId},
-    fault, host, image,
+    fault,
+    host::{self, IgnoreNotFound},
+    image,
     preparation::{ImageJobs, PreparedRecord},
     runs,
     runtime::docker,
@@ -417,12 +419,8 @@ fn prepare(
             Err(TryLockError::WouldBlock) => false,
             Err(TryLockError::Error(error)) => return Err(error),
         };
-        let record: Option<PreparedRecord> = match host::read_json(&entry.path().join("ready.json"))
-        {
-            Ok(record) => Some(record),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
+        let record: Option<PreparedRecord> =
+            host::read_json_optional(&entry.path().join("ready.json"))?;
         if let Some(record) = &record {
             if !image::valid_content_id(&record.id)
                 || record
@@ -513,18 +511,14 @@ fn prepare(
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
+    fs::remove_file(path).ignore_not_found().map(drop)
 }
 
 fn delete(root: &Path, prepared: Prepared) -> io::Result<PruneState> {
     for key in &prepared.plan.conversions {
         let directory = root.join("conversions").join(key);
         remove_file(&directory.join("ready.json"))?;
-        File::open(directory)?.sync_all()?;
+        host::sync_directory(directory)?;
         // Never unlink owner.lock: a waiting builder must retain the same inode.
     }
 
@@ -532,19 +526,16 @@ fn delete(root: &Path, prepared: Prepared) -> io::Result<PruneState> {
         if let Ok(image) = image::container_image(root, id) {
             docker::forget_image(root, id, &image.manifest)?;
         }
-        match fs::remove_dir_all(root.join("images").join(id)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+
+        fs::remove_dir_all(root.join("images").join(id)).ignore_not_found()?;
     }
 
-    File::open(root.join("images"))?.sync_all()?;
+    host::sync_directory(root.join("images"))?;
     for id in &prepared.plan.artifacts {
         remove_file(&root.join("artifacts").join(id))?;
     }
 
-    File::open(root.join("artifacts"))?.sync_all()?;
+    host::sync_directory(root.join("artifacts"))?;
     let CacheUsage { used_bytes, .. } = prepared.guard.usage()?;
     Ok(PruneState::Complete {
         images: prepared.plan.removed_images + prepared.plan.images.len(),

@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, InstanceId, ProcessIdentity, VolumeId},
-    fault, host, recovery, supervisor, versions,
+    fault,
+    host::{self, IgnoreNotFound},
+    recovery, supervisor, versions,
 };
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -229,10 +231,8 @@ impl DiskLease {
         let path = root
             .join("disk-leases")
             .join(format!("{}.json", disk.stem()));
-        let record: Record = match host::read_json(&path) {
-            Ok(record) => record,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error),
+        let Some(record): Option<Record> = host::read_json_optional(&path)? else {
+            return Ok(false);
         };
         if record.schema_version != 1 || record.disk != disk {
             return Err(io::Error::other(
@@ -691,10 +691,8 @@ impl DiskClaims {
 
 pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> io::Result<()> {
     let directory = root.join("disk-leases/owners");
-    let entries = match fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+    let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
+        return Ok(());
     };
     let prefix = attempt.to_string();
     let boot = host::boot_id()?;
@@ -725,14 +723,13 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> io::Result<()>
         }
 
         for disk in &group.disks {
-            let record: Record = match host::read_json(
+            let Some(record): Option<Record> = host::read_json_optional(
                 &root
                     .join("disk-leases")
                     .join(format!("{}.json", disk.stem())),
-            ) {
-                Ok(record) => record,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
+            )?
+            else {
+                continue;
             };
             if record.schema_version != 1 || record.disk != *disk {
                 return Err(io::Error::other(
@@ -750,10 +747,10 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> io::Result<()>
         }
 
         fs::remove_file(path)?;
-        File::open(&directory)?.sync_all()?;
+        host::sync_directory(&directory)?;
     }
 
-    File::open(&directory)?.sync_all()?;
+    host::sync_directory(&directory)?;
     Ok(())
 }
 

@@ -14,7 +14,8 @@ use super::{
 };
 use crate::{
     domain::{ClusterId, NodeId, RequestId},
-    host, versions,
+    host::{self, IgnoreNotFound},
+    versions,
 };
 
 pub const CONTROL_PROTOCOL: &str = "cell-control-v1";
@@ -43,11 +44,8 @@ pub async fn inspect(root: &Path, role: Role) -> io::Result<serde_json::Value> {
             ));
         }
     };
-    let binding: Option<Binding> = match super::private_read(&root.join("peer-binding.json")) {
-        Ok(value) => Some(value),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
+    let binding: Option<Binding> =
+        super::private_read(&root.join("peer-binding.json")).ignore_not_found()?;
     if binding.as_ref().is_some_and(|binding| {
         binding.version != versions::STATE
             || binding.cluster != member.cluster.id

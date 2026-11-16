@@ -50,7 +50,7 @@ pub use worker::{join, probe, renew};
 
 use crate::{
     domain::{ClusterId, NodeId, RequestId},
-    host,
+    host::{self, IgnoreNotFound},
     node::Destination,
     store, supervisor, versions,
 };
@@ -328,11 +328,7 @@ pub(crate) fn private_read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
 }
 
 fn present(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
+    Ok(fs::symlink_metadata(path).ignore_not_found()?.is_some())
 }
 
 pub(crate) fn check_standalone(root: &Path) -> io::Result<()> {
@@ -424,7 +420,7 @@ fn initialize(
     registry::Registry::initialize(&directory, &identity)?;
     host::atomic_json(&committed, &identity)?;
     fs::remove_file(pending)?;
-    File::open(directory)?.sync_all()?;
+    host::sync_directory(directory)?;
     Ok(identity)
 }
 

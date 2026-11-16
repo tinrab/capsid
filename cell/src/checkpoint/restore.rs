@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Read as _, Write as _},
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path::Path,
@@ -12,7 +12,7 @@ use sha2::{Digest as _, Sha256};
 pub(crate) use super::RestoreSource as Intent;
 use super::{Manifest, TIMEOUT, capture, directory, firecracker, invalid, open_file, validate};
 use crate::{
-    host,
+    host::{self, IgnoreNotFound},
     supervisor::{RuntimeMode, SupervisorConfig},
 };
 
@@ -33,19 +33,15 @@ pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> io::Resu
     }
 
     for name in files {
-        match fs::remove_file(vm.join(name)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        fs::remove_file(vm.join(name)).ignore_not_found()?;
     }
 
     if vm.try_exists()? {
         if vm.join("checkpoint-stage").try_exists()? {
-            File::open(vm.join("checkpoint-stage"))?.sync_all()?;
+            host::sync_directory(vm.join("checkpoint-stage"))?;
         }
 
-        File::open(vm)?.sync_all()?;
+        host::sync_directory(vm)?;
     }
     Ok(())
 }
@@ -110,9 +106,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> io::
     }
 
     let private = root.join("instances").join(config.instance.to_string());
-    fs::rename(vm.join("restore-private"), private.join("private.ext4"))?;
-    File::open(private)?.sync_all()?;
-    File::open(vm)?.sync_all()?;
+    host::rename_durable(&vm.join("restore-private"), &private.join("private.ext4"))?;
     Ok(())
 }
 

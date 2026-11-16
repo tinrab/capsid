@@ -1,7 +1,4 @@
-use std::{
-    fs::{self, File},
-    io,
-};
+use std::{fs, io};
 
 use super::Worker;
 use crate::{
@@ -130,11 +127,11 @@ impl Worker {
         ] {
             let path = parent.join(attempt.id.to_string());
             match fs::remove_dir_all(&path) {
-                Ok(()) => File::open(&parent)?.sync_all()?,
+                Ok(()) => host::sync_directory(&parent)?,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     // A prior deletion may have crashed before syncing its parent.
                     if parent.exists() {
-                        File::open(&parent)?.sync_all()?;
+                        host::sync_directory(&parent)?;
                     }
                 }
                 Err(error) => return Err(error),

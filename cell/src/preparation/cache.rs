@@ -66,10 +66,10 @@ impl Conversion {
     }
 
     pub fn load(&self, root: &Path, key: &ConversionKey) -> io::Result<Option<PreparedRecord>> {
-        let record: PreparedRecord = match host::read_json(&self.directory.join("ready.json")) {
-            Ok(record) => record,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(record): Option<PreparedRecord> =
+            host::read_json_optional(&self.directory.join("ready.json"))?
+        else {
+            return Ok(None);
         };
         if record.conversion.as_ref() != Some(key)
             || &ConversionKey::create(&record.manifest, &record.assets)? != key

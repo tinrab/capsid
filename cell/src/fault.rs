@@ -6,7 +6,7 @@ use crate::domain::{AttemptId, RequestId, TransferId, WorkloadId};
 #[cfg(feature = "fault-injection")]
 use crate::{
     error::{BoundaryError, Category},
-    host,
+    host::{self, IgnoreNotFound},
 };
 
 pub(crate) async fn reply(root: &Path, name: &str, binding: &str) -> io::Result<()> {
@@ -73,10 +73,8 @@ pub(crate) fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
 pub(crate) async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> io::Result<()> {
     use tokio::io::AsyncReadExt as _;
     let flag = root.join("faults/egress_launch_rejected");
-    let file = match tokio::fs::File::open(&flag).await {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+    let Some(file) = tokio::fs::File::open(&flag).await.ignore_not_found()? else {
+        return Ok(());
     };
     let mut selection = Vec::new();
     file.take(32).read_to_end(&mut selection).await?;

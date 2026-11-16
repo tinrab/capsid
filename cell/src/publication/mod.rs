@@ -20,7 +20,8 @@ use crate::{
     autoscale::{Mode, SAMPLE_MAX_AGE_MS},
     cluster::{self, ingress::Client, proxy::routes},
     domain::{DesiredState, Instance, InstanceId, ObservedState, ProcessIdentity, WorkloadId},
-    fault, host,
+    fault,
+    host::{self, IgnoreNotFound},
     network::{Backends, Destination, Endpoint, Publications, Routing},
     ports::PublishedPort,
     restart::BootTime,
@@ -106,11 +107,7 @@ fn directory(root: &Path, id: WorkloadId) -> PathBuf {
 }
 
 fn read_snapshot(root: &Path, id: WorkloadId) -> io::Result<Option<Snapshot>> {
-    match Snapshot::read(&directory(root, id).join("status.json"), id) {
-        Ok(value) => Ok(Some(value)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    Snapshot::read(&directory(root, id).join("status.json"), id).ignore_not_found()
 }
 
 fn alive(snapshot: &Snapshot) -> io::Result<bool> {
@@ -166,15 +163,14 @@ fn local_stopped(root: &Path, id: WorkloadId) -> io::Result<bool> {
     }
 
     let path = directory(root, id).join("serve.lock");
-    let file = match OpenOptions::new()
+    let Some(file) = OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
-        Err(e) => return Err(e),
+        .ignore_not_found()?
+    else {
+        return Ok(true);
     };
     match file.try_lock() {
         Ok(()) => {
@@ -197,10 +193,9 @@ fn mirror(root: &Path, id: WorkloadId, route: &Route) -> io::Result<()> {
 }
 
 pub(crate) fn acknowledged(root: &Path, id: WorkloadId) -> io::Result<Option<Publication>> {
-    let route = match Route::read(&directory(root, id).join("route.json")) {
-        Ok(route) => route,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(route) = Route::read(&directory(root, id).join("route.json")).ignore_not_found()?
+    else {
+        return Ok(None);
     };
     let publication = inspect(root, id)?;
     Ok((publication.bound
@@ -215,10 +210,9 @@ pub(crate) fn withdrawn(
     id: WorkloadId,
     instances: &[InstanceId],
 ) -> io::Result<Option<Publication>> {
-    let route = match Route::read(&directory(root, id).join("route.json")) {
-        Ok(route) => route,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(route) = Route::read(&directory(root, id).join("route.json")).ignore_not_found()?
+    else {
+        return Ok(None);
     };
     // A late bootstrap must also load a route that excludes these instances.
     if route
@@ -359,11 +353,7 @@ impl Jobs {
                         .is_some_and(|control| matches!(control.mode, Mode::Active)),
             };
             let path = dir.join("http-policy.json");
-            let current = match host::read_json::<http::Policy>(&path) {
-                Ok(policy) => Some(policy),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
-            };
+            let current = host::read_json_optional::<http::Policy>(&path)?;
             if current.as_ref() != Some(&policy) {
                 host::atomic_json(&path, &policy)?;
             }
