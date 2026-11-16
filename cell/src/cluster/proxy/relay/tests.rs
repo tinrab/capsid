@@ -62,7 +62,7 @@ impl Fixture {
             .connect(
                 &worker_peer,
                 &Connect {
-                    protocol: versions::CLUSTER,
+                    protocol: versions::CLUSTER_PROTOCOL,
                     agent: tag(1)?,
                     boot_id: boot_id.clone(),
                     last_controller_epoch: 0,
@@ -72,13 +72,13 @@ impl Fixture {
             )?
             .session;
         let report = Heartbeat {
-            protocol: versions::CLUSTER,
+            protocol: versions::CLUSTER_PROTOCOL,
             session,
             sequence: NonZeroU64::MIN,
             report: Inspection {
                 peer_network: None,
                 ingress: Some(Ingress::Direct {
-                    version: versions::CLUSTER,
+                    version: versions::CLUSTER_PROTOCOL,
                     endpoint: "127.0.0.1:45556".parse()?,
                 }),
                 capabilities: [
@@ -130,7 +130,7 @@ impl Fixture {
 
     fn poll(&self) -> Result<Poll> {
         Ok(Poll {
-            version: versions::CLUSTER,
+            version: versions::CLUSTER_PROTOCOL,
             agent: tag(1)?,
             sequence: NonZeroU64::MIN,
             last_controller_epoch: self.epoch.get(),
@@ -331,7 +331,7 @@ fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_work
     let changed = "127.0.0.1:45558".parse()?;
     f.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     f.report.report.ingress = Some(Ingress::Direct {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         endpoint: changed,
     });
     registry.heartbeat(
@@ -381,7 +381,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         now()?,
     )?;
     let request = Poll {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         agent: tag(1)?,
         sequence: NonZeroU64::MIN,
         last_controller_epoch: 0,

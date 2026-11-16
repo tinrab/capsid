@@ -410,7 +410,7 @@ impl Controller {
     fn snapshot(&self, id: AttemptId) -> Result<Option<Snapshot>> {
         match host::read_json::<Snapshot>(&self.root.attempt(id).status()) {
             Ok(snapshot)
-                if snapshot.attempt == id && snapshot.schema_version == versions::STATE =>
+                if snapshot.attempt == id && snapshot.schema_version == versions::STATE_RECORD =>
             {
                 Ok(Some(snapshot))
             }
@@ -487,7 +487,8 @@ impl Controller {
             // duplicate supervisor must acquire the same claim and observe stop.
             let snapshot = match host::read_json::<Snapshot>(&directory.status()) {
                 Ok(snapshot)
-                    if snapshot.attempt == id && snapshot.schema_version == versions::STATE =>
+                    if snapshot.attempt == id
+                        && snapshot.schema_version == versions::STATE_RECORD =>
                 {
                     Some(snapshot)
                 }

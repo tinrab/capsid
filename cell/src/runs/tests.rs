@@ -245,7 +245,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
         sha256: "b".repeat(64),
     };
     ready.manifest = Some(Manifest {
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         id: captured.id,
         image: spec.image.clone(),
         private_disk: artifact.clone(),

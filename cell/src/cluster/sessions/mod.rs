@@ -192,7 +192,7 @@ fn check_session(stored: &Stored, session: Session, epoch: NonZeroU64, node: Nod
 }
 
 fn protocol(value: u32) -> Result<()> {
-    if value != versions::CLUSTER {
+    if value != versions::CLUSTER_PROTOCOL {
         return Err(Error::invalid("unsupported worker session protocol"));
     }
     Ok(())
@@ -315,7 +315,7 @@ impl Registry<'_> {
                     ));
                 }
                 return Ok(Connected {
-                    protocol: versions::CLUSTER,
+                    protocol: versions::CLUSTER_PROTOCOL,
                     session: Session {
                         node: member.node,
                         agent: request.agent,
@@ -337,7 +337,7 @@ impl Registry<'_> {
         )?;
         tx.commit()?;
         Ok(Connected {
-            protocol: versions::CLUSTER,
+            protocol: versions::CLUSTER_PROTOCOL,
             session: Session {
                 node: member.node,
                 agent: request.agent,
@@ -429,7 +429,7 @@ impl Registry<'_> {
             return Ok(Ack {
                 volumes: request.report.has(Capability::RemoteVolumes),
                 controllers: controllers(&tx)?,
-                protocol: versions::CLUSTER,
+                protocol: versions::CLUSTER_PROTOCOL,
                 session: request.session,
                 sequence: request.sequence,
             });
@@ -455,7 +455,7 @@ impl Registry<'_> {
         Ok(Ack {
             volumes: request.report.has(Capability::RemoteVolumes),
             controllers,
-            protocol: versions::CLUSTER,
+            protocol: versions::CLUSTER_PROTOCOL,
             session: request.session,
             sequence: request.sequence,
         })
@@ -480,7 +480,7 @@ impl Registry<'_> {
                 return Ok(Ack {
                     volumes: false,
                     controllers: Vec::new(),
-                    protocol: versions::CLUSTER,
+                    protocol: versions::CLUSTER_PROTOCOL,
                     session: request.session,
                     sequence: request.sequence,
                 });
@@ -509,7 +509,7 @@ impl Registry<'_> {
         Ok(Ack {
             volumes: false,
             controllers: Vec::new(),
-            protocol: versions::CLUSTER,
+            protocol: versions::CLUSTER_PROTOCOL,
             session: request.session,
             sequence: request.sequence,
         })

@@ -702,7 +702,7 @@ fn uncreated_attempt(
     host::private_directory(&directory)?;
     fs::write(directory.launch_intent(), "supervisor was requested")?;
     let snapshot = Snapshot {
-        schema_version: versions::STATE,
+        schema_version: versions::STATE_RECORD,
         attempt: instance.attempt,
         host_boot_id: worker.boot.clone(),
         supervisor: ProcessIdentity {

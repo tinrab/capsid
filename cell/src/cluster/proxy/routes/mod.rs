@@ -200,7 +200,7 @@ pub(crate) fn execute(
     }
 
     PublishedPort::validate_all(&request.ports)?;
-    if request.version != versions::CLUSTER
+    if request.version != versions::CLUSTER_PROTOCOL
         || request.ports.is_empty()
         || request.last_controller_epoch > epoch.get()
         || request.agent.generation.get() > i64::MAX as u64
@@ -306,7 +306,7 @@ pub(crate) fn execute(
     let stop = matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed);
     let route = if stop {
         Route {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             generation: 0,
             targets: Vec::new(),
         }
@@ -368,7 +368,7 @@ pub(crate) fn execute(
     let controllers = controllers(&tx)?;
     tx.commit()?;
     Ok(serde_json::to_vec(&Snapshot {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         cluster: member.cluster,
         node: member.node,
         epoch,
@@ -398,7 +398,9 @@ pub(crate) fn close(registry: &mut Registry<'_>, peer: &str, request: Close) -> 
         return Err(Error::invalid("closing certificate role differs"));
     }
 
-    if request.version != versions::CLUSTER || request.agent.generation.get() > i64::MAX as u64 {
+    if request.version != versions::CLUSTER_PROTOCOL
+        || request.agent.generation.get() > i64::MAX as u64
+    {
         return Err(Error::invalid("unsupported proxy close version"));
     }
 

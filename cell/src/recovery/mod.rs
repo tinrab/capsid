@@ -1,7 +1,5 @@
 use std::{collections::HashSet, ffi::OsStr, fs, io, path::Path, process};
 
-use crate::store;
-
 pub(crate) fn check(root: &Path) -> Result<()> {
     match fs::symlink_metadata(root.recovery_marker()) {
         Ok(_) => Err(Error::internal(
@@ -36,7 +34,7 @@ use crate::{
     host::{self, IgnoreNotFound, StateLayout},
     management,
     preparation::Preparation,
-    publication, volume,
+    publication, versions, volume,
     volume::{Ownership, Volume, VolumeState},
     worker::{CleanupState, WorkerRecord},
 };
@@ -339,7 +337,7 @@ pub fn inspect(root: &Path) -> Result<Inventory> {
         .ignore_not_found()?
         .is_some();
     Ok(Inventory {
-        schema_version: store::SCHEMA_VERSION,
+        schema_version: versions::STORE_SCHEMA,
         state_dir: root,
         host_boot_id: host::boot_id()?,
         fenced,
@@ -420,7 +418,7 @@ fn records<T: DeserializeOwned + RecordKey>(path: &Path, sql: &str) -> Result<(u
     regular(path)?;
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != store::SCHEMA_VERSION {
+    if version != versions::STORE_SCHEMA {
         return Err(Error::internal(format!(
             "unsupported recovery database schema {version}: {}",
             path.display()

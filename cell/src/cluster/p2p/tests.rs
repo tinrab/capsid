@@ -184,7 +184,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             rustls::pki_types::ServerName::try_from(cluster::pki::worker_name(enrolled.node))?;
         let payload = [0, 255, 128, 1, 0, 13, 10, 42];
         let route = Ingress::Libp2p {
-            version: versions::CLUSTER,
+            version: versions::CLUSTER_PROTOCOL,
             peer: worker_peer,
             connected: true,
         };
@@ -492,7 +492,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         peers::configure_profile(&node, &original)?;
         assert_eq!(fs::read(node.join("peer/config.json"))?, profile);
         let intent = Activation {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             cluster: enrolled.cluster,
             node: enrolled.node,
             role,
@@ -642,7 +642,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     )?
     .ok_or("missing destination runtime")?;
     let route = Ingress::Libp2p {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         peer: destination_peer,
         connected: true,
     };

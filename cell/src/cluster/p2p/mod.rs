@@ -55,7 +55,7 @@ pub(crate) async fn connect(directory: &Path, peer: PeerId, protocol: &str) -> R
 
 pub(crate) async fn connect_data(root: &Path, ingress: Ingress) -> Result<Attachment> {
     ingress.validate()?;
-    if !ingress.available() || ingress.version() != versions::CLUSTER {
+    if !ingress.available() || ingress.version() != versions::CLUSTER_PROTOCOL {
         return Err(Error::busy(
             "worker data route is unavailable or unsupported",
         ));

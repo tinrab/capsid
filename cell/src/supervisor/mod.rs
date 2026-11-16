@@ -241,7 +241,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> Result<()> {
     }
 
     let mut snapshot = Snapshot {
-        schema_version: versions::STATE,
+        schema_version: versions::STATE_RECORD,
         attempt,
         host_boot_id: host::boot_id()?,
         supervisor: host::process_identity(process::id())?,

@@ -20,7 +20,7 @@ use rustix::fs::{FileTypeExt, MetadataExt};
 use tokio::{signal::unix::SignalKind, sync::Semaphore};
 
 use super::{
-    ApiState, DaemonOptions, ExecutionHandle, Message, PeerSocket, UPLOAD_CONCURRENCY, VERSION,
+    ApiState, DaemonOptions, ExecutionHandle, Message, PeerSocket, UPLOAD_CONCURRENCY,
     VERSION_HEADER, actor::Actor, cache, checkpoints, cluster, egress, groups, images, instances,
     ledgers, networks, pools, registry_logins, secrets, templates, volumes, workloads, workspaces,
 };
@@ -39,7 +39,7 @@ use crate::{
     storage::ArtifactCache,
     store::{ControllerStore, Leadership},
     supervisor::RuntimeMode,
-    template,
+    template, versions,
     worker::{DriverPaths, PrivateGateway, Worker, WorkerConfig},
 };
 
@@ -304,7 +304,7 @@ async fn mark_follower(leadership: Leadership, request: Request, next: Next) -> 
 
 async fn require_version(request: Request, next: Next) -> Response {
     let version = request.headers().get(VERSION_HEADER);
-    if version.is_some_and(|value| value.to_str().ok() != Some(&VERSION.to_string())) {
+    if version.is_some_and(|value| value.to_str().ok() != Some(&versions::API.to_string())) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({

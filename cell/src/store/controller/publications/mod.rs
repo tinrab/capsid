@@ -30,7 +30,7 @@ impl ControllerStore {
                 "publisher route generation exhausted".into(),
             ))?;
         let route = Route {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             generation,
             targets,
         };

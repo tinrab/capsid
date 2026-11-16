@@ -180,7 +180,7 @@ pub(crate) fn supervise(
             let path = directory.join(DEADLINE_FILE);
             if path.try_exists()? {
                 let accepted: Deadline = host::read_json(&path)?;
-                if accepted.version != versions::STATE
+                if accepted.version != versions::STATE_RECORD
                     || accepted.selection.attempt != config.attempt
                     || accepted.selection.instance != config.instance
                 {
@@ -251,7 +251,7 @@ pub(crate) fn supervise(
                         !published && checkpoint::cancel_capture(config, root, &intent).is_ok();
                     host::atomic_json(
                         &directory.join("checkpoint-error.json"),
-                        &serde_json::json!({"version":versions::STATE,"checkpoint":intent.id,"source_resumed":resumed,"error":error.to_string()}),
+                        &serde_json::json!({"version":versions::STATE_RECORD,"checkpoint":intent.id,"source_resumed":resumed,"error":error.to_string()}),
                     )?;
                     fs::rename(
                         &checkpoint_intent,

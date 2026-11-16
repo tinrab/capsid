@@ -433,7 +433,7 @@ impl<'a> Relay<'a> {
         }
 
         let request = self.pending.get_or_insert_with(|| Poll {
-            version: versions::CLUSTER,
+            version: versions::CLUSTER_PROTOCOL,
             agent: self.agent,
             sequence: self.sequence,
             last_controller_epoch: self.epoch,
@@ -466,7 +466,7 @@ impl<'a> Relay<'a> {
     }
 
     fn apply(&mut self, snapshot: Snapshot) -> Result<()> {
-        if snapshot.version != versions::CLUSTER
+        if snapshot.version != versions::CLUSTER_PROTOCOL
             || snapshot.node != self.status.node
             || snapshot.epoch.get() < self.epoch
         {

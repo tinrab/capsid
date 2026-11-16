@@ -43,7 +43,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
             (fixture.plan.proxy, Role::Worker, false),
         ] {
             let origin = cluster::p2p::Origin::from_test_binding(cluster::peers::Binding {
-                version: versions::CLUSTER,
+                version: versions::CLUSTER_PROTOCOL,
                 cluster: fixture.identity.info.id,
                 node,
                 role,

@@ -135,7 +135,7 @@ impl Delegation {
             .first()
             .ok_or_else(|| Error::internal("attachment certificate is empty"))?;
         let (grant, expires) = Grant::parse(leaf.as_ref())?;
-        if self.version != versions::CLUSTER
+        if self.version != versions::CLUSTER_PROTOCOL
             || grant != Grant::create(self.cluster.id, &self.ticket, self.proxy)?
             || expires <= cluster::now()?
             || expires > cluster::now()? + CERT_TTL + 30
@@ -242,7 +242,7 @@ impl Broker {
         )?;
         let fingerprint = issued.fingerprint()?;
         let delegation = Delegation {
-            version: versions::CLUSTER,
+            version: versions::CLUSTER_PROTOCOL,
             cluster: identity.info.clone(),
             proxy: plan.proxy,
             destination: plan.destination,

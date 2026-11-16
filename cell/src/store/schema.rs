@@ -3,8 +3,7 @@ use std::{path::Path, time::Duration};
 use rusqlite::Connection;
 
 use super::{StoreError, Transactions};
-
-pub(crate) const VERSION: u32 = 4;
+use crate::versions;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -492,7 +491,7 @@ pub(crate) fn connect(path: &Path) -> Result<Connection, StoreError> {
     connection.pragma_update(None, "synchronous", "FULL")?;
     connection.pragma_update(None, "foreign_keys", true)?;
     let version = version(&connection)?;
-    if version != 0 && version != VERSION {
+    if version != 0 && version != versions::STORE_SCHEMA {
         return Err(StoreError::Conflict(format!(
             "unsupported database schema {version}"
         )));
@@ -506,7 +505,7 @@ pub(crate) fn version(connection: &Connection) -> Result<u32, StoreError> {
 
 pub(crate) fn create(connection: &Connection, database: Database) -> Result<(), StoreError> {
     connection.execute_batch(database.schema())?;
-    connection.pragma_update(None, "user_version", VERSION)?;
+    connection.pragma_update(None, "user_version", versions::STORE_SCHEMA)?;
     Ok(())
 }
 

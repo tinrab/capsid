@@ -12,7 +12,7 @@ fn target() -> PublicationTarget {
 #[test]
 fn test_route_generations_reject_backwards_and_same_generation_target_changes() {
     let current = Route {
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         generation: 4,
         targets: vec![target()],
     };
@@ -41,7 +41,7 @@ fn test_route_generations_reject_backwards_and_same_generation_target_changes() 
     );
     assert!(
         !Route {
-            version: versions::STATE + 1,
+            version: versions::STATE_RECORD + 1,
             generation: 5,
             ..current.clone()
         }
@@ -55,7 +55,7 @@ fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -
         return Ok(());
     }
     let route = Route {
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         generation: old.map_or(0, |old| old.generation + 1),
         targets,
     };
@@ -76,10 +76,10 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     let mut snapshot = Snapshot {
         http: None,
         metrics: Some(wire::ConnectionMetrics {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             collected_at: now.clone(),
         }),
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         workload: id,
         host_boot_id: now.boot_id.clone(),
         process: host::process_identity(std::process::id())?,
@@ -101,7 +101,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     host::atomic_json(&path, &snapshot)?;
     assert!(connection_sample(root.path(), id, &now, &now).is_err());
     snapshot.metrics = Some(wire::ConnectionMetrics {
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         collected_at: now.clone(),
     });
     host::atomic_json(&path, &snapshot)?;
@@ -121,7 +121,7 @@ fn test_acknowledgement_requires_current_generation_complete_membership_and_no_e
     let snapshot = Snapshot {
         http: None,
         metrics: None,
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         workload: id,
         host_boot_id: host::boot_id()?,
         process: host::process_identity(std::process::id())?,
@@ -173,7 +173,7 @@ fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> io::Resu
     let snapshot = Snapshot {
         http: None,
         metrics: None,
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         workload: id,
         host_boot_id: host::boot_id()?,
         process: host::process_identity(std::process::id())?,

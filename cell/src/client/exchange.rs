@@ -16,6 +16,7 @@ use crate::{
     api,
     cluster::attachments::direct,
     error::{Error, Result},
+    versions,
 };
 
 pub(crate) const MAX_DELEGATION_BYTES: usize = 64 * 1024;
@@ -44,7 +45,7 @@ impl Client {
             .method(method)
             .uri(path)
             .header(HOST, "cell")
-            .header(api::VERSION_HEADER, api::VERSION)
+            .header(api::VERSION_HEADER, versions::API)
             .header(direct::HEADER, "1")
     }
 

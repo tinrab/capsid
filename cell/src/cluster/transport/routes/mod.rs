@@ -239,7 +239,7 @@ async fn registry(
                         let certificate = require_peer(peer)?;
                         authenticate(&registry, route, &certificate, current)?;
                         let request: peers::Check = parse(&body, "invalid peer authority request")?;
-                        if request.version != versions::STATE {
+                        if request.version != versions::STATE_RECORD {
                             return Err(Error::invalid("unsupported peer authority request"));
                         }
                         serde_json::to_vec(&registry.binding_for_peer(request.peer, current)?)

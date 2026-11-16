@@ -15,8 +15,8 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<ExitCode> {
         Invocation::parse(args.iter().cloned()).map_err(io::Error::other)?;
     let state_dir = state_dir.as_path();
     match task {
-        Task::PrepareImage { id } => preparation::run(state_dir, id),
-        Task::PrepareImageWorker { id, owner } => preparation::run_worker(state_dir, id, owner),
+        Task::PrepareImage { id } => preparation::supervise(state_dir, id),
+        Task::PrepareImageWorker { id, owner } => preparation::prepare(state_dir, id, owner),
         Task::FormatPrivateDisk {
             instance,
             attempt,

@@ -26,7 +26,7 @@ pub(crate) fn preparation_group(
     let Some(group) = read_group(root, &owner).ignore_not_found()? else {
         return Ok(None);
     };
-    if group.version != versions::STATE
+    if group.version != versions::STATE_RECORD
         || group.owner != owner
         || !group.disks.contains(&Disk::Instance(instance))
     {
@@ -85,7 +85,7 @@ fn authorize_formatter(
         supervisor: supervisor.clone(),
     };
     let group = read_group(root, &owner)?;
-    if group.version != versions::STATE
+    if group.version != versions::STATE_RECORD
         || group.owner != owner
         || !group.disks.contains(&Disk::Instance(instance))
         || !matches!(&group.phase, GroupPhase::Formatting { process } if *process == host::process_identity(std::process::id())?)

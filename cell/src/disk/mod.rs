@@ -78,7 +78,8 @@ impl State {
                     .join("disk-leases")
                     .join(format!("{}.json", disk.stem()));
                 let final_record: Record = host::read_json(&path)?;
-                if final_record.schema_version != 1 || final_record.disk != disk {
+                if final_record.schema_version != versions::DISK_RECORD || final_record.disk != disk
+                {
                     return Err(Error::internal(
                         "disk lease changed identity during termination inspection",
                     ));
@@ -110,7 +111,7 @@ impl State {
                 }
 
                 let group = read_group(root, owner)?;
-                if group.version != versions::STATE
+                if group.version != versions::STATE_RECORD
                     || group.owner != *owner
                     || !group.disks.contains(&disk)
                 {
@@ -161,7 +162,7 @@ impl DiskLease {
             }
             Err(error) => return Err(error.into()),
         };
-        if record.schema_version != 1 || record.disk != disk {
+        if record.schema_version != versions::DISK_RECORD || record.disk != disk {
             return Err(Error::internal(
                 "disk ownership identity or version mismatch",
             ));
@@ -181,7 +182,7 @@ impl DiskLease {
                 }
 
                 let group = read_group(root, &owner)?;
-                if group.version != versions::STATE
+                if group.version != versions::STATE_RECORD
                     || group.owner != owner
                     || !group.disks.contains(&disk)
                 {
@@ -232,7 +233,7 @@ impl DiskLease {
         let Some(record): Option<Record> = host::read_json_optional(&path)? else {
             return Ok(false);
         };
-        if record.schema_version != 1 || record.disk != disk {
+        if record.schema_version != versions::DISK_RECORD || record.disk != disk {
             return Err(Error::internal(
                 "disk ownership proof identity or version mismatch",
             ));
@@ -276,7 +277,7 @@ impl DiskLease {
             Ok(record) if record.schema_version == 1 && record.disk == disk => record,
             Ok(_) => return Err(Error::internal("disk lease identity or version mismatch")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Record {
-                schema_version: 1,
+                schema_version: versions::DISK_RECORD,
                 disk,
                 state: State::Available,
             },
@@ -316,7 +317,7 @@ impl DiskLease {
         // Retain the stricter in-memory state if syncing its replacement fails.
         // Callers must stop on an error rather than starting external work.
         let record = Record {
-            schema_version: 1,
+            schema_version: versions::DISK_RECORD,
             disk: self.record.disk,
             state,
         };
@@ -422,7 +423,7 @@ impl GroupRecord {
         // The dead sole writer cannot publish another phase. Never decide from
         // a receipt read before proving its death.
         let final_record = read_group(root, &self.owner)?;
-        if final_record.version != versions::STATE
+        if final_record.version != versions::STATE_RECORD
             || final_record.owner != self.owner
             || final_record.disks != self.disks
         {
@@ -577,7 +578,7 @@ impl DiskClaims {
         )?;
         match host::read_json::<GroupRecord>(&path) {
             Ok(previous)
-                if previous.version == versions::STATE
+                if previous.version == versions::STATE_RECORD
                     && previous.owner == owner
                     && previous.disks == disks => {}
             Ok(_) => return Err(Error::internal("attempt cannot change its owned disk set")),
@@ -586,7 +587,7 @@ impl DiskClaims {
         }
 
         let record = GroupRecord {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             owner,
             disks,
             phase: GroupPhase::Reserved,
@@ -613,7 +614,7 @@ impl DiskClaims {
 
     fn save(&mut self, phase: GroupPhase) -> Result<()> {
         let record = GroupRecord {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             owner: self.record.owner.clone(),
             disks: self.record.disks.clone(),
             phase,
@@ -693,7 +694,7 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> Result<()> {
 
         let path = entry.path();
         let group: GroupRecord = host::read_json(&path)?;
-        if group.version != versions::STATE
+        if group.version != versions::STATE_RECORD
             || group.owner.attempt != attempt
             || (path != group_path(root, &group.owner)
                 && path != directory.join(format!("{attempt}.json")))
@@ -716,7 +717,7 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> Result<()> {
             else {
                 continue;
             };
-            if record.schema_version != 1 || record.disk != *disk {
+            if record.schema_version != versions::DISK_RECORD || record.disk != *disk {
                 return Err(Error::internal(
                     "historical disk reference identity mismatch",
                 ));
@@ -776,7 +777,7 @@ pub(crate) fn recovery_inventory(root: &Path) -> Result<RecoveryInventory> {
     for path in recovery::entries(&root.join("disk-leases/owners"))? {
         recovery::regular(&path)?;
         let group: GroupRecord = host::read_json(&path)?;
-        if group.version != versions::STATE
+        if group.version != versions::STATE_RECORD
             || (path != group_path(root, &group.owner)
                 && path
                     != root

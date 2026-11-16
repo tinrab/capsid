@@ -78,7 +78,7 @@ pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint, current: i64) -> Resul
     Ok(Identity {
         info: Info {
             controllers: vec![endpoint],
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             id: ClusterId::new(),
             ca_certificate: certificate.pem(),
             libp2p: None,

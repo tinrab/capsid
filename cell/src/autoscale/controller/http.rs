@@ -143,11 +143,11 @@ mod tests {
         host::private_directory(&directory)?;
         host::atomic_json(
             &directory.join("route.json"),
-            &serde_json::json!({"version":versions::STATE,"generation":1,"targets":[]}),
+            &serde_json::json!({"version":versions::STATE_RECORD,"generation":1,"targets":[]}),
         )?;
-        let mut snapshot = serde_json::json!({"version":versions::STATE,"workload":workload.id,"host_boot_id":now.boot_id,
+        let mut snapshot = serde_json::json!({"version":versions::STATE_RECORD,"workload":workload.id,"host_boot_id":now.boot_id,
             "process":host::process_identity(std::process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
-            "metrics":{"version":versions::STATE,"collected_at":now},
+            "metrics":{"version":versions::STATE_RECORD,"collected_at":now},
             "http":{"limits":crate::workload::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         host::atomic_json(&directory.join("status.json"), &snapshot)?;
         runtime.scale(root.path(), &mut store, policy.clone(), &now)?;

@@ -101,7 +101,7 @@ impl Configuration {
 
     pub(crate) fn validate(&self) -> Result<()> {
         self.ingress.validate()?;
-        if self.ingress.version() != versions::CLUSTER || !self.ingress.available() {
+        if self.ingress.version() != versions::CLUSTER_PROTOCOL || !self.ingress.available() {
             return Err(Error::invalid("unsupported or unavailable ingress route"));
         }
 

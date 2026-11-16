@@ -35,7 +35,6 @@ use std::{
 };
 
 use cell::{
-    api,
     client::Client,
     cluster::connectivity::Connectivity,
     doctor::{self, CheckStatus, DoctorOptions},
@@ -82,9 +81,9 @@ fn main() -> ExitCode {
                         "schema_version": 1,
                         "version": env!("CARGO_PKG_VERSION"),
                         "fault_injection": cfg!(feature = "fault-injection"),
-                        "api_version": api::VERSION,
-                        "cluster_protocol_version": versions::CLUSTER,
-                        "state_version": versions::STATE,
+                        "api_version": versions::API,
+                        "cluster_protocol_version": versions::CLUSTER_PROTOCOL,
+                        "state_version": versions::STATE_RECORD,
                         "guest_protocol_version": cell_protocol::VERSION,
                         "peer_network_version": cell_p2p::VERSION,
                     }))
@@ -336,7 +335,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             return local_service::up(user, system, unit, cli.socket).await;
         }
         Commands::Transport { protocol } => {
-            if protocol != api::VERSION {
+            if protocol != versions::API {
                 return Err(io::Error::other(
                     "unsupported SSH transport protocol; upgrade the client and remote helper together",
                 ));

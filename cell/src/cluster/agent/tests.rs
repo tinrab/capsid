@@ -158,7 +158,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     let third = newer.tick(report.clone()).await?;
     assert!(third.session.agent.generation > second.session.agent.generation);
     let delayed = Heartbeat {
-        protocol: versions::CLUSTER,
+        protocol: versions::CLUSTER_PROTOCOL,
         session: second.session,
         sequence: NonZeroU64::new(2).ok_or("zero")?,
         report,

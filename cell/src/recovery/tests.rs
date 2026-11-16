@@ -1,5 +1,8 @@
 use super::*;
-use crate::{host::StateLayout, store::NewInstance};
+use crate::{
+    host::StateLayout,
+    store::{self, NewInstance},
+};
 
 #[test]
 fn test_absence_allows_startup_without_creating_state() -> io::Result<()> {
@@ -42,7 +45,7 @@ pub(crate) fn node() -> io::Result<tempfile::TempDir> {
         .execute_batch("CREATE TABLE preparations (id TEXT PRIMARY KEY, record TEXT NOT NULL);")
         .map_err(io::Error::other)?;
     images
-        .pragma_update(None, "user_version", store::SCHEMA_VERSION)
+        .pragma_update(None, "user_version", versions::STORE_SCHEMA)
         .map_err(io::Error::other)?;
     Ok(root)
 }
@@ -134,7 +137,7 @@ fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> io::Resu
         .map_err(io::Error::other)?;
     assert!(inspect(root.path()).is_err());
     images
-        .pragma_update(None, "user_version", store::SCHEMA_VERSION)
+        .pragma_update(None, "user_version", versions::STORE_SCHEMA)
         .map_err(io::Error::other)?;
     fs::create_dir(root.path().join("disk-leases"))?;
     std::os::unix::fs::symlink("missing", root.path().join("disk-leases/fake.json"))?;

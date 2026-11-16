@@ -93,7 +93,7 @@ impl Fixture {
 
     fn hello(&self) -> Connect {
         Connect {
-            protocol: versions::CLUSTER,
+            protocol: versions::CLUSTER_PROTOCOL,
             agent: self.tag,
             boot_id: RequestId::new().to_string(),
             last_controller_epoch: 0,
@@ -102,7 +102,7 @@ impl Fixture {
 
     fn report(&self, session: Session, boot: &str, sequence: u64) -> Result<Heartbeat> {
         Ok(Heartbeat {
-            protocol: versions::CLUSTER,
+            protocol: versions::CLUSTER_PROTOCOL,
             session,
             sequence: NonZeroU64::new(sequence)
                 .ok_or_else(|| Error::invalid("test sequence is zero"))?,
@@ -146,7 +146,7 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
         memory_mib: 64,
     });
     report.report.ingress = Some(Ingress::Libp2p {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         peer: identity.peer_id(),
         connected: true,
     });
@@ -161,7 +161,7 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
     registry.heartbeat(&fixture.peer, &report, epoch, fixture.current, 100)?;
     report.sequence = NonZeroU64::new(2).ok_or("zero")?;
     report.report.ingress = Some(Ingress::Libp2p {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         peer: cell_p2p::PeerId::random(),
         connected: true,
     });
@@ -235,7 +235,7 @@ fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_can
     let heartbeat = fixture.report(first, &hello.boot_id, 1)?;
     registry.heartbeat(&fixture.peer, &heartbeat, epoch, fixture.current, 100)?;
     let goodbye = Disconnect {
-        protocol: versions::CLUSTER,
+        protocol: versions::CLUSTER_PROTOCOL,
         session: first,
         sequence: NonZeroU64::new(2).ok_or("zero")?,
     };

@@ -107,14 +107,14 @@ pub(crate) fn execute(
     epoch: NonZeroU64,
     request: Poll,
 ) -> Result<Vec<u8>> {
-    if request.version != versions::CLUSTER
+    if request.version != versions::CLUSTER_PROTOCOL
         || request.destination.validate().is_err()
         || request.last_controller_epoch > epoch.get()
         || request.agent.generation.get() > i64::MAX as u64
         || request.workers.len() > 1024
         || request.workers.values().any(|ingress| {
             !ingress.available()
-                || ingress.version() != versions::CLUSTER
+                || ingress.version() != versions::CLUSTER_PROTOCOL
                 || ingress.validate().is_err()
         })
     {
@@ -239,13 +239,13 @@ pub(crate) fn execute(
 
             let ingress = report.ingress?;
             (ingress.available()
-                && ingress.version() == versions::CLUSTER
+                && ingress.version() == versions::CLUSTER_PROTOCOL
                 && ingress.validate().is_ok())
             .then_some((node.id, ingress))
         })
         .collect();
     Ok(serde_json::to_vec(&Snapshot {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         node: member.node,
         epoch,
         workers,
@@ -295,7 +295,7 @@ pub(crate) fn select(registry: &Registry<'_>, worker: NodeId) -> Result<Option<P
 
         let ingress = report.ingress?;
         (ingress.available()
-            && ingress.version() == versions::CLUSTER
+            && ingress.version() == versions::CLUSTER_PROTOCOL
             && ingress.validate().is_ok())
         .then_some(ingress)
     });

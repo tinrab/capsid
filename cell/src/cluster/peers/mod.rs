@@ -149,7 +149,7 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
     let binding: Option<Binding> =
         private_read(&root.join("peer-binding.json")).ignore_not_found()?;
     if binding.as_ref().is_some_and(|binding| {
-        binding.version != versions::STATE
+        binding.version != versions::STATE_RECORD
             || binding.cluster != member.cluster.id
             || binding.node != member.certificate.member.node
             || binding.role != role
@@ -277,7 +277,7 @@ pub(crate) async fn bind_membership(
         &request,
     )
     .await?;
-    if binding.version != versions::STATE
+    if binding.version != versions::STATE_RECORD
         || binding.cluster != request.cluster
         || binding.node != request.node
         || binding.peer != request.peer
@@ -342,7 +342,7 @@ impl BindRequest {
         request_id: RequestId,
     ) -> Result<Self> {
         let mut request = Self {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             cluster: member.cluster,
             node: member.node,
             role: member.role,
@@ -371,7 +371,7 @@ impl BindRequest {
     }
 
     fn verify(&self, member: &MemberInfo) -> Result<()> {
-        if self.version != versions::STATE
+        if self.version != versions::STATE_RECORD
             || self.cluster != member.cluster
             || self.node != member.node
             || self.role != member.role
@@ -428,12 +428,12 @@ pub(crate) async fn current_binding(
         Some(member.credentials()),
         Route::peer_authority(member.certificate.member.role)?,
         &Check {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             peer,
         },
     )
     .await?;
-    if binding.version != versions::STATE
+    if binding.version != versions::STATE_RECORD
         || binding.cluster != member.cluster.id
         || binding.peer != peer
         || binding.revoked
@@ -479,7 +479,7 @@ pub(crate) fn authorize(
     let binding: Binding = serde_json::from_str(
         &record.ok_or_else(|| Error::denied("peer has no current enrollment binding"))?,
     )?;
-    if binding.version != versions::STATE
+    if binding.version != versions::STATE_RECORD
         || binding.cluster != cluster
         || binding.peer != peer
         || binding.certificate_sha256 != certificate
@@ -715,7 +715,7 @@ impl Registry<'_> {
             None => 1,
         };
         let binding = Binding {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             cluster: member.cluster,
             node: member.node,
             role: member.role,

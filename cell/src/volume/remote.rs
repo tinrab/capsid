@@ -32,7 +32,7 @@ pub(crate) struct Report {
 pub(crate) fn digest(snapshot: &Snapshot) -> Result<String> {
     use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(snapshot)?;
-    if snapshot.protocol != versions::CLUSTER
+    if snapshot.protocol != versions::CLUSTER_PROTOCOL
         || snapshot.volumes.len() > CAPACITY
         || bytes.len() > MAX_BYTES
     {

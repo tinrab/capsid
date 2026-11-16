@@ -149,7 +149,9 @@ pub struct Manifest {
 
 impl Manifest {
     pub fn verify(&self, root: &Path, firecracker: &Path) -> Result<()> {
-        if self.version != versions::STATE || self.compatibility != compatibility(firecracker)? {
+        if self.version != versions::STATE_RECORD
+            || self.compatibility != compatibility(firecracker)?
+        {
             return Err(Error::invalid(
                 "checkpoint format, host, or VMM is incompatible",
             ));

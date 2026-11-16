@@ -109,7 +109,7 @@ impl Fixture {
             command: Command {
                 management: Vec::new(),
                 collect: Vec::new(),
-                protocol: versions::CLUSTER,
+                protocol: versions::CLUSTER_PROTOCOL,
                 sequence: NonZeroU64::MIN,
                 instance,
                 attempts,
@@ -125,7 +125,7 @@ impl Fixture {
 
 #[test]
 fn test_deliveries_with_another_protocol_version_are_refused() -> Result {
-    for version in [0, versions::CLUSTER + 1] {
+    for version in [0, versions::CLUSTER_PROTOCOL + 1] {
         let mut f = Fixture::create()?;
         f.delivery.command.protocol = version;
         assert!(f.journal.accept_execution(&f.delivery).is_err());

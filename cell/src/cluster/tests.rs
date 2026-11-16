@@ -532,7 +532,7 @@ async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -
         if missing_peer {
             info.control_transport = ControlTransport::Libp2p;
         } else {
-            info.version = versions::STATE + 1;
+            info.version = versions::STATE_RECORD + 1;
         }
         let file = temporary.path().join("grant.json");
         host::atomic_json(

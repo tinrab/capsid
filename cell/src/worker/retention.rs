@@ -96,7 +96,9 @@ impl Worker {
         let directory = self.root.attempt(attempt.id);
         match host::read_json::<Snapshot>(&directory.status()) {
             Ok(snapshot) => {
-                if snapshot.attempt != attempt.id || snapshot.schema_version != versions::STATE {
+                if snapshot.attempt != attempt.id
+                    || snapshot.schema_version != versions::STATE_RECORD
+                {
                     return Err(Error::internal(
                         "historical snapshot identity or version mismatch",
                     ));
@@ -202,7 +204,7 @@ mod tests {
         };
         worker.journal.put(&record)?;
         let mut snapshot = Snapshot {
-            schema_version: versions::STATE,
+            schema_version: versions::STATE_RECORD,
             attempt: attempt.id,
             host_boot_id: worker.boot.clone(),
             supervisor: host::process_identity(std::process::id())?,

@@ -24,7 +24,7 @@ pub(crate) struct Route {
 
 impl Route {
     pub fn valid(&self) -> bool {
-        if self.version != versions::STATE || self.targets.len() > MAX_ROUTED_ATTEMPTS {
+        if self.version != versions::STATE_RECORD || self.targets.len() > MAX_ROUTED_ATTEMPTS {
             return false;
         }
 
@@ -36,13 +36,13 @@ impl Route {
     }
 
     pub fn follows(&self, previous: Option<&Self>) -> bool {
-        self.version == versions::STATE
+        self.version == versions::STATE_RECORD
             && previous.is_none_or(|old| self.generation > old.generation || self == old)
     }
 
     pub fn read(path: &Path) -> io::Result<Self> {
         let route: Self = host::read_json(path)?;
-        if route.version != versions::STATE {
+        if route.version != versions::STATE_RECORD {
             return Err(io::Error::other("unsupported publisher route version"));
         }
         // Shape and membership are checked before this route can acknowledge traffic.
@@ -85,7 +85,7 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     pub fn read(path: &Path, id: WorkloadId) -> io::Result<Self> {
         let snapshot: Self = host::read_json(path)?;
-        if snapshot.version != versions::STATE {
+        if snapshot.version != versions::STATE_RECORD {
             return Err(io::Error::other("publisher snapshot version mismatch"));
         }
 
@@ -94,7 +94,7 @@ impl Snapshot {
         }
 
         if !(Route {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             generation: snapshot.generation,
             targets: snapshot.targets.clone(),
         })

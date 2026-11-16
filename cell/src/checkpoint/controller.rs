@@ -105,7 +105,7 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
         Err(error) => return Err(error.into()),
     };
     if let Some(failure) = failure {
-        if failure.version != versions::STATE {
+        if failure.version != versions::STATE_RECORD {
             return Err(Error::invalid("unsupported checkpoint failure receipt"));
         }
 
@@ -186,7 +186,7 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
         host::atomic_json(
             &attempt.join("checkpoint.json"),
             &CaptureIntent {
-                version: versions::STATE,
+                version: versions::STATE_RECORD,
                 id: record.id,
                 instance: record.instance,
                 source_attempt: record.source_attempt,

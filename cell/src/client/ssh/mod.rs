@@ -13,6 +13,7 @@ use tokio::{
 };
 
 pub use crate::net::Framed;
+use crate::versions;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,7 +89,7 @@ impl Endpoint {
             "exec {} --socket {} transport --protocol {}",
             quote(&self.remote_cell),
             quote(&self.socket.to_string_lossy()),
-            crate::api::VERSION
+            versions::API
         )
     }
 }

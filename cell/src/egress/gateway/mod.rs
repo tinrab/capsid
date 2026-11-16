@@ -135,7 +135,7 @@ impl Authority for LocalAuthority {
     async fn credential(&self, operation: RequestId) -> Result<Value> {
         self.client
             .egress_credential(&super::grants::CredentialRequest {
-                version: versions::CLUSTER,
+                version: versions::CLUSTER_PROTOCOL,
                 handle: self.handle.clone(),
                 operation,
             })

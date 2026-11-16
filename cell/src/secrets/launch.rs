@@ -171,7 +171,7 @@ pub(crate) fn send_launch_environment(
     cell_protocol::write_frame(
         writer,
         &Outgoing {
-            version: versions::CLUSTER,
+            version: versions::CLUSTER_PROTOCOL,
             instance,
             attempt,
             env: environment.expose(),
@@ -207,7 +207,7 @@ pub(crate) fn encode_launch_environment(
     environment: &LaunchEnvironment,
 ) -> Result<Vec<u8>> {
     let bytes = serde_json::to_vec(&Outgoing {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         instance,
         attempt,
         env: environment.expose(),
@@ -240,7 +240,7 @@ fn validate_incoming(
     attempt: AttemptId,
     spec: &InstanceSpec,
 ) -> Result<LaunchEnvironment> {
-    if incoming.version != versions::CLUSTER
+    if incoming.version != versions::CLUSTER_PROTOCOL
         || incoming.instance != instance
         || incoming.attempt != attempt
     {

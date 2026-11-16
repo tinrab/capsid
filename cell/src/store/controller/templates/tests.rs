@@ -47,7 +47,7 @@ fn ready(store: &mut ControllerStore, record: &Template) -> Result<Template> {
     let mut next = record.clone();
     next.state = State::Ready;
     next.manifest = Some(Manifest {
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         id: next.id,
         image: next.image.clone(),
         private_disk: artifact.clone(),

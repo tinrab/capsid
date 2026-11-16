@@ -196,7 +196,7 @@ impl WorkerJournal {
 
     pub(crate) fn volume_report(&self) -> Result<Report, StoreError> {
         Ok(Report {
-            protocol: versions::CLUSTER,
+            protocol: versions::CLUSTER_PROTOCOL,
             digest: head(&self.connection)?
                 .map(|head| protocol::digest(&head))
                 .transpose()?,

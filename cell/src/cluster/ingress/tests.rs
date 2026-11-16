@@ -63,7 +63,7 @@ fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
         &target,
         NodeId::new(),
         Ingress::Direct {
-            version: versions::CLUSTER,
+            version: versions::CLUSTER_PROTOCOL,
             endpoint: endpoint.into(),
         },
         &ports,

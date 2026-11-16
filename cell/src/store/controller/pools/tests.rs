@@ -54,7 +54,7 @@ impl Fixture {
         };
         template.state = State::Ready;
         template.manifest = Some(Manifest {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             id: template.id,
             image: template.image.clone(),
             private_disk: artifact.clone(),

@@ -211,7 +211,7 @@ pub(crate) fn capture(root: &Path, record: &Template) -> io::Result<Manifest> {
         )?;
         File::open(destination.join("private.ext4"))?.sync_all()?;
         let manifest = Manifest {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             id: record.id,
             image: record.image.clone(),
             private_disk,
@@ -230,7 +230,7 @@ pub(crate) fn capture(root: &Path, record: &Template) -> io::Result<Manifest> {
 }
 
 pub(crate) fn verify(root: &Path, id: TemplateId, manifest: &Manifest) -> io::Result<()> {
-    if manifest.version != versions::STATE || manifest.id != id {
+    if manifest.version != versions::STATE_RECORD || manifest.id != id {
         return Err(io::Error::other(
             "template manifest identity or version mismatch",
         ));

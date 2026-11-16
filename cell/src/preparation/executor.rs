@@ -3,7 +3,7 @@ use std::{
     io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -35,6 +35,7 @@ use crate::{
     runtime::Channel,
     storage::{ArtifactCache, Writer, WriterKind},
     supervisor::{self, ProcessState, RuntimeMode},
+    versions,
     worker::DriverPaths,
 };
 
@@ -42,6 +43,7 @@ const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(180);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const NOBODY: u32 = 65534;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -133,11 +135,11 @@ pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
     }
 }
 
-pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io::Result<()> {
+pub fn prepare(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io::Result<()> {
     let authorized_attempt = super::guard::authorize_worker(root, id, &owner)?;
     let directory = directory(root, id);
     let config: Config = host::read_json(&directory.join("config.json"))?;
-    if config.storage_version != 1
+    if config.storage_version != versions::PREPARATION_STORAGE
         || config.id != id
         || config.attempt != authorized_attempt
         || config.host_boot_id != host::boot_id()?
@@ -214,8 +216,55 @@ fn execute(
     snapshot: &mut Snapshot,
 ) -> io::Result<Completed> {
     let vm = runtime_dir(root, config);
-    host::private_directory(&vm)?;
-    Channel::in_directory(&vm).check()?;
+    stage_vm(root, directory, config, snapshot, &vm)?;
+    let (status, selection) = run_builder(root, directory, config, snapshot, &vm)?;
+    let result = builder_report(directory, config, &status)?;
+    let selected = selection
+        .ok_or_else(|| io::Error::other("builder committed without a source resolution"))?;
+    if selected.resolution.manifest != result.resolution.manifest
+        || selected.resolution.defaults != result.resolution.defaults
+    {
+        return Err(io::Error::other(
+            "builder result differs from the pinned source resolution",
+        ));
+    }
+
+    snapshot.state = ExecutionState::Preparing {
+        stage: "publishing".to_owned(),
+    };
+    host::atomic_json(&directory.join("status.json"), snapshot)?;
+    fault::point(root, "builder_publication", config.attempt)?;
+    match (result.outcome, selected.cached) {
+        (Outcome::Reused, Some(image)) => Ok(Completed {
+            image,
+            cache_hit: true,
+            conversion: Some(selected.conversion),
+            publication: None,
+        }),
+        (Outcome::Materialized { output_bytes, .. }, None) => publish_output(
+            root,
+            config,
+            &vm,
+            output_bytes,
+            result.resolution,
+            selected.key,
+            selected.conversion,
+        ),
+        _ => Err(io::Error::other(
+            "builder did not follow its materialization decision",
+        )),
+    }
+}
+
+fn stage_vm(
+    root: &Path,
+    directory: &Path,
+    config: &Config,
+    snapshot: &mut Snapshot,
+    vm: &Path,
+) -> io::Result<()> {
+    host::private_directory(vm)?;
+    Channel::in_directory(vm).check()?;
     for (asset, name) in [
         (&config.assets.kernel, "vmlinux"),
         (&config.assets.builder, "runtime.ext4"),
@@ -241,21 +290,23 @@ fn execute(
     }
 
     let disks = Disks::for_archive(source.metadata()?.len());
+    let input_disk = vm.join("input.ext4");
     format_disk(
         root,
         directory,
         config,
         snapshot,
-        &vm.join("input.ext4"),
+        &input_disk,
         disks.input_mib,
         Some(&input),
     )?;
+    let work_disk = vm.join("work.ext4");
     format_disk(
         root,
         directory,
         config,
         snapshot,
-        &vm.join("work.ext4"),
+        &work_disk,
         disks.work_mib,
         None,
     )?;
@@ -264,17 +315,21 @@ fn execute(
         if config.mode == RuntimeMode::Jailed {
             rustix::fs::chown(
                 vm.join(name),
-                Some(rustix::process::Uid::from_raw(65534)),
-                Some(rustix::process::Gid::from_raw(65534)),
+                Some(rustix::process::Uid::from_raw(NOBODY)),
+                Some(rustix::process::Gid::from_raw(NOBODY)),
             )?;
         }
 
-        fs::set_permissions(
-            vm.join(name),
-            fs::Permissions::from_mode(if name == "input.ext4" { 0o444 } else { 0o600 }),
-        )?;
+        let mode = if name == "input.ext4" { 0o444 } else { 0o600 };
+        fs::set_permissions(vm.join(name), fs::Permissions::from_mode(mode))?;
     }
 
+    host::atomic_json(&vm.join("config.json"), &vmm_config(config, vm))?;
+    fs::set_permissions(vm.join("config.json"), fs::Permissions::from_mode(0o444))?;
+    Ok(())
+}
+
+fn vmm_config(config: &Config, vm: &Path) -> serde_json::Value {
     let path = |name: &str| {
         if config.mode == RuntimeMode::Jailed {
             format!("/{name}")
@@ -282,7 +337,7 @@ fn execute(
             vm.join(name).display().to_string()
         }
     };
-    let vmm = serde_json::json!({
+    serde_json::json!({
         "boot-source":{"kernel_image_path":path("vmlinux"),"boot_args":format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.builder={}",config.attempt)},
         "machine-config":{"vcpu_count":BUILDER_VCPUS,"mem_size_mib":BUILDER_GUEST_MIB},
         "vsock":{"guest_cid":3,"uds_path":path("vsock.sock")},
@@ -292,9 +347,10 @@ fn execute(
             {"drive_id":"work","path_on_host":path("work.ext4"),"is_root_device":false,"is_read_only":false,"cache_type":"Writeback"},
             {"drive_id":"output","path_on_host":path("application.ext4"),"is_root_device":false,"is_read_only":false,"cache_type":"Writeback"}
         ]
-    });
-    host::atomic_json(&vm.join("config.json"), &vmm)?;
-    fs::set_permissions(vm.join("config.json"), fs::Permissions::from_mode(0o444))?;
+    })
+}
+
+fn builder_command(root: &Path, config: &Config, vm: &Path) -> io::Result<Command> {
     let firecracker = config.paths.firecracker.as_ref().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
@@ -317,15 +373,11 @@ fn execute(
                 .arg(config.attempt.to_string())
                 .arg("--exec-file")
                 .arg(&firecracker.firecracker)
-                .args([
-                    "--uid",
-                    "65534",
-                    "--gid",
-                    "65534",
-                    "--cgroup-version",
-                    "2",
-                    "--parent-cgroup",
-                ])
+                .arg("--uid")
+                .arg(NOBODY.to_string())
+                .arg("--gid")
+                .arg(NOBODY.to_string())
+                .args(["--cgroup-version", "2", "--parent-cgroup"])
                 .arg(systemd::slice_cgroup(config.attempt))
                 .arg("--chroot-base-dir")
                 .arg(root.join("jails"))
@@ -333,12 +385,23 @@ fn execute(
             command
         }
     };
-    let mut child = match command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+        .stderr(Stdio::piped());
+    Ok(command)
+}
+
+// Runs the builder VM to exit and returns its status with the source
+// resolution it negotiated.
+fn run_builder(
+    root: &Path,
+    directory: &Path,
+    config: &Config,
+    snapshot: &mut Snapshot,
+    vm: &Path,
+) -> io::Result<(ExitStatus, Option<Selection>)> {
+    let mut child = match builder_command(root, config, vm)?.spawn() {
         Ok(child) => child,
         Err(error) => {
             snapshot.runtime = ProcessState::Exited { code: None };
@@ -386,28 +449,35 @@ fn execute(
             .map_err(|_| io::Error::other("builder serial collector failed"))??;
     }
 
-    let retained = host::read_json::<RetainedLog>(&directory.join("serial.json"));
-    if let Ok(serial) = &retained
-        && let Some(failure) = String::from_utf8_lossy(&serial.bytes)
-            .lines()
-            .rev()
-            .filter_map(|line| line.strip_prefix(console::BUILDER_FAILURE))
-            .filter_map(|line| serde_json::from_str::<FailureReport>(line).ok())
-            .find(|report| {
-                report.version == VERSION
-                    && report.attempt == config.attempt.to_string()
-                    && report.failure.is_bounded()
-            })
-    {
-        return Err(io::Error::other(failure.failure));
+    if let Some(failure) = reported_failure(directory, config) {
+        return Err(io::Error::other(failure));
     }
 
     execution?;
+    Ok((status, selection))
+}
+
+fn reported_failure(directory: &Path, config: &Config) -> Option<ImageFailure> {
+    let serial = host::read_json::<RetainedLog>(&directory.join("serial.json")).ok()?;
+    String::from_utf8_lossy(&serial.bytes)
+        .lines()
+        .rev()
+        .filter_map(|line| line.strip_prefix(console::BUILDER_FAILURE))
+        .filter_map(|line| serde_json::from_str::<FailureReport>(line).ok())
+        .find(|report| {
+            report.version == VERSION
+                && report.attempt == config.attempt.to_string()
+                && report.failure.is_bounded()
+        })
+        .map(|report| report.failure)
+}
+
+fn builder_report(directory: &Path, config: &Config, status: &ExitStatus) -> io::Result<Report> {
     if !status.success() {
         return Err(io::Error::other(format!("builder VMM exited: {status}")));
     }
 
-    let serial = retained?;
+    let serial = host::read_json::<RetainedLog>(&directory.join("serial.json"))?;
     let serial = String::from_utf8_lossy(&serial.bytes);
     if serial.contains("Kernel panic")
         || !serial
@@ -434,38 +504,18 @@ fn execute(
     {
         return Err(io::Error::other("builder result has a different identity"));
     }
+    Ok(result)
+}
 
-    let selected = selection
-        .ok_or_else(|| io::Error::other("builder committed without a source resolution"))?;
-    if selected.resolution.manifest != result.resolution.manifest
-        || selected.resolution.defaults != result.resolution.defaults
-    {
-        return Err(io::Error::other(
-            "builder result differs from the pinned source resolution",
-        ));
-    }
-
-    snapshot.state = ExecutionState::Preparing {
-        stage: "publishing".to_owned(),
-    };
-    host::atomic_json(&directory.join("status.json"), snapshot)?;
-    fault::point(root, "builder_publication", config.attempt)?;
-    let output_bytes = match (result.outcome, selected.cached) {
-        (Outcome::Reused, Some(image)) => {
-            return Ok(Completed {
-                image,
-                cache_hit: true,
-                conversion: Some(selected.conversion),
-                publication: None,
-            });
-        }
-        (Outcome::Materialized { output_bytes, .. }, None) => output_bytes,
-        _ => {
-            return Err(io::Error::other(
-                "builder did not follow its materialization decision",
-            ));
-        }
-    };
+fn publish_output(
+    root: &Path,
+    config: &Config,
+    vm: &Path,
+    output_bytes: u64,
+    resolution: Resolution,
+    key: ConversionKey,
+    conversion: Conversion,
+) -> io::Result<Completed> {
     let application = OpenOptions::new()
         .write(true)
         .open(vm.join("application.ext4"))?;
@@ -479,7 +529,7 @@ fn execute(
     // Only shrink after the VMM has exited and its committed result is validated.
     application.set_len(output_bytes)?;
     application.sync_all()?;
-    let process = image::process_defaults(&result.resolution.defaults).map_err(io::Error::other)?;
+    let process = image::process_defaults(&resolution.defaults).map_err(io::Error::other)?;
     config.assets.kernel.verify()?;
     config.assets.runtime.verify()?;
     let kernel = &config.assets.kernel;
@@ -497,8 +547,8 @@ fn execute(
     };
     let manifest = image::transfer_manifest(
         [content(kernel), content(runtime), content(&application)],
-        result.resolution.defaults.argv(),
-        result.resolution.defaults.environment.clone(),
+        resolution.defaults.argv(),
+        resolution.defaults.environment.clone(),
         process,
     )
     .map_err(io::Error::other)?;
@@ -518,17 +568,17 @@ fn execute(
     image::import_manifest(root, &id, &manifest, &publication).map_err(io::Error::other)?;
     let image = PreparedRecord {
         id,
-        manifest: result.resolution.manifest,
-        defaults: result.resolution.defaults,
+        manifest: resolution.manifest,
+        defaults: resolution.defaults,
         assets: config.assets.fingerprint(),
-        conversion: Some(selected.key),
+        conversion: Some(key),
     };
-    selected.conversion.publish(&image)?;
+    conversion.publish(&image)?;
     fault::point(root, "builder_cached", config.attempt)?;
     Ok(Completed {
         image,
         cache_hit: false,
-        conversion: Some(selected.conversion),
+        conversion: Some(conversion),
         publication: Some(publication),
     })
 }

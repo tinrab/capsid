@@ -28,7 +28,7 @@ pub(crate) fn ready(root: &Path, instance: &Instance) -> io::Result<bool> {
     let ProcessState::Running { process } = &snapshot.runtime else {
         return Ok(false);
     };
-    Ok(snapshot.schema_version == versions::STATE
+    Ok(snapshot.schema_version == versions::STATE_RECORD
         && snapshot.attempt == instance.attempt
         && snapshot.host_boot_id == host::boot_id()?
         && host::process_is_live(&snapshot.supervisor)?
@@ -47,7 +47,7 @@ fn arm(root: &Path, claim: &Claim, selection: &super::Selection) -> io::Result<(
     }
 
     let deadline = Deadline {
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         lease: claim.id,
         selection: selection.clone(),
     };

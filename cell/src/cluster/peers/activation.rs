@@ -92,7 +92,7 @@ pub fn activate(
     cluster::p2p::validate_profile(&mut config, &membership.cluster, peer, PeerTraffic::Control)?;
     config.memory_reservation()?;
     let desired = Activation {
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         cluster: membership.cluster.id,
         node: membership.certificate.member.node,
         role,
@@ -106,7 +106,7 @@ pub fn activate(
         None
     };
     if let Some(previous) = &retained {
-        if previous.version != versions::STATE
+        if previous.version != versions::STATE_RECORD
             || previous.cluster != desired.cluster
             || previous.node != desired.node
             || previous.role != role
@@ -145,7 +145,7 @@ pub(crate) fn check_start(root: &Path, cluster: ClusterId, peer: PeerId) -> Resu
     let path = root.join("peer-activation.json");
     if cluster::present(&path)? {
         let activation: Activation = private_read(&path)?;
-        if activation.version != versions::STATE
+        if activation.version != versions::STATE_RECORD
             || activation.cluster != cluster
             || activation.peer != peer
         {

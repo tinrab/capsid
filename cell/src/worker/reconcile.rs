@@ -154,7 +154,8 @@ impl Worker {
     ) -> Result<Option<Snapshot>> {
         let snapshot = match host::read_json::<Snapshot>(&directory.status()) {
             Ok(value)
-                if value.attempt == instance.attempt && value.schema_version == versions::STATE =>
+                if value.attempt == instance.attempt
+                    && value.schema_version == versions::STATE_RECORD =>
             {
                 Some(value)
             }
@@ -175,7 +176,7 @@ impl Worker {
                 if final_snapshot.attempt != observed.attempt
                     || final_snapshot.supervisor != observed.supervisor
                     || final_snapshot.host_boot_id != observed.host_boot_id
-                    || final_snapshot.schema_version != versions::STATE
+                    || final_snapshot.schema_version != versions::STATE_RECORD
                 {
                     return Err(Error::internal(
                         "supervisor snapshot changed owners during recovery",

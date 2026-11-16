@@ -31,7 +31,7 @@ pub(crate) fn capture(
     intent: &CaptureIntent,
 ) -> Result<Manifest> {
     validate(config)?;
-    if intent.version != versions::STATE
+    if intent.version != versions::STATE_RECORD
         || intent.instance != config.instance
         || intent.source_attempt != config.attempt
     {
@@ -167,7 +167,7 @@ pub(crate) fn capture(
     destination_disk.sync_all()?;
     let manifest = Manifest {
         mode: config.mode,
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         id: intent.id,
         instance: config.instance,
         source_attempt: config.attempt,

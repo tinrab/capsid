@@ -36,8 +36,6 @@ use crate::runtime::Channel;
 
 const UPLOAD_CONCURRENCY: u32 = 2;
 
-pub const VERSION: u32 = 1;
-
 pub const VERSION_HEADER: &str = "x-cell-api";
 
 pub const FOLLOWER_HEADER: &str = "x-cell-follower";

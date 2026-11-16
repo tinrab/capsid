@@ -268,7 +268,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     );
     worker.report.capacity.storage_available_bytes = 560 * 1024 * 1024;
     assert!(
-        crate::worker::admission::Reservations {
+        Reservations {
             memory_mib: 0,
             disk_bytes: 32 * 1024 * 1024
         }
@@ -328,7 +328,7 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
         Err(StoreError::Busy(_))
     ));
     worker.report.ingress = Some(Ingress::Direct {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         endpoint: "127.0.0.2:9000".parse()?,
     });
     assert_eq!(
@@ -560,7 +560,7 @@ fn test_published_services_require_an_active_data_route_with_the_supported_proto
     let request = RequestId::new();
     assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(Ingress::Direct {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         endpoint: "127.0.0.1:19000".parse()?,
     });
     assert_eq!(
@@ -568,12 +568,12 @@ fn test_published_services_require_an_active_data_route_with_the_supported_proto
         worker.node
     );
     worker.report.ingress = Some(Ingress::Direct {
-        version: versions::CLUSTER + 1,
+        version: versions::CLUSTER_PROTOCOL + 1,
         endpoint: "127.0.0.1:19000".parse()?,
     });
     assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(Ingress::Direct {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         endpoint: "203.0.113.1:19000".parse()?,
     });
     assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
@@ -583,13 +583,13 @@ fn test_published_services_require_an_active_data_route_with_the_supported_proto
         memory_mib: 64,
     });
     worker.report.ingress = Some(Ingress::Libp2p {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         peer,
         connected: false,
     });
     assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(Ingress::Libp2p {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         peer,
         connected: true,
     });

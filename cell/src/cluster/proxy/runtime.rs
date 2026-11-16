@@ -95,7 +95,7 @@ pub async fn release(root: &Path) -> Result<()> {
     }
 
     let close = Close {
-        version: versions::CLUSTER,
+        version: versions::CLUSTER_PROTOCOL,
         agent: status.agent,
         workload: status.workload,
     };
@@ -121,11 +121,11 @@ fn validate(
     previous: Option<&Snapshot>,
     ports: &[PublishedPort],
 ) -> Result<()> {
-    if snapshot.version != versions::CLUSTER
+    if snapshot.version != versions::CLUSTER_PROTOCOL
         || snapshot.cluster != member.cluster.id
         || snapshot.node != member.certificate.member.node
         || !snapshot.route.valid()
-        || snapshot.route.version != versions::STATE
+        || snapshot.route.version != versions::STATE_RECORD
         || snapshot.ingress.len() != snapshot.route.targets.len()
         || previous.is_some_and(|old| {
             old.workload != snapshot.workload
@@ -361,7 +361,7 @@ impl<'a> ServiceProxy<'a> {
                 |s| s.workload.to_string(),
             );
         let request = self.pending.get_or_insert_with(|| Poll {
-            version: versions::CLUSTER,
+            version: versions::CLUSTER_PROTOCOL,
             agent: self.agent,
             sequence: self.sequence,
             last_controller_epoch: self.epoch,
@@ -473,7 +473,7 @@ impl<'a> ServiceProxy<'a> {
         self.save()?;
         if let Some(snapshot) = self.accepted.as_ref().or(self.previous.as_ref()) {
             let close = Close {
-                version: versions::CLUSTER,
+                version: versions::CLUSTER_PROTOCOL,
                 agent: self.agent,
                 workload: Some(snapshot.workload),
             };

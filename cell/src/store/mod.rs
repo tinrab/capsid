@@ -19,7 +19,7 @@ pub(crate) use controller::{
 };
 pub use controller::{ControllerStore, Creation, ManagementLease, NewInstance, RegistryLogin};
 use rusqlite::Connection;
-pub(crate) use schema::{Database, VERSION as SCHEMA_VERSION, open};
+pub(crate) use schema::{Database, open};
 pub use sql::Selector;
 pub(crate) use sql::Transactions;
 pub use worker::WorkerJournal;
@@ -28,6 +28,7 @@ pub(crate) use worker::{check_enrollment_state, check_worker_cluster, cluster_wo
 use crate::{
     error::{Category, Error},
     host::StateLayout,
+    versions,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -229,7 +230,7 @@ pub(crate) fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
         return Ok(());
     }
 
-    if version != SCHEMA_VERSION {
+    if version != versions::STORE_SCHEMA {
         return Err(StoreError::Conflict(format!(
             "unsupported worker database schema {version}"
         )));

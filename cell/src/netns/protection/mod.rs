@@ -42,7 +42,7 @@ struct Snapshot {
 
 pub(crate) fn read(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
     let snapshot: Snapshot = cluster::private_read(&root.join(SNAPSHOT))?;
-    if snapshot.version != versions::STATE || snapshot.addresses.len() > MAX_ADDRESSES {
+    if snapshot.version != versions::STATE_RECORD || snapshot.addresses.len() > MAX_ADDRESSES {
         return Err(Error::internal("invalid node protection snapshot"));
     }
     Ok(snapshot.addresses)
@@ -115,7 +115,7 @@ pub(crate) fn publish(
     host::atomic_json(
         &root.join(SNAPSHOT),
         &Snapshot {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             addresses: addresses.clone(),
         },
     )?;

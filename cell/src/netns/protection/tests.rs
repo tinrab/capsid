@@ -24,17 +24,17 @@ fn test_snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files(
     let root = tempfile::tempdir()?;
     let path = root.path().join(SNAPSHOT);
     assert!(read(root.path()).is_err());
-    write(&path, versions::STATE + 1, BTreeSet::new())?;
+    write(&path, versions::STATE_RECORD + 1, BTreeSet::new())?;
     assert!(read(root.path()).is_err());
     let addresses = (0..=MAX_ADDRESSES as u32).map(Ipv4Addr::from).collect();
-    write(&path, versions::STATE, addresses)?;
+    write(&path, versions::STATE_RECORD, addresses)?;
     assert!(read(root.path()).is_err());
-    write(&path, versions::STATE, BTreeSet::new())?;
+    write(&path, versions::STATE_RECORD, BTreeSet::new())?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
     assert!(read(root.path()).is_err());
     fs::remove_file(&path)?;
     let target = root.path().join("other.json");
-    write(&target, versions::STATE, BTreeSet::new())?;
+    write(&target, versions::STATE_RECORD, BTreeSet::new())?;
     symlink(target, &path)?;
     assert!(read(root.path()).is_err());
     Ok(())
@@ -51,7 +51,7 @@ fn ruleset(value: serde_json::Value) -> Result<Ruleset> {
 #[test]
 fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership() -> Result<()> {
     let lease = LeaseRecord {
-        schema_version: versions::STATE,
+        schema_version: versions::STATE_RECORD,
         attempt: AttemptId::new(),
         host_boot_id: host::boot_id()?,
         parent_namespace: daemons::namespace("/proc/thread-self/ns/net")?,

@@ -188,7 +188,7 @@ impl Info {
     }
 
     fn validate(&self) -> Result<()> {
-        if self.version != versions::STATE
+        if self.version != versions::STATE_RECORD
             || self.controllers.is_empty()
             || self.control_transport == ControlTransport::Libp2p && self.libp2p.is_none()
         {

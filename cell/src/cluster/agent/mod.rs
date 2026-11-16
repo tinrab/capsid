@@ -180,7 +180,7 @@ impl ClientState {
 
         if self.session.is_none() {
             let request = Connect {
-                protocol: versions::CLUSTER,
+                protocol: versions::CLUSTER_PROTOCOL,
                 agent: self.tag,
                 boot_id: report.boot_id.clone(),
                 last_controller_epoch: self.last_epoch,
@@ -192,7 +192,7 @@ impl ClientState {
                 &request,
             )
             .await?;
-            if connected.protocol != versions::CLUSTER
+            if connected.protocol != versions::CLUSTER_PROTOCOL
                 || connected.session.node != report.id
                 || connected.session.agent != self.tag
             {
@@ -229,7 +229,7 @@ impl ClientState {
                 .and_then(NonZeroU64::new)
                 .ok_or_else(|| Error::internal("worker observation sequence exhausted"))?;
             self.pending = Some(Heartbeat {
-                protocol: versions::CLUSTER,
+                protocol: versions::CLUSTER_PROTOCOL,
                 session,
                 sequence,
                 report,
@@ -254,7 +254,7 @@ impl ClientState {
                 return Err(error);
             }
         };
-        if ack.protocol != versions::CLUSTER
+        if ack.protocol != versions::CLUSTER_PROTOCOL
             || ack.session != session
             || ack.sequence != pending.sequence
         {
@@ -286,7 +286,7 @@ impl ClientState {
         };
         if let Ok(membership) = load_membership(&self.root) {
             let request = Disconnect {
-                protocol: versions::CLUSTER,
+                protocol: versions::CLUSTER_PROTOCOL,
                 session,
                 sequence,
             };
@@ -474,7 +474,7 @@ impl Agent {
         report.ingress = match self.connectivity {
             Connectivity::ControlOnly => None,
             Connectivity::Direct(endpoint) => Some(Ingress::Direct {
-                version: versions::CLUSTER,
+                version: versions::CLUSTER_PROTOCOL,
                 endpoint: endpoint.into(),
             }),
             Connectivity::Libp2p => Some(

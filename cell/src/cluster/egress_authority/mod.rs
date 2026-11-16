@@ -98,7 +98,9 @@ pub(crate) fn execute(
     key: Option<&HostKey>,
 ) -> Result<Vec<u8>> {
     let credential = matches!(&request.action, Action::Credential { .. });
-    if request.version != versions::CLUSTER || credential != (channel == Channel::Credential) {
+    if request.version != versions::CLUSTER_PROTOCOL
+        || credential != (channel == Channel::Credential)
+    {
         return Err(Error::denied("enrolled network authority denied"));
     }
 
@@ -148,7 +150,7 @@ pub(crate) fn execute(
             }
             Action::Credential { request } => {
                 owner(&request.handle.scope)?;
-                if request.version != versions::CLUSTER {
+                if request.version != versions::CLUSTER_PROTOCOL {
                     return Err(Error::denied("enrolled network authority denied"));
                 }
 

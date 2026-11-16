@@ -498,7 +498,7 @@ fn next_command(
     let command = Command {
         management,
         collect,
-        protocol: versions::CLUSTER,
+        protocol: versions::CLUSTER_PROTOCOL,
         sequence,
         instance,
         attempts,

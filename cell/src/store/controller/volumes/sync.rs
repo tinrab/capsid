@@ -80,7 +80,7 @@ impl ControllerStore {
     ) -> Result<Snapshot, StoreError> {
         let volumes = records::list(&self.connection, ON_WORKER, [node])?;
         let snapshot = Snapshot {
-            protocol: versions::CLUSTER,
+            protocol: versions::CLUSTER_PROTOCOL,
             cluster,
             node,
             volumes,
@@ -94,7 +94,9 @@ impl ControllerStore {
         snapshot: &Snapshot,
         report: &Report,
     ) -> Result<(), StoreError> {
-        if report.protocol != versions::CLUSTER || report.volumes.len() > protocol::CAPACITY {
+        if report.protocol != versions::CLUSTER_PROTOCOL
+            || report.volumes.len() > protocol::CAPACITY
+        {
             return Err(StoreError::invalid("invalid worker volume report"));
         }
 

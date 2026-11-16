@@ -4,7 +4,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::Path,
-    process::Stdio,
+    process::{Child, Stdio},
     thread,
     time::Duration,
 };
@@ -25,9 +25,11 @@ use crate::{
     },
     recovery,
     supervisor::{ProcessState, RuntimeMode},
+    versions,
 };
 
 const PIPELINE_SECONDS: u64 = 300;
+const WATCH_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -80,13 +82,47 @@ fn signal(result: rustix::io::Result<()>) -> io::Result<()> {
     }
 }
 
+// Starts the worker and waits for it to exit. Returns whether the deadline
+// expired first.
+fn watch(record: &mut Record, path: &Path, child: &mut Child, worker_pid: Pid) -> io::Result<bool> {
+    record.worker = Some(host::process_identity(child.id())?);
+    host::atomic_json(path, record)?;
+    if uptime_ms()? >= record.deadline_uptime_ms {
+        return Ok(true);
+    }
+
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("missing preparation start pipe"))?
+        .write_all(b"G")?;
+    loop {
+        if uptime_ms()? >= record.deadline_uptime_ms {
+            return Ok(true);
+        }
+
+        // Observe exit without reaping: the worker PID must remain owned
+        // until its private process group has been signalled.
+        if rustix::process::waitid(
+            WaitId::Pid(worker_pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        )?
+        .is_some()
+        {
+            return Ok(false);
+        }
+
+        thread::sleep(WATCH_INTERVAL);
+    }
+}
+
 fn failure(category: FailureCategory, reason: &str) -> Outcome {
     Outcome::Failed {
         failure: ImageFailure::new(category, reason),
     }
 }
 
-pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
+pub fn supervise(root: &Path, id: PreparationId) -> io::Result<()> {
     let deadline_uptime_ms = uptime_ms()?
         .checked_add(PIPELINE_SECONDS * 1000)
         .ok_or_else(|| io::Error::other("preparation deadline overflow"))?;
@@ -99,7 +135,7 @@ pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
         .open(directory.join("supervisor.lock"))?;
     lock.try_lock().map_err(io::Error::other)?;
     let config: Config = host::read_json(&directory.join("config.json"))?;
-    if config.storage_version != 1
+    if config.storage_version != versions::PREPARATION_STORAGE
         || config.id != id
         || config.host_boot_id != host::boot_id()?
         || directory.join("status.json").exists()
@@ -118,7 +154,7 @@ pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
     // waitable children here, including descendants that leave the worker group.
     rustix::process::set_child_subreaper(Some(rustix::process::getpid()))?;
     let mut record = Record {
-        schema_version: 1,
+        schema_version: versions::PREPARATION_GUARD,
         id,
         attempt: config.attempt,
         host_boot_id: config.host_boot_id,
@@ -151,37 +187,7 @@ pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
         }
     };
     let worker_pid = pid(child.id())?;
-    let execution = (|| -> io::Result<bool> {
-        record.worker = Some(host::process_identity(child.id())?);
-        host::atomic_json(&path, &record)?;
-        if uptime_ms()? >= record.deadline_uptime_ms {
-            return Ok(true);
-        }
-
-        child
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::other("missing preparation start pipe"))?
-            .write_all(b"G")?;
-        loop {
-            if uptime_ms()? >= record.deadline_uptime_ms {
-                return Ok(true);
-            }
-
-            // Observe exit without reaping: the worker PID must remain owned
-            // until its private process group has been signalled.
-            if rustix::process::waitid(
-                WaitId::Pid(worker_pid),
-                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-            )?
-            .is_some()
-            {
-                return Ok(false);
-            }
-
-            thread::sleep(Duration::from_millis(20));
-        }
-    })();
+    let execution = watch(&mut record, &path, &mut child, worker_pid);
     // No blocking root-filesystem writes precede termination after expiry.
     // Keep the worker unreaped until signalling its group to prevent PID reuse.
     let code = terminate_tree(worker_pid)?;
@@ -235,7 +241,7 @@ fn terminate_tree(worker: Pid) -> io::Result<Option<i32>> {
             }
         }
 
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(WATCH_INTERVAL);
     }
 }
 
@@ -256,7 +262,7 @@ pub(crate) fn authorize_worker(
     io::stdin().read_exact(&mut token)?;
     let record: Record = host::read_json(&executor::directory(root, id).join("guard.json"))?;
     if token != *b"G"
-        || record.schema_version != 1
+        || record.schema_version != versions::PREPARATION_GUARD
         || record.id != id
         || record.host_boot_id != host::boot_id()?
         || record.owner != *owner
@@ -280,7 +286,10 @@ pub(crate) fn observe(
     let directory = executor::directory(root, id);
     let read = || -> io::Result<Record> { host::read_json(&directory.join("guard.json")) };
     let validate = |record: &Record| -> io::Result<()> {
-        if record.schema_version != 1 || record.id != id || record.attempt != attempt {
+        if record.schema_version != versions::PREPARATION_GUARD
+            || record.id != id
+            || record.attempt != attempt
+        {
             return Err(io::Error::other(
                 "preparation lifetime receipt identity or version mismatch",
             ));
@@ -389,7 +398,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, S
 
         recovery::regular(&path)?;
         let mut record: Record = host::read_json(&path)?;
-        if record.schema_version != 1 || record.id != id {
+        if record.schema_version != versions::PREPARATION_GUARD || record.id != id {
             return Err(io::Error::other(
                 "preparation receipt identity or version mismatch",
             ));
@@ -405,7 +414,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, S
         }
 
         let final_record: Record = host::read_json(&path)?;
-        if final_record.schema_version != 1
+        if final_record.schema_version != versions::PREPARATION_GUARD
             || final_record.id != id
             || final_record.attempt != record.attempt
             || final_record.owner != record.owner

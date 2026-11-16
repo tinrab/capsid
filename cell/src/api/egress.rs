@@ -44,7 +44,7 @@ pub(crate) fn credential_value(
     key: Option<&HostKey>,
     request: &CredentialRequest,
 ) -> Result<crate::secrets::Value, Error> {
-    if request.version != versions::CLUSTER {
+    if request.version != versions::CLUSTER_PROTOCOL {
         return Err(Error::invalid("unsupported broker credential contract"));
     }
 

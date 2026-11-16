@@ -324,7 +324,7 @@ impl Source {
                 Some(membership.credentials()),
                 route,
                 &Request {
-                    version: versions::CLUSTER,
+                    version: versions::CLUSTER_PROTOCOL,
                     session,
                     action,
                 },

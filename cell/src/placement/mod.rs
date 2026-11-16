@@ -3,15 +3,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::Connection;
 
 use crate::{
+    cluster::{egress_authority, ingress, private_services},
     domain::{
         Instance, InstanceId, InstanceSpec, Isolation, NodeId, ObservedState, RequestId, Runtime,
         WorkloadId,
     },
     execution::ACTIVE_CAPACITY,
     image::ARCHITECTURE,
-    node::{Capability, Inspection},
-    store::{StoreError, drain, failure, job_groups, workloads},
-    worker::admission::Footprint,
+    node::{Capability, Ingress, Inspection, Scheduling},
+    store::{self, StoreError, drain, failure, job_groups, workloads},
+    volume::VolumeState,
+    worker::admission::{Footprint, Reservations},
 };
 
 pub(crate) struct Candidate {
@@ -59,10 +61,96 @@ fn select_for<'a>(
     candidates: impl IntoIterator<Item = &'a Candidate>,
     restarting: Option<InstanceId>,
 ) -> Result<NodeId, StoreError> {
+    let inputs = Inputs::gather(connection, spec, candidates, restarting)?;
+    let request = Request {
+        spec,
+        workload,
+        restarting,
+    };
+    score(&inputs, &request).map_err(|rejected| StoreError::Busy(Rejection::explain(&rejected)))
+}
+
+struct Request<'a> {
+    spec: &'a InstanceSpec,
+    workload: Option<WorkloadId>,
+    restarting: Option<InstanceId>,
+}
+
+struct Node<'a> {
+    candidate: &'a Candidate,
+    unavailable: bool,
+    reserved: Reservations,
+}
+
+struct Resident {
+    instance: Instance,
+    dormant: bool,
+}
+
+// Everything placement reads from the store, gathered before any scoring.
+struct Inputs<'a> {
+    storage_node: Option<NodeId>,
+    nodes: Vec<Node<'a>>,
+    residents: Vec<Resident>,
+}
+
+impl<'a> Inputs<'a> {
+    fn gather(
+        connection: &Connection,
+        spec: &InstanceSpec,
+        candidates: impl IntoIterator<Item = &'a Candidate>,
+        restarting: Option<InstanceId>,
+    ) -> Result<Self, StoreError> {
+        let storage_node = storage_node(connection, spec)?;
+        let nodes = candidates
+            .into_iter()
+            .map(|candidate| {
+                let unavailable = failure::unavailable(connection, candidate.node)?.is_some()
+                    || drain::draining(connection, candidate.node)?.is_some();
+                let management =
+                    store::management_reservations(connection, candidate.node, &candidate.report)?;
+                let volumes = store::volumes::reservations(connection, candidate.node)?;
+                Ok(Node {
+                    candidate,
+                    unavailable,
+                    reserved: management + volumes,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let mut statement = connection.prepare("SELECT record FROM instances")?;
+        let residents = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .map(|record| Ok(serde_json::from_str::<Instance>(&record?)?))
+            .collect::<Result<Vec<_>, StoreError>>()?
+            .into_iter()
+            .filter(|instance| {
+                instance.observed != ObservedState::Removed
+                    && nodes
+                        .iter()
+                        .any(|node| instance.worker == Some(node.candidate.node))
+            })
+            .map(|instance| {
+                let dormant =
+                    Some(instance.id) != restarting && job_groups::dormant(connection, &instance)?;
+                Ok(Resident { instance, dormant })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        Ok(Self {
+            storage_node,
+            nodes,
+            residents,
+        })
+    }
+}
+
+fn storage_node(
+    connection: &Connection,
+    spec: &InstanceSpec,
+) -> Result<Option<NodeId>, StoreError> {
     let mut storage_node = None;
     for mount in &spec.mounts {
-        let volume = crate::store::find_volume(connection, &mount.volume.to_string())?;
-        if volume.state != crate::volume::VolumeState::Ready {
+        let volume = store::find_volume(connection, &mount.volume.to_string())?;
+        if volume.state != VolumeState::Ready {
             return Err(StoreError::Conflict(
                 "placement requires ready volume storage".into(),
             ));
@@ -81,176 +169,172 @@ fn select_for<'a>(
 
         storage_node = Some(owner);
     }
+    Ok(storage_node)
+}
 
-    let mut statement = connection.prepare("SELECT record FROM instances")?;
-    let instances = statement
-        .query_map([], |r| r.get::<_, String>(0))?
-        .map(|record| Ok(serde_json::from_str::<Instance>(&record?)?))
-        .collect::<Result<Vec<_>, StoreError>>()?;
+// Queued work explains whether it waits for capacity or for a capable worker.
+fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, BTreeSet<Rejection>> {
     let mut choices = Vec::new();
-    // Queued work explains whether it waits for capacity or for a capable worker.
     let mut rejected = BTreeSet::new();
-    for candidate in candidates {
-        if failure::unavailable(connection, candidate.node)?.is_some()
-            || drain::draining(connection, candidate.node)?.is_some()
-        {
-            rejected.insert(Rejection::Unavailable);
-            continue;
-        }
-
-        if storage_node.is_some_and(|node| node != candidate.node) {
-            rejected.insert(Rejection::Storage);
-            continue;
-        }
-
-        if storage_node.is_some() && !candidate.report.has(Capability::RemoteVolumes) {
-            rejected.insert(Rejection::Storage);
-            continue;
-        }
-
-        let Some(capabilities) = &candidate.report.scheduling else {
-            rejected.insert(Rejection::Execution);
-            continue;
-        };
-        let capacity = &candidate.report.capacity;
-        let peer_memory = match candidate.report.peer_network {
-            Some(reservation) if reservation.validate(capacity.memory_total_mib) => {
-                reservation.memory_mib
+    for node in &inputs.nodes {
+        match evaluate(inputs, node, request) {
+            Ok(choice) => choices.push(choice),
+            Err(rejection) => {
+                rejected.insert(rejection);
             }
-            Some(_) => {
-                rejected.insert(Rejection::Execution);
-                continue;
-            }
-            None if matches!(
-                candidate.report.ingress,
-                Some(crate::node::Ingress::Libp2p { .. })
-            ) =>
-            {
-                rejected.insert(Rejection::Execution);
-                continue;
-            }
-            None => 0,
-        };
-        let missing = if !candidate.report.has(Capability::Execution)
-            || candidate.report.architecture != ARCHITECTURE
-            || candidate.report.operating_system != "linux"
-        {
-            Some(Rejection::Execution)
-        } else if !candidate.report.runtimes.contains(&spec.runtime) {
-            Some(Rejection::Runtime)
-        } else if (spec.isolation == Isolation::Gvisor && !candidate.report.has(Capability::Gvisor))
-            || (spec.isolation == Isolation::Gvisor
-                && spec.resources.gpus > 0
-                && !candidate.report.has(Capability::GvisorGpus))
-            || (spec.runtime == Runtime::Docker
-                && spec.isolation < candidate.report.minimum_isolation)
-        {
-            Some(Rejection::Isolation)
-        } else if usize::from(spec.resources.gpus) > candidate.report.capacity.gpus {
-            Some(Rejection::Gpus)
-        } else if !spec.workspaces.is_empty() && !candidate.report.has(Capability::WorkspaceData) {
-            Some(Rejection::Workspaces)
-        } else if spec.private_network.is_some()
-            && !crate::cluster::private_services::capable(&candidate.report)
-        {
-            Some(Rejection::PrivateNetwork)
-        } else if spec.egress.policy().is_some()
-            && !candidate.report.has(Capability::RestrictedEgress)
-        {
-            Some(Rejection::RestrictedEgress)
-        } else if spec.egress.public() && !capabilities.public_egress {
-            Some(Rejection::PublicEgress)
-        } else if !spec.secret_environment.is_empty()
-            && !candidate.report.has(Capability::SecretEnvironment)
-        {
-            Some(Rejection::SecretEnvironment)
-        } else if !spec.published_ports.is_empty()
-            && !crate::cluster::ingress::capable(&candidate.report)
-        {
-            Some(Rejection::Ingress)
-        } else {
-            None
-        };
-        if let Some(missing) = missing {
-            rejected.insert(missing);
-            continue;
         }
-
-        let memory = |instance: &InstanceSpec| {
-            Footprint::from(instance)
-                .memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib)
-        };
-        let management =
-            crate::store::management_reservations(connection, candidate.node, &candidate.report)?;
-        let volumes = crate::store::volumes::reservations(connection, candidate.node)?;
-        let mut cpu = u64::from(spec.resources.vcpus);
-        let mut gpus = usize::from(spec.resources.gpus);
-        let mut ram = memory(spec)
-            .saturating_add(if candidate.report.has(Capability::RestrictedEgress) {
-                crate::cluster::egress_authority::MEMORY_MIB
-            } else {
-                0
-            })
-            .saturating_add(peer_memory)
-            .saturating_add(management.memory_mib)
-            .saturating_add(volumes.memory_mib);
-        let mut disk = (if restarting.is_none() {
-            u64::from(spec.resources.writable_mib) * 1024 * 1024
-        } else {
-            0
-        })
-        .saturating_add(management.disk_bytes)
-        .saturating_add(volumes.disk_bytes);
-        let mut active = 0;
-        let mut siblings = 0;
-        for instance in &instances {
-            if instance.worker != Some(candidate.node)
-                || instance.observed == ObservedState::Removed
-            {
-                continue;
-            }
-
-            active += 1;
-            siblings += usize::from(workload.is_some() && instance.publisher == workload);
-            if Some(instance.id) != restarting {
-                gpus += usize::from(instance.spec.resources.gpus);
-            }
-
-            if Some(instance.id) != restarting && !job_groups::dormant(connection, instance)? {
-                cpu = cpu.saturating_add(u64::from(instance.spec.resources.vcpus));
-                ram = ram.saturating_add(memory(&instance.spec));
-            }
-
-            disk =
-                disk.saturating_add(u64::from(instance.spec.resources.writable_mib) * 1024 * 1024);
-        }
-
-        // Available disk already excludes allocated backing. Charging complete
-        // allocations again is conservative while reports contain no per-file usage.
-        let reservations = crate::worker::admission::Reservations {
-            memory_mib: ram,
-            disk_bytes: disk,
-        };
-        if active + i64::from(restarting.is_none()) > ACTIVE_CAPACITY
-            || cpu > capacity.logical_cpus as u64
-            || gpus > capacity.gpus
-            || !reservations.fits_memory(capacity.memory_total_mib, 0)
-            || !crate::worker::admission::Reservations::default()
-                .fits_memory(capacity.memory_available_mib, memory(spec))
-            || !reservations.fits_disk(capacity.storage_available_bytes, 0)
-        {
-            rejected.insert(Rejection::Capacity);
-            continue;
-        }
-
-        choices.push((siblings, cpu, candidate.node));
     }
 
     choices.sort_unstable();
-    choices
-        .first()
-        .map(|(_, _, node)| *node)
-        .ok_or_else(|| StoreError::Busy(Rejection::explain(&rejected)))
+    choices.first().map(|(_, _, node)| *node).ok_or(rejected)
+}
+
+fn evaluate(
+    inputs: &Inputs<'_>,
+    node: &Node<'_>,
+    request: &Request<'_>,
+) -> Result<(usize, u64, NodeId), Rejection> {
+    let report = &node.candidate.report;
+    if node.unavailable {
+        return Err(Rejection::Unavailable);
+    }
+
+    if let Some(storage) = inputs.storage_node
+        && (storage != node.candidate.node || !report.has(Capability::RemoteVolumes))
+    {
+        return Err(Rejection::Storage);
+    }
+
+    let capabilities = report.scheduling.as_ref().ok_or(Rejection::Execution)?;
+    let peer_memory = peer_memory(report)?;
+    if let Some(missing) = missing_capability(report, capabilities, request.spec) {
+        return Err(missing);
+    }
+
+    let (siblings, cpu) = load(inputs, node, capabilities, peer_memory, request)?;
+    Ok((siblings, cpu, node.candidate.node))
+}
+
+fn peer_memory(report: &Inspection) -> Result<u64, Rejection> {
+    match report.peer_network {
+        Some(reservation) if reservation.validate(report.capacity.memory_total_mib) => {
+            Ok(reservation.memory_mib)
+        }
+        Some(_) => Err(Rejection::Execution),
+        None if matches!(report.ingress, Some(Ingress::Libp2p { .. })) => Err(Rejection::Execution),
+        None => Ok(0),
+    }
+}
+
+fn missing_capability(
+    report: &Inspection,
+    capabilities: &Scheduling,
+    spec: &InstanceSpec,
+) -> Option<Rejection> {
+    let gvisor = spec.isolation == Isolation::Gvisor;
+    if !report.has(Capability::Execution)
+        || report.architecture != ARCHITECTURE
+        || report.operating_system != "linux"
+    {
+        Some(Rejection::Execution)
+    } else if !report.runtimes.contains(&spec.runtime) {
+        Some(Rejection::Runtime)
+    } else if (gvisor && !report.has(Capability::Gvisor))
+        || (gvisor && spec.resources.gpus > 0 && !report.has(Capability::GvisorGpus))
+        || (spec.runtime == Runtime::Docker && spec.isolation < report.minimum_isolation)
+    {
+        Some(Rejection::Isolation)
+    } else if usize::from(spec.resources.gpus) > report.capacity.gpus {
+        Some(Rejection::Gpus)
+    } else if !spec.workspaces.is_empty() && !report.has(Capability::WorkspaceData) {
+        Some(Rejection::Workspaces)
+    } else if spec.private_network.is_some() && !private_services::capable(report) {
+        Some(Rejection::PrivateNetwork)
+    } else if spec.egress.policy().is_some() && !report.has(Capability::RestrictedEgress) {
+        Some(Rejection::RestrictedEgress)
+    } else if spec.egress.public() && !capabilities.public_egress {
+        Some(Rejection::PublicEgress)
+    } else if !spec.secret_environment.is_empty() && !report.has(Capability::SecretEnvironment) {
+        Some(Rejection::SecretEnvironment)
+    } else if !spec.published_ports.is_empty() && !ingress::capable(report) {
+        Some(Rejection::Ingress)
+    } else {
+        None
+    }
+}
+
+// Returns the node's sibling count and committed CPUs with this instance
+// added, or a capacity rejection.
+fn load(
+    inputs: &Inputs<'_>,
+    node: &Node<'_>,
+    capabilities: &Scheduling,
+    peer_memory: u64,
+    request: &Request<'_>,
+) -> Result<(usize, u64), Rejection> {
+    let report = &node.candidate.report;
+    let capacity = &report.capacity;
+    let spec = request.spec;
+    let memory = |instance: &InstanceSpec| {
+        Footprint::from(instance)
+            .memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib)
+    };
+    let authority_memory = if report.has(Capability::RestrictedEgress) {
+        egress_authority::MEMORY_MIB
+    } else {
+        0
+    };
+    let mut cpu = u64::from(spec.resources.vcpus);
+    let mut gpus = usize::from(spec.resources.gpus);
+    let mut ram = memory(spec)
+        .saturating_add(authority_memory)
+        .saturating_add(peer_memory)
+        .saturating_add(node.reserved.memory_mib);
+    let writable = if request.restarting.is_none() {
+        u64::from(spec.resources.writable_mib) * 1024 * 1024
+    } else {
+        0
+    };
+    let mut disk = writable.saturating_add(node.reserved.disk_bytes);
+    let mut active = 0;
+    let mut siblings = 0;
+    for resident in &inputs.residents {
+        let instance = &resident.instance;
+        if instance.worker != Some(node.candidate.node) {
+            continue;
+        }
+
+        active += 1;
+        siblings +=
+            usize::from(request.workload.is_some() && instance.publisher == request.workload);
+        if Some(instance.id) != request.restarting {
+            gpus += usize::from(instance.spec.resources.gpus);
+        }
+
+        if Some(instance.id) != request.restarting && !resident.dormant {
+            cpu = cpu.saturating_add(u64::from(instance.spec.resources.vcpus));
+            ram = ram.saturating_add(memory(&instance.spec));
+        }
+
+        disk = disk.saturating_add(u64::from(instance.spec.resources.writable_mib) * 1024 * 1024);
+    }
+
+    // Available disk already excludes allocated backing. Charging complete
+    // allocations again is conservative while reports contain no per-file usage.
+    let reservations = Reservations {
+        memory_mib: ram,
+        disk_bytes: disk,
+    };
+    if active + i64::from(request.restarting.is_none()) > ACTIVE_CAPACITY
+        || cpu > capacity.logical_cpus as u64
+        || gpus > capacity.gpus
+        || !reservations.fits_memory(capacity.memory_total_mib, 0)
+        || !Reservations::default().fits_memory(capacity.memory_available_mib, memory(spec))
+        || !reservations.fits_disk(capacity.storage_available_bytes, 0)
+    {
+        return Err(Rejection::Capacity);
+    }
+    Ok((siblings, cpu))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

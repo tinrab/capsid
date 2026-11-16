@@ -159,7 +159,9 @@ impl LeaseRecord {
     }
 
     pub(crate) fn valid(&self, attempt: AttemptId) -> bool {
-        self.attempt == attempt && self.schema_version == versions::STATE && self.slot < SLOTS
+        self.attempt == attempt
+            && self.schema_version == versions::STATE_RECORD
+            && self.slot < SLOTS
     }
 
     fn set_daemon(&mut self, kind: Kind, identity: ProcessIdentity) {
@@ -210,7 +212,7 @@ impl NetworkLease {
         let parent = File::open("/proc/thread-self/ns/net")?;
         let slot = slots::reserve(attempt, plan.uplink.exists())?;
         let record = LeaseRecord {
-            schema_version: versions::STATE,
+            schema_version: versions::STATE_RECORD,
             attempt,
             host_boot_id: host::boot_id()?,
             parent_namespace: parent.metadata()?.ino(),

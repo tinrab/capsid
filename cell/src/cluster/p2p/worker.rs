@@ -66,7 +66,7 @@ impl PeerIngress {
     pub(crate) fn ingress(&self) -> Result<Ingress> {
         self.check()?;
         Ok(Ingress::Libp2p {
-            version: versions::CLUSTER,
+            version: versions::CLUSTER_PROTOCOL,
             peer: self.peer,
             connected: true,
         })

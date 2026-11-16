@@ -13,8 +13,8 @@ use serde_json::Value;
 use super::{
     Action, ApiState, AttachmentStream, CopyRequest, CopyTarget, CreateRequest, EXEC_PROTOCOL,
     ExecRequest, ExecSessionRequest, FILES_PROTOCOL, GuestEndpoint, InstanceAction,
-    InstanceRequest, PeerSocket, RunRequest, StartReply, VERSION, attachments, encode, files,
-    proxy_session, switching_protocols, tcp, transfer,
+    InstanceRequest, PeerSocket, RunRequest, StartReply, attachments, encode, files, proxy_session,
+    switching_protocols, tcp, transfer,
 };
 use crate::{
     api::attachments::{Purpose, Selection},
@@ -25,12 +25,13 @@ use crate::{
     logs::LogStream,
     publication::routing::MAX_ROUTED_ATTEMPTS,
     runtime::label,
+    versions,
     worker::HISTORY_CAPACITY,
 };
 
 pub(crate) async fn health(State(state): State<ApiState>) -> Json<Value> {
     Json(serde_json::json!({
-        "api_version": VERSION,
+        "api_version": versions::API,
         "mode": state.mode,
         "managed_secret_key_configured": state.secret_key_configured,
         "remote_attachment_channels": state.cluster.attachments.usage().ok(),

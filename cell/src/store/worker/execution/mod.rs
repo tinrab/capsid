@@ -437,7 +437,7 @@ struct CommandOwnership {
 
 fn checked_receipt(command: &execution::Command) -> Result<Receipt, StoreError> {
     let bytes = serde_json::to_vec(command)?;
-    if command.protocol != versions::CLUSTER
+    if command.protocol != versions::CLUSTER_PROTOCOL
         || bytes.len() > execution::MAX_COMMAND_BYTES
         || command.sequence.get() > i64::MAX as u64
     {

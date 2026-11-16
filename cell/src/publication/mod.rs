@@ -73,7 +73,7 @@ pub(crate) fn connection_sample(
     let metrics = snapshot
         .metrics
         .ok_or_else(|| Error::internal("publisher does not supply complete connection samples"))?;
-    if metrics.version != versions::STATE
+    if metrics.version != versions::STATE_RECORD
         || !metrics.collected_at.reached_by(now)
         || !minimum.reached_by(&metrics.collected_at)
         || now.millis.saturating_sub(metrics.collected_at.millis) > SAMPLE_MAX_AGE_MS
@@ -299,7 +299,7 @@ impl Controller {
             if !dir.join("stop.json").exists() && !local_stopped(&self.root, id)? {
                 host::atomic_json(
                     &dir.join("stop.json"),
-                    &serde_json::json!({"version":versions::STATE,"workload":id}),
+                    &serde_json::json!({"version":versions::STATE_RECORD,"workload":id}),
                 )?;
             }
         }
@@ -318,7 +318,7 @@ impl Controller {
             if !dir.join("stop.json").exists() {
                 host::atomic_json(
                     &dir.join("stop.json"),
-                    &serde_json::json!({"version":versions::STATE,"workload":workload.id}),
+                    &serde_json::json!({"version":versions::STATE_RECORD,"workload":workload.id}),
                 )?;
             }
 
@@ -332,14 +332,14 @@ impl Controller {
         }
 
         let config = Config {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             workload: workload.id,
             ports: revision.spec.launch.published_ports.clone(),
             http: revision.spec.http.clone(),
         };
         match host::read_json::<Config>(&dir.join("config.json")) {
             Ok(old)
-                if old.version == versions::STATE
+                if old.version == versions::STATE_RECORD
                     && old.workload == workload.id
                     && old.http == config.http
                     && PublishedPort::same_bindings(&old.ports, &config.ports) => {}
@@ -584,7 +584,7 @@ pub fn run(root: &Path, id: WorkloadId) -> Result<()> {
     }
 
     let config: Config = host::read_json(&dir.join("config.json"))?;
-    if config.version != versions::STATE || config.workload != id {
+    if config.version != versions::STATE_RECORD || config.workload != id {
         return Err(Error::internal(
             "publisher config identity or version mismatch",
         ));
@@ -596,7 +596,7 @@ pub fn run(root: &Path, id: WorkloadId) -> Result<()> {
     let mut snapshot = Snapshot {
         http: None,
         metrics: None,
-        version: versions::STATE,
+        version: versions::STATE_RECORD,
         workload: id,
         host_boot_id: host::boot_id()?,
         process: host::process_identity(std::process::id())?,
@@ -699,7 +699,7 @@ pub fn run(root: &Path, id: WorkloadId) -> Result<()> {
                 snapshot.http = http;
                 snapshot.connections = connections;
                 snapshot.metrics = Some(wire::ConnectionMetrics {
-                    version: versions::STATE,
+                    version: versions::STATE_RECORD,
                     collected_at: host::boot_time()?,
                 });
                 last_sample = Instant::now();

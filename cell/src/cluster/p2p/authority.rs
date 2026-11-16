@@ -121,7 +121,7 @@ mod tests {
 
     fn member(role: cluster::Role) -> Origin {
         Origin(Some(peers::Binding {
-            version: versions::STATE,
+            version: versions::STATE_RECORD,
             cluster: ClusterId::new(),
             node: NodeId::new(),
             role,
