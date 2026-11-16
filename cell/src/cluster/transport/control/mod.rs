@@ -4,20 +4,24 @@ use std::{
     time::Duration,
 };
 
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, DuplexStream};
+use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use super::{Context, REQUEST_TIMEOUT, listener::serve_connection};
 use crate::{
     client::Stream,
-    cluster::{now, peers::Binding, registry::Registry},
+    cluster::{
+        connectivity::{DRAIN_TIMEOUT, splice},
+        now,
+        peers::Binding,
+        registry::Registry,
+    },
     error::{Error, Result},
     host,
 };
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 const BRIDGE_BUFFER_BYTES: usize = 16 * 1024;
 
@@ -96,23 +100,7 @@ where
 {
     let (socket, mut bridge) = tokio::io::duplex(BRIDGE_BUFFER_BYTES);
     let finished = CancellationToken::new();
-    let stop_input = finished.clone();
-    let transfer = async {
-        let (mut peer_read, mut peer_write) = tokio::io::split(&mut stream);
-        let (mut handler_read, mut handler_write) = tokio::io::split(&mut bridge);
-        let incoming = async {
-            tokio::select! {
-                _ = stop_input.cancelled() => {},
-                result = tokio::io::copy(&mut peer_read, &mut handler_write) => { result?; },
-            }
-            handler_write.shutdown().await
-        };
-        let outgoing = async {
-            tokio::io::copy(&mut handler_read, &mut peer_write).await?;
-            peer_write.shutdown().await
-        };
-        tokio::try_join!(incoming, outgoing).map(|_| ())
-    };
+    let transfer = splice(&mut stream, &mut bridge, finished.clone());
     let serving = host::with_deadline(REQUEST_TIMEOUT, "management request", serve(socket));
     tokio::pin!(transfer, serving);
     tokio::select! {

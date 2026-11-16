@@ -1,11 +1,13 @@
 use std::{io, path::Path, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use tokio::net::UnixStream;
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt as _},
+    net::UnixStream,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::Endpoint;
-
 use crate::{
     error::{Category, Result},
     host,
@@ -60,42 +62,53 @@ impl Connectivity {
     }
 }
 
+pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub(crate) async fn splice<T, B>(
+    stream: &mut T,
+    bridge: &mut B,
+    stop_input: CancellationToken,
+) -> io::Result<()>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut peer_read, mut peer_write) = tokio::io::split(stream);
+    let (mut handler_read, mut handler_write) = tokio::io::split(bridge);
+    let incoming = async {
+        tokio::select! {
+            _ = stop_input.cancelled() => {}
+            result = tokio::io::copy(&mut peer_read, &mut handler_write) => {
+                result?;
+            }
+        }
+        handler_write.shutdown().await
+    };
+    let outgoing = async {
+        tokio::io::copy(&mut handler_read, &mut peer_write).await?;
+        peer_write.shutdown().await
+    };
+    tokio::try_join!(incoming, outgoing).map(|_| ())
+}
+
 pub(crate) async fn forward<T, F, E>(
     mut stream: T,
     serve: impl FnOnce(UnixStream) -> F,
 ) -> std::result::Result<(), E>
 where
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    T: AsyncRead + AsyncWrite + Unpin,
     F: Future<Output = std::result::Result<(), E>>,
     E: From<io::Error>,
 {
-    use tokio::io::AsyncWriteExt as _;
-
-    const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
     let (socket, mut bridge) = UnixStream::pair()?;
     let finished = CancellationToken::new();
     let stop_input = finished.clone();
     let transfer = async move {
-        let result = {
-            let (mut peer_read, mut peer_write) = tokio::io::split(&mut stream);
-            let (mut handler_read, mut handler_write) = bridge.split();
-            let incoming = async {
-                tokio::select! {
-                    _ = stop_input.cancelled() => {},
-                    result = tokio::io::copy(&mut peer_read, &mut handler_write) => { result?; },
-                }
-                handler_write.shutdown().await
-            };
-            let outgoing = async {
-                tokio::io::copy(&mut handler_read, &mut peer_write).await?;
-                peer_write.shutdown().await
-            };
-            tokio::try_join!(incoming, outgoing)
-        };
+        let result = splice(&mut stream, &mut bridge, stop_input).await;
         // Closing the socketpair wakes the attachment owner so it can release its grant.
         drop(bridge);
         drop(stream);
-        result.map(|_| ())
+        result
     };
     let serving = serve(socket);
     tokio::pin!(transfer, serving);
@@ -113,7 +126,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::AsyncReadExt as _;
 
     use super::*;
 

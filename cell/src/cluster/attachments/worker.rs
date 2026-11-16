@@ -1,12 +1,14 @@
 use std::{
     collections::BTreeMap,
+    num::NonZeroU16,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     thread,
     time::Duration,
 };
 
-use cell_protocol::copy;
+use cell_protocol::{copy, forwarding};
+use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -19,14 +21,14 @@ use crate::{
         sessions::Session,
         transport::{self, Route},
     },
-    domain::{AttemptId, DesiredState, ObservedState},
+    domain::{AttemptId, DesiredState, Instance, ObservedState},
     error::{Category, Error, Result},
     host::{self, StateLayout},
     logs::RetainedLog,
     management::remote::{self, Desired},
     net::{self, write_frame},
     reason,
-    runtime::Channel,
+    runtime::{Channel, DeadlineStream},
     store::WorkerJournal,
     supervisor::{Snapshot, SupervisorConfig},
     worker::ManagementHandle,
@@ -101,7 +103,11 @@ impl Tickets {
 
     fn serve(&mut self, session: Session, ticket: Ticket) {
         let data = ticket.operation.is_data();
-        let limit = if data { NODE_LIMIT } else { super::NODE_LIMIT };
+        let limit = if data {
+            NODE_LIMIT
+        } else {
+            super::MAX_STREAMS_PER_NODE
+        };
         if self.active.values().filter(|value| **value == data).count() >= limit
             || self.active.insert(ticket.id, data).is_some()
         {
@@ -190,32 +196,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> Result<
 
     let instance = journal.find_execution_instance(ticket.target.instance)?;
     if let Operation::ManagedCopy { request_id, action } = &ticket.operation {
-        action.validate()?;
-        let intent = journal
-            .list_management_intents()?
-            .into_iter()
-            .find(|intent| intent.id == ticket.target.attempt)
-            .ok_or_else(|| Error::denied("management attachment has no accepted grant"))?;
-        if intent.instance != instance.id
-            || intent.request.to_string() != *request_id
-            || intent.action_digest != remote::action_digest(action)?
-            || intent.desired != Desired::Open
-            || host::unix_millis()? >= intent.expires_ms
-        {
-            return Err(Error::denied(
-                "management attachment differs from its accepted action",
-            ));
-        }
-        return Ok(Prepared::Managed {
-            request: copy::Request {
-                version: cell_protocol::VERSION,
-                attempt_id: intent.id.to_string(),
-                request_id: request_id.clone(),
-                action: action.clone(),
-            },
-            id: intent.id,
-            staging: root.join("management").join(intent.id.to_string()),
-        });
+        return prepare_managed(root, &journal, &instance, ticket, request_id, action);
     }
 
     if !journal
@@ -234,9 +215,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> Result<
         let log = host::read_json_optional::<RetainedLog>(&directory.join(stream.file_name()))?
             .unwrap_or_default();
         log.validate()?;
-        let mut bytes = Vec::new();
-        cell_protocol::write_frame(&mut bytes, &log.chunk(offset))?;
-        return Ok(Prepared::Result(bytes));
+        return framed(&log.chunk(offset));
     }
 
     if instance.attempt != ticket.target.attempt || instance.desired != DesiredState::Running {
@@ -254,138 +233,193 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> Result<
     }
 
     let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
-    let socket = Channel::of(root, &config.launch());
-    match &ticket.operation {
-        Operation::WorkspaceClient { request_id, action } => {
-            let (channel, _) = storage::execution_endpoint(root, &instance)?;
-            let result = channel.request(ticket.target.attempt, request_id, action.clone())?;
-            let mut bytes = Vec::new();
-            cell_protocol::write_frame(&mut bytes, &result)?;
-            Ok(Prepared::Result(bytes))
-        }
-        Operation::WorkspaceData {
-            attachment,
-            id,
-            grant,
-        } => {
-            if grant.storage_attempt != ticket.target.attempt.to_string()
-                || grant.attachment != attachment.to_string()
-                || grant.id != id.to_string()
-            {
-                return Err(Error::denied("workspace data ticket changed authority"));
-            }
+    let running = Running {
+        root,
+        ticket,
+        instance: &instance,
+        snapshot: &snapshot,
+        config: &config,
+        socket: Channel::of(root, &config.launch()),
+    };
+    running.prepare()
+}
 
-            let channel = storage::endpoint(root, &instance)?;
-            Ok(Prepared::WorkspaceData(crate::workspace::data::admit(
-                &channel, grant,
-            )?))
-        }
-        Operation::WorkspaceStorage { request } => {
-            if request.storage_attempt != ticket.target.attempt.to_string() {
-                return Err(Error::denied(
-                    "workspace RPC differs from the authorized storage execution",
-                ));
-            }
-
-            let channel = storage::endpoint(root, &instance)?;
-            let response = storage::exchange(&channel, request)?;
-            let mut bytes = Vec::new();
-            cell_protocol::write_frame(&mut bytes, &response)?;
-            Ok(Prepared::Result(bytes))
-        }
-        Operation::Tcp { port } => {
-            use cell_protocol::forwarding;
-            if !instance
-                .spec
-                .published_ports
-                .iter()
-                .any(|declared| declared.guest_port == *port)
-                || !matches!(snapshot.observed, ObservedState::Running { application_ready, .. }
-                    if application_ready || instance.spec.process.readiness.is_none())
-                || config.instance != instance.id
-                || config.attempt != ticket.target.attempt
-                || config.spec != instance.spec
-            {
-                return Err(Error::denied(
-                    "TCP attachment requires the current ready attempt and declared port",
-                ));
-            }
-
-            let mut wire = socket.connect(
-                cell_protocol::ports::FORWARDING,
-                forwarding::CONNECT_TIMEOUT,
-            )?;
-            cell_protocol::write_frame(
-                &mut wire,
-                &forwarding::Request::new(ticket.target.attempt.to_string(), *port),
-            )?;
-            let response: forwarding::Response = cell_protocol::read_frame(&mut wire)?;
-            response.verify(&ticket.target.attempt.to_string())?;
-
-            let socket: UnixStream = wire.into_socket().into();
-            socket.set_read_timeout(None)?;
-            socket.set_write_timeout(None)?;
-            socket.set_nonblocking(true)?;
-            Ok(Prepared::Tcp(socket))
-        }
-        Operation::ManagedCopy { .. } => Err(Error::internal(
-            "management attachment reached application execution",
-        )),
-        Operation::Copy { request_id, action } => {
-            action.validate()?;
-            let mut wire = socket.connect(cell_protocol::ports::COPY, GUEST_CONNECT_TIMEOUT)?;
-            cell_protocol::write_frame(
-                &mut wire,
-                &copy::Request {
-                    version: cell_protocol::VERSION,
-                    attempt_id: ticket.target.attempt.to_string(),
-                    request_id: request_id.clone(),
-                    action: action.clone(),
-                },
-            )?;
-            let socket: UnixStream = wire.into_socket().into();
-            socket.set_read_timeout(None)?;
-            socket.set_write_timeout(None)?;
-            socket.set_nonblocking(true)?;
-            Ok(Prepared::Stream(socket))
-        }
-        Operation::Control { request_id, action } => {
-            if !matches!(
-                action,
-                cell_protocol::GuestAction::Exec { .. }
-                    | cell_protocol::GuestAction::ExecSession { .. }
-                    | cell_protocol::GuestAction::ExecStatus { .. }
-            ) {
-                return Err(Error::denied(
-                    "guest action is not an authorized attachment operation",
-                ));
-            }
-
-            let result = socket.request(ticket.target.attempt, request_id, action.clone())?;
-            let mut bytes = Vec::new();
-            cell_protocol::write_frame(&mut bytes, &result)?;
-            Ok(Prepared::Result(bytes))
-        }
-        Operation::Attach { exec_id, offset } => {
-            let mut wire = socket.connect(cell_protocol::ports::SESSION, GUEST_CONNECT_TIMEOUT)?;
-            cell_protocol::write_frame(
-                &mut wire,
-                &cell_protocol::session::Attach {
-                    version: cell_protocol::VERSION,
-                    attempt_id: ticket.target.attempt.to_string(),
-                    exec_id: exec_id.clone(),
-                    offset: *offset,
-                },
-            )?;
-            // The controller consumes the guest's first event before upgrading the public API.
-            let socket: UnixStream = wire.into_socket().into();
-            socket.set_nonblocking(true)?;
-            socket.set_read_timeout(None)?;
-            socket.set_write_timeout(None)?;
-            Ok(Prepared::Stream(socket))
-        }
-        Operation::Logs { .. } => unreachable!(),
+fn prepare_managed(
+    root: &Path,
+    journal: &WorkerJournal,
+    instance: &Instance,
+    ticket: &Ticket,
+    request_id: &str,
+    action: &copy::Action,
+) -> Result<Prepared> {
+    action.validate()?;
+    let intent = journal
+        .list_management_intents()?
+        .into_iter()
+        .find(|intent| intent.id == ticket.target.attempt)
+        .ok_or_else(|| Error::denied("management attachment has no accepted grant"))?;
+    if intent.instance != instance.id
+        || intent.request.to_string() != request_id
+        || intent.action_digest != remote::action_digest(action)?
+        || intent.desired != Desired::Open
+        || host::unix_millis()? >= intent.expires_ms
+    {
+        return Err(Error::denied(
+            "management attachment differs from its accepted action",
+        ));
     }
+    Ok(Prepared::Managed {
+        request: copy::Request {
+            version: cell_protocol::VERSION,
+            attempt_id: intent.id.to_string(),
+            request_id: request_id.to_owned(),
+            action: action.clone(),
+        },
+        id: intent.id,
+        staging: root.join("management").join(intent.id.to_string()),
+    })
+}
+
+struct Running<'a> {
+    root: &'a Path,
+    ticket: &'a Ticket,
+    instance: &'a Instance,
+    snapshot: &'a Snapshot,
+    config: &'a SupervisorConfig,
+    socket: Channel,
+}
+
+impl Running<'_> {
+    fn prepare(&self) -> Result<Prepared> {
+        let attempt = self.ticket.target.attempt;
+        match &self.ticket.operation {
+            Operation::WorkspaceClient { request_id, action } => {
+                let (channel, _) = storage::execution_endpoint(self.root, self.instance)?;
+                framed(&channel.request(attempt, request_id, action.clone())?)
+            }
+            Operation::WorkspaceData {
+                attachment,
+                id,
+                grant,
+            } => {
+                if grant.storage_attempt != attempt.to_string()
+                    || grant.attachment != attachment.to_string()
+                    || grant.id != id.to_string()
+                {
+                    return Err(Error::denied("workspace data ticket changed authority"));
+                }
+
+                let channel = storage::endpoint(self.root, self.instance)?;
+                Ok(Prepared::WorkspaceData(crate::workspace::data::admit(
+                    &channel, grant,
+                )?))
+            }
+            Operation::WorkspaceStorage { request } => {
+                if request.storage_attempt != attempt.to_string() {
+                    return Err(Error::denied(
+                        "workspace RPC differs from the authorized storage execution",
+                    ));
+                }
+
+                let channel = storage::endpoint(self.root, self.instance)?;
+                framed(&storage::exchange(&channel, request)?)
+            }
+            Operation::Tcp { port } => self.tcp(*port),
+            Operation::Copy { request_id, action } => {
+                action.validate()?;
+                let mut wire = self
+                    .socket
+                    .connect(cell_protocol::ports::COPY, GUEST_CONNECT_TIMEOUT)?;
+                cell_protocol::write_frame(
+                    &mut wire,
+                    &copy::Request {
+                        version: cell_protocol::VERSION,
+                        attempt_id: attempt.to_string(),
+                        request_id: request_id.clone(),
+                        action: action.clone(),
+                    },
+                )?;
+                Ok(Prepared::Stream(detach(wire)?))
+            }
+            Operation::Control { request_id, action } => {
+                if !matches!(
+                    action,
+                    cell_protocol::GuestAction::Exec { .. }
+                        | cell_protocol::GuestAction::ExecSession { .. }
+                        | cell_protocol::GuestAction::ExecStatus { .. }
+                ) {
+                    return Err(Error::denied(
+                        "guest action is not an authorized attachment operation",
+                    ));
+                }
+
+                framed(&self.socket.request(attempt, request_id, action.clone())?)
+            }
+            Operation::Attach { exec_id, offset } => {
+                let mut wire = self
+                    .socket
+                    .connect(cell_protocol::ports::SESSION, GUEST_CONNECT_TIMEOUT)?;
+                cell_protocol::write_frame(
+                    &mut wire,
+                    &cell_protocol::session::Attach {
+                        version: cell_protocol::VERSION,
+                        attempt_id: attempt.to_string(),
+                        exec_id: exec_id.clone(),
+                        offset: *offset,
+                    },
+                )?;
+                // The controller consumes the guest's first event before upgrading the public API.
+                Ok(Prepared::Stream(detach(wire)?))
+            }
+            Operation::ManagedCopy { .. } | Operation::Logs { .. } => Err(Error::internal(
+                "attachment operation reached application execution",
+            )),
+        }
+    }
+
+    fn tcp(&self, port: NonZeroU16) -> Result<Prepared> {
+        let attempt = self.ticket.target.attempt;
+        let instance = self.instance;
+        if !instance
+            .spec
+            .published_ports
+            .iter()
+            .any(|declared| declared.guest_port == port)
+            || !matches!(self.snapshot.observed, ObservedState::Running { application_ready, .. }
+                if application_ready || instance.spec.process.readiness.is_none())
+            || self.config.instance != instance.id
+            || self.config.attempt != attempt
+            || self.config.spec != instance.spec
+        {
+            return Err(Error::denied(
+                "TCP attachment requires the current ready attempt and declared port",
+            ));
+        }
+
+        let mut wire = self.socket.connect(
+            cell_protocol::ports::FORWARDING,
+            forwarding::CONNECT_TIMEOUT,
+        )?;
+        cell_protocol::write_frame(
+            &mut wire,
+            &forwarding::Request::new(attempt.to_string(), port),
+        )?;
+        let response: forwarding::Response = cell_protocol::read_frame(&mut wire)?;
+        response.verify(&attempt.to_string())?;
+        Ok(Prepared::Tcp(detach(wire)?))
+    }
+}
+
+fn framed(value: &impl Serialize) -> Result<Prepared> {
+    Ok(Prepared::Result(cell_protocol::encode_frame(value)?))
+}
+
+fn detach(wire: DeadlineStream) -> Result<UnixStream> {
+    let socket: UnixStream = wire.into_socket().into();
+    socket.set_read_timeout(None)?;
+    socket.set_write_timeout(None)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
 }
 
 async fn serve(

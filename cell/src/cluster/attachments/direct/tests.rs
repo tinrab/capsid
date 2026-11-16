@@ -8,7 +8,7 @@ use rcgen::KeyPair;
 
 use super::*;
 use crate::{
-    cluster::{Enrollment, Role, attachments::reporting, registry::Registry},
+    cluster::{Enrollment, Role, registry::Registry, testing::reporting},
     domain::{AgentId, AgentTag, AttemptId, InstanceId},
     error::{self, Category},
     logs::LogStream,
@@ -347,7 +347,7 @@ async fn test_direct_and_controller_channels_share_one_global_and_per_worker_cap
 -> Result {
     let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
-    for _ in 0..super::super::NODE_LIMIT {
+    for _ in 0..super::super::MAX_STREAMS_PER_NODE {
         fixture.delegate(&broker, Box::new(()))?;
     }
     assert_eq!(

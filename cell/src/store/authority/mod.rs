@@ -205,6 +205,10 @@ impl Leadership {
         self.0.group.leading()
     }
 
+    pub(crate) fn connections(&self) -> Arc<Connections> {
+        self.0.group.connections()
+    }
+
     pub(crate) fn follows(&self) -> bool {
         self.0.group.claimed_term(self.0.member).is_none()
     }
@@ -321,6 +325,8 @@ mod group;
 use connection::history;
 pub(crate) use connection::{Connection, Transaction};
 use group::{Group, Mode};
+
+use crate::cluster::controllers::Connections;
 
 #[cfg(test)]
 mod tests;

@@ -9,17 +9,19 @@ use axum::{
     body::Bytes,
     http::{Request, StatusCode},
 };
+use cell_raft::{Request as RaftRequest, Response as RaftResponse};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper_util::rt::TokioIo;
+use rcgen::KeyPair;
 use rustls::pki_types::ServerName;
 use serde::Serialize;
 use tokio_rustls::TlsConnector;
 
-use super::{BODY_LIMIT, credentials, peer_info};
+use super::{BODY_LIMIT, controller_address, peer_info};
 use crate::{
     cluster::{
-        Identity, pki,
+        Identity, Role, now, pki, private_read,
         transport::{self, HttpError, Route, Traffic},
     },
     error::{Error, Result},
@@ -28,62 +30,128 @@ use crate::{
 
 type Sender = SendRequest<Full<Bytes>>;
 
-static IDLE: Mutex<BTreeMap<(PathBuf, SocketAddr), Sender>> = Mutex::new(BTreeMap::new());
+// Controller client certificates outlive many Raft messages; reissue one shortly
+// before it expires.
+const CREDENTIAL_REFRESH_SECONDS: i64 = 60;
 
-pub(crate) async fn request(
-    root: &Path,
-    identity: &Identity,
-    address: SocketAddr,
-    route: Route,
-    body: &impl Serialize,
-) -> Result<Vec<u8>> {
-    let body = Bytes::from(serde_json::to_vec(body)?);
-    if body.len() > BODY_LIMIT {
-        return Err(Error::invalid("controller request exceeds its size limit"));
-    }
-
-    let key = (root.to_owned(), address);
-    let idle = host::lock(&IDLE).remove(&key);
-    if let Some(sender) = idle
-        && let Ok(result) = exchange(sender, route, body.clone()).await
-    {
-        return finish(key, result);
-    }
-
-    let sender = host::with_deadline(
-        transport::REQUEST_TIMEOUT,
-        "controller connection",
-        open(root, identity, address),
-    )
-    .await??;
-    let result = exchange(sender, route, body).await?;
-    finish(key, result)
+#[derive(Clone)]
+struct Cached {
+    expires_at: i64,
+    issued: pki::Issued,
 }
 
-fn finish(
-    key: (PathBuf, SocketAddr),
-    (sender, status, bytes): (Sender, StatusCode, Bytes),
-) -> Result<Vec<u8>> {
-    host::lock(&IDLE).insert(key, sender);
-    if status != StatusCode::OK {
-        return Err(Error::response(status.as_u16(), &bytes));
-    }
-    Ok(bytes.to_vec())
+pub(crate) struct Connections {
+    root: PathBuf,
+    credentials: Mutex<Option<Cached>>,
+    idle: Mutex<BTreeMap<SocketAddr, Sender>>,
 }
 
-async fn open(root: &Path, identity: &Identity, address: SocketAddr) -> Result<Sender> {
-    let info = peer_info(identity, address)?;
-    let issued = credentials(root, identity)?;
-    let config = Arc::new(pki::client(&info, Some(issued.credentials()))?);
-    let stream = transport::connect(&info, info.primary()?, Traffic::Control).await?;
-    let name = ServerName::IpAddress(address.ip().into());
-    let stream = TlsConnector::from(config).connect(name, stream).await?;
-    let (sender, connection) = http1::handshake(TokioIo::new(stream))
-        .await
-        .map_err(HttpError::from)?;
-    // Ends when either side closes the connection or drops its sender.
-    tokio::spawn(connection);
-    Ok(sender)
+impl Connections {
+    pub(crate) fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            credentials: Mutex::default(),
+            idle: Mutex::default(),
+        }
+    }
+
+    pub(crate) async fn raft(&self, address: &str, request: RaftRequest) -> Result<RaftResponse> {
+        let address = controller_address(address)?;
+        let identity: Identity = private_read(&self.root.join("cluster/identity.json"))?;
+        let bytes = self
+            .request(&identity, address, Route::Raft, &request)
+            .await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn idle(&self) -> usize {
+        host::lock(&self.idle).len()
+    }
+
+    pub(crate) async fn request(
+        &self,
+        identity: &Identity,
+        address: SocketAddr,
+        route: Route,
+        body: &impl Serialize,
+    ) -> Result<Vec<u8>> {
+        let body = Bytes::from(serde_json::to_vec(body)?);
+        if body.len() > BODY_LIMIT {
+            return Err(Error::invalid("controller request exceeds its size limit"));
+        }
+
+        let idle = host::lock(&self.idle).remove(&address);
+        if let Some(sender) = idle
+            && let Ok(result) = exchange(sender, route, body.clone()).await
+        {
+            return self.finish(address, result);
+        }
+
+        let sender = host::with_deadline(
+            transport::REQUEST_TIMEOUT,
+            "controller connection",
+            self.open(identity, address),
+        )
+        .await??;
+        let result = exchange(sender, route, body).await?;
+        self.finish(address, result)
+    }
+
+    fn finish(
+        &self,
+        address: SocketAddr,
+        (sender, status, bytes): (Sender, StatusCode, Bytes),
+    ) -> Result<Vec<u8>> {
+        host::lock(&self.idle).insert(address, sender);
+        if status != StatusCode::OK {
+            return Err(Error::response(status.as_u16(), &bytes));
+        }
+        Ok(bytes.to_vec())
+    }
+
+    async fn open(&self, identity: &Identity, address: SocketAddr) -> Result<Sender> {
+        let info = peer_info(identity, address)?;
+        let issued = self.credentials(identity)?;
+        let config = Arc::new(pki::client(&info, Some(issued.credentials()))?);
+        let stream = transport::connect(&info, info.primary()?, Traffic::Control).await?;
+        let name = ServerName::IpAddress(address.ip().into());
+        let stream = TlsConnector::from(config).connect(name, stream).await?;
+        let (sender, connection) = http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(HttpError::from)?;
+        // Ends when either side closes the connection or drops its sender.
+        tokio::spawn(connection);
+        Ok(sender)
+    }
+
+    fn credentials(&self, identity: &Identity) -> Result<pki::Issued> {
+        let current = now()?;
+        let mut cached = host::lock(&self.credentials);
+        if let Some(cached) = cached.as_ref()
+            && cached.expires_at > current + CREDENTIAL_REFRESH_SECONDS
+        {
+            return Ok(cached.issued.clone());
+        }
+
+        let key = KeyPair::generate().map_err(pki::Error::from)?;
+        let certificate = pki::sign(
+            identity,
+            identity.node,
+            Role::Controller,
+            &pki::csr(&key)?,
+            current,
+        )?;
+        let issued = pki::Issued {
+            certificate: certificate.certificate,
+            key: key.serialize_pem(),
+        };
+        *cached = Some(Cached {
+            expires_at: certificate.member.expires_at,
+            issued: issued.clone(),
+        });
+        Ok(issued)
+    }
 }
 
 async fn exchange(
@@ -113,12 +181,4 @@ async fn exchange(
         Ok::<_, Error>((sender, status, bytes))
     })
     .await?
-}
-
-#[cfg(test)]
-pub(crate) fn idle(root: &Path) -> usize {
-    host::lock(&IDLE)
-        .keys()
-        .filter(|(owner, _)| owner == root)
-        .count()
 }

@@ -2,12 +2,13 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 
-use super::connections;
+use super::Connections;
 use crate::{
     cluster::{Identity, dispatch::CHUNK_BYTES, private_read, transport::Route},
     domain::TransferId,
@@ -63,10 +64,13 @@ pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) async fn run(root: PathBuf) {
+pub(crate) async fn run(root: PathBuf, connections: Arc<Connections>) {
     let mut last = None;
     loop {
-        let error = replicate(&root).await.err().map(|error| error.to_string());
+        let error = replicate(&root, &connections)
+            .await
+            .err()
+            .map(|error| error.to_string());
         if error.is_some() && error != last {
             eprintln!(
                 "controller artifacts: {}",
@@ -79,7 +83,7 @@ pub(crate) async fn run(root: PathBuf) {
     }
 }
 
-async fn replicate(root: &Path) -> Result<()> {
+async fn replicate(root: &Path, connections: &Connections) -> Result<()> {
     let (missing, peers) = {
         let root = root.to_owned();
         tokio::task::spawn_blocking(move || -> Result<_> {
@@ -107,7 +111,7 @@ async fn replicate(root: &Path) -> Result<()> {
     for image in missing {
         let mut fetched = false;
         for peer in &peers {
-            match fetch(root, &identity, peer, &image).await {
+            match fetch(root, connections, &identity, peer, &image).await {
                 Ok(()) => {
                     fetched = true;
                     break;
@@ -122,14 +126,27 @@ async fn replicate(root: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn request(root: &Path, identity: &Identity, peer: &str, fetch: &Fetch) -> Result<Vec<u8>> {
+async fn request(
+    connections: &Connections,
+    identity: &Identity,
+    peer: &str,
+    fetch: &Fetch,
+) -> Result<Vec<u8>> {
     let address = super::controller_address(peer)?;
-    connections::request(root, identity, address, Route::ControllerArtifact, fetch).await
+    connections
+        .request(identity, address, Route::ControllerArtifact, fetch)
+        .await
 }
 
-async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> Result<()> {
+async fn fetch(
+    root: &Path,
+    connections: &Connections,
+    identity: &Identity,
+    peer: &str,
+    image: &str,
+) -> Result<()> {
     let manifest = request(
-        root,
+        connections,
         identity,
         peer,
         &Fetch {
@@ -170,7 +187,7 @@ async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> Res
         let mut offset = 0;
         while offset < object.bytes {
             let bytes = request(
-                root,
+                connections,
                 identity,
                 peer,
                 &Fetch {

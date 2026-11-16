@@ -103,14 +103,14 @@ impl Listener {
                 .run(move || initial_epoch(&root, &identity))
                 .await?
         };
+        let leadership = registry.leadership();
         let artifacts = {
-            let root = root.as_ref().clone();
+            let (root, connections) = (root.as_ref().clone(), leadership.connections());
             ServiceTask::spawn("controller artifact replication", move |_| async move {
-                artifacts::run(root).await;
+                artifacts::run(root, connections).await;
                 Ok(())
             })
         };
-        let leadership = registry.leadership();
         let accepting = Accepting {
             leading: AtomicBool::new(leadership.is_leader()),
             context: Context {

@@ -2,22 +2,16 @@ pub(crate) mod artifacts;
 mod connections;
 mod status;
 
-use std::{
-    collections::BTreeMap,
-    net::SocketAddr,
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
+use std::{net::SocketAddr, path::Path};
 
-use cell_raft::{Request, Response};
-use rcgen::KeyPair;
+use cell_raft::Request;
+pub(crate) use connections::Connections;
 use serde::{Deserialize, Serialize};
 pub use status::Status;
 use x509_parser::extensions::GeneralName;
 
 use super::{
-    ControlTransport, Endpoint, Identity, Role, now, pki, private_read, registry::Registry,
-    transport,
+    ControlTransport, Endpoint, Identity, Role, now, private_read, registry::Registry, transport,
 };
 use crate::{
     cluster::transport::Route,
@@ -45,46 +39,6 @@ pub(crate) struct JoinReply {
     identity: Identity,
 }
 
-#[derive(Clone)]
-struct Cached {
-    expires_at: i64,
-    issued: pki::Issued,
-}
-
-// Controller client certificates outlive many Raft messages; reissue one shortly
-// before it expires.
-const CREDENTIAL_REFRESH_SECONDS: i64 = 60;
-
-static CREDENTIALS: Mutex<BTreeMap<PathBuf, Cached>> = Mutex::new(BTreeMap::new());
-
-fn credentials(root: &Path, identity: &Identity) -> Result<pki::Issued> {
-    let current = now()?;
-    let mut cache = host::lock(&CREDENTIALS);
-    if let Some(cached) = cache.get(root)
-        && cached.expires_at > current + CREDENTIAL_REFRESH_SECONDS
-    {
-        return Ok(cached.issued.clone());
-    }
-
-    let key = KeyPair::generate().map_err(pki::Error::from)?;
-    let certificate = pki::sign(
-        identity,
-        identity.node,
-        Role::Controller,
-        &pki::csr(&key)?,
-        current,
-    )?;
-    let cached = Cached {
-        expires_at: certificate.member.expires_at,
-        issued: pki::Issued {
-            certificate: certificate.certificate,
-            key: key.serialize_pem(),
-        },
-    };
-    cache.insert(root.to_owned(), cached.clone());
-    Ok(cached.issued)
-}
-
 fn controller_address(address: &str) -> Result<SocketAddr> {
     address
         .parse()
@@ -96,13 +50,6 @@ fn peer_info(identity: &Identity, address: SocketAddr) -> Result<super::Info> {
     info.controllers = vec![Endpoint::try_from(address)?];
     info.control_transport = ControlTransport::Tcp;
     Ok(info)
-}
-
-pub(crate) async fn raft(root: &Path, address: &str, request: Request) -> Result<Response> {
-    let address = controller_address(address)?;
-    let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
-    let bytes = connections::request(root, &identity, address, Route::Raft, &request).await?;
-    Ok(serde_json::from_slice(&bytes)?)
 }
 
 pub(crate) fn authorize(identity: &Identity, der: &[u8]) -> Result<NodeId> {

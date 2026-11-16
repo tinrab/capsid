@@ -148,7 +148,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     })
     .await?;
     // The leader keeps one connection per follower instead of one per message.
-    wait(|| Ok(connections::idle(a.root.path()) == 2)).await?;
+    wait(|| Ok(a.store()?.leadership().connections().idle() == 2)).await?;
     assert_eq!(append(a.store.as_mut().ok_or("stopped")?, json!("one"))?, 1);
     for follower in [&b, &c] {
         wait(|| Ok(entries(follower.store()?).is_ok_and(|e| e == [json!("one")]))).await?;

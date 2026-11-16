@@ -1,7 +1,8 @@
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use super::*;
 use crate::{
+    cluster::testing::reporting,
     error::{self, Category},
     host::StateLayout,
     store::NewInstance,
@@ -139,14 +140,14 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
         }));
     }
     tokio::task::yield_now().await;
-    for _ in 0..NODE_LIMIT {
+    for _ in 0..MAX_STREAMS_PER_NODE {
         tasks.push(queued(&broker, destination.clone()).await);
     }
     assert_eq!(
         broker.usage()?.workspace_data,
         crate::workspace::data::NODE_LIMIT
     );
-    assert_eq!(broker.usage()?.pending, NODE_LIMIT);
+    assert_eq!(broker.usage()?.pending, MAX_STREAMS_PER_NODE);
     let control: Vec<Ticket> = serde_json::from_slice(&broker.poll(
         selected,
         &reporting(&[
@@ -155,7 +156,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
             Capability::WorkspaceStorage,
         ]),
     )?)?;
-    assert_eq!(control.len(), NODE_LIMIT);
+    assert_eq!(control.len(), MAX_STREAMS_PER_NODE);
     assert!(control.iter().all(|ticket| !ticket.operation.is_data()));
     let bytes = broker.poll(
         selected,
@@ -174,7 +175,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
             .iter()
             .filter(|ticket| !ticket.operation.is_data())
             .count(),
-        NODE_LIMIT
+        MAX_STREAMS_PER_NODE
     );
     for task in tasks {
         task.abort();
@@ -334,7 +335,7 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
     let broker = Arc::new(Broker::default());
     let one = target();
     let mut tasks = Vec::new();
-    for _ in 0..NODE_LIMIT {
+    for _ in 0..MAX_STREAMS_PER_NODE {
         tasks.push(queued(&broker, one.clone()).await);
     }
     assert_eq!(
@@ -487,7 +488,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
 async fn test_global_capacity_and_command_bytes_are_bounded_before_publication() -> Result {
     let broker = Arc::new(Broker::default());
     let mut tasks = Vec::new();
-    for _ in 0..GLOBAL_LIMIT {
+    for _ in 0..MAX_STREAMS {
         tasks.push(queued(&broker, target()).await);
     }
     let error = broker
