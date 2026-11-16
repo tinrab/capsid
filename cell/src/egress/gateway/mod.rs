@@ -140,7 +140,7 @@ impl Authority for LocalAuthority {
                 operation,
             })
             .await
-            .map_err(|error| authority_error(error.into()))
+            .map_err(authority_error)
     }
 
     async fn request(&self, action: Action) -> Result<Authorized> {
@@ -157,7 +157,7 @@ impl Authority for LocalAuthority {
         )
         .await
         .map_err(|_| Error::timed_out("gateway accounting authority unavailable"))?
-        .map_err(|error| authority_error(error.into()))?;
+        .map_err(authority_error)?;
         let valid = match &response.reply {
             Reply::Grant(grant) => {
                 grant.id == self.handle.grant && grant.scope == self.handle.scope

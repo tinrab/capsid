@@ -1,6 +1,10 @@
-use std::{io, num::NonZeroU16, time::Duration};
+use std::{num::NonZeroU16, time::Duration};
 
-use super::{Attachment, Client};
+use http_body_util::Full;
+use hyper::{Method, Request, StatusCode, body::Bytes, header::HOST};
+use tokio::io::AsyncReadExt as _;
+
+use super::{Attachment, Client, PEER_DATA_UPGRADE, exchange};
 use crate::{
     cluster::{
         attachments::{
@@ -11,36 +15,40 @@ use crate::{
         peers::DATA_PROTOCOL,
     },
     domain::{InstanceId, NodeId},
-    error::Error,
+    error::{Error, Result},
     host,
     net::{read_frame, write_frame},
     node::Destination,
 };
 
-pub(crate) async fn control(client: &Client, bytes: &[u8]) -> io::Result<Vec<u8>> {
-    let delegation: Delegation = serde_json::from_slice(bytes).map_err(io::Error::other)?;
+const PEER_DATA_TIMEOUT: Duration = Duration::from_secs(5);
+const RECEIPT_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn incompatible(what: &str) -> Error {
+    Error::internal(format!(
+        "{what} response delegated an incompatible operation"
+    ))
+}
+
+pub(crate) async fn control(client: &Client, bytes: &[u8]) -> Result<Vec<u8>> {
+    let delegation: Delegation = serde_json::from_slice(bytes)?;
     if !matches!(
         delegation.ticket.operation,
         Operation::Control { .. } | Operation::Logs { .. }
     ) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "control response delegated an incompatible operation",
-        ));
+        return Err(incompatible("control"));
     }
 
     let mut stream = connect(client, &delegation).await?;
     let result: cell_protocol::GuestResult = read_frame(&mut stream).await?;
     result.validate()?;
-    serde_json::to_vec(&result).map_err(io::Error::other)
+    Ok(serde_json::to_vec(&result)?)
 }
 
-pub(crate) async fn attach(client: &Client, bytes: &[u8]) -> io::Result<Attachment> {
-    let delegation: Delegation = serde_json::from_slice(bytes).map_err(io::Error::other)?;
+pub(crate) async fn attach(client: &Client, bytes: &[u8]) -> Result<Attachment> {
+    let delegation: Delegation = serde_json::from_slice(bytes)?;
     if !matches!(delegation.ticket.operation, Operation::Attach { .. }) {
-        return Err(io::Error::other(
-            "terminal response delegated an incompatible operation",
-        ));
+        return Err(incompatible("terminal"));
     }
 
     let mut stream = connect(client, &delegation).await?;
@@ -49,24 +57,17 @@ pub(crate) async fn attach(client: &Client, bytes: &[u8]) -> io::Result<Attachme
         Event::Attached => Ok(Box::new(stream)),
         Event::Rejected {
             reason: Rejection::Busy,
-        } => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "command already attached",
-        )),
+        } => Err(Error::conflict("command already attached")),
         Event::Rejected {
             reason: Rejection::Unknown,
-        } => Err(io::Error::new(
-            io::ErrorKind::NotFound,
+        } => Err(Error::not_found(
             "unknown command or attempt; command was not executed",
         )),
         Event::Rejected {
             reason: Rejection::OffsetAhead,
-        } => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "output offset is ahead of the command",
-        )),
-        Event::Error { message } => Err(io::Error::other(message)),
-        _ => Err(io::Error::other("unexpected terminal attachment handshake")),
+        } => Err(Error::invalid("output offset is ahead of the command")),
+        Event::Error { message } => Err(Error::internal(message)),
+        _ => Err(Error::internal("unexpected terminal attachment handshake")),
     }
 }
 
@@ -75,13 +76,12 @@ pub(crate) async fn tcp(
     bytes: &[u8],
     instance: InstanceId,
     port: NonZeroU16,
-) -> io::Result<Attachment> {
-    let delegation: Delegation = serde_json::from_slice(bytes).map_err(io::Error::other)?;
+) -> Result<Attachment> {
+    let delegation: Delegation = serde_json::from_slice(bytes)?;
     if delegation.ticket.target.instance != instance
         || !matches!(delegation.ticket.operation, Operation::Tcp { port: granted } if granted == port)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "TCP delegation differs from the selected instance or port",
         ));
     }
@@ -97,36 +97,29 @@ pub(crate) async fn copy(
     client: &Client,
     bytes: &[u8],
     expected: &crate::api::CopyRequest,
-) -> io::Result<Copy> {
-    let delegation: Delegation = serde_json::from_slice(bytes).map_err(io::Error::other)?;
+) -> Result<Copy> {
+    let delegation: Delegation = serde_json::from_slice(bytes)?;
     let (request_id, action) = match &delegation.ticket.operation {
         Operation::Copy { request_id, action } | Operation::ManagedCopy { request_id, action } => {
             (request_id, action)
         }
-        _ => {
-            return Err(io::Error::other(
-                "copy response delegated an incompatible operation",
-            ));
-        }
+        _ => return Err(incompatible("copy")),
     };
     if *request_id != expected.request_id.to_string()
-        || serde_json::to_vec(action).map_err(io::Error::other)?
-            != serde_json::to_vec(&expected.action).map_err(io::Error::other)?
+        || serde_json::to_vec(action)? != serde_json::to_vec(&expected.action)?
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "delegated copy differs from its requested action or identity",
         ));
     }
 
     let mut stream = connect(client, &delegation).await?;
     use cell_protocol::copy::{Ack, Response};
-    use tokio::io::AsyncReadExt;
     match read_frame(&mut stream).await? {
         Response::Ready => Ok(Copy::Stream(Box::new(stream))),
         Response::Complete { receipt } => {
             if receipt.request_id != expected.request_id.to_string() {
-                return Err(io::Error::other("remote copy receipt identity mismatch"));
+                return Err(Error::conflict("remote copy receipt identity mismatch"));
             }
 
             write_frame(
@@ -138,23 +131,23 @@ pub(crate) async fn copy(
             .await?;
             let mut trailing = [0; 1];
             if host::with_deadline(
-                Duration::from_secs(2),
+                RECEIPT_ACK_TIMEOUT,
                 "remote copy receipt acknowledgement",
                 stream.read(&mut trailing),
             )
             .await??
                 != 0
             {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "unexpected bytes after remote copy receipt",
                 ));
             }
             Ok(Copy::Complete(receipt))
         }
-        Response::Rejected { message } => Err(io::Error::other(format!(
+        Response::Rejected { message } => Err(Error::internal(format!(
             "copy rejected before publication: {message}"
         ))),
-        Response::Uncertain { message } => Err(io::Error::other(format!(
+        Response::Uncertain { message } => Err(Error::internal(format!(
             "copy outcome uncertain; original request will not replay: {message}"
         ))),
     }
@@ -163,70 +156,33 @@ pub(crate) async fn copy(
 async fn connect(
     client: &Client,
     delegation: &Delegation,
-) -> io::Result<tokio_rustls::client::TlsStream<Attachment>> {
+) -> Result<tokio_rustls::client::TlsStream<Attachment>> {
     delegation.validate()?;
     // The CLI has no peer runtime of its own; libp2p destinations go through the local daemon.
     let socket = match delegation.destination {
         Destination::Libp2p { peer } => peer_data(client, delegation.proxy, peer).await?,
         destination => connect_destination(None, destination, DATA_PROTOCOL).await?,
     };
-    Ok(direct::connect(delegation, socket).await?)
+    direct::connect(delegation, socket).await
 }
 
-async fn peer_data(
-    client: &Client,
-    proxy: NodeId,
-    peer: cell_p2p::PeerId,
-) -> io::Result<Attachment> {
-    use axum::http::{Request, StatusCode};
-    use http_body_util::{BodyExt as _, Full, Limited};
-    use hyper_util::rt::TokioIo;
-    host::with_deadline(Duration::from_secs(5), "peer data connection", async {
-        let (mut sender, connection) =
-            hyper::client::conn::http1::handshake(TokioIo::new(client.connect().await?))
-                .await
-                .map_err(io::Error::other)?;
-        let exchange = async {
-            let request = Request::builder()
-                .method("GET")
+async fn peer_data(client: &Client, proxy: NodeId, peer: cell_p2p::PeerId) -> Result<Attachment> {
+    let request = exchange::build(
+        exchange::upgrade_request(
+            Request::builder()
+                .method(Method::GET)
                 .uri(format!("/v1/peer-data/{proxy}/{peer}"))
-                .header("host", "cell")
-                .header("connection", "upgrade")
-                .header("upgrade", super::PEER_DATA_UPGRADE)
-                .body(Full::new(axum::body::Bytes::new()))
-                .map_err(io::Error::other)?;
-            let mut response = sender
-                .send_request(request)
-                .await
-                .map_err(io::Error::other)?;
-            if response.status() != StatusCode::SWITCHING_PROTOCOLS {
-                let status = response.status();
-                let bytes = Limited::new(response.into_body(), 64 * 1024)
-                    .collect()
-                    .await
-                    .map_err(io::Error::other)?
-                    .to_bytes();
-                return Err(Error::response(status.as_u16(), &bytes).into());
-            }
-
-            if response
-                .headers()
-                .get("upgrade")
-                .is_none_or(|value| value != super::PEER_DATA_UPGRADE)
-            {
-                return Err(io::Error::other(
-                    "selected daemon returned an unsupported peer stream",
-                ));
-            }
-
-            let stream = hyper::upgrade::on(&mut response)
-                .await
-                .map_err(io::Error::other)?;
-            Ok::<Attachment, io::Error>(Box::new(TokioIo::new(stream)))
-        };
-        let driving = async { connection.with_upgrades().await.map_err(io::Error::other) };
-        let ((), stream) = tokio::try_join!(driving, exchange)?;
-        Ok(stream)
+                .header(HOST, "cell"),
+            PEER_DATA_UPGRADE,
+        ),
+        Full::new(Bytes::new()),
+    )?;
+    host::with_deadline(PEER_DATA_TIMEOUT, "peer data connection", async {
+        let reply = client.exchange(request).await?;
+        if reply.status() != StatusCode::SWITCHING_PROTOCOLS {
+            return Err(reply.rejection().await);
+        }
+        reply.upgraded(PEER_DATA_UPGRADE).await
     })
     .await?
 }

@@ -384,7 +384,7 @@ fn poll_replica(
 
 fn publisher_stopped(root: &Path, workload: &Workload, revision: &Revision) -> io::Result<bool> {
     if workload.managed_publications() && !revision.spec.launch.published_ports.is_empty() {
-        crate::publication::stopped(root, workload.id)
+        Ok(crate::publication::stopped(root, workload.id)?)
     } else {
         Ok(true)
     }

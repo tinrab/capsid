@@ -16,12 +16,12 @@ use hyper::{
 };
 use tokio::time::{Instant, Sleep};
 
-use super::{Clock, Failure, Lease, Shared, transport::Transport};
+use super::{Admission, Clock, Failure, Shared};
 use crate::{
     domain::PublishedPort,
     error::{Error, Result},
     host::lock,
-    net::hop,
+    net::{Framed, hop},
     publication::routing::{Endpoint, Upstream},
 };
 
@@ -72,7 +72,7 @@ pub(crate) struct Streaming {
     incoming: Incoming,
     driver: Option<Driver>,
     deadline: Pin<Box<Sleep>>,
-    _lease: Lease,
+    _admission: Admission,
     ended: bool,
 }
 
@@ -96,7 +96,7 @@ impl Body for ResponseBody {
 
                 if body.deadline.as_mut().poll(cx).is_ready() {
                     body.ended = true;
-                    body._lease.shared.failure(Failure::ResponseTimeout);
+                    body._admission.shared.failure(Failure::ResponseTimeout);
                     return Poll::Ready(Some(Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "HTTP response deadline expired",
@@ -108,7 +108,7 @@ impl Body for ResponseBody {
                     && let Poll::Ready(result) = driver.as_mut().poll(cx)
                 {
                     if result.is_err() {
-                        body._lease.shared.failure(Failure::UpstreamBody);
+                        body._admission.shared.failure(Failure::UpstreamBody);
                         // Incoming owns HTTP completion and may already contain a complete
                         // body when the transport fails after that message. Drain it first.
                     }
@@ -355,14 +355,14 @@ async fn forward(
     endpoint: Endpoint,
     port: NonZeroU16,
     request: Request<UploadBody>,
-    lease: Lease,
+    lease: Admission,
 ) -> Result<Response<ResponseBody>> {
     let stream = connect(&endpoint, port)
         .await
         .inspect_err(|error| lease.shared.stage_failure(Failure::GuestHandshake, error))?;
     let (mut client, driver) = hyper::client::conn::http1::Builder::new()
         .max_buf_size(lease.shared.limits.header_bytes as usize)
-        .handshake(hyper_util::rt::TokioIo::new(Transport::new(stream)))
+        .handshake(hyper_util::rt::TokioIo::new(Framed::from(stream)))
         .await
         .map_err(|error| Error::internal("upstream HTTP handshake failed").with_source(error))
         .inspect_err(|error| lease.shared.stage_failure(Failure::HttpHandshake, error))?;
@@ -412,7 +412,7 @@ async fn forward(
             incoming,
             driver: if finished { None } else { Some(driver) },
             deadline: Box::pin(tokio::time::sleep(duration)),
-            _lease: lease,
+            _admission: lease,
             ended: false,
         })),
     ))

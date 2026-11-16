@@ -323,7 +323,9 @@ async fn authority(context: &Context, operation: GuestOperation) -> io::Result<G
     };
     let decided = async {
         match &context.endpoint {
-            Endpoint::Local(socket) => Client::new(socket.clone()).post("/v1/guest", &call).await,
+            Endpoint::Local(socket) => {
+                Ok(Client::new(socket.clone()).post("/v1/guest", &call).await?)
+            }
             Endpoint::Worker => {
                 let session = (*context.session.borrow()).ok_or_else(|| {
                     io::Error::new(io::ErrorKind::NotConnected, "worker is disconnected")

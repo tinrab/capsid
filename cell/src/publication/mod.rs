@@ -26,6 +26,7 @@ use self::{
 use crate::{
     cluster::{self, ingress::Remote, proxy::routes},
     domain::{Instance, InstanceId, ProcessIdentity, PublishedPort, WorkloadId, restart::BootTime},
+    error::{Error, Result},
     fault,
     host::{
         self, IgnoreNotFound, StateLayout,
@@ -59,24 +60,24 @@ pub(crate) fn connection_sample(
     id: WorkloadId,
     minimum: &BootTime,
     now: &BootTime,
-) -> io::Result<ConnectionSample> {
-    let snapshot = read_snapshot(root, id)?
-        .ok_or_else(|| io::Error::other("publication sample is missing"))?;
+) -> Result<ConnectionSample> {
+    let snapshot =
+        read_snapshot(root, id)?.ok_or_else(|| Error::internal("publication sample is missing"))?;
     if !alive(&snapshot)? || !snapshot.bound || snapshot.error.is_some() {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "publication owner is unavailable or has an error",
         ));
     }
 
     let metrics = snapshot
         .metrics
-        .ok_or_else(|| io::Error::other("publisher does not supply complete connection samples"))?;
+        .ok_or_else(|| Error::internal("publisher does not supply complete connection samples"))?;
     if metrics.version != versions::STATE
         || !metrics.collected_at.reached_by(now)
         || !minimum.reached_by(&metrics.collected_at)
         || now.millis.saturating_sub(metrics.collected_at.millis) > SAMPLE_MAX_AGE_MS
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "publication sample is stale or precedes this observer",
         ));
     }
@@ -86,7 +87,7 @@ pub(crate) fn connection_sample(
         || route.generation != snapshot.generation
         || route.targets != snapshot.targets
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "publisher has not acknowledged the current route",
         ));
     }
@@ -116,21 +117,21 @@ fn directory(root: &Path, id: WorkloadId) -> PathBuf {
     root.join("publishers").join(id.to_string())
 }
 
-fn read_snapshot(root: &Path, id: WorkloadId) -> io::Result<Option<Snapshot>> {
-    Snapshot::read(&directory(root, id).join("status.json"), id).ignore_not_found()
+fn read_snapshot(root: &Path, id: WorkloadId) -> Result<Option<Snapshot>> {
+    Ok(Snapshot::read(&directory(root, id).join("status.json"), id).ignore_not_found()?)
 }
 
-fn alive(snapshot: &Snapshot) -> io::Result<bool> {
+fn alive(snapshot: &Snapshot) -> Result<bool> {
     Ok(snapshot.host_boot_id == host::boot_id()? && host::process_is_live(&snapshot.process)?)
 }
 
-pub(crate) fn inspect(root: &Path, id: WorkloadId) -> io::Result<Publication> {
+pub(crate) fn inspect(root: &Path, id: WorkloadId) -> Result<Publication> {
     let mut publication = local_inspect(root, id)?;
     routes::merge(root, id, &mut publication)?;
     Ok(publication)
 }
 
-fn local_inspect(root: &Path, id: WorkloadId) -> io::Result<Publication> {
+fn local_inspect(root: &Path, id: WorkloadId) -> Result<Publication> {
     let snapshot = read_snapshot(root, id)?;
     if let Some(snapshot) = snapshot
         && alive(&snapshot)?
@@ -158,11 +159,11 @@ fn local_inspect(root: &Path, id: WorkloadId) -> io::Result<Publication> {
     })
 }
 
-pub(crate) fn stopped(root: &Path, id: WorkloadId) -> io::Result<bool> {
+pub(crate) fn stopped(root: &Path, id: WorkloadId) -> Result<bool> {
     Ok(local_stopped(root, id)? && routes::stopped(root, id)?)
 }
 
-fn local_stopped(root: &Path, id: WorkloadId) -> io::Result<bool> {
+fn local_stopped(root: &Path, id: WorkloadId) -> Result<bool> {
     if read_snapshot(root, id)?
         .as_ref()
         .map(alive)
@@ -188,21 +189,21 @@ fn local_stopped(root: &Path, id: WorkloadId) -> io::Result<bool> {
             Ok(true)
         }
         Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(e)) => Err(e),
+        Err(TryLockError::Error(e)) => Err(e.into()),
     }
 }
 
-fn mirror(root: &Path, id: WorkloadId, route: &Route) -> io::Result<()> {
+fn mirror(root: &Path, id: WorkloadId, route: &Route) -> Result<()> {
     let path = directory(root, id).join("route.json");
     match Route::read(&path) {
         Ok(old) if old == *route => Ok(()),
-        Ok(_) => route.write(&path),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => route.write(&path),
-        Err(e) => Err(e),
+        Ok(_) => Ok(route.write(&path)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(route.write(&path)?),
+        Err(e) => Err(e.into()),
     }
 }
 
-pub(crate) fn acknowledged(root: &Path, id: WorkloadId) -> io::Result<Option<Publication>> {
+pub(crate) fn acknowledged(root: &Path, id: WorkloadId) -> Result<Option<Publication>> {
     let Some(route) = Route::read(&directory(root, id).join("route.json")).ignore_not_found()?
     else {
         return Ok(None);
@@ -219,7 +220,7 @@ pub(crate) fn withdrawn(
     root: &Path,
     id: WorkloadId,
     instances: &[InstanceId],
-) -> io::Result<Option<Publication>> {
+) -> Result<Option<Publication>> {
     let Some(route) = Route::read(&directory(root, id).join("route.json")).ignore_not_found()?
     else {
         return Ok(None);
@@ -250,7 +251,7 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    pub fn open(root: &Path, cell: PathBuf) -> io::Result<Self> {
+    pub fn open(root: &Path, cell: PathBuf) -> Result<Self> {
         host::private_directory(&root.join("publishers"))?;
         Ok(Self {
             root: root.into(),
@@ -260,7 +261,7 @@ impl Jobs {
         })
     }
 
-    pub fn poll(&mut self, store: &mut ControllerStore) -> io::Result<()> {
+    pub fn poll(&mut self, store: &mut ControllerStore) -> Result<()> {
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
         let workloads = store.list_workloads()?;
@@ -282,7 +283,7 @@ impl Jobs {
         Ok(())
     }
 
-    pub fn withdraw(&mut self) -> io::Result<()> {
+    pub fn withdraw(&mut self) -> Result<()> {
         for entry in fs::read_dir(self.root.join("publishers"))? {
             let entry = entry?;
             let Some(id) = entry
@@ -308,7 +309,7 @@ impl Jobs {
         store: &mut ControllerStore,
         workload: &Workload,
         revision: &Revision,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         let dir = directory(&self.root, workload.id);
         host::private_directory(&dir)?;
         if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
@@ -341,14 +342,14 @@ impl Jobs {
                     && old.http == config.http
                     && PublishedPort::same_bindings(&old.ports, &config.ports) => {}
             Ok(_) => {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "publisher bindings differ from their immutable declaration",
                 ));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 host::atomic_json(&dir.join("config.json"), &config)?
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
         }
 
         if config.http.is_some() {
@@ -376,7 +377,7 @@ impl Jobs {
             .replicas
             .iter()
             .filter(|replica| matches!(replica.state, State::Bound { .. }))
-            .map(|replica| -> io::Result<_> {
+            .map(|replica| -> Result<_> {
                 Ok(store
                     .get_creation(replica.run_request)?
                     .and_then(|creation| {
@@ -456,16 +457,13 @@ fn endpoint(
     id: WorkloadId,
     config: &Config,
     target: &PublicationTarget,
-) -> io::Result<Endpoint> {
+) -> Result<Endpoint> {
     use rusqlite::OptionalExtension;
     let connection = rusqlite::Connection::open_with_flags(
         root.controller_db(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(io::Error::other)?;
-    connection
-        .busy_timeout(Duration::from_millis(50))
-        .map_err(io::Error::other)?;
+    )?;
+    connection.busy_timeout(Duration::from_millis(50))?;
     let record: Option<String> = connection
         .query_row(
             "SELECT i.record FROM workload_launches l JOIN instances i ON
@@ -479,12 +477,10 @@ fn endpoint(
             ],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(io::Error::other)?;
+        .optional()?;
     let instance: Instance = serde_json::from_str(&record.ok_or_else(|| {
-        io::Error::other("service target revision or attempt does not match its owned launch")
-    })?)
-    .map_err(io::Error::other)?;
+        Error::internal("service target revision or attempt does not match its owned launch")
+    })?)?;
     if let Some(node) = instance.worker {
         if instance.publisher != Some(id)
             || config.ports.len() != instance.spec.published_ports.len()
@@ -494,7 +490,7 @@ fn endpoint(
                 })
             })
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "remote service route differs from its declared bindings",
             ));
         }
@@ -517,7 +513,7 @@ fn endpoint(
         })
         || backend.spec.published_ports.len() != config.ports.len()
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "service route does not identify an owned application and its declared bindings",
         ));
     }
@@ -535,7 +531,7 @@ enum Ports {
 }
 
 impl Ports {
-    fn bind(config: &Config, routing: Routing) -> io::Result<Self> {
+    fn bind(config: &Config, routing: Routing) -> Result<Self> {
         if let Some(limits) = &config.http {
             return Ok(Self::Http(HttpPorts::bind(&config.ports, limits, routing)?));
         }
@@ -548,7 +544,7 @@ impl Ports {
     fn sample(
         &mut self,
         policy_path: &Path,
-    ) -> io::Result<(
+    ) -> Result<(
         BTreeMap<crate::domain::AttemptId, u32>,
         Option<HttpInspection>,
     )> {
@@ -567,7 +563,7 @@ impl Ports {
     }
 }
 
-pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
+pub fn run(root: &Path, id: WorkloadId) -> Result<()> {
     let root = fs::canonicalize(root)?;
     let dir = directory(&root, id);
     host::private_directory(&dir)?;
@@ -582,12 +578,12 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(()),
-        Err(TryLockError::Error(e)) => return Err(e),
+        Err(TryLockError::Error(e)) => return Err(e.into()),
     }
 
     let config: Config = host::read_json(&dir.join("config.json"))?;
     if config.version != versions::STATE || config.workload != id {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "publisher config identity or version mismatch",
         ));
     }
@@ -650,7 +646,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
                     // Reserve the generation before validating membership or resolving backends.
                     route = Some(desired.clone());
                     let resolved = if !desired.valid() {
-                        Err(io::Error::other(
+                        Err(Error::internal(
                             "publisher route set has duplicate identities or exceeds its target limit",
                         ))
                     } else {
@@ -658,8 +654,8 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
                             .targets
                             .iter()
                             .map(|target| endpoint(&root, id, &config, target))
-                            .collect::<io::Result<Vec<_>>>()
-                            .and_then(|endpoints| Ok(Backends::create(endpoints)?))
+                            .collect::<Result<Vec<_>>>()
+                            .and_then(Backends::create)
                     };
                     match resolved {
                         Ok(target) => {

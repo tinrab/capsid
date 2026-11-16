@@ -2,7 +2,6 @@ mod http;
 mod queue;
 
 use std::{
-    io,
     path::Path,
     time::{Duration, Instant},
 };
@@ -10,6 +9,7 @@ use std::{
 use super::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window};
 use crate::{
     domain::{DesiredState, ObservedState, restart::BootTime},
+    error::{Error, Result},
     host, publication, reason,
     store::ControllerStore,
     workload::{PublicationTarget, State, Workload},
@@ -31,7 +31,7 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn poll(&mut self, root: &Path, store: &mut ControllerStore) -> io::Result<()> {
+    pub(crate) fn poll(&mut self, root: &Path, store: &mut ControllerStore) -> Result<()> {
         if self
             .last_poll
             .is_some_and(|last| last.elapsed() < Duration::from_secs(1))
@@ -43,20 +43,20 @@ impl Runtime {
         let now = host::boot_time()?;
         store.reconcile_queue_retirements(&now)?;
         for control in store.list_autoscale_controls()? {
-            if let Err(error) = self.one(root, store, control, &now) {
+            if let Err(error) = self.scale(root, store, control, &now) {
                 eprintln!("service autoscaling: {error}");
             }
         }
         Ok(())
     }
 
-    fn one(
+    fn scale(
         &self,
         root: &Path,
         store: &mut ControllerStore,
         mut control: Control,
         now: &BootTime,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         let workload = store.find_workload(control.workload)?;
         if control.observer != Some(self.observer) {
             control.observer = Some(self.observer);
@@ -82,7 +82,7 @@ impl Runtime {
                 .observer_started
                 .as_ref()
                 .ok_or_else(|| {
-                    io::Error::other("autoscale observation owner has no sample boundary")
+                    Error::internal("autoscale observation owner has no sample boundary")
                 })?
                 .clone();
             let result = if matches!(control.policy.source, Source::Queue { .. }) {
@@ -116,10 +116,10 @@ fn connection_demand(
     workload: &Workload,
     floor: &BootTime,
     now: &BootTime,
-) -> io::Result<ConnectionDemand> {
+) -> Result<ConnectionDemand> {
     let targets = ready_targets(store, workload)?;
     if targets.is_empty() {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "connection metrics require at least one ready replica",
         ));
     }
@@ -128,7 +128,7 @@ fn connection_demand(
     if sample.targets.len() != targets.len()
         || !sample.targets.iter().all(|target| targets.contains(target))
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "publication sample does not describe current ready replica attempts",
         ));
     }
@@ -148,15 +148,12 @@ fn connection_demand(
         collected_at: sample.collected_at,
         serving_connections: serving,
         draining_connections: draining,
-        ready_replicas: targets.len().try_into().map_err(io::Error::other)?,
+        ready_replicas: targets.len().try_into()?,
         targets,
     })
 }
 
-fn ready_targets(
-    store: &ControllerStore,
-    workload: &Workload,
-) -> io::Result<Vec<PublicationTarget>> {
+fn ready_targets(store: &ControllerStore, workload: &Workload) -> Result<Vec<PublicationTarget>> {
     let mut targets = Vec::new();
     for replica in &workload.replicas {
         if replica.state == State::Removed {
@@ -168,19 +165,19 @@ fn ready_targets(
             .as_ref()
             .is_some_and(|rollout| !rollout.phase.terminal())
         {
-            return Err(io::Error::other("waiting for template rollout to resolve"));
+            return Err(Error::internal("waiting for template rollout to resolve"));
         }
 
         if replica.revision != workload.revision
             || replica.generation != workload.template_generation
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "serving replicas have not converged to the desired template",
             ));
         }
 
         let State::Bound { instance } = replica.state else {
-            return Err(io::Error::other(format!(
+            return Err(Error::internal(format!(
                 "waiting for replica startup, admission, or draining{}",
                 replica
                     .blocked
@@ -190,7 +187,7 @@ fn ready_targets(
         };
         let instance = store.find_instance(instance)?;
         if instance.desired != DesiredState::Running {
-            return Err(io::Error::other(if store.manually_stopped(&instance)? {
+            return Err(Error::internal(if store.manually_stopped(&instance)? {
                 "replica is manually suspended; explicit start is required"
             } else {
                 "waiting for replica execution ownership"
@@ -199,9 +196,7 @@ fn ready_targets(
 
         if !matches!(instance.observed, ObservedState::Running { application_ready, .. } if application_ready || instance.spec.process.readiness.is_none())
         {
-            return Err(io::Error::other(
-                "waiting for replica readiness or capacity",
-            ));
+            return Err(Error::internal("waiting for replica readiness or capacity"));
         }
 
         targets.push(PublicationTarget {
@@ -212,9 +207,7 @@ fn ready_targets(
     }
 
     if targets.len() != usize::from(workload.desired_replicas) {
-        return Err(io::Error::other(
-            "no complete set of ready serving replicas",
-        ));
+        return Err(Error::internal("no complete set of ready serving replicas"));
     }
     Ok(targets)
 }

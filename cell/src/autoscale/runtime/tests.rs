@@ -178,7 +178,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
                    millis|
      -> Result<(), Box<dyn std::error::Error>> {
         let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-        runtime.one(root.path(), store, control, &time(millis))?;
+        runtime.scale(root.path(), store, control, &time(millis))?;
         Ok(())
     };
     let runtime = Runtime::new();

@@ -1,5 +1,3 @@
-pub mod framing;
-
 use std::{
     io,
     path::{Path, PathBuf},
@@ -13,6 +11,8 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     process::{Child, ChildStdin, ChildStdout, Command},
 };
+
+pub use crate::net::Framed;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,14 +162,14 @@ impl Transport {
             .take()
             .ok_or_else(|| io::Error::other("SSH stdout unavailable"))?;
         Ok(Stream {
-            inner: framing::Framed::new(output, input),
+            inner: Framed::new(output, input),
             _child: child,
         })
     }
 }
 
 pub(crate) struct Stream {
-    inner: framing::Framed<ChildStdout, ChildStdin>,
+    inner: Framed<ChildStdout, ChildStdin>,
     _child: Child,
 }
 

@@ -24,7 +24,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<ExitCode> {
             owner,
         } => formatter::run(state_dir, instance, attempt, staging, owner),
         Task::PrepareVolume { id } => volume_jobs::run_worker(state_dir, id),
-        Task::PublishService { workload } => publication::run(state_dir, workload),
+        Task::PublishService { workload } => Ok(publication::run(state_dir, workload)?),
         Task::Supervise { attempt } => supervisor::run(state_dir, attempt),
         Task::NetworkGateway { attempt } => Ok(netns::run_gateway(state_dir, attempt)?),
         Task::NetworkProxy { attempt } => Ok(netns::run_proxy(state_dir, attempt)?),

@@ -10,30 +10,33 @@ use std::{
     time::Duration,
 };
 
-use axum::{
-    body::Bytes,
-    http::{Method, Request, StatusCode},
-};
 use cell_files::{Root, Snapshot};
 use cell_protocol::{
     copy::{Ack, Action, Receipt, Response},
     read_frame, write_frame,
 };
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::client::conn::http1;
-use hyper_util::rt::TokioIo;
+use http_body_util::Full;
+use hyper::{
+    Method, StatusCode,
+    body::Bytes,
+    header::{CONTENT_LENGTH, CONTENT_TYPE},
+};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_util::{
     io::SyncIoBridge,
     sync::{CancellationToken, WaitForCancellationFutureOwned},
 };
 
+use super::{Client, exchange};
 use crate::{
     api::CopyRequest,
     domain::{AttemptId, RequestId},
+    error::{Error, Result},
+    host,
 };
 
-use super::Client;
+const FILES_UPGRADE: &str = "cell-files-v1";
+const COPY_SETUP_TIMEOUT: Duration = Duration::from_secs(45);
 
 enum Connection {
     Stream {
@@ -51,7 +54,7 @@ impl Client {
         expected_attempt: Option<AttemptId>,
         source: &Path,
         destination: Vec<u8>,
-    ) -> io::Result<Receipt> {
+    ) -> Result<Receipt> {
         let source = local_path(source)?;
         let snapshot = tokio::task::spawn_blocking(move || {
             Snapshot::capture(
@@ -60,8 +63,7 @@ impl Client {
                 &env::temp_dir(),
             )
         })
-        .await
-        .map_err(io::Error::other)??;
+        .await??;
         let identity = snapshot.tree().identity()?;
         let expected_entries = snapshot.tree().entries.len();
         let expected_bytes = snapshot.size_bytes();
@@ -90,8 +92,8 @@ impl Client {
                 };
                 let write_handle = tokio::runtime::Handle::current();
                 let read_handle = write_handle.clone();
-                tokio::task::spawn_blocking(move || -> io::Result<Receipt> {
-                    thread::scope(|scope| -> io::Result<Receipt> {
+                tokio::task::spawn_blocking(move || -> Result<Receipt> {
+                    thread::scope(|scope| -> Result<Receipt> {
                         let sender_stop = cancel.clone();
                         let sending = Builder::new()
                             .name("copy-upload".into())
@@ -117,12 +119,12 @@ impl Client {
 
                         let (sent, mut writer) = sending
                             .join()
-                            .map_err(|_| io::Error::other("copy sender stopped unexpectedly"))?;
+                            .map_err(|_| Error::internal("copy sender stopped unexpectedly"))?;
                         let receipt = match received {
                             Ok(reply) => response(reply)?,
                             Err(error) => {
                                 sent?;
-                                return Err(error);
+                                return Err(error.into());
                             }
                         };
                         write_frame(
@@ -137,8 +139,7 @@ impl Client {
                         Ok(receipt)
                     })
                 })
-                .await
-                .map_err(io::Error::other)??
+                .await??
             }
         };
         if receipt.request_id != id
@@ -146,7 +147,7 @@ impl Client {
             || receipt.entries != expected_entries
             || receipt.bytes != expected_bytes
         {
-            return Err(io::Error::other(
+            return Err(Error::conflict(
                 "copy receipt does not match the original upload",
             ));
         }
@@ -160,7 +161,7 @@ impl Client {
         expected_attempt: Option<AttemptId>,
         source: Vec<u8>,
         destination: &Path,
-    ) -> io::Result<Receipt> {
+    ) -> Result<Receipt> {
         let destination = local_path(destination)?;
         let request = CopyRequest {
             expected_attempt,
@@ -171,9 +172,9 @@ impl Client {
         };
         let Connection::Stream { stream, drain } = self.copy_connection(resource, &request).await?
         else {
-            return Err(io::Error::other("download did not open a transfer stream"));
+            return Err(Error::internal("download did not open a transfer stream"));
         };
-        tokio::task::spawn_blocking(move || -> io::Result<Receipt> {
+        tokio::task::spawn_blocking(move || -> Result<Receipt> {
             let mut wire = SyncIoBridge::new(stream);
             let snapshot = Snapshot::receive(&mut wire, &env::temp_dir())?;
             snapshot.verify_source(&source)?;
@@ -183,7 +184,7 @@ impl Client {
                 || receipt.entries != snapshot.tree().entries.len()
                 || receipt.bytes != snapshot.size_bytes()
             {
-                return Err(io::Error::other(
+                return Err(Error::conflict(
                     "copy receipt differs from the received snapshot",
                 ));
             }
@@ -204,23 +205,18 @@ impl Client {
             }
             Ok(receipt)
         })
-        .await
-        .map_err(io::Error::other)?
+        .await?
     }
 
-    async fn copy_connection(
-        &self,
-        resource: &str,
-        request: &CopyRequest,
-    ) -> io::Result<Connection> {
+    async fn copy_connection(&self, resource: &str, request: &CopyRequest) -> Result<Connection> {
         match self.copy_response(resource, request).await? {
             CopyResponse::Local(connection) => Ok(connection),
-            CopyResponse::Proxy(bytes) => match tokio::time::timeout(
-                Duration::from_secs(45),
+            CopyResponse::Proxy(bytes) => match host::with_deadline(
+                COPY_SETUP_TIMEOUT,
+                "delegated copy setup",
                 super::direct::copy(self, &bytes, request),
             )
-            .await
-            .map_err(io::Error::other)??
+            .await??
             {
                 super::direct::Copy::Stream(stream) => Ok(Connection::Stream {
                     stream,
@@ -231,95 +227,42 @@ impl Client {
         }
     }
 
-    async fn copy_response(
-        &self,
-        resource: &str,
-        request: &CopyRequest,
-    ) -> io::Result<CopyResponse> {
+    async fn copy_response(&self, resource: &str, request: &CopyRequest) -> Result<CopyResponse> {
         // A stopped copy may prepare its management image before returning a route.
-        tokio::time::timeout(Duration::from_secs(45), async {
-            let bytes = serde_json::to_vec(request).map_err(io::Error::other)?;
-            let stream = self.connect().await?;
-            let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
-                .await
-                .map_err(io::Error::other)?;
-            tokio::spawn(async move {
-                let _ = connection.with_upgrades().await;
-            });
-            let request = Request::builder()
-                .method(Method::POST)
-                .uri(resource)
-                .header("Host", "cell")
-                .header(crate::api::VERSION_HEADER, crate::api::VERSION)
-                .header("Connection", "upgrade")
-                .header("Upgrade", "cell-files-v1")
-                .header(crate::cluster::attachments::direct::HEADER, "1")
-                .header("Content-Type", "application/json")
-                .header("Content-Length", bytes.len())
-                .body(Full::new(Bytes::from(bytes)))
-                .map_err(io::Error::other)?;
-            let mut reply = sender
-                .send_request(request)
-                .await
-                .map_err(io::Error::other)?;
-            let status = reply.status();
-            if reply
-                .headers()
-                .get(crate::cluster::attachments::direct::HEADER)
-                .is_some_and(|v| v == "1")
-            {
-                if status != StatusCode::ACCEPTED {
-                    return Err(io::Error::other("invalid delegated copy status"));
+        let bytes = serde_json::to_vec(request)?;
+        let request = exchange::build(
+            exchange::upgrade_request(self.request(Method::POST, resource), FILES_UPGRADE)
+                .header(CONTENT_TYPE, "application/json")
+                .header(CONTENT_LENGTH, bytes.len()),
+            Full::new(Bytes::from(bytes)),
+        )?;
+        host::with_deadline(
+            COPY_SETUP_TIMEOUT,
+            "copy setup (retry the original request ID to inspect its receipt)",
+            async {
+                let reply = self.exchange(request).await?;
+                if reply.delegated() {
+                    return Ok(CopyResponse::Proxy(reply.delegation().await?.to_vec()));
                 }
 
-                let bytes = Limited::new(reply.into_body(), 64 * 1024)
-                    .collect()
-                    .await
-                    .map_err(io::Error::other)?
-                    .to_bytes();
-                return Ok(CopyResponse::Proxy(bytes.to_vec()));
-            }
-
-            if status == StatusCode::SWITCHING_PROTOCOLS {
-                if reply
-                    .headers()
-                    .get("upgrade")
-                    .is_none_or(|value| value != "cell-files-v1")
-                {
-                    return Err(io::Error::other("unsupported file-copy streaming protocol"));
+                match reply.status() {
+                    StatusCode::SWITCHING_PROTOCOLS => {
+                        Ok(CopyResponse::Local(Connection::Stream {
+                            stream: reply.upgraded(FILES_UPGRADE).await?,
+                            drain: false,
+                        }))
+                    }
+                    StatusCode::OK => {
+                        let body = reply.body(cell_protocol::MAX_FRAME_BYTES).await?;
+                        Ok(CopyResponse::Local(Connection::Complete(response(
+                            serde_json::from_slice(&body)?,
+                        )?)))
+                    }
+                    _ => Err(reply.rejection().await),
                 }
-                return Ok(CopyResponse::Local(Connection::Stream {
-                    stream: Box::new(TokioIo::new(
-                        hyper::upgrade::on(&mut reply)
-                            .await
-                            .map_err(io::Error::other)?,
-                    )),
-                    drain: false,
-                }));
-            }
-
-            let body = Limited::new(reply.into_body(), cell_protocol::MAX_FRAME_BYTES)
-                .collect()
-                .await
-                .map_err(io::Error::other)?
-                .to_bytes();
-            if status == StatusCode::OK {
-                return Ok(CopyResponse::Local(Connection::Complete(response(
-                    serde_json::from_slice(&body).map_err(io::Error::other)?,
-                )?)));
-            }
-            Err(io::Error::other(format!(
-                "copy API {status}: {}",
-                String::from_utf8_lossy(&body)
-            )))
-        })
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "copy setup timed out; retry the original request ID to inspect its receipt",
-            )
-        })?
+            },
+        )
+        .await?
     }
 }
 
@@ -397,16 +340,16 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for CopyStream<W> {
     }
 }
 
-fn response(response: Response) -> io::Result<Receipt> {
+fn response(response: Response) -> Result<Receipt> {
     match response {
         Response::Complete { receipt } => Ok(receipt),
-        Response::Rejected { message } => Err(io::Error::other(format!(
+        Response::Rejected { message } => Err(Error::internal(format!(
             "copy rejected before publication: {message}"
         ))),
-        Response::Uncertain { message } => Err(io::Error::other(format!(
+        Response::Uncertain { message } => Err(Error::internal(format!(
             "copy outcome uncertain; original request will not replay: {message}"
         ))),
-        Response::Ready => Err(io::Error::other("unexpected copy completion response")),
+        Response::Ready => Err(Error::internal("unexpected copy completion response")),
     }
 }
 

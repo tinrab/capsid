@@ -240,7 +240,7 @@ fn test_http_waiting_client_disconnect_releases_demand_and_body_reservation() ->
 }
 
 #[test]
-fn test_http_response_lease_survives_withdrawal_until_the_stream_ends() -> io::Result<()> {
+fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("guest.sock");
     let guest = UnixListener::bind(&path)?;

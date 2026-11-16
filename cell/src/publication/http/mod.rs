@@ -1,5 +1,4 @@
 mod forward;
-mod transport;
 
 use std::{
     collections::BTreeMap,
@@ -142,7 +141,7 @@ impl Shared {
         self.counts().last_error = Some(format!("{}: {:?}", failure.as_str(), error.category()));
     }
 
-    fn admit(self: &Arc<Self>) -> Result<Lease, StatusCode> {
+    fn admit(self: &Arc<Self>) -> Result<Admission, StatusCode> {
         let mut counts = self.counts();
         if !counts.accepting {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -156,7 +155,7 @@ impl Shared {
             .try_acquire_many_owned(self.limits.body_bytes)
             .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
         counts.waiting += 1;
-        Ok(Lease {
+        Ok(Admission {
             clock: None,
             shared: Arc::clone(self),
             attempt: None,
@@ -167,14 +166,14 @@ impl Shared {
 
 // A request admitted by the publisher: counted as waiting until it selects an
 // attempt, then as active against that attempt.
-struct Lease {
+struct Admission {
     clock: Option<Clock>,
     shared: Arc<Shared>,
     attempt: Option<AttemptId>,
     _body: OwnedSemaphorePermit,
 }
 
-impl Lease {
+impl Admission {
     fn select(
         &mut self,
         binding: &PublishedPort,
@@ -214,7 +213,7 @@ impl Lease {
     }
 }
 
-impl Drop for Lease {
+impl Drop for Admission {
     fn drop(&mut self) {
         if let Some(clock) = &self.clock {
             let mut deadline = lock(clock);

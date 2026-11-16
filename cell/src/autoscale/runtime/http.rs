@@ -1,8 +1,9 @@
-use std::{cmp::Ordering, io, path::Path};
+use std::{cmp::Ordering, path::Path};
 
 use crate::{
     autoscale::{Control, Demand, Direction, HttpDemand, Progress, Source},
     domain::restart::BootTime,
+    error::{Error, Result},
     publication,
     store::ControllerStore,
     workload::Workload,
@@ -15,10 +16,10 @@ pub(crate) fn observe(
     control: &mut Control,
     floor: BootTime,
     now: &BootTime,
-) -> io::Result<Option<u16>> {
+) -> Result<Option<u16>> {
     let targets = super::ready_targets(store, workload)?;
     if workload.desired_replicas == 0 && !store.list_workload_instances(workload.id)?.is_empty() {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "waiting for owned HTTP worker termination and disk cleanup",
         ));
     }
@@ -27,16 +28,16 @@ pub(crate) fn observe(
     if sample.targets.len() != targets.len()
         || !sample.targets.iter().all(|target| targets.contains(target))
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "HTTP observation does not cover current ready attempts",
         ));
     }
 
     let http = sample
         .http
-        .ok_or_else(|| io::Error::other("publisher does not supply HTTP accounting"))?;
+        .ok_or_else(|| Error::internal("publisher does not supply HTTP accounting"))?;
     if !http.accepting || http.policy_generation != control.generation {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "publisher has not acknowledged the current HTTP policy",
         ));
     }
@@ -45,7 +46,7 @@ pub(crate) fn observe(
         .active
         .values()
         .try_fold(0u32, |sum, count| sum.checked_add(*count))
-        .ok_or_else(|| io::Error::other("HTTP activity count overflow"))?;
+        .ok_or_else(|| Error::internal("HTTP activity count overflow"))?;
     let demand = HttpDemand {
         publisher: sample.process,
         route_generation: sample.route_generation,
@@ -75,7 +76,7 @@ pub(crate) fn observe(
         concurrency_per_replica,
     } = control.policy.source
     else {
-        return Err(io::Error::other("HTTP policy changed"));
+        return Err(Error::internal("HTTP policy changed"));
     };
     let needed = (u64::from(demand.waiting) + u64::from(demand.active))
         .div_ceil(u64::from(concurrency_per_replica));
@@ -149,7 +150,7 @@ mod tests {
             "metrics":{"version":versions::STATE,"collected_at":now},
             "http":{"limits":crate::workload::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         host::atomic_json(&directory.join("status.json"), &snapshot)?;
-        runtime.one(root.path(), &mut store, policy.clone(), &now)?;
+        runtime.scale(root.path(), &mut store, policy.clone(), &now)?;
         assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         snapshot["http"]["policy_generation"] = policy.generation.into();
         for elapsed in [1, 1001] {
@@ -158,13 +159,13 @@ mod tests {
             }
             host::atomic_json(&directory.join("status.json"), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
-            runtime.one(root.path(), &mut store, current, &now.after(elapsed))?;
+            runtime.scale(root.path(), &mut store, current, &now.after(elapsed))?;
             assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         }
         snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(1002))?;
         host::atomic_json(&directory.join("status.json"), &snapshot)?;
         let current = store_policy(&store, workload.id)?;
-        runtime.one(root.path(), &mut store, current, &now.after(1002))?;
+        runtime.scale(root.path(), &mut store, current, &now.after(1002))?;
         let accepted = store.find_workload("api")?;
         assert_eq!(accepted.desired_replicas, 1);
         let launch = accepted.replicas[0].run_request;
@@ -179,7 +180,7 @@ mod tests {
             snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(elapsed))?;
             host::atomic_json(&directory.join("status.json"), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
-            restarted.one(root.path(), &mut store, current, &now.after(elapsed))?;
+            restarted.scale(root.path(), &mut store, current, &now.after(elapsed))?;
             let pending = store.find_workload("api")?;
             assert_eq!(pending.desired_replicas, 1);
             assert_eq!(pending.replicas[0].run_request, launch);

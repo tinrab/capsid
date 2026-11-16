@@ -45,7 +45,7 @@ impl Endpoint {
     pub fn client(&self) -> io::Result<Client> {
         match self {
             Self::Unix { socket } => Ok(Client::new(socket.clone())),
-            Self::Ssh { endpoint } => Client::ssh(endpoint.clone()),
+            Self::Ssh { endpoint } => Ok(Client::ssh(endpoint.clone())?),
         }
     }
 }

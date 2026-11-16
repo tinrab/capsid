@@ -59,7 +59,7 @@ fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -
         generation: old.map_or(0, |old| old.generation + 1),
         targets,
     };
-    mirror(root, id, &route)
+    Ok(mirror(root, id, &route)?)
 }
 
 #[test]

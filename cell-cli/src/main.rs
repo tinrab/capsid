@@ -423,8 +423,7 @@ async fn remote_transport(socket: &Path) -> io::Result<()> {
                 ),
             )
         })?;
-    let mut framed =
-        cell::client::ssh::framing::Framed::new(tokio::io::stdin(), tokio::io::stdout());
+    let mut framed = cell::client::ssh::Framed::new(tokio::io::stdin(), tokio::io::stdout());
     tokio::io::copy_bidirectional(&mut stream, &mut framed).await?;
     Ok(())
 }

@@ -6,6 +6,7 @@ use std::{
 use cell::{
     client::Client,
     domain::{IdempotentRequest, RequestId},
+    error::Category,
     template::{CreateRequest, Inspection, State},
 };
 use clap::Subcommand;
@@ -66,7 +67,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
                     Ok(inspection) => break inspection,
                     Err(error)
                         if !detach
-                            && error.kind() == io::ErrorKind::WouldBlock
+                            && error.category() == Category::Busy
                             && Instant::now() < deadline =>
                     {
                         if !wait_reported {
@@ -76,7 +77,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
 
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.into()),
                 }
             };
             while !detach && inspection.record.state == State::Creating {

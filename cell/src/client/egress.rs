@@ -1,103 +1,78 @@
-use std::io;
-
-use axum::{
-    body::Bytes,
-    http::{Method, Request},
-};
 use http_body_util::{BodyExt, Full};
-use hyper::client::conn::http1;
-use hyper_util::rt::TokioIo;
+use hyper::{
+    Method, StatusCode,
+    body::Bytes,
+    header::{CONNECTION, CONTENT_ENCODING, CONTENT_TYPE},
+};
 use zeroize::Zeroizing;
 
-use super::Client;
+use super::{Client, exchange};
 use crate::{
     egress::{gateway::AUTHORITY_TIMEOUT, grants::CredentialRequest},
+    error::{Error, Result},
+    host,
     secrets::Value,
 };
 
+const CREDENTIAL_VERSION_HEADER: &str = "x-cell-credential-version";
+const MAX_CREDENTIAL_BYTES: usize = 4096;
+
 impl Client {
-    pub(crate) async fn egress_credential(&self, value: &CredentialRequest) -> io::Result<Value> {
-        tokio::time::timeout(AUTHORITY_TIMEOUT, async {
-            let socket = self.connect().await?;
-            let (mut sender, connection) = http1::Builder::new()
-                .max_headers(16)
-                .max_buf_size(16 * 1024)
-                .handshake(TokioIo::new(socket))
-                .await
-                .map_err(|_| io::Error::other("credential authority connection failed"))?;
-            let operation = async {
-                let request = Request::builder()
-                    .method(Method::POST)
-                    .uri("/v1/egress/credential")
-                    .header("host", "cell")
-                    .header("connection", "close")
-                    .header("content-type", "application/json")
-                    .body(Full::new(Bytes::from(
-                        serde_json::to_vec(value).map_err(io::Error::other)?,
-                    )))
-                    .map_err(io::Error::other)?;
-                let response = sender
-                    .send_request(request)
-                    .await
-                    .map_err(|_| io::Error::other("credential authority unavailable"))?;
-                drop(sender);
-                if response.status() != axum::http::StatusCode::OK {
-                    return Err(io::Error::new(
-                        match response.status().as_u16() {
-                            400 => io::ErrorKind::InvalidInput,
-                            403 => io::ErrorKind::PermissionDenied,
-                            409 => io::ErrorKind::AlreadyExists,
-                            429 => io::ErrorKind::WouldBlock,
-                            _ => io::ErrorKind::NotConnected,
-                        },
-                        "broker credential delivery denied or unavailable",
-                    ));
-                }
+    pub(crate) async fn egress_credential(&self, value: &CredentialRequest) -> Result<Value> {
+        let request = exchange::build(
+            self.request(Method::POST, "/v1/egress/credential")
+                .header(CONNECTION, "close")
+                .header(CONTENT_TYPE, "application/json"),
+            Full::new(Bytes::from(serde_json::to_vec(value)?)),
+        )?;
+        host::with_deadline(AUTHORITY_TIMEOUT, "credential authority", async {
+            let reply = self.exchange(request).await?;
+            if reply.status() != StatusCode::OK {
+                return Err(reply.rejection().await);
+            }
 
-                if response
-                    .headers()
-                    .get("content-type")
+            let headers = reply.response.headers();
+            if headers
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                != Some("application/octet-stream")
+                || headers
+                    .get(CREDENTIAL_VERSION_HEADER)
                     .and_then(|value| value.to_str().ok())
-                    != Some("application/octet-stream")
-                    || response
-                        .headers()
-                        .get("x-cell-credential-version")
-                        .and_then(|value| value.to_str().ok())
-                        != Some("1")
-                    || response.headers().contains_key("content-encoding")
-                {
-                    return Err(io::Error::other("invalid credential authority response"));
-                }
+                    != Some("1")
+                || headers.contains_key(CONTENT_ENCODING)
+            {
+                return Err(Error::internal("invalid credential authority response"));
+            }
 
-                let mut body = response.into_body();
-                let mut bytes = Zeroizing::new(Vec::with_capacity(4096));
-                while let Some(frame) = body.frame().await {
-                    let frame =
-                        frame.map_err(|_| io::Error::other("credential delivery interrupted"))?;
-                    let Some(data) = frame.data_ref() else {
-                        return Err(io::Error::other("credential trailers unsupported"));
-                    };
-                    if bytes.len().saturating_add(data.len()) > 4096 {
-                        return Err(io::Error::other("credential delivery exceeds header bound"));
-                    }
-
-                    bytes.extend_from_slice(data);
-                }
-
-                if bytes.is_empty() || !bytes.iter().all(|byte| (33..=126).contains(byte)) {
-                    return Err(io::Error::other("invalid credential header value"));
-                }
-                Ok(Value::read_from(bytes.as_slice())?)
-            };
-            let (_, result) = tokio::join!(connection, operation);
-            result
+            read_credential(reply).await
         })
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "credential authority deadline expired",
-            )
-        })?
+        .await?
     }
+}
+
+// Reads the credential into memory that is erased on drop, never into a
+// buffer that could outlive it.
+async fn read_credential(reply: exchange::Reply) -> Result<Value> {
+    let exchange::Reply { response, .. } = reply;
+    let mut body = response.into_body();
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_CREDENTIAL_BYTES));
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|error| {
+            Error::internal("credential delivery interrupted").with_source(error)
+        })?;
+        let Some(data) = frame.data_ref() else {
+            return Err(Error::internal("credential trailers unsupported"));
+        };
+        if bytes.len().saturating_add(data.len()) > MAX_CREDENTIAL_BYTES {
+            return Err(Error::internal("credential delivery exceeds header bound"));
+        }
+
+        bytes.extend_from_slice(data);
+    }
+
+    if bytes.is_empty() || !bytes.iter().all(|byte| (33..=126).contains(byte)) {
+        return Err(Error::internal("invalid credential header value"));
+    }
+    Value::read_from(bytes.as_slice())
 }

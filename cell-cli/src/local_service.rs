@@ -284,7 +284,7 @@ async fn readiness(
             return Ok(false);
         };
         let client = Client::for_local_process(socket.to_owned(), pid);
-        let raw: serde_json::Value = match client.get("/v1/health").await {
+        let raw: serde_json::Value = match client.get("/v1/health").await.map_err(io::Error::from) {
             Ok(value) => value,
             Err(error)
                 if matches!(
