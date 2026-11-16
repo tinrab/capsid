@@ -139,7 +139,7 @@ async fn test_expired_peer_credentials_rebind_before_installation_and_replay_wit
         let original = fs::read(worker.membership())?;
         let journal = fs::read(worker.worker_db())?;
         let peer = cell_p2p::Identity::load(&worker.join("peer"))?.peer_id();
-        let request = recovery_request_as(&worker, false, role)?;
+        let request = recovery_request_as(&worker, PendingRequest::Resume, role)?;
         let response = service
             .recover_credentials(root.path().to_owned(), request)
             .await?;
@@ -177,7 +177,7 @@ async fn test_expired_peer_credentials_rebind_before_installation_and_replay_wit
 async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publication() -> Result {
     let (root, service, worker) = fixture_transport(2 * CERT_SECONDS, Role::Worker, true).await?;
     let original = fs::read(worker.membership())?;
-    let request = recovery_request(&worker, false)?;
+    let request = recovery_request(&worker, PendingRequest::Resume)?;
     let response = service
         .recover_credentials(root.path().to_owned(), request)
         .await?;
@@ -218,8 +218,8 @@ async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_w
     let journal = fs::read(worker.worker_db())?;
     assert!(cluster::probe(&worker).await.is_err());
     assert!(cluster::renew(&worker).await.is_err());
-    let request = recovery_request(&worker, false)?;
-    assert!(recovery_request(&worker, false)? == request);
+    let request = recovery_request(&worker, PendingRequest::Resume)?;
+    assert!(recovery_request(&worker, PendingRequest::Resume)? == request);
     let pending = fs::read(worker.recovery_pending())?;
     let response = service
         .recover_credentials(root.path().to_owned(), request.clone())
@@ -254,7 +254,7 @@ async fn test_superseded_recovery_receipts_never_reactivate_old_credentials_and_
 -> Result {
     let (root, service, worker) = fixture(0).await?;
     let old = load_membership(&worker)?;
-    let request = recovery_request(&worker, false)?;
+    let request = recovery_request(&worker, PendingRequest::Resume)?;
     let first = service
         .recover_credentials(root.path().to_owned(), request.clone())
         .await?;
@@ -267,7 +267,7 @@ async fn test_superseded_recovery_receipts_never_reactivate_old_credentials_and_
             .await
             .is_err()
     );
-    let next = recovery_request(&worker, true)?;
+    let next = recovery_request(&worker, PendingRequest::Replace)?;
     assert!(next != request);
     let second = service
         .recover_credentials(root.path().to_owned(), next)
@@ -289,7 +289,7 @@ async fn test_failed_recovery_transaction_preserves_the_original_credential_and_
 {
     let (root, service, worker) = fixture(0).await?;
     let old = load_membership(&worker)?;
-    let request = recovery_request(&worker, false)?;
+    let request = recovery_request(&worker, PendingRequest::Resume)?;
     let identity = transport::identity(root.path())?;
     let registry = Registry::open(&root.path().join("cluster"), &identity)?;
     registry.connection.execute_batch_unreplicated(
@@ -328,7 +328,7 @@ async fn test_foreign_requests_wrong_response_keys_and_revoked_workers_cannot_ch
 -> Result {
     let (root, service, worker) = fixture(0).await?;
     let original = fs::read(worker.membership())?;
-    let request = recovery_request(&worker, false)?;
+    let request = recovery_request(&worker, PendingRequest::Resume)?;
     let mut foreign = request.clone();
     foreign.cluster = ClusterId::new();
     assert!(
@@ -363,9 +363,9 @@ async fn test_worker_lock_protects_preparation_and_installation_and_public_reque
 -> Result {
     let (root, service, worker) = fixture(0).await?;
     let guard = lock(&worker)?;
-    assert!(recovery_request(&worker, false).is_err());
+    assert!(recovery_request(&worker, PendingRequest::Resume).is_err());
     drop(guard);
-    let request = recovery_request(&worker, false)?;
+    let request = recovery_request(&worker, PendingRequest::Resume)?;
     let encoded = serde_json::to_string(&request)?;
     assert!(!encoded.contains("PRIVATE KEY"));
     let response = service
@@ -400,8 +400,8 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
     .into_iter()
     .collect::<std::result::Result<Vec<_>, _>>()?;
     assert!(cluster::proxy::probe(&proxy).await.is_err());
-    let request = cluster::proxy::recovery_request(&proxy, false)?;
-    assert!(cluster::proxy::recovery_request(&proxy, false)? == request);
+    let request = cluster::proxy::recovery_request(&proxy, PendingRequest::Resume)?;
+    assert!(cluster::proxy::recovery_request(&proxy, PendingRequest::Resume)? == request);
     assert!(!serde_json::to_string(&request)?.contains("PRIVATE KEY"));
     assert!(cluster::proxy::renew(&proxy).await.is_err());
     let response = service
@@ -467,10 +467,10 @@ async fn test_proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_a
     let (root, service, proxy) = fixture_as(0, Role::Proxy).await?;
     let original = fs::read(proxy.membership())?;
     let guard = lock(&proxy)?;
-    assert!(cluster::proxy::recovery_request(&proxy, false).is_err());
+    assert!(cluster::proxy::recovery_request(&proxy, PendingRequest::Resume).is_err());
     drop(guard);
-    assert!(recovery_request(&proxy, false).is_err());
-    let request = cluster::proxy::recovery_request(&proxy, false)?;
+    assert!(recovery_request(&proxy, PendingRequest::Resume).is_err());
+    let request = cluster::proxy::recovery_request(&proxy, PendingRequest::Resume)?;
     let response = service
         .recover_credentials(root.path().into(), request)
         .await?;
@@ -494,11 +494,11 @@ async fn test_proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_a
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_superseded_proxy_recovery_and_revocation_never_reactivate_old_keys() -> Result {
     let (root, service, proxy) = fixture_as(0, Role::Proxy).await?;
-    let first_request = cluster::proxy::recovery_request(&proxy, false)?;
+    let first_request = cluster::proxy::recovery_request(&proxy, PendingRequest::Resume)?;
     let first = service
         .recover_credentials(root.path().into(), first_request.clone())
         .await?;
-    let next = cluster::proxy::recovery_request(&proxy, true)?;
+    let next = cluster::proxy::recovery_request(&proxy, PendingRequest::Replace)?;
     let second = service
         .recover_credentials(root.path().into(), next.clone())
         .await?;

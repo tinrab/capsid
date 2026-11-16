@@ -11,18 +11,24 @@ use crate::{
     host,
 };
 
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(3);
+
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
+
+const USER_TIMEOUT: Duration = Duration::from_secs(8);
+
 pub(crate) fn configure_socket(socket: &tokio::net::TcpStream) -> io::Result<()> {
     let options = socket2::SockRef::from(socket);
     options.set_tcp_nodelay(true)?;
     options.set_tcp_keepalive(
         &socket2::TcpKeepalive::new()
-            .with_time(Duration::from_secs(3))
-            .with_interval(Duration::from_secs(1))
+            .with_time(KEEPALIVE_IDLE)
+            .with_interval(KEEPALIVE_INTERVAL)
             .with_retries(3),
     )?;
     // Bound stalled writes as well as idle, silently disconnected peers.
     // TCP_USER_TIMEOUT also bounds failed keepalive probes on Linux.
-    options.set_tcp_user_timeout(Some(Duration::from_secs(8)))
+    options.set_tcp_user_timeout(Some(USER_TIMEOUT))
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]

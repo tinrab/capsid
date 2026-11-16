@@ -22,7 +22,7 @@ use crate::{
     domain::{AttemptId, ClusterId, InstanceId, NodeId},
     error::{Error, Result},
     host,
-    net::{read_frame, write_frame},
+    net::{SESSION_LIFETIME, read_frame, write_frame},
     node::Destination,
     versions,
 };
@@ -33,6 +33,9 @@ const CERT_TTL: i64 = 60;
 const SCOPE: &str = "attachment";
 const DRAIN: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+const CLAIM_TTL: Duration = Duration::from_secs(10);
+const MANAGED_CLAIM_TTL: Duration = Duration::from_secs(45);
+const REAP_INTERVAL: Duration = Duration::from_millis(500);
 
 // A valid check may use the full control request budget after its polling delay.
 const LEASE: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs(2));
@@ -256,7 +259,11 @@ impl Broker {
         }
 
         let managed = matches!(delegation.ticket.operation, Operation::ManagedCopy { .. });
-        let pending = Duration::from_secs(if managed { 45 } else { 10 });
+        let pending = if managed {
+            MANAGED_CLAIM_TTL
+        } else {
+            CLAIM_TTL
+        };
         let limit = Instant::now()
             + if matches!(
                 delegation.ticket.operation,
@@ -264,7 +271,7 @@ impl Broker {
             ) {
                 cell_protocol::copy::DEADLINE
             } else {
-                Duration::from_secs(24 * 3600)
+                SESSION_LIFETIME
             };
         let retained = delegation.ticket.clone();
         entries.insert(
@@ -290,14 +297,35 @@ impl Broker {
         let stop = self.stop.clone();
         self.tasks.spawn(async move {
             loop {
-                tokio::select! {_=stop.cancelled()=>break,_=tokio::time::sleep(Duration::from_millis(500))=>{}}
-                let Some(broker)=broker.upgrade() else {break;};
-                let mut entries = host::lock(&broker.entries);
-                let Some(entry)=entries.get(&id) else {break;};
-                if entry.deadline<=Instant::now() {if let Some(entry)=entries.remove(&id){entry.cancel.cancel();}break;}
+                tokio::select! {
+                    () = stop.cancelled() => break,
+                    () = tokio::time::sleep(REAP_INTERVAL) => {}
+                }
+                let Some(broker) = broker.upgrade() else {
+                    break;
+                };
+                if !broker.reap(id) {
+                    break;
+                }
             }
         });
         Ok(delegation)
+    }
+
+    // Expires a direct ticket at its deadline; returns whether it is still held.
+    fn reap(&self, id: Uuid) -> bool {
+        let mut entries = host::lock(&self.entries);
+        let Some(entry) = entries.get(&id) else {
+            return false;
+        };
+        if entry.deadline > Instant::now() {
+            return true;
+        }
+
+        if let Some(entry) = entries.remove(&id) {
+            entry.cancel.cancel();
+        }
+        false
     }
 
     pub(crate) fn direct_target(&self, request: &Request) -> Result<(Target, Access, Plan)> {

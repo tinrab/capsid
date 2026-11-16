@@ -10,8 +10,11 @@ pub use runtime::{Status, release, serve, status};
 use super::{MemberInfo, Role, membership};
 use crate::error::Result;
 
-pub fn recovery_request(root: &Path, replace_pending: bool) -> Result<super::RecoveryRequest> {
-    super::credential_recovery::recovery_request_as(root, replace_pending, Role::Proxy)
+pub fn recovery_request(
+    root: &Path,
+    pending: super::PendingRequest,
+) -> Result<super::RecoveryRequest> {
+    super::credential_recovery::recovery_request_as(root, pending, Role::Proxy)
 }
 
 pub async fn recover(root: &Path, certificate: super::RecoveryCertificate) -> Result<MemberInfo> {

@@ -122,7 +122,10 @@ pub async fn run(command: Commands) -> io::Result<()> {
             replace_pending,
         } => {
             let file = JsonFile::create(&output)?;
-            let request = cell::cluster::proxy::recovery_request(&state_dir, replace_pending)?;
+            let request = cell::cluster::proxy::recovery_request(
+                &state_dir,
+                crate::pending_request(replace_pending),
+            )?;
             file.publish(&request)?;
             writeln!(
                 crate::output::stdout(),

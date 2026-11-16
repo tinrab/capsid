@@ -15,7 +15,7 @@ use std::{
 
 use tokio::sync::Semaphore;
 
-pub(crate) use client::{attachment_connect, request, request_bytes};
+pub(crate) use client::{any_controller, attachment_connect, request, request_bytes};
 pub(crate) use route::{Route, Traffic};
 pub use service::Service;
 #[cfg(test)]

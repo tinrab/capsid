@@ -54,21 +54,16 @@ pub(crate) async fn connect(root: &Path, session: Session, source: Source) -> Re
     let member = load_membership(root)?;
     let config = Arc::new(pki::client(&member.cluster, Some(member.credentials()))?);
     // Only the leader serves workspace data; try each controller in turn.
-    let mut last = None;
-    for target in &member.cluster.controllers {
-        let opened = async {
+    let info = &member.cluster;
+    transport::any_controller(info, |target| {
+        let config = Arc::clone(&config);
+        async move {
             let route = Route::WorkspaceData;
-            let stream = transport::connect(&member.cluster, *target, route.traffic()).await?;
+            let stream = transport::connect(info, target, route.traffic()).await?;
             let name = rustls::pki_types::ServerName::IpAddress(target.0.ip().into());
-            let tls = TlsConnector::from(Arc::clone(&config))
-                .connect(name, stream)
-                .await?;
-            Ok::<_, Error>(data::http_open(tls, route.path(), &Request { session, source }).await?)
-        };
-        match opened.await {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last = Some(error),
+            let tls = TlsConnector::from(config).connect(name, stream).await?;
+            Ok(data::http_open(tls, route.path(), &Request { session, source }).await?)
         }
-    }
-    Err(last.unwrap_or_else(|| Error::busy("no controller is known")))
+    })
+    .await
 }

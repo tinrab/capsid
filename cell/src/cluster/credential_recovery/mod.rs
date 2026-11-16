@@ -53,19 +53,25 @@ struct Pending {
     key: String,
 }
 
-pub fn recovery_request(root: &Path, replace_pending: bool) -> Result<RecoveryRequest> {
-    recovery_request_as(root, replace_pending, Role::Worker)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingRequest {
+    Resume,
+    Replace,
+}
+
+pub fn recovery_request(root: &Path, pending: PendingRequest) -> Result<RecoveryRequest> {
+    recovery_request_as(root, pending, Role::Worker)
 }
 
 pub(crate) fn recovery_request_as(
     root: &Path,
-    replace_pending: bool,
+    replace: PendingRequest,
     role: Role,
 ) -> Result<RecoveryRequest> {
     let _lock = lock(root)?;
     let membership = load_membership_as(root, role)?;
     let path = root.recovery_pending();
-    let pending: Pending = if present(&path)? && !replace_pending {
+    let pending: Pending = if present(&path)? && replace == PendingRequest::Resume {
         private_read(&path)?
     } else {
         let key = KeyPair::generate()?;

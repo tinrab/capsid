@@ -34,7 +34,9 @@ use std::{
 
 use cell_protocol::read_bounded;
 pub use controllers::join_controller;
-pub use credential_recovery::{RecoveryCertificate, RecoveryRequest, recover, recovery_request};
+pub use credential_recovery::{
+    PendingRequest, RecoveryCertificate, RecoveryRequest, recover, recovery_request,
+};
 pub(crate) use dispatch::{
     Request as ControlRequest, execute as execute_control, placement_candidates,
     require_secret_worker, require_worker, worker_inventory,

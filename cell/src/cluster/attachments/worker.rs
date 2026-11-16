@@ -39,6 +39,8 @@ const IMAGE_INTERVAL: Duration = Duration::from_millis(100);
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
+const GUEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
 const RELAY_BUFFER_BYTES: usize = 8192;
 
 pub(crate) struct Attachments {
@@ -336,7 +338,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> Result<
         )),
         Operation::Copy { request_id, action } => {
             action.validate()?;
-            let mut wire = socket.connect(cell_protocol::ports::COPY, Duration::from_secs(2))?;
+            let mut wire = socket.connect(cell_protocol::ports::COPY, GUEST_CONNECT_TIMEOUT)?;
             cell_protocol::write_frame(
                 &mut wire,
                 &copy::Request {
@@ -370,7 +372,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> Result<
             Ok(Prepared::Result(bytes))
         }
         Operation::Attach { exec_id, offset } => {
-            let mut wire = socket.connect(cell_protocol::ports::SESSION, Duration::from_secs(2))?;
+            let mut wire = socket.connect(cell_protocol::ports::SESSION, GUEST_CONNECT_TIMEOUT)?;
             cell_protocol::write_frame(
                 &mut wire,
                 &cell_protocol::session::Attach {

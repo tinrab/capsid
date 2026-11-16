@@ -19,6 +19,13 @@ use crate::{
     store::WorkerJournal,
 };
 
+const RETRY_DELAY: Duration = Duration::from_millis(250);
+
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+// A delivery outlives its request timeout slightly so its own error is reported.
+const DELIVERY_GRACE: Duration = Duration::from_millis(250);
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
@@ -127,7 +134,7 @@ impl Source {
                         state.error = Some(
                             "secret launch is waiting for authorized controller delivery".into(),
                         );
-                        state.next_request = Instant::now() + Duration::from_millis(250);
+                        state.next_request = Instant::now() + RETRY_DELAY;
                         return Err(pending(
                             "secret launch is waiting for authorized controller delivery",
                         ));
@@ -148,18 +155,16 @@ impl Source {
         let selected = instance.clone();
         let (reply, response) = tokio::sync::oneshot::channel();
         let task = self.runtime.spawn(async move {
-            let result = tokio::time::timeout(
-                Duration::from_secs(2),
-                source.fetch_current(session, &selected),
-            )
-            .await
-            .unwrap_or_else(|_| Err(pending("secret delivery timed out")));
+            let result =
+                tokio::time::timeout(DELIVERY_TIMEOUT, source.fetch_current(session, &selected))
+                    .await
+                    .unwrap_or_else(|_| Err(pending("secret delivery timed out")));
             let _ = reply.send(result);
         });
         state.delivery = Some(Delivery {
             instance: instance.clone(),
             session,
-            deadline: Instant::now() + Duration::from_millis(2250),
+            deadline: Instant::now() + DELIVERY_TIMEOUT + DELIVERY_GRACE,
             reply: response,
             task,
         });

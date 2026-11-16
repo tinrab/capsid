@@ -51,6 +51,14 @@ use args::*;
 
 use instances::*;
 
+fn pending_request(replace: bool) -> cell::cluster::PendingRequest {
+    if replace {
+        cell::cluster::PendingRequest::Replace
+    } else {
+        cell::cluster::PendingRequest::Resume
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = if let Err(error) = cli.validate_target() {
@@ -300,7 +308,8 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                 },
         } => {
             let file = output::JsonFile::create(&output)?;
-            let request = cell::cluster::recovery_request(&state_dir, replace_pending)?;
+            let request =
+                cell::cluster::recovery_request(&state_dir, pending_request(replace_pending))?;
             file.publish(&request)?;
             writeln!(
                 output::stdout(),

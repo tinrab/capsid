@@ -1,0 +1,280 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    num::NonZeroU16,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    cluster::{Identity, Info, now, pki, private_read},
+    domain::{AttemptId, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId},
+    error::{Category, Error, Result},
+    host::{self, IgnoreNotFound},
+    node::Ingress,
+    versions,
+    workload::PublicationTarget,
+};
+
+pub(crate) const TTL: i64 = 300;
+
+const SCOPE: &str = "ingress";
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Grant {
+    pub(crate) cluster: ClusterId,
+    pub(crate) node: NodeId,
+    pub(crate) workload: WorkloadId,
+    pub(crate) revision: RevisionId,
+    pub(crate) instance: InstanceId,
+    pub(crate) attempt: AttemptId,
+    pub(crate) port: NonZeroU16,
+}
+
+impl Grant {
+    fn uri(&self) -> String {
+        pki::grant_uri(
+            self.cluster,
+            SCOPE,
+            &[
+                &self.node,
+                &self.workload,
+                &self.revision,
+                &self.instance,
+                &self.attempt,
+                &self.port,
+            ],
+        )
+    }
+
+    pub(crate) fn from_certificate(der: &[u8]) -> Result<(Self, i64)> {
+        let certificate = pki::Grant::read(der)?;
+        let (cluster, fields) = certificate.fields(SCOPE)?;
+        let [node, workload, revision, instance, attempt, port] = fields.as_slice() else {
+            return Err(Error::denied(
+                "certificate does not authorize service ingress",
+            ));
+        };
+        let grant = Self {
+            cluster,
+            node: pki::field(node)?,
+            workload: pki::field(workload)?,
+            revision: pki::field(revision)?,
+            instance: pki::field(instance)?,
+            attempt: pki::field(attempt)?,
+            port: pki::field(port)?,
+        };
+        if grant.uri() != certificate.uri {
+            return Err(Error::denied("noncanonical ingress grant"));
+        }
+        Ok((grant, certificate.expires_at))
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Configuration {
+    pub(crate) cluster: Info,
+    pub(crate) node: NodeId,
+    pub(crate) ingress: Ingress,
+    pub(crate) workload: WorkloadId,
+    pub(crate) target: PublicationTarget,
+    pub(crate) expires: i64,
+    pub(crate) ports: BTreeMap<NonZeroU16, pki::Issued>,
+}
+
+impl Configuration {
+    pub(crate) fn install(&self, root: &Path) -> Result<()> {
+        self.validate()?;
+        let file = path(root, self.workload, self.target.attempt);
+        host::private_directory(
+            file.parent()
+                .ok_or_else(|| Error::internal("ingress route has no parent"))?,
+        )?;
+        let bytes = serde_json::to_vec(self)?;
+        if fs::read(&file).ok().as_deref() != Some(bytes.as_slice()) {
+            host::atomic_json(&file, self)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.ingress.validate()?;
+        if self.ingress.version() != versions::CLUSTER || !self.ingress.available() {
+            return Err(Error::invalid("unsupported or unavailable ingress route"));
+        }
+
+        if self.ports.is_empty() {
+            return Err(Error::invalid("ingress route has no declared ports"));
+        }
+
+        for (port, credential) in &self.ports {
+            let der = pki::certificates(&credential.certificate)?;
+            let leaf = der
+                .first()
+                .ok_or_else(|| Error::internal("ingress route has no certificate"))?;
+            let (grant, expires) = Grant::from_certificate(leaf.as_ref())?;
+            if grant
+                != (Grant {
+                    cluster: self.cluster.id,
+                    node: self.node,
+                    workload: self.workload,
+                    revision: self.target.revision,
+                    instance: self.target.instance,
+                    attempt: self.target.attempt,
+                    port: *port,
+                })
+                || expires != self.expires
+            {
+                return Err(Error::internal(
+                    "ingress certificate does not match its route identity or port",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn export(
+    root: &Path,
+    workload: WorkloadId,
+    target: &PublicationTarget,
+    ports: &[PublishedPort],
+) -> Result<Configuration> {
+    let mut config: Configuration = private_read(&path(root, workload, target.attempt))?;
+    config.validate()?;
+    if config.workload != workload || config.target != *target || config.expires <= now()? {
+        return Err(Error::internal(
+            "proxy ingress route is stale or belongs to another target",
+        ));
+    }
+
+    config
+        .ports
+        .retain(|port, _| ports.iter().any(|p| p.guest_port == *port));
+    if ports
+        .iter()
+        .any(|port| !config.ports.contains_key(&port.guest_port))
+    {
+        return Err(Error::internal(
+            "proxy binding is outside the declared ingress ports",
+        ));
+    }
+    Ok(config)
+}
+
+pub(crate) fn path(root: &Path, workload: WorkloadId, attempt: AttemptId) -> PathBuf {
+    root.join("publishers")
+        .join(workload.to_string())
+        .join("ingress")
+        .join(format!("{attempt}.json"))
+}
+
+pub(crate) fn retain(
+    root: &Path,
+    workload: WorkloadId,
+    targets: &[PublicationTarget],
+) -> Result<()> {
+    let directory = root
+        .join("publishers")
+        .join(workload.to_string())
+        .join("ingress");
+    let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry?;
+        let file = entry.path();
+        let abandoned = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix('.'))
+            .and_then(|name| name.strip_suffix(".tmp"))
+            .is_some_and(|name| uuid::Uuid::parse_str(name).is_ok());
+        if abandoned && entry.file_type()?.is_file() {
+            // This directory has one writer. A completed prepare has no live atomic-json temp.
+            fs::remove_file(file)?;
+            continue;
+        }
+
+        let attempt: AttemptId = file
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse().ok())
+            .ok_or_else(|| Error::internal("unrecognized ingress credential filename"))?;
+        if file.extension().is_none_or(|extension| extension != "json")
+            || !entry.file_type()?.is_file()
+        {
+            return Err(Error::internal("unrecognized ingress credential entry"));
+        }
+        if !targets.iter().any(|target| target.attempt == attempt) {
+            fs::remove_file(file)?;
+        }
+    }
+    Ok(host::sync_directory(directory)?)
+}
+
+pub(crate) fn prepare(
+    root: &Path,
+    workload: WorkloadId,
+    target: &PublicationTarget,
+    node: NodeId,
+    ingress: Ingress,
+    ports: &[PublishedPort],
+) -> Result<()> {
+    let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
+    let current = now()?;
+    let path = path(root, workload, target.attempt);
+    let wanted: BTreeSet<_> = ports.iter().map(|p| p.guest_port).collect();
+    match private_read::<Configuration>(&path) {
+        Ok(old)
+            if old.cluster.id == identity.info.id
+                && old.node == node
+                && old.ingress == ingress
+                && old.workload == workload
+                && old.target == *target
+                && old.expires > current + 60
+                && old.ports.keys().copied().collect::<BTreeSet<_>>() == wanted =>
+        {
+            return Ok(());
+        }
+        Ok(_) => {}
+        Err(error) if error.category() == Category::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    let mut credentials = BTreeMap::new();
+    for port in wanted {
+        let grant = Grant {
+            cluster: identity.info.id,
+            node,
+            workload,
+            revision: target.revision,
+            instance: target.instance,
+            attempt: target.attempt,
+            port,
+        };
+        credentials.insert(
+            port,
+            pki::issue_grant(&identity, grant.uri(), current - 30, current + TTL)?,
+        );
+    }
+
+    host::private_directory(
+        path.parent()
+            .ok_or_else(|| Error::internal("ingress credential has no parent"))?,
+    )?;
+    Ok(host::atomic_json(
+        &path,
+        &Configuration {
+            cluster: identity.info,
+            node,
+            ingress,
+            workload,
+            target: target.clone(),
+            expires: current + TTL,
+            ports: credentials,
+        },
+    )?)
+}

@@ -58,6 +58,12 @@ const MAX_BUFFER_BYTES: usize = 16 * 1024;
 
 const JOB_TIMEOUT: Duration = Duration::from_secs(2);
 
+const FORWARD_TIMEOUT: Duration = Duration::from_secs(2);
+
+const RETRY_DELAY: Duration = Duration::from_millis(250);
+
+const PENDING_TTL: Duration = Duration::from_secs(3);
+
 const HEADER_TIMEOUT: Duration = Duration::from_secs(1);
 
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(3);
@@ -253,7 +259,7 @@ impl Source {
                 state.retry.clear();
             }
 
-            state.retry.insert(key, now + Duration::from_millis(250));
+            state.retry.insert(key, now + RETRY_DELAY);
             return Err(unavailable());
         }
 
@@ -274,7 +280,7 @@ impl Source {
         state.pending.insert(
             key,
             Pending {
-                deadline: now + Duration::from_secs(3),
+                deadline: now + PENDING_TTL,
                 reply: receiver,
                 stop,
             },
@@ -312,7 +318,7 @@ impl Source {
             Route::Egress
         };
         let bytes = tokio::time::timeout(
-            Duration::from_secs(2),
+            FORWARD_TIMEOUT,
             transport::request_bytes(
                 &membership.cluster,
                 Some(membership.credentials()),

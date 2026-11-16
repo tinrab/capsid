@@ -31,10 +31,24 @@ pub(crate) async fn attachment_connect(
     credentials: Credentials<'_>,
     claim: &Claim,
 ) -> Result<TokioIo<Upgraded>> {
+    any_controller(info, |target| {
+        attachment_once(info, target, credentials, claim)
+    })
+    .await
+}
+
+// Tries each known controller in order and returns the first success.
+pub(crate) async fn any_controller<T, F>(
+    info: &Info,
+    mut attempt: impl FnMut(Endpoint) -> F,
+) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
     let mut last = None;
     for target in &info.controllers {
-        match attachment_once(info, *target, credentials, claim).await {
-            Ok(upgraded) => return Ok(upgraded),
+        match attempt(*target).await {
+            Ok(value) => return Ok(value),
             Err(error) => last = Some(error),
         }
     }
