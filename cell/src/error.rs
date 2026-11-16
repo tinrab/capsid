@@ -9,6 +9,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 const MAX_CHAIN_DEPTH: usize = 16;
 
+pub(crate) const MISDIRECTED_REQUEST: u16 = 421;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
@@ -42,7 +44,6 @@ impl Category {
                 | Self::Conflict
                 | Self::NotFound
                 | Self::QuotaExceeded
-                | Self::Unsupported
         )
     }
 
@@ -69,7 +70,7 @@ impl Category {
             409 => Self::Conflict,
             429 => Self::QuotaExceeded,
             501 => Self::Unsupported,
-            503 => Self::Busy,
+            421 | 503 => Self::Busy,
             408 | 504 => Self::TimedOut,
             507 => Self::StorageFull,
             _ => Self::Internal,
@@ -325,6 +326,10 @@ impl Error {
     }
 
     pub fn response(status: u16, bytes: &[u8]) -> Self {
+        if status == MISDIRECTED_REQUEST {
+            return Self::NotLeader { leader: None };
+        }
+
         match serde_json::from_slice::<Body>(bytes) {
             Ok(body) => Self::new(body.code, body.error),
             Err(_) => Self::new(
