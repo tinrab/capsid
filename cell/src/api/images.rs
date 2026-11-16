@@ -1,10 +1,11 @@
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
-    Json,
-    body::Body,
+    Json, Router,
+    body::{Body, Bytes},
     extract::{Path, State},
     http::HeaderMap,
+    routing::{get, post, put},
 };
 use cell_image::MAX_SOURCE_BYTES;
 use futures_util::StreamExt;
@@ -12,9 +13,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::{io::AsyncWriteExt, sync::oneshot};
 
-use super::{Action, ApiState, ImageAction, InstanceAction};
+use super::{Action, ApiState, ImageAction, InstanceAction, transfer};
 use crate::{
-    domain::{RequestId, TransferId},
+    domain::{PreparationId, RequestId, TransferId},
     error::{Error, Result},
     fault, image,
     preparation::ImportRequest,
@@ -23,28 +24,15 @@ use crate::{
     storage::{ObjectSpec, WriterKind},
 };
 
-pub(crate) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>, Error> {
-    headers
-        .get("x-cell-transfer")
-        .map(|value| {
-            value
-                .to_str()
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .ok_or_else(|| Error::invalid("invalid transfer session ID"))
-        })
-        .transpose()
-}
-
 pub(crate) async fn upload(
-    State(s): State<ApiState>,
+    State(state): State<ApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<Value>, Error> {
     tokio::time::timeout(
         Duration::from_secs(120),
-        receive_artifact(s, id, headers, body),
+        receive_artifact(state, id, headers, body),
     )
     .await
     .map_err(|_| Error::timed_out("artifact upload deadline expired"))?
@@ -225,4 +213,67 @@ pub(crate) async fn prune_status(
     state
         .call(Action::Image(ImageAction::PruneStatus { request_id: id }))
         .await
+}
+
+pub(crate) async fn image_list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
+    state.call(Action::Image(ImageAction::List)).await
+}
+
+pub(crate) async fn image_inspect(
+    State(state): State<ApiState>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, Error> {
+    state
+        .call(Action::Image(ImageAction::Get { target: name }))
+        .await
+}
+
+pub(crate) async fn preparation(
+    State(state): State<ApiState>,
+    Path(id): Path<PreparationId>,
+) -> Result<Json<Value>, Error> {
+    state
+        .call(Action::Image(ImageAction::Preparation { id }))
+        .await
+}
+
+pub(crate) async fn import(
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, Error> {
+    let transfer = transfer(&headers)?.unwrap_or_else(TransferId::new);
+    let response_id = target.clone();
+    let root = Arc::clone(&state.root);
+    let cache = state.cache.clone();
+    let permit = Arc::clone(&state.uploads)
+        .try_acquire_owned()
+        .map_err(|_| Error::busy("cache transfer concurrency limit reached"))?;
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let _permit = permit;
+        let (objects, manifest) = image::manifest_requirements(&target, &body)?;
+        let writer = cache.reserve(transfer, objects, Some(manifest), WriterKind::Transfer)?;
+        image::import_manifest(&root, &target, &body, &writer)?;
+        writer.finish()?;
+        Ok(())
+    })
+    .await??;
+    Ok(Json(
+        serde_json::json!({"image":response_id,"transfer":transfer}),
+    ))
+}
+
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/image-imports", post(import_image))
+        .route("/v1/image-catalog", get(image_list))
+        .route("/v1/image-catalog/{*name}", get(image_inspect))
+        .route("/v1/image-pulls", post(pull_image))
+        .route("/v1/image-pulls/{id}", get(pull_status))
+        .route("/v1/image-preparations/{id}", get(preparation))
+        .route("/v1/cache/prunes", post(prune))
+        .route("/v1/cache/prunes/{id}", get(prune_status))
+        .route("/v1/artifacts/{id}", put(upload))
+        .route("/v1/images/{id}", post(import))
 }

@@ -1,9 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
 use axum::{
-    Json,
+    Json, Router,
     extract::{Path, State},
     response::Response,
+    routing::{get, post},
 };
 use serde_json::Value;
 
@@ -16,12 +17,10 @@ use crate::{
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
-    Json(input): Json<CreateRequest>,
+    Json(request): Json<CreateRequest>,
 ) -> Result<Json<Value>, Error> {
     state
-        .call(Action::Workspace(WorkspaceAction::Create {
-            request: input,
-        }))
+        .call(Action::Workspace(WorkspaceAction::Create { request }))
         .await
 }
 
@@ -41,12 +40,12 @@ pub(crate) async fn inspect(
 pub(crate) async fn attach(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(input): Json<AttachRequest>,
+    Json(request): Json<AttachRequest>,
 ) -> Result<Json<Value>, Error> {
     state
         .call(Action::Workspace(WorkspaceAction::Attach {
             target,
-            request: input,
+            request,
         }))
         .await
 }
@@ -63,25 +62,22 @@ pub(crate) async fn attachment(
 pub(crate) async fn detach(
     State(state): State<ApiState>,
     Path(id): Path<WorkspaceAttachmentId>,
-    Json(input): Json<DetachRequest>,
+    Json(request): Json<DetachRequest>,
 ) -> Result<Json<Value>, Error> {
     state
-        .call(Action::Workspace(WorkspaceAction::Detach {
-            id,
-            request: input,
-        }))
+        .call(Action::Workspace(WorkspaceAction::Detach { id, request }))
         .await
 }
 
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(input): Json<IdempotentRequest>,
+    Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state
         .call(Action::Workspace(WorkspaceAction::Remove {
             target,
-            request_id: input.request_id,
+            request_id: request.request_id,
         }))
         .await
 }
@@ -129,4 +125,15 @@ pub(crate) async fn data(
         }
     });
     Ok(switching_protocols(data::PROTOCOL))
+}
+
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/workspace-data", post(data))
+        .route("/v1/workspaces", get(list).post(create))
+        .route("/v1/workspaces/{target}", get(inspect))
+        .route("/v1/workspaces/{target}/attach", post(attach))
+        .route("/v1/workspaces/{target}/remove", post(remove))
+        .route("/v1/workspace-attachments/{id}", get(attachment))
+        .route("/v1/workspace-attachments/{id}/detach", post(detach))
 }

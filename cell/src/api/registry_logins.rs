@@ -1,4 +1,8 @@
-use axum::{Json, extract::State};
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
 use cell_registry::RegistryReference;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -53,4 +57,10 @@ pub(crate) async fn remove(
             registry: normalize(&request.registry)?,
         }))
         .await
+}
+
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/registry-logins", get(list).post(put))
+        .route("/v1/registry-logins/remove", post(remove))
 }

@@ -1,6 +1,7 @@
 use axum::{
-    Json,
+    Json, Router,
     extract::{Path, State},
+    routing::{get, post},
 };
 use serde_json::Value;
 
@@ -53,4 +54,12 @@ pub(crate) async fn remove(
             request,
         }))
         .await
+}
+
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/checkpoints", get(list).post(create))
+        .route("/v1/checkpoints/{target}", get(inspect))
+        .route("/v1/checkpoints/{target}/restore", post(restore))
+        .route("/v1/checkpoints/{target}/remove", post(remove))
 }

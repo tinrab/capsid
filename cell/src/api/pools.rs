@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
 use axum::{
-    Json,
+    Json, Router,
     extract::{Path, State},
+    routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -155,6 +156,17 @@ pub(crate) async fn release(
             attempt: request.expected_attempt,
         }))
         .await
+}
+
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/pools", get(list).post(create))
+        .route("/v1/pools/{target}", get(inspect))
+        .route("/v1/pools/{target}/mutate", post(mutate))
+        .route("/v1/pools/{target}/claim", post(claim))
+        .route("/v1/pool-claims/{target}", get(inspect_claim))
+        .route("/v1/pool-claims/{target}/cancel", post(cancel_claim))
+        .route("/v1/pool-claims/{target}/release", post(release))
 }
 
 #[cfg(test)]

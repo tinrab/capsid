@@ -1,8 +1,9 @@
 use axum::{
-    Json,
+    Json, Router,
     body::Bytes,
     extract::{Path, State},
     http::HeaderMap,
+    routing::get,
 };
 use serde_json::Value;
 
@@ -88,4 +89,10 @@ pub(crate) async fn inspect(
 ) -> Result<Json<Value>, Error> {
     crate::domain::SECRET_NAME.validate(&name)?;
     state.call(Action::Secret(SecretAction::Get { name })).await
+}
+
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/secrets", get(list))
+        .route("/v1/secrets/{name}", get(inspect).post(put))
 }

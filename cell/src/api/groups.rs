@@ -1,6 +1,7 @@
 use axum::{
-    Json,
+    Json, Router,
     extract::{Path, State},
+    routing::{get, post},
 };
 use serde_json::Value;
 
@@ -61,4 +62,13 @@ pub(crate) async fn remove(
     state
         .call(Action::Group(GroupAction::Remove { target, request }))
         .await
+}
+
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/job-groups", get(list).post(create))
+        .route("/v1/job-groups/{target}", get(inspect))
+        .route("/v1/job-groups/{target}/submit", post(submit))
+        .route("/v1/job-groups/{target}/cancel", post(cancel))
+        .route("/v1/job-groups/{target}/remove", post(remove))
 }

@@ -1,37 +1,29 @@
-use std::{
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    sync::Arc,
-    time::Duration,
-};
+use std::{os::unix::net::UnixStream, sync::Arc, time::Duration};
 
 use axum::{
-    Json,
-    body::Bytes,
+    Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
+    routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Action, ApiState, CopyRequest, CopyTarget, CreateRequest, EXEC_PROTOCOL, ExecRequest,
-    ExecSessionRequest, FILES_PROTOCOL, GuestEndpoint, InstanceAction, InstanceRequest, PeerSocket,
-    RunRequest, StartReply, VERSION, VolumeAction, WorkloadAction, attachments,
-    client_disconnected, encode, files, switching_protocols, transfer,
+    Action, ApiState, AttachmentStream, CopyRequest, CopyTarget, CreateRequest, EXEC_PROTOCOL,
+    ExecRequest, ExecSessionRequest, FILES_PROTOCOL, GuestEndpoint, InstanceAction,
+    InstanceRequest, PeerSocket, RunRequest, StartReply, VERSION, attachments, encode, files,
+    proxy_session, switching_protocols, tcp, transfer,
 };
 use crate::{
     api::attachments::{Purpose, Selection},
-    autoscale::queue::Report,
     cluster::attachments::Operation,
-    domain::{AttemptId, JobRunId, OperationId, OperationKind, RequestId, TransferId},
+    domain::{AttemptId, OperationId, OperationKind, RequestId},
     error::{Error, Result},
-    host, image,
-    job::RetryRequest,
+    host,
     publication::routing::MAX_ROUTED_ATTEMPTS,
     retention::HISTORY_CAPACITY,
-    storage::WriterKind,
-    workload::{DeployRequest, RollbackRequest, ScaleRequest},
 };
 
 pub(crate) async fn health(State(state): State<ApiState>) -> Json<Value> {
@@ -46,47 +38,17 @@ pub(crate) async fn health(State(state): State<ApiState>) -> Json<Value> {
     }))
 }
 
-pub(crate) async fn volume_create(
-    State(s): State<ApiState>,
-    Json(request): Json<crate::volume::CreateRequest>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Volume(VolumeAction::Create { request }))
-        .await
-}
-
-pub(crate) async fn volume_list(State(s): State<ApiState>) -> Result<Json<Value>, Error> {
-    s.call(Action::Volume(VolumeAction::List)).await
-}
-
-pub(crate) async fn volume_inspect(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Volume(VolumeAction::Get { target })).await
-}
-
-pub(crate) async fn volume_remove(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-    Json(request): Json<crate::domain::IdempotentRequest>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Volume(VolumeAction::Remove {
-        target,
-        request_id: request.request_id,
-    }))
-    .await
-}
-
 pub(crate) async fn create(
-    State(s): State<ApiState>,
+    State(state): State<ApiState>,
     headers: HeaderMap,
-    Json(v): Json<CreateRequest>,
+    Json(request): Json<CreateRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Instance(InstanceAction::Create {
-        request: v,
-        transfer: transfer(&headers)?,
-    }))
-    .await
+    state
+        .call(Action::Instance(InstanceAction::Create {
+            request,
+            transfer: transfer(&headers)?,
+        }))
+        .await
 }
 
 pub(crate) async fn run_status(
@@ -120,183 +82,57 @@ pub(crate) async fn run(
         .await
 }
 
-pub(crate) async fn list(State(s): State<ApiState>) -> Result<Json<Value>, Error> {
-    s.call(Action::Instance(InstanceAction::List)).await
-}
-
-pub(crate) async fn deploy_workload(
-    State(s): State<ApiState>,
-    Json(request): Json<DeployRequest>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::Deploy { request }))
-        .await
-}
-
-pub(crate) async fn workload_list(State(s): State<ApiState>) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::List)).await
-}
-
-pub(crate) async fn workload_inspect(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::Get { target }))
-        .await
-}
-
-pub(crate) async fn workload_remove(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-    Json(request): Json<crate::domain::IdempotentRequest>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::Remove { target, request }))
-        .await
-}
-
-pub(crate) async fn workload_revisions(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::Revisions { target }))
-        .await
-}
-
-pub(crate) async fn job_runs(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::JobRuns { target }))
-        .await
-}
-
-pub(crate) async fn job_run(
-    State(s): State<ApiState>,
-    Path((target, run)): Path<(String, JobRunId)>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::JobRun { target, run }))
-        .await
-}
-
-pub(crate) async fn job_retry(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-    Json(request): Json<RetryRequest>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::JobRetry {
-        target,
-        request,
-    }))
-    .await
-}
-
-pub(crate) async fn workload_rollback(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-    Json(request): Json<RollbackRequest>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::Rollback {
-        target,
-        request,
-    }))
-    .await
-}
-
-pub(crate) async fn workload_scale(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-    Json(request): Json<ScaleRequest>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::Scale { target, request }))
-        .await
-}
-
-pub(crate) async fn workload_autoscale(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-    Json(request): Json<crate::autoscale::Mutation>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::Autoscale {
-        target,
-        mutation: request,
-    }))
-    .await
-}
-
-pub(crate) async fn autoscale_queue(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::Queue { target }))
-        .await
-}
-
-pub(crate) async fn autoscale_queue_mutation(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-    Json(request): Json<crate::autoscale::queue::Mutation>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::QueueMutate {
-        target,
-        mutation: request,
-    }))
-    .await
-}
-
-pub(crate) async fn autoscale_queue_report(
-    State(s): State<ApiState>,
-    Path(target): Path<String>,
-    Json(report): Json<Report>,
-) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(WorkloadAction::QueueReport {
-        target,
-        report,
-    }))
-    .await
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
+    state.call(Action::Instance(InstanceAction::List)).await
 }
 
 pub(crate) async fn inspect(
-    State(s): State<ApiState>,
-    Path(v): Path<String>,
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Instance(InstanceAction::Get { target: v }))
+    state
+        .call(Action::Instance(InstanceAction::Get { target }))
         .await
 }
 
 pub(crate) async fn operation(
-    State(s): State<ApiState>,
-    Path(v): Path<OperationId>,
+    State(state): State<ApiState>,
+    Path(id): Path<OperationId>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Instance(InstanceAction::Operation { id: v }))
+    state
+        .call(Action::Instance(InstanceAction::Operation { id }))
         .await
 }
 
 pub(crate) async fn stop(
-    State(s): State<ApiState>,
-    Path(v): Path<String>,
-    Json(r): Json<InstanceRequest>,
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+    Json(request): Json<InstanceRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Instance(InstanceAction::Mutate {
-        target: v,
-        request: r,
-        kind: OperationKind::Stop,
-    }))
-    .await
+    state
+        .call(Action::Instance(InstanceAction::Mutate {
+            target,
+            request,
+            kind: OperationKind::Stop,
+        }))
+        .await
 }
 
 pub(crate) async fn start(
-    State(s): State<ApiState>,
+    State(state): State<ApiState>,
     Path(mut target): Path<String>,
     Json(request): Json<InstanceRequest>,
 ) -> Result<Json<Value>, Error> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let reply: StartReply = serde_json::from_value(
-            s.call(Action::Instance(InstanceAction::Start {
-                target,
-                request: request.clone(),
-            }))
-            .await?
-            .0,
+            state
+                .call(Action::Instance(InstanceAction::Start {
+                    target,
+                    request: request.clone(),
+                }))
+                .await?
+                .0,
         )
         .map_err(|error| Error::internal("invalid start reply").with_source(error))?;
         match reply {
@@ -315,60 +151,64 @@ pub(crate) async fn start(
 }
 
 pub(crate) async fn attempts(
-    State(s): State<ApiState>,
+    State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Instance(InstanceAction::Attempts {
-        target,
-        attempt: None,
-    }))
-    .await
+    state
+        .call(Action::Instance(InstanceAction::Attempts {
+            target,
+            attempt: None,
+        }))
+        .await
 }
 
 pub(crate) async fn attempt(
-    State(s): State<ApiState>,
+    State(state): State<ApiState>,
     Path((target, attempt)): Path<(String, AttemptId)>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Instance(InstanceAction::Attempts {
-        target,
-        attempt: Some(attempt),
-    }))
-    .await
+    state
+        .call(Action::Instance(InstanceAction::Attempts {
+            target,
+            attempt: Some(attempt),
+        }))
+        .await
 }
 
 pub(crate) async fn remove(
-    State(s): State<ApiState>,
-    Path(v): Path<String>,
-    Json(r): Json<InstanceRequest>,
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+    Json(request): Json<InstanceRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Instance(InstanceAction::Mutate {
-        target: v,
-        request: r,
-        kind: OperationKind::Remove,
-    }))
-    .await
+    state
+        .call(Action::Instance(InstanceAction::Mutate {
+            target,
+            request,
+            kind: OperationKind::Remove,
+        }))
+        .await
 }
 
 pub(crate) async fn exec(
-    State(s): State<ApiState>,
-    Path(v): Path<String>,
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
     headers: HeaderMap,
-    Json(r): Json<ExecRequest>,
+    Json(request): Json<ExecRequest>,
 ) -> Result<Response, Error> {
-    reject_internal(r.request_id)?;
-    let selection = s
-        .attachment_target(v, r.expected_attempt, Purpose::Command)
+    reject_internal(request.request_id)?;
+    let selection = state
+        .attachment_target(target, request.expected_attempt, Purpose::Command)
         .await?;
-    s.guest_control(
-        selection,
-        r.request_id.to_string(),
-        cell_protocol::GuestAction::Exec {
-            argv: r.argv,
-            overrides: r.overrides,
-        },
-        attachments::accepts_proxy(&headers),
-    )
-    .await
+    state
+        .guest_control(
+            selection,
+            request.request_id.to_string(),
+            cell_protocol::GuestAction::Exec {
+                argv: request.argv,
+                overrides: request.overrides,
+            },
+            attachments::accepts_proxy(&headers),
+        )
+        .await
 }
 
 pub(crate) async fn exec_session(
@@ -754,41 +594,17 @@ pub(crate) async fn copy_files(
     Ok(switching_protocols(FILES_PROTOCOL))
 }
 
-pub(crate) trait AttachmentStream:
-    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
-{
-}
-
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AttachmentStream for T {}
-
-pub(crate) async fn proxy_session(
-    upgraded: hyper::upgrade::Upgraded,
-    mut guest: impl AttachmentStream,
-    descriptor: Arc<OwnedFd>,
-) -> Result<()> {
-    let mut client = hyper_util::rt::TokioIo::new(upgraded);
-    let relay = async {
-        tokio::io::copy_bidirectional_with_sizes(&mut client, &mut guest, 8192, 8192)
-            .await
-            .map(|_| ())
-    };
-    tokio::select! {
-        result = relay => Ok(result?),
-        result = client_disconnected(descriptor) => Ok(result?),
-    }
-}
-
 pub(crate) async fn exec_status(
-    State(s): State<ApiState>,
-    Path((v, id)): Path<(String, RequestId)>,
+    State(state): State<ApiState>,
+    Path((target, id)): Path<(String, RequestId)>,
     headers: HeaderMap,
     Query(query): Query<SessionQuery>,
 ) -> Result<Response, Error> {
     let action = cell_protocol::GuestAction::ExecStatus {
         exec_id: id.to_string(),
     };
-    match s
-        .attachment_target(v, query.attempt, Purpose::Command)
+    match state
+        .attachment_target(target, query.attempt, Purpose::Command)
         .await?
     {
         Selection::Local {
@@ -813,13 +629,14 @@ pub(crate) async fn exec_status(
             .into_response())
         }
         selection => {
-            s.guest_control(
-                selection,
-                "exec-status".into(),
-                action,
-                attachments::accepts_proxy(&headers),
-            )
-            .await
+            state
+                .guest_control(
+                    selection,
+                    "exec-status".into(),
+                    action,
+                    attachments::accepts_proxy(&headers),
+                )
+                .await
         }
     }
 }
@@ -834,18 +651,18 @@ pub(crate) struct LogQuery {
 }
 
 pub(crate) async fn logs(
-    State(s): State<ApiState>,
-    Path(v): Path<String>,
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
     headers: HeaderMap,
-    Query(q): Query<LogQuery>,
+    Query(query): Query<LogQuery>,
 ) -> Result<Response, Error> {
-    match s
+    match state
         .attachment_target(
-            v.clone(),
-            q.attempt,
+            target.clone(),
+            query.attempt,
             Purpose::Logs {
-                offset: q.offset,
-                serial: q.serial,
+                offset: query.offset,
+                serial: query.serial,
             },
         )
         .await?
@@ -853,20 +670,20 @@ pub(crate) async fn logs(
         Selection::Complete { result } => Ok(Json(serde_json::to_value(result)?).into_response()),
         Selection::Remote { target } => {
             if attachments::accepts_proxy(&headers)
-                && let Some(plan) = s
+                && let Some(plan) = state
                     .cluster
-                    .attachment_plan((*s.root).clone(), target.node)
+                    .attachment_plan((*state.root).clone(), target.node)
                     .await?
             {
-                let value = s
+                let value = state
                     .cluster
                     .delegate_attachment(
-                        (*s.root).clone(),
+                        (*state.root).clone(),
                         plan,
                         target,
                         Operation::Logs {
-                            offset: q.offset,
-                            serial: q.serial,
+                            offset: query.offset,
+                            serial: query.serial,
                         },
                         Box::new(()),
                     )
@@ -874,14 +691,14 @@ pub(crate) async fn logs(
                 return Ok(attachments::delegated(value));
             }
 
-            let mut channel = s
+            let mut channel = state
                 .cluster
                 .attachments
                 .open(
                     target,
                     Operation::Logs {
-                        offset: q.offset,
-                        serial: q.serial,
+                        offset: query.offset,
+                        serial: query.serial,
                     },
                 )
                 .await?;
@@ -894,9 +711,9 @@ pub(crate) async fn logs(
             Ok(Json(serde_json::to_value(result)?).into_response())
         }
         Selection::Local { attempt, .. } => {
-            let root = Arc::clone(&s.root);
+            let root = Arc::clone(&state.root);
             let result = tokio::task::spawn_blocking(move || {
-                crate::logs::local(&root, attempt, q.offset, q.serial)
+                crate::logs::local(&root, attempt, query.offset, query.serial)
             })
             .await??;
             Ok(Json(serde_json::to_value(result)?).into_response())
@@ -904,29 +721,28 @@ pub(crate) async fn logs(
     }
 }
 
-pub(crate) async fn import(
-    State(s): State<ApiState>,
-    Path(v): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<Value>, Error> {
-    let transfer = transfer(&headers)?.unwrap_or_else(TransferId::new);
-    let response_id = v.clone();
-    let root = Arc::clone(&s.root);
-    let cache = s.cache.clone();
-    let permit = Arc::clone(&s.uploads)
-        .try_acquire_owned()
-        .map_err(|_| Error::busy("cache transfer concurrency limit reached"))?;
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let _permit = permit;
-        let (objects, manifest) = image::manifest_requirements(&v, &body)?;
-        let writer = cache.reserve(transfer, objects, Some(manifest), WriterKind::Transfer)?;
-        image::import_manifest(&root, &v, &body, &writer)?;
-        writer.finish()?;
-        Ok(())
-    })
-    .await??;
-    Ok(Json(
-        serde_json::json!({"image":response_id,"transfer":transfer}),
-    ))
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/health", get(health))
+        .route("/v1/instances", post(create).get(list))
+        .route("/v1/runs", post(run))
+        .route("/v1/runs/{id}", get(run_status))
+        .route("/v1/runs/{id}/cancel", post(cancel_run))
+        .route("/v1/instances/{target}", get(inspect))
+        .route("/v1/instances/{target}/stop", post(stop))
+        .route("/v1/instances/{target}/start", post(start))
+        .route("/v1/instances/{target}/attempts", get(attempts))
+        .route("/v1/instances/{target}/attempts/{attempt}", get(attempt))
+        .route("/v1/instances/{target}/remove", post(remove))
+        .route("/v1/instances/{target}/exec", post(exec))
+        .route("/v1/instances/{target}/files", post(copy_files))
+        .route("/v1/instances/{target}/tcp/{port}", get(tcp::attach))
+        .route("/v1/instances/{target}/exec-sessions", post(exec_session))
+        .route(
+            "/v1/instances/{target}/exec-sessions/{id}/attach",
+            get(session_attach),
+        )
+        .route("/v1/instances/{target}/exec/{id}", get(exec_status))
+        .route("/v1/instances/{target}/logs", get(logs))
+        .route("/v1/operations/{id}", get(operation))
 }

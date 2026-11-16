@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use axum::{
-    Json,
+    Json, Router,
     extract::{Path, Query, State},
+    routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -127,4 +128,14 @@ pub(crate) async fn guest(
     .await?;
     let reply = attach(reply, &state.cluster.attachments).await?;
     Ok(Json(serde_json::to_value(reply)?))
+}
+
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/guest", post(guest))
+        .route("/v1/ledgers", get(list).post(create))
+        .route("/v1/ledgers/{target}", get(inspect))
+        .route("/v1/ledgers/{target}/remove", post(remove))
+        .route("/v1/ledgers/{target}/snapshot", post(snapshot))
+        .route("/v1/ledgers/{target}/entries", get(read).post(append))
 }

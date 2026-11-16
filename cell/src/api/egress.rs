@@ -1,10 +1,11 @@
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use axum::{
-    Json,
+    Json, Router,
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     response::Response,
+    routing::{get, post},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -227,4 +228,25 @@ pub(crate) async fn revision(
             reference: PolicyReference { id, revision },
         }))
         .await
+}
+
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/egress", get(list).post(put))
+        .route("/v1/egress/remove", post(remove))
+        .route(
+            "/v1/egress/local",
+            post(local).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/v1/egress/credential",
+            post(credential).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route("/v1/egress/grants/{id}", get(grant))
+        .route("/v1/instances/{target}/egress", get(status))
+        .route("/v1/egress/grants/{id}/inspection", get(inspection))
+        .route("/v1/egress/grants/{id}/operations", get(operations))
+        .route("/v1/egress/grants/{id}/revoke", post(revoke))
+        .route("/v1/egress/names/{name}", get(inspect))
+        .route("/v1/egress/revisions/{id}/{revision}", get(revision))
 }

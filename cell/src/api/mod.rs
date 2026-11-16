@@ -2,21 +2,23 @@ mod cache;
 mod checkpoints;
 mod cluster;
 mod control;
+mod groups;
 mod images;
 mod instances;
+mod networks;
 mod pools;
 mod server;
 mod templates;
+mod volumes;
+mod workloads;
 
 mod action;
 mod actor;
 mod attachments;
 mod egress;
 mod files;
-mod job_groups;
 mod ledgers;
 mod peer;
-mod private_network;
 mod registry_logins;
 mod secrets;
 mod tcp;
@@ -28,10 +30,6 @@ pub(crate) use action::{
     VolumeAction, WorkloadAction, WorkspaceAction,
 };
 pub(crate) use attachments::{Purpose, Selection, select};
-use cache::*;
-use cluster::*;
-use images::*;
-use instances::*;
 pub use server::serve;
 
 use crate::runtime::Channel;
@@ -55,11 +53,12 @@ use std::{
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
     sync::{Arc, Mutex, Weak, mpsc},
+    time::Duration,
 };
 
 use axum::{
     Json,
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -68,7 +67,7 @@ use tokio::sync::{Semaphore, oneshot};
 
 use crate::{
     cluster::{ControlRequest, Service, attachments::Target},
-    domain::{AttemptId, InstanceId, InstanceSpec, NodeId, RequestId, RunSpec},
+    domain::{AttemptId, InstanceId, InstanceSpec, NodeId, RequestId, RunSpec, TransferId},
     egress::grants::CredentialRequest,
     error::{Error, Result},
     ledger::Commits,
@@ -357,6 +356,68 @@ pub struct DaemonOptions {
     pub registry: cell_registry::RegistryOptions,
 
     pub network: NetworkOptions,
+}
+
+pub(crate) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>, Error> {
+    headers
+        .get("x-cell-transfer")
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| Error::invalid("invalid transfer session ID"))
+        })
+        .transpose()
+}
+
+pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> {
+    loop {
+        let mut poll = [rustix::event::PollFd::new(
+            descriptor.as_ref(),
+            rustix::event::PollFlags::RDHUP,
+        )];
+        rustix::event::poll(
+            &mut poll,
+            Some(&rustix::event::Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            }),
+        )?;
+        if poll[0].revents().intersects(
+            rustix::event::PollFlags::RDHUP
+                | rustix::event::PollFlags::HUP
+                | rustix::event::PollFlags::ERR,
+        ) {
+            return Ok::<(), Error>(());
+        }
+
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+pub(crate) trait AttachmentStream:
+    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
+{
+}
+
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AttachmentStream for T {}
+
+pub(crate) async fn proxy_session(
+    upgraded: hyper::upgrade::Upgraded,
+    mut guest: impl AttachmentStream,
+    descriptor: Arc<OwnedFd>,
+) -> Result<()> {
+    let mut client = hyper_util::rt::TokioIo::new(upgraded);
+    let relay = async {
+        tokio::io::copy_bidirectional_with_sizes(&mut client, &mut guest, 8192, 8192)
+            .await
+            .map(|_| ())
+    };
+    tokio::select! {
+        result = relay => Ok(result?),
+        result = client_disconnected(descriptor) => Ok(result?),
+    }
 }
 
 #[cfg(test)]

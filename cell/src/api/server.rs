@@ -15,26 +15,14 @@ use axum::{
     http::{HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
 };
 use rustix::fs::{FileTypeExt, MetadataExt};
 use tokio::{signal::unix::SignalKind, sync::Semaphore};
 
 use super::{
     ApiState, DaemonOptions, ExecutionHandle, Message, PeerSocket, UPLOAD_CONCURRENCY, VERSION,
-    VERSION_HEADER, actor::Actor, attempt, attempts, autoscale_queue, autoscale_queue_mutation,
-    autoscale_queue_report, cache_usage, cancel_run, checkpoints, cluster_controller_remove,
-    cluster_controllers, cluster_drain, cluster_drain_status, cluster_fence_proxy, cluster_info,
-    cluster_initialize, cluster_networking, cluster_nodes, cluster_peers, cluster_proxy_ownership,
-    cluster_recover, cluster_relays, cluster_replace_peer, cluster_resume_node, cluster_revoke,
-    cluster_token, copy_files, create, deploy_workload, egress, exec, exec_session, exec_status,
-    health, image_inspect, image_list, import, import_image, inspect, job_groups, job_retry,
-    job_run, job_runs, ledgers, list, logs, node_inspect, operation, peer, pools, preparation,
-    private_network, prune, prune_status, pull_image, pull_status, registry_logins,
-    release_transfer, remove, run, run_status, secrets, session_attach, start, stop, tcp,
-    templates, upload, volume_create, volume_inspect, volume_list, volume_remove,
-    workload_autoscale, workload_inspect, workload_list, workload_remove, workload_revisions,
-    workload_rollback, workload_scale, workspaces,
+    VERSION_HEADER, actor::Actor, cache, checkpoints, cluster, egress, groups, images, instances,
+    ledgers, networks, pools, registry_logins, secrets, templates, volumes, workloads, workspaces,
 };
 use crate::{
     api::FOLLOWER_HEADER,
@@ -56,6 +44,12 @@ use crate::{
     template,
     worker::{DriverPaths, PrivateGateway, Worker, WorkerConfig},
 };
+
+const CONTROL_QUEUE: usize = 128;
+
+const MAX_EGRESS_CALLS: usize = 16;
+
+const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
 
 pub async fn serve(
     root: PathBuf,
@@ -174,7 +168,7 @@ pub async fn serve(
     let listener = tokio::net::UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     cluster.resume(&root, worker.inspect_node()?.id).await?;
-    let (sender, receiver) = mpsc::sync_channel::<Message>(128);
+    let (sender, receiver) = mpsc::sync_channel::<Message>(CONTROL_QUEUE);
     let sender = Arc::new(sender);
     let commits = store.ledger_commits();
     cluster.attach_execution(ExecutionHandle {
@@ -214,7 +208,7 @@ pub async fn serve(
         uploads,
         sessions: Arc::new(Semaphore::new(cell_protocol::session::MAX_ACTIVE)),
         copies: Arc::new(Semaphore::new(cell_protocol::copy::MAX_ACTIVE)),
-        egress_calls: Arc::new(Semaphore::new(16)),
+        egress_calls: Arc::new(Semaphore::new(MAX_EGRESS_CALLS)),
         management_attachments: Arc::new(Mutex::new(HashSet::new())),
         mode,
         cache,
@@ -247,188 +241,23 @@ pub async fn serve(
 
 fn router(state: ApiState, leadership: Leadership) -> Router {
     Router::new()
-        .route("/v1/peer-data/{node}/{peer}", get(peer::data))
-        .route("/v1/workspace-data", post(workspaces::data))
-        .route("/v1/private/connect", post(private_network::connect))
-        .route(
-            "/v1/networks",
-            get(private_network::list).post(private_network::create),
-        )
-        .route("/v1/networks/{target}", get(private_network::inspect))
-        .route("/v1/networks/{target}/status", get(private_network::status))
-        .route(
-            "/v1/networks/{target}/remove",
-            post(private_network::remove),
-        )
-        .route("/v1/guest", post(ledgers::guest))
-        .route("/v1/ledgers", get(ledgers::list).post(ledgers::create))
-        .route("/v1/ledgers/{target}", get(ledgers::inspect))
-        .route("/v1/ledgers/{target}/remove", post(ledgers::remove))
-        .route("/v1/ledgers/{target}/snapshot", post(ledgers::snapshot))
-        .route(
-            "/v1/ledgers/{target}/entries",
-            get(ledgers::read).post(ledgers::append),
-        )
-        .route("/v1/secrets", get(secrets::list))
-        .route(
-            "/v1/registry-logins",
-            get(registry_logins::list).post(registry_logins::put),
-        )
-        .route("/v1/registry-logins/remove", post(registry_logins::remove))
-        .route("/v1/egress", get(egress::list).post(egress::put))
-        .route("/v1/egress/remove", post(egress::remove))
-        .route(
-            "/v1/egress/local",
-            post(egress::local).layer(DefaultBodyLimit::max(8192)),
-        )
-        .route(
-            "/v1/egress/credential",
-            post(egress::credential).layer(DefaultBodyLimit::max(8192)),
-        )
-        .route("/v1/egress/grants/{id}", get(egress::grant))
-        .route("/v1/instances/{target}/egress", get(egress::status))
-        .route("/v1/egress/grants/{id}/inspection", get(egress::inspection))
-        .route("/v1/egress/grants/{id}/operations", get(egress::operations))
-        .route("/v1/egress/grants/{id}/revoke", post(egress::revoke))
-        .route("/v1/egress/names/{name}", get(egress::inspect))
-        .route(
-            "/v1/egress/revisions/{id}/{revision}",
-            get(egress::revision),
-        )
-        .route(
-            "/v1/secrets/{name}",
-            get(secrets::inspect).post(secrets::put),
-        )
-        .route("/v1/workloads", get(workload_list).post(deploy_workload))
-        .route(
-            "/v1/job-groups",
-            get(job_groups::list).post(job_groups::create),
-        )
-        .route("/v1/job-groups/{target}", get(job_groups::inspect))
-        .route("/v1/job-groups/{target}/submit", post(job_groups::submit))
-        .route("/v1/job-groups/{target}/cancel", post(job_groups::cancel))
-        .route("/v1/job-groups/{target}/remove", post(job_groups::remove))
-        .route("/v1/workloads/{target}", get(workload_inspect))
-        .route("/v1/workloads/{target}/revisions", get(workload_revisions))
-        .route("/v1/workloads/{target}/runs", get(job_runs))
-        .route("/v1/workloads/{target}/runs/{run}", get(job_run))
-        .route("/v1/workloads/{target}/retry", post(job_retry))
-        .route("/v1/workloads/{target}/rollback", post(workload_rollback))
-        .route("/v1/workloads/{target}/scale", post(workload_scale))
-        .route("/v1/workloads/{target}/autoscale", post(workload_autoscale))
-        .route(
-            "/v1/workloads/{target}/autoscale/queue",
-            get(autoscale_queue).post(autoscale_queue_mutation),
-        )
-        .route(
-            "/v1/workloads/{target}/autoscale/queue/report",
-            post(autoscale_queue_report),
-        )
-        .route("/v1/workloads/{target}/remove", post(workload_remove))
-        .route("/v1/volumes", get(volume_list).post(volume_create))
-        .route(
-            "/v1/workspaces",
-            get(workspaces::list).post(workspaces::create),
-        )
-        .route("/v1/workspaces/{target}", get(workspaces::inspect))
-        .route("/v1/workspaces/{target}/attach", post(workspaces::attach))
-        .route("/v1/workspaces/{target}/remove", post(workspaces::remove))
-        .route(
-            "/v1/workspace-attachments/{id}",
-            get(workspaces::attachment),
-        )
-        .route(
-            "/v1/workspace-attachments/{id}/detach",
-            post(workspaces::detach),
-        )
-        .route("/v1/volumes/{target}", get(volume_inspect))
-        .route("/v1/volumes/{target}/remove", post(volume_remove))
-        .route("/v1/image-imports", post(import_image))
-        .route("/v1/image-catalog", get(image_list))
-        .route("/v1/image-catalog/{*name}", get(image_inspect))
-        .route("/v1/image-pulls", post(pull_image))
-        .route("/v1/image-pulls/{id}", get(pull_status))
-        .route("/v1/image-preparations/{id}", get(preparation))
-        .route("/v1/health", get(health))
-        .route("/v1/node", get(node_inspect))
-        .route("/v1/cluster", get(cluster_info).post(cluster_initialize))
-        .route("/v1/cluster/tokens", post(cluster_token))
-        .route("/v1/cluster/recover", post(cluster_recover))
-        .route("/v1/cluster/nodes", get(cluster_nodes))
-        .route("/v1/cluster/relays", get(cluster_relays))
-        .route("/v1/cluster/peers", get(cluster_peers))
-        .route("/v1/cluster/networking", get(cluster_networking))
-        .route("/v1/cluster/controllers", get(cluster_controllers))
-        .route(
-            "/v1/cluster/controllers/{member}/remove",
-            post(cluster_controller_remove),
-        )
-        .route("/v1/cluster/peers/replace", post(cluster_replace_peer))
-        .route(
-            "/v1/cluster/nodes/{node}/drain",
-            get(cluster_drain_status).post(cluster_drain),
-        )
-        .route("/v1/cluster/nodes/{node}/resume", post(cluster_resume_node))
-        .route("/v1/cluster/nodes/{node}/revoke", post(cluster_revoke))
-        .route(
-            "/v1/cluster/nodes/{node}/proxy-ownership",
-            get(cluster_proxy_ownership),
-        )
-        .route(
-            "/v1/cluster/nodes/{node}/fence-proxy",
-            post(cluster_fence_proxy),
-        )
-        .route("/v1/cache", get(cache_usage))
-        .route("/v1/cache/prunes", post(prune))
-        .route("/v1/cache/prunes/{id}", get(prune_status))
-        .route("/v1/transfers/{id}/release", post(release_transfer))
-        .route("/v1/artifacts/{id}", put(upload))
-        .route("/v1/images/{id}", post(import))
-        .route("/v1/instances", post(create).get(list))
-        .route("/v1/runs", post(run))
-        .route("/v1/runs/{id}", get(run_status))
-        .route("/v1/runs/{id}/cancel", post(cancel_run))
-        .route("/v1/instances/{target}", get(inspect))
-        .route("/v1/instances/{target}/stop", post(stop))
-        .route("/v1/instances/{target}/start", post(start))
-        .route("/v1/instances/{target}/attempts", get(attempts))
-        .route("/v1/instances/{target}/attempts/{attempt}", get(attempt))
-        .route("/v1/instances/{target}/remove", post(remove))
-        .route(
-            "/v1/checkpoints",
-            get(checkpoints::list).post(checkpoints::create),
-        )
-        .route("/v1/checkpoints/{target}", get(checkpoints::inspect))
-        .route(
-            "/v1/checkpoints/{target}/restore",
-            post(checkpoints::restore),
-        )
-        .route("/v1/checkpoints/{target}/remove", post(checkpoints::remove))
-        .route(
-            "/v1/templates",
-            get(templates::list).post(templates::create),
-        )
-        .route("/v1/templates/{target}", get(templates::inspect))
-        .route("/v1/templates/{target}/remove", post(templates::remove))
-        .route("/v1/pools", get(pools::list).post(pools::create))
-        .route("/v1/pools/{target}", get(pools::inspect))
-        .route("/v1/pools/{target}/mutate", post(pools::mutate))
-        .route("/v1/pools/{target}/claim", post(pools::claim))
-        .route("/v1/pool-claims/{target}", get(pools::inspect_claim))
-        .route("/v1/pool-claims/{target}/cancel", post(pools::cancel_claim))
-        .route("/v1/pool-claims/{target}/release", post(pools::release))
-        .route("/v1/instances/{target}/exec", post(exec))
-        .route("/v1/instances/{target}/files", post(copy_files))
-        .route("/v1/instances/{target}/tcp/{port}", get(tcp::attach))
-        .route("/v1/instances/{target}/exec-sessions", post(exec_session))
-        .route(
-            "/v1/instances/{target}/exec-sessions/{id}/attach",
-            get(session_attach),
-        )
-        .route("/v1/instances/{target}/exec/{id}", get(exec_status))
-        .route("/v1/instances/{target}/logs", get(logs))
-        .route("/v1/operations/{id}", get(operation))
-        .layer(DefaultBodyLimit::max(64 * 1024))
+        .merge(cluster::routes())
+        .merge(workspaces::routes())
+        .merge(networks::routes())
+        .merge(ledgers::routes())
+        .merge(secrets::routes())
+        .merge(registry_logins::routes())
+        .merge(egress::routes())
+        .merge(workloads::routes())
+        .merge(groups::routes())
+        .merge(volumes::routes())
+        .merge(images::routes())
+        .merge(instances::routes())
+        .merge(cache::routes())
+        .merge(checkpoints::routes())
+        .merge(templates::routes())
+        .merge(pools::routes())
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(require_version))
         .layer(middleware::from_fn(move |request, next| {
             mark_follower(leadership.clone(), request, next)

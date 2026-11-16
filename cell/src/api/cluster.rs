@@ -1,12 +1,13 @@
 use std::time::Duration;
 
 use axum::{
-    Json,
+    Json, Router,
     extract::{Path, State},
+    routing::{get, post},
 };
 use serde_json::Value;
 
-use super::{Action, ApiState, NodeAction};
+use super::{Action, ApiState, NodeAction, peer};
 use crate::{
     cluster::{
         Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, Role, TokenRequest,
@@ -250,4 +251,37 @@ pub(crate) async fn cluster_recover(
             .recover_credentials((*state.root).clone(), request)
             .await?,
     ))
+}
+
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/peer-data/{node}/{peer}", get(peer::data))
+        .route("/v1/node", get(node_inspect))
+        .route("/v1/cluster", get(cluster_info).post(cluster_initialize))
+        .route("/v1/cluster/tokens", post(cluster_token))
+        .route("/v1/cluster/recover", post(cluster_recover))
+        .route("/v1/cluster/nodes", get(cluster_nodes))
+        .route("/v1/cluster/relays", get(cluster_relays))
+        .route("/v1/cluster/peers", get(cluster_peers))
+        .route("/v1/cluster/networking", get(cluster_networking))
+        .route("/v1/cluster/controllers", get(cluster_controllers))
+        .route(
+            "/v1/cluster/controllers/{member}/remove",
+            post(cluster_controller_remove),
+        )
+        .route("/v1/cluster/peers/replace", post(cluster_replace_peer))
+        .route(
+            "/v1/cluster/nodes/{node}/drain",
+            get(cluster_drain_status).post(cluster_drain),
+        )
+        .route("/v1/cluster/nodes/{node}/resume", post(cluster_resume_node))
+        .route("/v1/cluster/nodes/{node}/revoke", post(cluster_revoke))
+        .route(
+            "/v1/cluster/nodes/{node}/proxy-ownership",
+            get(cluster_proxy_ownership),
+        )
+        .route(
+            "/v1/cluster/nodes/{node}/fence-proxy",
+            post(cluster_fence_proxy),
+        )
 }

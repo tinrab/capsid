@@ -1,6 +1,7 @@
 use axum::{
-    Json,
+    Json, Router,
     extract::{Path, State},
+    routing::{get, post},
 };
 use serde_json::Value;
 
@@ -63,4 +64,13 @@ pub(crate) async fn connect(
     state
         .call(Action::Network(NetworkAction::Connect { request }))
         .await
+}
+
+pub(crate) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/v1/private/connect", post(connect))
+        .route("/v1/networks", get(list).post(create))
+        .route("/v1/networks/{target}", get(inspect))
+        .route("/v1/networks/{target}/status", get(status))
+        .route("/v1/networks/{target}/remove", post(remove))
 }
