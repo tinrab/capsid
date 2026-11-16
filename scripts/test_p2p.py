@@ -494,12 +494,6 @@ def main():
     summary = {
         "status": "failed",
         "binary_sha256": sha256(binary),
-        "reference_revision": command(
-            "git", "-C", REPO / "thirdparty/rust-libp2p", "rev-parse", "HEAD"
-        ).strip(),
-        "reference_clean": not command(
-            "git", "-C", REPO / "thirdparty/rust-libp2p", "status", "--porcelain"
-        ).strip(),
         "dependencies": {
             package["name"]: package["version"]
             for package in tomllib.loads((REPO / "Cargo.lock").read_text())["package"]

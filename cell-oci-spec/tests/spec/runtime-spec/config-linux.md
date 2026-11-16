@@ -10,9 +10,9 @@ Applications expecting a Linux environment will very likely expect these file pa
 
 The following filesystems SHOULD be made available in each container's filesystem:
 
-| Path     | Type   |
-| -------- | ------ |
-| /proc    | [proc][] |
+| Path     | Type       |
+| -------- | ---------- |
+| /proc    | [proc][]   |
 | /sys     | [sysfs][]  |
 | /dev/pts | [devpts][] |
 | /dev/shm | [tmpfs][]  |
@@ -26,19 +26,19 @@ For more information, see the [namespaces(7)][namespaces.7_2] man page.
 Namespaces are specified as an array of entries inside the `namespaces` root field.
 The following parameters can be specified to set up namespaces:
 
-* **`type`** *(string, REQUIRED)* - namespace type. The following namespace types SHOULD be supported:
-    * **`pid`** processes inside the container will only be able to see other processes inside the same container or inside the same pid namespace.
-    * **`network`** the container will have its own network stack.
-    * **`mount`** the container will have an isolated mount table.
-    * **`ipc`** processes inside the container will only be able to communicate to other processes inside the same container via system level IPC.
-    * **`uts`** the container will be able to have its own hostname and domain name.
-    * **`user`** the container will be able to remap user and group IDs from the host to local users and groups within the container.
-    * **`cgroup`** the container will have an isolated view of the cgroup hierarchy.
-    * **`time`** the container will be able to have its own clocks.
-* **`path`** *(string, OPTIONAL)* - namespace file.
-    This value MUST be an absolute path in the [runtime mount namespace](glossary.md#runtime-namespace).
-    The runtime MUST place the container process in the namespace associated with that `path`.
-    The runtime MUST [generate an error](runtime.md#errors) if `path` is not associated with a namespace of type `type`.
+- **`type`** _(string, REQUIRED)_ - namespace type. The following namespace types SHOULD be supported:
+    - **`pid`** processes inside the container will only be able to see other processes inside the same container or inside the same pid namespace.
+    - **`network`** the container will have its own network stack.
+    - **`mount`** the container will have an isolated mount table.
+    - **`ipc`** processes inside the container will only be able to communicate to other processes inside the same container via system level IPC.
+    - **`uts`** the container will be able to have its own hostname and domain name.
+    - **`user`** the container will be able to remap user and group IDs from the host to local users and groups within the container.
+    - **`cgroup`** the container will have an isolated view of the cgroup hierarchy.
+    - **`time`** the container will be able to have its own clocks.
+- **`path`** _(string, OPTIONAL)_ - namespace file.
+  This value MUST be an absolute path in the [runtime mount namespace](glossary.md#runtime-namespace).
+  The runtime MUST place the container process in the namespace associated with that `path`.
+  The runtime MUST [generate an error](runtime.md#errors) if `path` is not associated with a namespace of type `type`.
 
     If `path` is not specified, the runtime MUST create a new [container namespace](glossary.md#container-namespace) of type `type`.
 
@@ -85,9 +85,9 @@ If a `namespaces` field contains duplicated namespaces with same `type`, the run
 
 Each entry has the following structure:
 
-* **`containerID`** *(uint32, REQUIRED)* - is the starting uid/gid in the container.
-* **`hostID`** *(uint32, REQUIRED)* - is the starting uid/gid on the host to be mapped to *containerID*.
-* **`size`** *(uint32, REQUIRED)* - is the number of ids to be mapped.
+- **`containerID`** _(uint32, REQUIRED)_ - is the starting uid/gid in the container.
+- **`hostID`** _(uint32, REQUIRED)_ - is the starting uid/gid on the host to be mapped to _containerID_.
+- **`size`** _(uint32, REQUIRED)_ - is the number of ids to be mapped.
 
 The runtime SHOULD NOT modify the ownership of referenced filesystems to realize the mapping.
 Note that the number of mapping entries MAY be limited by the [kernel][user-namespaces].
@@ -119,8 +119,8 @@ see the [time_namespaces][time_namespaces.7].
 The name of the clock is the entry key.
 Entry values are objects with the following properties:
 
-* **`secs`** *(int64, OPTIONAL)* - is the offset of clock (in seconds) in the container.
-* **`nanosecs`** *(uint32, OPTIONAL)* - is the offset of clock (in nanoseconds) in the container.
+- **`secs`** _(int64, OPTIONAL)_ - is the offset of clock (in seconds) in the container.
+- **`nanosecs`** _(uint32, OPTIONAL)_ - is the offset of clock (in nanoseconds) in the container.
 
 ## <a name="configLinuxDevices" />Devices
 
@@ -129,16 +129,16 @@ The runtime MAY supply them however it likes (with [`mknod`][mknod.2], by bind m
 
 Each entry has the following structure:
 
-* **`type`** *(string, REQUIRED)* - type of device: `c`, `b`, `u` or `p`.
-    More info in [mknod(1)][mknod.1].
-* **`path`** *(string, REQUIRED)* - full path to device inside container.
-    If a [file][] already exists at `path` that does not match the requested device, the runtime MUST generate an error.
-    The path MAY be anywhere in the container filesystem, notably outside of `/dev`.
-* **`major, minor`** *(int64, REQUIRED unless `type` is `p`)* - [major, minor numbers][devices] for the device.
-* **`fileMode`** *(uint32, OPTIONAL)* - file mode for the device. Note it is a decimal (not an octal) number.
-    You can also control access to devices [with cgroups](#configLinuxDeviceAllowedlist).
-* **`uid`** *(uint32, OPTIONAL)* - id of device owner in the [container namespace](glossary.md#container-namespace).
-* **`gid`** *(uint32, OPTIONAL)* - id of device group in the [container namespace](glossary.md#container-namespace).
+- **`type`** _(string, REQUIRED)_ - type of device: `c`, `b`, `u` or `p`.
+  More info in [mknod(1)][mknod.1].
+- **`path`** _(string, REQUIRED)_ - full path to device inside container.
+  If a [file][] already exists at `path` that does not match the requested device, the runtime MUST generate an error.
+  The path MAY be anywhere in the container filesystem, notably outside of `/dev`.
+- **`major, minor`** _(int64, REQUIRED unless `type` is `p`)_ - [major, minor numbers][devices] for the device.
+- **`fileMode`** _(uint32, OPTIONAL)_ - file mode for the device. Note it is a decimal (not an octal) number.
+  You can also control access to devices [with cgroups](#configLinuxDeviceAllowedlist).
+- **`uid`** _(uint32, OPTIONAL)_ - id of device owner in the [container namespace](glossary.md#container-namespace).
+- **`gid`** _(uint32, OPTIONAL)_ - id of device group in the [container namespace](glossary.md#container-namespace).
 
 The same `type`, `major` and `minor` SHOULD NOT be used for multiple devices.
 
@@ -148,7 +148,6 @@ referenced in the **`devices`** array or listed as being part of the
 Rationale: runtimes based on virtual machines need to be able to adjust the node
 devices, and accessing device nodes that were not adjusted could have undefined
 behaviour.
-
 
 ### Example
 
@@ -179,14 +178,14 @@ behaviour.
 
 In addition to any devices configured with this setting, the runtime MUST also supply:
 
-* [`/dev/null`][null.4]
-* [`/dev/zero`][zero.4]
-* [`/dev/full`][full.4]
-* [`/dev/random`][random.4]
-* [`/dev/urandom`][random.4]
-* [`/dev/tty`][tty.4]
-* `/dev/console` is set up if [`terminal`](config.md#process) is enabled in the config by bind mounting the pseudoterminal pty to `/dev/console`.
-* [`/dev/ptmx`][pts.4].
+- [`/dev/null`][null.4]
+- [`/dev/zero`][zero.4]
+- [`/dev/full`][full.4]
+- [`/dev/random`][random.4]
+- [`/dev/urandom`][random.4]
+- [`/dev/tty`][tty.4]
+- `/dev/console` is set up if [`terminal`](config.md#process) is enabled in the config by bind mounting the pseudoterminal pty to `/dev/console`.
+- [`/dev/ptmx`][pts.4].
   A [bind-mount or symlink of the container's `/dev/pts/ptmx`][devpts].
 
 ## <a name="configLinuxNetworkDevices" />Network Devices
@@ -198,13 +197,13 @@ devices can belong to only one network namespace and use a set of operations
 distinct from regular file operations. Network devices can be categorized as
 **physical** or **virtual**:
 
-* **Physical network devices** correspond to hardware interfaces, such as
-    Ethernet cards (e.g., `eth0`, `enp0s3`). They are directly associated with
-    physical network hardware.
-* **Virtual network devices** are software-defined interfaces, such as loopback
-    devices (`lo`), virtual Ethernet pairs (`veth`), bridges (`br0`), VLANs, and
-    MACVLANs. They are created and managed by the kernel and do not correspond
-    to physical hardware.
+- **Physical network devices** correspond to hardware interfaces, such as
+  Ethernet cards (e.g., `eth0`, `enp0s3`). They are directly associated with
+  physical network hardware.
+- **Virtual network devices** are software-defined interfaces, such as loopback
+  devices (`lo`), virtual Ethernet pairs (`veth`), bridges (`br0`), VLANs, and
+  MACVLANs. They are created and managed by the kernel and do not correspond
+  to physical hardware.
 
 This schema focuses solely on moving existing network devices identified by name
 from the host network namespace into the container network namespace. It does
@@ -218,8 +217,8 @@ the underlying mechanism is implementation-defined.
 The name of the network device is the entry key. Entry values are objects with
 the following properties:
 
-* **`name`** *(string, OPTIONAL)* - the name of the network device inside the
-    container namespace. If not specified, the host name is used.
+- **`name`** _(string, OPTIONAL)_ - the name of the network device inside the
+  container namespace. If not specified, the host name is used.
 
 The runtime MUST check if moving the network interface to the container
 namespace is possible. If a network device with the specified name already
@@ -242,7 +241,7 @@ through that device.
 ### Namespace Lifecycle and Container Termination
 
 The runtime MUST NOT actively manage the interface's lifecycle and configuration
-*within* the container's network namespace. This is because network interfaces
+_within_ the container's network namespace. This is because network interfaces
 are inherently tied to the network namespace itself, and their lifecycle is
 therefore managed by the owner of the network namespace. Typically, this
 ownership and management are handled by higher-level container runtime
@@ -251,11 +250,11 @@ orchestrators, rather than the processes running directly within the container.
 The runtime **MUST NOT** attempt to move the interface out of the namespace
 before deletion. This design decision is based on the following:
 
-* **Namespace Ownership:** Network interfaces are tied to the network namespace,
-    which may not always be directly managed by the runtime.
-* **Abrupt Termination:** Even when the runtime manages the namespace, it cannot
-    reliably participate in its deletion if the container's processes terminate
-    abruptly (e.g., due to a crash) or run until completion.
+- **Namespace Ownership:** Network interfaces are tied to the network namespace,
+  which may not always be directly managed by the runtime.
+- **Abrupt Termination:** Even when the runtime manages the namespace, it cannot
+  reliably participate in its deletion if the container's processes terminate
+  abruptly (e.g., due to a crash) or run until completion.
 
 During the network namespace deletion the kernel's built-in namespace cleanup
 mechanisms take over, as described in [network_namespaces(7)][net_namespaces.7]:
@@ -314,8 +313,8 @@ It can be used to either control the cgroups hierarchy for containers or to run 
 
 The value of `cgroupsPath` MUST be either an absolute path or a relative path.
 
-* In the case of an absolute path (starting with `/`), the runtime MUST take the path to be relative to the cgroups mount point.
-* In the case of a relative path (not starting with `/`), the runtime MAY interpret the path relative to a runtime-determined location in the cgroups hierarchy.
+- In the case of an absolute path (starting with `/`), the runtime MUST take the path to be relative to the cgroups mount point.
+- In the case of a relative path (not starting with `/`), the runtime MAY interpret the path relative to a runtime-determined location in the cgroups hierarchy.
 
 If the value is specified, the runtime MUST consistently attach to the same place in the cgroups hierarchy given the same value of `cgroupsPath`.
 If the value is not specified, the runtime MAY define the default cgroups path.
@@ -341,7 +340,7 @@ namespace](glossary.md#container-namespace); that is, the user that
 will execute the container process.
 
 Runtimes SHOULD NOT change the ownership of container cgroups when
-cgroups v1 is in use.  Cgroup delegation is not secure in cgroups
+cgroups v1 is in use. Cgroup delegation is not secure in cgroups
 v1.
 
 A runtime SHOULD NOT change the ownership of a container cgroup
@@ -362,10 +361,10 @@ SHOULD NOT change the cgroup ownership.
 
 A runtime that changes the cgroup ownership SHOULD only change the
 ownership of the container's cgroup directory and files within that
-directory that are listed in `/sys/kernel/cgroup/delegate`.  See
-`cgroups(7)` for details about this file.  Note that not all files
+directory that are listed in `/sys/kernel/cgroup/delegate`. See
+`cgroups(7)` for details about this file. Note that not all files
 listed in `/sys/kernel/cgroup/delegate` necessarily exist in every
-cgroup.  Runtimes MUST NOT fail in this scenario, and SHOULD change
+cgroup. Runtimes MUST NOT fail in this scenario, and SHOULD change
 the ownership of the listed files that do exist in the cgroup.
 
 If the `/sys/kernel/cgroup/delegate` file does not exist, the
@@ -406,13 +405,13 @@ The runtime MUST apply entries in the listed order.
 
 Each entry has the following structure:
 
-* **`allow`** *(boolean, REQUIRED)* - whether the entry is allowed or denied.
-* **`type`** *(string, OPTIONAL)* - type of device: `a` (all), `c` (char), or `b` (block).
-    Unset values mean "all", mapping to `a`.
-* **`major, minor`** *(int64, OPTIONAL)* - [major, minor numbers][devices] for the device.
-    Unset values mean "all", mapping to [`*` in the filesystem API][cgroup-v1-devices].
-* **`access`** *(string, OPTIONAL)* - cgroup permissions for device.
-    A composition of `r` (read), `w` (write), and `m` (mknod).
+- **`allow`** _(boolean, REQUIRED)_ - whether the entry is allowed or denied.
+- **`type`** _(string, OPTIONAL)_ - type of device: `a` (all), `c` (char), or `b` (block).
+  Unset values mean "all", mapping to `a`.
+- **`major, minor`** _(int64, OPTIONAL)_ - [major, minor numbers][devices] for the device.
+  Unset values mean "all", mapping to [`*` in the filesystem API][cgroup-v1-devices].
+- **`access`** _(string, OPTIONAL)_ - cgroup permissions for device.
+  A composition of `r` (read), `w` (write), and `m` (mknod).
 
 #### Example
 
@@ -446,27 +445,27 @@ For more information, see the kernel cgroups documentation about [memory][cgroup
 
 Values for memory specify the limit in bytes, or `-1` for unlimited memory.
 
-* **`limit`** *(int64, OPTIONAL)* - sets limit of memory usage
-* **`reservation`** *(int64, OPTIONAL)* - sets soft limit of memory usage
-* **`swap`** *(int64, OPTIONAL)* - sets limit of memory+Swap usage
-* **`kernel`** *(int64, OPTIONAL, NOT RECOMMENDED)* - sets hard limit for kernel memory
-* **`kernelTCP`** *(int64, OPTIONAL, NOT RECOMMENDED)* - sets hard limit for kernel TCP buffer memory
+- **`limit`** _(int64, OPTIONAL)_ - sets limit of memory usage
+- **`reservation`** _(int64, OPTIONAL)_ - sets soft limit of memory usage
+- **`swap`** _(int64, OPTIONAL)_ - sets limit of memory+Swap usage
+- **`kernel`** _(int64, OPTIONAL, NOT RECOMMENDED)_ - sets hard limit for kernel memory
+- **`kernelTCP`** _(int64, OPTIONAL, NOT RECOMMENDED)_ - sets hard limit for kernel TCP buffer memory
 
 The following properties do not specify memory limits, but are covered by the `memory` controller:
 
-* **`swappiness`** *(uint64, OPTIONAL)* - sets swappiness parameter of vmscan (See sysctl's vm.swappiness)
-    The values are from 0 to 100. Higher means more swappy.
-* **`disableOOMKiller`** *(bool, OPTIONAL)* - enables or disables the OOM killer.
-    If enabled (`false`), tasks that attempt to consume more memory than they are allowed are immediately killed by the OOM killer.
-    The OOM killer is enabled by default in every cgroup using the `memory` subsystem.
-    To disable it, specify a value of `true`.
-* **`useHierarchy`** *(bool, OPTIONAL)* - enables or disables hierarchical memory accounting.
-    If enabled (`true`), child cgroups will share the memory limits of this cgroup.
-* **`checkBeforeUpdate`** *(bool, OPTIONAL)* - enables container memory usage check before setting a new limit.
-    If enabled (`true`), runtime MAY check if a new memory limit is lower than the current usage, and MUST
-    reject the new limit. Practically, when cgroup v1 is used, the kernel rejects the limit lower than the
-    current usage, and when cgroup v2 is used, an OOM killer is invoked. This setting can be used on
-    cgroup v2 to mimic the cgroup v1 behavior.
+- **`swappiness`** _(uint64, OPTIONAL)_ - sets swappiness parameter of vmscan (See sysctl's vm.swappiness)
+  The values are from 0 to 100. Higher means more swappy.
+- **`disableOOMKiller`** _(bool, OPTIONAL)_ - enables or disables the OOM killer.
+  If enabled (`false`), tasks that attempt to consume more memory than they are allowed are immediately killed by the OOM killer.
+  The OOM killer is enabled by default in every cgroup using the `memory` subsystem.
+  To disable it, specify a value of `true`.
+- **`useHierarchy`** _(bool, OPTIONAL)_ - enables or disables hierarchical memory accounting.
+  If enabled (`true`), child cgroups will share the memory limits of this cgroup.
+- **`checkBeforeUpdate`** _(bool, OPTIONAL)_ - enables container memory usage check before setting a new limit.
+  If enabled (`true`), runtime MAY check if a new memory limit is lower than the current usage, and MUST
+  reject the new limit. Practically, when cgroup v1 is used, the kernel rejects the limit lower than the
+  current usage, and when cgroup v2 is used, an OOM killer is invoked. This setting can be used on
+  cgroup v2 to mimic the cgroup v1 behavior.
 
 #### Example
 
@@ -489,17 +488,17 @@ For more information, see the kernel cgroups documentation about [cpusets][cgrou
 
 The following parameters can be specified to set up the controller:
 
-* **`shares`** *(uint64, OPTIONAL)* - specifies a relative share of CPU time available to the tasks in a cgroup
-* **`quota`** *(int64, OPTIONAL)* - specifies the total amount of time in microseconds for which all tasks in a cgroup can run during one period (as defined by **`period`** below)
-    If specified with any (valid) positive value, it MUST be no smaller than `burst` (runtimes MAY generate an error).
-* **`burst`** *(uint64, OPTIONAL)* - specifies the maximum amount of accumulated time in microseconds for which all tasks in a cgroup can run additionally for burst during one period (as defined by **`period`** below)
-    If specified, this value MUST be no larger than any positive `quota` (runtimes MAY generate an error).
-* **`period`** *(uint64, OPTIONAL)* - specifies a period of time in microseconds for how regularly a cgroup's access to CPU resources should be reallocated (CFS scheduler only)
-* **`realtimeRuntime`** *(int64, OPTIONAL)* - specifies a period of time in microseconds for the longest continuous period in which the tasks in a cgroup have access to CPU resources
-* **`realtimePeriod`** *(uint64, OPTIONAL)* - same as **`period`** but applies to realtime scheduler only
-* **`cpus`** *(string, OPTIONAL)* - list of CPUs the container will run on. This is a comma-separated list, with dashes to represent ranges. For example, `0-3,7` represents CPUs 0,1,2,3, and 7.
-* **`mems`** *(string, OPTIONAL)* - list of memory nodes the container will run on. This is a comma-separated list, with dashes to represent ranges. For example, `0-3,7` represents memory nodes 0,1,2,3, and 7.
-* **`idle`** *(int64, OPTIONAL)* - cgroups are configured with minimum weight, 0: default behavior, 1: SCHED_IDLE.
+- **`shares`** _(uint64, OPTIONAL)_ - specifies a relative share of CPU time available to the tasks in a cgroup
+- **`quota`** _(int64, OPTIONAL)_ - specifies the total amount of time in microseconds for which all tasks in a cgroup can run during one period (as defined by **`period`** below)
+  If specified with any (valid) positive value, it MUST be no smaller than `burst` (runtimes MAY generate an error).
+- **`burst`** _(uint64, OPTIONAL)_ - specifies the maximum amount of accumulated time in microseconds for which all tasks in a cgroup can run additionally for burst during one period (as defined by **`period`** below)
+  If specified, this value MUST be no larger than any positive `quota` (runtimes MAY generate an error).
+- **`period`** _(uint64, OPTIONAL)_ - specifies a period of time in microseconds for how regularly a cgroup's access to CPU resources should be reallocated (CFS scheduler only)
+- **`realtimeRuntime`** _(int64, OPTIONAL)_ - specifies a period of time in microseconds for the longest continuous period in which the tasks in a cgroup have access to CPU resources
+- **`realtimePeriod`** _(uint64, OPTIONAL)_ - same as **`period`** but applies to realtime scheduler only
+- **`cpus`** _(string, OPTIONAL)_ - list of CPUs the container will run on. This is a comma-separated list, with dashes to represent ranges. For example, `0-3,7` represents CPUs 0,1,2,3, and 7.
+- **`mems`** _(string, OPTIONAL)_ - list of memory nodes the container will run on. This is a comma-separated list, with dashes to represent ranges. For example, `0-3,7` represents memory nodes 0,1,2,3, and 7.
+- **`idle`** _(int64, OPTIONAL)_ - cgroups are configured with minimum weight, 0: default behavior, 1: SCHED_IDLE.
 
 #### Example
 
@@ -526,28 +525,28 @@ Note that I/O throttling settings in cgroup v1 apply only to Direct I/O due to k
 
 The following parameters can be specified to set up the controller:
 
-* **`weight`** *(uint16, OPTIONAL)* - specifies per-cgroup weight. This is default weight of the group on all devices until and unless overridden by per-device rules.
-* **`leafWeight`** *(uint16, OPTIONAL)* - equivalents of `weight` for the purpose of deciding how much weight tasks in the given cgroup has while competing with the cgroup's child cgroups.
-* **`weightDevice`** *(array of objects, OPTIONAL)* - an array of per-device bandwidth weights.
-    Each entry has the following structure:
-    * **`major, minor`** *(int64, REQUIRED)* - major, minor numbers for device.
-        For more information, see the [mknod(1)][mknod.1] man page.
-    * **`weight`** *(uint16, OPTIONAL)* - bandwidth weight for the device.
-    * **`leafWeight`** *(uint16, OPTIONAL)* - bandwidth weight for the device while competing with the cgroup's child cgroups, CFQ scheduler only
+- **`weight`** _(uint16, OPTIONAL)_ - specifies per-cgroup weight. This is default weight of the group on all devices until and unless overridden by per-device rules.
+- **`leafWeight`** _(uint16, OPTIONAL)_ - equivalents of `weight` for the purpose of deciding how much weight tasks in the given cgroup has while competing with the cgroup's child cgroups.
+- **`weightDevice`** _(array of objects, OPTIONAL)_ - an array of per-device bandwidth weights.
+  Each entry has the following structure:
+    - **`major, minor`** _(int64, REQUIRED)_ - major, minor numbers for device.
+      For more information, see the [mknod(1)][mknod.1] man page.
+    - **`weight`** _(uint16, OPTIONAL)_ - bandwidth weight for the device.
+    - **`leafWeight`** _(uint16, OPTIONAL)_ - bandwidth weight for the device while competing with the cgroup's child cgroups, CFQ scheduler only
 
     You MUST specify at least one of `weight` or `leafWeight` in a given entry, and MAY specify both.
 
-* **`throttleReadBpsDevice`**, **`throttleWriteBpsDevice`** *(array of objects, OPTIONAL)* - an array of per-device bandwidth rate limits.
-    Each entry has the following structure:
-    * **`major, minor`** *(int64, REQUIRED)* - major, minor numbers for device.
-        For more information, see the [mknod(1)][mknod.1] man page.
-    * **`rate`** *(uint64, REQUIRED)* - bandwidth rate limit in bytes per second for the device
+- **`throttleReadBpsDevice`**, **`throttleWriteBpsDevice`** _(array of objects, OPTIONAL)_ - an array of per-device bandwidth rate limits.
+  Each entry has the following structure:
+    - **`major, minor`** _(int64, REQUIRED)_ - major, minor numbers for device.
+      For more information, see the [mknod(1)][mknod.1] man page.
+    - **`rate`** _(uint64, REQUIRED)_ - bandwidth rate limit in bytes per second for the device
 
-* **`throttleReadIOPSDevice`**, **`throttleWriteIOPSDevice`** *(array of objects, OPTIONAL)* - an array of per-device IO rate limits.
-    Each entry has the following structure:
-    * **`major, minor`** *(int64, REQUIRED)* - major, minor numbers for device.
-        For more information, see the [mknod(1)][mknod.1] man page.
-    * **`rate`** *(uint64, REQUIRED)* - IO rate limit for the device
+- **`throttleReadIOPSDevice`**, **`throttleWriteIOPSDevice`** _(array of objects, OPTIONAL)_ - an array of per-device IO rate limits.
+  Each entry has the following structure:
+    - **`major, minor`** _(int64, REQUIRED)_ - major, minor numbers for device.
+      For more information, see the [mknod(1)][mknod.1] man page.
+    - **`rate`** _(uint64, REQUIRED)_ - IO rate limit for the device
 
 #### Example
 
@@ -605,13 +604,13 @@ For more information, see the kernel cgroups documentation about [HugeTLB][cgrou
 
 Each entry has the following structure:
 
-* **`pageSize`** *(string, REQUIRED)* - hugepage size.
-    The value has the format `<size><unit-prefix>B` (64KB, 2MB, 1GB), and must match the `<hugepagesize>` of the
-    corresponding control file found in `/sys/fs/cgroup/hugetlb/hugetlb.<hugepagesize>.rsvd.limit_in_bytes` (if
-    hugetlb_cgroup reservation is supported) or `/sys/fs/cgroup/hugetlb/hugetlb.<hugepagesize>.limit_in_bytes` (if not
-    supported).
-    Values of `<unit-prefix>` are intended to be parsed using base 1024 ("1KB" = 1024, "1MB" = 1048576, etc).
-* **`limit`** *(uint64, REQUIRED)* - limit in bytes of *hugepagesize* HugeTLB reservations (if supported) or usage.
+- **`pageSize`** _(string, REQUIRED)_ - hugepage size.
+  The value has the format `<size><unit-prefix>B` (64KB, 2MB, 1GB), and must match the `<hugepagesize>` of the
+  corresponding control file found in `/sys/fs/cgroup/hugetlb/hugetlb.<hugepagesize>.rsvd.limit_in_bytes` (if
+  hugetlb_cgroup reservation is supported) or `/sys/fs/cgroup/hugetlb/hugetlb.<hugepagesize>.limit_in_bytes` (if not
+  supported).
+  Values of `<unit-prefix>` are intended to be parsed using base 1024 ("1KB" = 1024, "1MB" = 1048576, etc).
+- **`limit`** _(uint64, REQUIRED)_ - limit in bytes of _hugepagesize_ HugeTLB reservations (if supported) or usage.
 
 #### Example
 
@@ -635,11 +634,11 @@ For more information, see the kernel cgroups documentations about [net\_cls cgro
 
 The following parameters can be specified to set up the controller:
 
-* **`classID`** *(uint32, OPTIONAL)* - is the network class identifier the cgroup's network packets will be tagged with
-* **`priorities`** *(array of objects, OPTIONAL)* - specifies a list of objects of the priorities assigned to traffic originating from processes in the group and egressing the system on various interfaces.
-    The following parameters can be specified per-priority:
-    * **`name`** *(string, REQUIRED)* - interface name in [runtime network namespace](glossary.md#runtime-namespace)
-    * **`priority`** *(uint32, REQUIRED)* - priority applied to the interface
+- **`classID`** _(uint32, OPTIONAL)_ - is the network class identifier the cgroup's network packets will be tagged with
+- **`priorities`** _(array of objects, OPTIONAL)_ - specifies a list of objects of the priorities assigned to traffic originating from processes in the group and egressing the system on various interfaces.
+  The following parameters can be specified per-priority:
+    - **`name`** _(string, REQUIRED)_ - interface name in [runtime network namespace](glossary.md#runtime-namespace)
+    - **`priority`** _(uint32, REQUIRED)_ - priority applied to the interface
 
 #### Example
 
@@ -666,7 +665,7 @@ For more information, see the kernel cgroups documentation about [pids][cgroup-v
 
 The following parameters can be specified to set up the controller:
 
-* **`limit`** *(int64, OPTIONAL)* - specifies the maximum number of tasks in the cgroup, with `-1` indicating no limit (`max`).
+- **`limit`** _(int64, OPTIONAL)_ - specifies the maximum number of tasks in the cgroup, with `-1` indicating no limit (`max`).
 
 > Note: Even though it may superficially seem redundant, `0` is a valid limit value for the `pids` cgroup controller from the kernel's perspective and SHOULD be treated as such by runtimes.
 
@@ -686,8 +685,8 @@ For more information, see the kernel cgroups documentation about [rdma][cgroup-v
 The name of the device to limit is the entry key.
 Entry values are objects with the following properties:
 
-* **`hcaHandles`** *(uint32, OPTIONAL)* - specifies the maximum number of hca_handles in the cgroup
-* **`hcaObjects`** *(uint32, OPTIONAL)* - specifies the maximum number of hca_objects in the cgroup
+- **`hcaHandles`** _(uint32, OPTIONAL)_ - specifies the maximum number of hca_handles in the cgroup
+- **`hcaObjects`** _(uint32, OPTIONAL)_ - specifies the maximum number of hca_objects in the cgroup
 
 You MUST specify at least one of the `hcaHandles` or `hcaObjects` in a given entry, and MAY specify both.
 
@@ -743,40 +742,40 @@ If `intelRdt` is not set, the runtime MUST NOT manipulate any `resctrl` pseudo-f
 
 The following parameters can be specified for the container:
 
-* **`closID`** *(string, OPTIONAL)* - specifies the identity for RDT Class of Service (CLOS).
+- **`closID`** _(string, OPTIONAL)_ - specifies the identity for RDT Class of Service (CLOS).
   As a special case, value `/` means that the container MUST be assigned to the default CLOS (the
   root of the resctrl filesystem).
 
-* **`l3CacheSchema`** *(string, OPTIONAL)* - specifies the schema for L3 cache id and capacity bitmask (CBM).
-    The value SHOULD start with `L3:` and SHOULD NOT contain newlines.
-* **`memBwSchema`** *(string, OPTIONAL)* - specifies the schema of memory bandwidth per L3 cache id.
-    The value MUST start with `MB:` and MUST NOT contain newlines.
-* **`schemata`** *(array of strings, OPTIONAL)* - specifies the schemata to be written to the `schemata` file in resctrlfs. Each element represents one line in the `schemata` file. The value MUST NOT contain newlines.
-* **`enableMonitoring`** *(boolean, OPTIONAL)* - enables resctrl monitoring for the container.
+- **`l3CacheSchema`** _(string, OPTIONAL)_ - specifies the schema for L3 cache id and capacity bitmask (CBM).
+  The value SHOULD start with `L3:` and SHOULD NOT contain newlines.
+- **`memBwSchema`** _(string, OPTIONAL)_ - specifies the schema of memory bandwidth per L3 cache id.
+  The value MUST start with `MB:` and MUST NOT contain newlines.
+- **`schemata`** _(array of strings, OPTIONAL)_ - specifies the schemata to be written to the `schemata` file in resctrlfs. Each element represents one line in the `schemata` file. The value MUST NOT contain newlines.
+- **`enableMonitoring`** _(boolean, OPTIONAL)_ - enables resctrl monitoring for the container.
 
 The following rules on parameters MUST be applied:
 
-* If both `l3CacheSchema` and `memBwSchema` are set, runtimes MUST write the values to the `schemata` file in that sub-directory discussed in `closID`. The runtimes MUST write `l3CacheSchema` first and `memBwSchema` last.
+- If both `l3CacheSchema` and `memBwSchema` are set, runtimes MUST write the values to the `schemata` file in that sub-directory discussed in `closID`. The runtimes MUST write `l3CacheSchema` first and `memBwSchema` last.
 
-* If either `l3CacheSchema` or `memBwSchema` is set, runtimes MUST write the value to the `schemata` file in the that sub-directory discussed in `closID`.
+- If either `l3CacheSchema` or `memBwSchema` is set, runtimes MUST write the value to the `schemata` file in the that sub-directory discussed in `closID`.
 
-* If `schemata` field is set, runtimes MUST write the value to the `schemata` file in the that sub-directory discussed in `closID`. If also `l3CacheSchema` or `memBwSchema` is set the value of `schemata` field must be written last, after the values from `l3CacheSchema` and `memBwSchema` has been written.
+- If `schemata` field is set, runtimes MUST write the value to the `schemata` file in the that sub-directory discussed in `closID`. If also `l3CacheSchema` or `memBwSchema` is set the value of `schemata` field must be written last, after the values from `l3CacheSchema` and `memBwSchema` has been written.
 
-* If none of `l3CacheSchema`, `memBwSchema` or `schemata` is set, runtimes MUST NOT write to `schemata` files in any `resctrl` pseudo-filesystems.
+- If none of `l3CacheSchema`, `memBwSchema` or `schemata` is set, runtimes MUST NOT write to `schemata` files in any `resctrl` pseudo-filesystems.
 
-* If `closID` is not set, runtimes MUST use the container ID from [`start`](runtime.md#start) and create the `<container-id>` directory.
+- If `closID` is not set, runtimes MUST use the container ID from [`start`](runtime.md#start) and create the `<container-id>` directory.
 
-* If `closID` is set, `l3CacheSchema` and/or `memBwSchema` and/or `schemata` is set
-  * if `closID` directory in a mounted `resctrl` pseudo-filesystem doesn't exist, the runtimes MUST create it.
-  * if `closID` directory in a mounted `resctrl` pseudo-filesystem exists, runtimes MUST compare `l3CacheSchema` and/or `memBwSchema` value with `schemata` file, and [generate an error](runtime.md#errors) if doesn't match.
+- If `closID` is set, `l3CacheSchema` and/or `memBwSchema` and/or `schemata` is set
+    - if `closID` directory in a mounted `resctrl` pseudo-filesystem doesn't exist, the runtimes MUST create it.
+    - if `closID` directory in a mounted `resctrl` pseudo-filesystem exists, runtimes MUST compare `l3CacheSchema` and/or `memBwSchema` value with `schemata` file, and [generate an error](runtime.md#errors) if doesn't match.
 
-* If `closID` is set, and none of `l3CacheSchema`, `memBwSchema` or `schemata` are set, runtime MUST check if corresponding pre-configured directory `closID` is present in mounted `resctrl`. If such pre-configured directory `closID` exists, runtime MUST assign container to this `closID` and [generate an error](runtime.md#errors) if directory does not exist.
+- If `closID` is set, and none of `l3CacheSchema`, `memBwSchema` or `schemata` are set, runtime MUST check if corresponding pre-configured directory `closID` is present in mounted `resctrl`. If such pre-configured directory `closID` exists, runtime MUST assign container to this `closID` and [generate an error](runtime.md#errors) if directory does not exist.
 
-* If `closID` is not set and the runtime has created the sub-directory, the runtime MUST remove the sub-directory when the container is deleted.
+- If `closID` is not set and the runtime has created the sub-directory, the runtime MUST remove the sub-directory when the container is deleted.
 
-* If `closID` is set or the runtime has not created the sub-directory, the runtime MUST NOT remove the sub-directory when the container is deleted.
+- If `closID` is set or the runtime has not created the sub-directory, the runtime MUST NOT remove the sub-directory when the container is deleted.
 
-* If `enableMonitoring` is set, the runtime MUST create a dedicated MON group
+- If `enableMonitoring` is set, the runtime MUST create a dedicated MON group
   for the container. The runtime MUST use the container ID from
   [`start`](runtime.md#start) as the name of the MON group, i.e. create
   `mon_groups/<container-id>/` subdirectory under the top-level CTRL_MON group
@@ -823,27 +822,27 @@ Tasks inside the container:
 **`memoryPolicy`** (object, OPTIONAL) sets the NUMA memory policy for the container.
 For more information see the [set_mempolicy(2)][set_mempolicy.2] man page.
 
-* **`mode`** *(string, REQUIRED)* -
+- **`mode`** _(string, REQUIRED)_ -
 
     A valid list of constants is shown below.
 
-    * `MPOL_DEFAULT`
-    * `MPOL_BIND`
-    * `MPOL_INTERLEAVE`
-    * `MPOL_WEIGHTED_INTERLEAVE`
-    * `MPOL_PREFERRED`
-    * `MPOL_PREFERRED_MANY`
-    * `MPOL_LOCAL`
+    - `MPOL_DEFAULT`
+    - `MPOL_BIND`
+    - `MPOL_INTERLEAVE`
+    - `MPOL_WEIGHTED_INTERLEAVE`
+    - `MPOL_PREFERRED`
+    - `MPOL_PREFERRED_MANY`
+    - `MPOL_LOCAL`
 
-* **`nodes`** *(string, OPTIONAL)* - list of memory nodes from which nodemask is constructed to set_mempolicy(2). This is a comma-separated list, with dashes to represent ranges. For example, `0-3,7` represents memory nodes 0,1,2,3, and 7. Some modes require that there are no nodes, e.g. `MPOL_DEFAULT` and `MPOL_LOCAL`. Others that there is at least one node, e.g. `MPOL_BIND` and `MPOL_INTERLEAVE`. See set_mempolicy(2) for details.
+- **`nodes`** _(string, OPTIONAL)_ - list of memory nodes from which nodemask is constructed to set_mempolicy(2). This is a comma-separated list, with dashes to represent ranges. For example, `0-3,7` represents memory nodes 0,1,2,3, and 7. Some modes require that there are no nodes, e.g. `MPOL_DEFAULT` and `MPOL_LOCAL`. Others that there is at least one node, e.g. `MPOL_BIND` and `MPOL_INTERLEAVE`. See set_mempolicy(2) for details.
 
-* **`flags`** *(array of strings, OPTIONAL)* - list of flags to use with set_mempolicy(2).
+- **`flags`** _(array of strings, OPTIONAL)_ - list of flags to use with set_mempolicy(2).
 
     A valid list of constants is shown below.
 
-    * `MPOL_F_NUMA_BALANCING`
-    * `MPOL_F_RELATIVE_NODES`
-    * `MPOL_F_STATIC_NODES`
+    - `MPOL_F_NUMA_BALANCING`
+    - `MPOL_F_RELATIVE_NODES`
+    - `MPOL_F_STATIC_NODES`
 
 ### Example
 
@@ -882,103 +881,103 @@ The actions, architectures, and operators are strings that match the definitions
 
 The following parameters can be specified to set up seccomp:
 
-* **`defaultAction`** *(string, REQUIRED)* - the default action for seccomp. Allowed values are the same as `syscalls[].action`.
-* **`defaultErrnoRet`** *(uint, OPTIONAL)* - the errno return code to use.
-    Some actions like `SCMP_ACT_ERRNO` and `SCMP_ACT_TRACE` allow to specify the errno code to return.
-    When the action doesn't support an errno, the runtime MUST print and error and fail.
-    The default is `EPERM`.
-* **`architectures`** *(array of strings, OPTIONAL)* - the architecture used for system calls.
-    A valid list of constants as of libseccomp v2.6.0 is shown below.
+- **`defaultAction`** _(string, REQUIRED)_ - the default action for seccomp. Allowed values are the same as `syscalls[].action`.
+- **`defaultErrnoRet`** _(uint, OPTIONAL)_ - the errno return code to use.
+  Some actions like `SCMP_ACT_ERRNO` and `SCMP_ACT_TRACE` allow to specify the errno code to return.
+  When the action doesn't support an errno, the runtime MUST print and error and fail.
+  The default is `EPERM`.
+- **`architectures`** _(array of strings, OPTIONAL)_ - the architecture used for system calls.
+  A valid list of constants as of libseccomp v2.6.0 is shown below.
 
-    * `SCMP_ARCH_X86`
-    * `SCMP_ARCH_X86_64`
-    * `SCMP_ARCH_X32`
-    * `SCMP_ARCH_ARM`
-    * `SCMP_ARCH_AARCH64`
-    * `SCMP_ARCH_MIPS`
-    * `SCMP_ARCH_MIPS64`
-    * `SCMP_ARCH_MIPS64N32`
-    * `SCMP_ARCH_MIPSEL`
-    * `SCMP_ARCH_MIPSEL64`
-    * `SCMP_ARCH_MIPSEL64N32`
-    * `SCMP_ARCH_PPC`
-    * `SCMP_ARCH_PPC64`
-    * `SCMP_ARCH_PPC64LE`
-    * `SCMP_ARCH_S390`
-    * `SCMP_ARCH_S390X`
-    * `SCMP_ARCH_PARISC`
-    * `SCMP_ARCH_PARISC64`
-    * `SCMP_ARCH_RISCV64`
-    * `SCMP_ARCH_LOONGARCH64`
-    * `SCMP_ARCH_M68K`
-    * `SCMP_ARCH_SH`
-    * `SCMP_ARCH_SHEB`
+    - `SCMP_ARCH_X86`
+    - `SCMP_ARCH_X86_64`
+    - `SCMP_ARCH_X32`
+    - `SCMP_ARCH_ARM`
+    - `SCMP_ARCH_AARCH64`
+    - `SCMP_ARCH_MIPS`
+    - `SCMP_ARCH_MIPS64`
+    - `SCMP_ARCH_MIPS64N32`
+    - `SCMP_ARCH_MIPSEL`
+    - `SCMP_ARCH_MIPSEL64`
+    - `SCMP_ARCH_MIPSEL64N32`
+    - `SCMP_ARCH_PPC`
+    - `SCMP_ARCH_PPC64`
+    - `SCMP_ARCH_PPC64LE`
+    - `SCMP_ARCH_S390`
+    - `SCMP_ARCH_S390X`
+    - `SCMP_ARCH_PARISC`
+    - `SCMP_ARCH_PARISC64`
+    - `SCMP_ARCH_RISCV64`
+    - `SCMP_ARCH_LOONGARCH64`
+    - `SCMP_ARCH_M68K`
+    - `SCMP_ARCH_SH`
+    - `SCMP_ARCH_SHEB`
 
-* **`flags`** *(array of strings, OPTIONAL)* - list of flags to use with seccomp(2).
+- **`flags`** _(array of strings, OPTIONAL)_ - list of flags to use with seccomp(2).
 
     A valid list of constants is shown below.
 
-    * `SECCOMP_FILTER_FLAG_TSYNC`
-    * `SECCOMP_FILTER_FLAG_LOG`
-    * `SECCOMP_FILTER_FLAG_SPEC_ALLOW`
-    * `SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV`
+    - `SECCOMP_FILTER_FLAG_TSYNC`
+    - `SECCOMP_FILTER_FLAG_LOG`
+    - `SECCOMP_FILTER_FLAG_SPEC_ALLOW`
+    - `SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV`
 
-* **`listenerPath`** *(string, OPTIONAL)* - specifies the path of UNIX domain socket over which the runtime will send the [container process state](#containerprocessstate) data structure when the `SCMP_ACT_NOTIFY` action is used.
-    This socket MUST use `AF_UNIX` domain and `SOCK_STREAM` type.
-    The runtime MUST send exactly one [container process state](#containerprocessstate) per connection.
-    The connection MUST NOT be reused and it MUST be closed after sending a seccomp state.
-    If sending to this socket fails, the runtime MUST [generate an error](runtime.md#errors).
-    If the `SCMP_ACT_NOTIFY` action is not used this value is ignored.
+- **`listenerPath`** _(string, OPTIONAL)_ - specifies the path of UNIX domain socket over which the runtime will send the [container process state](#containerprocessstate) data structure when the `SCMP_ACT_NOTIFY` action is used.
+  This socket MUST use `AF_UNIX` domain and `SOCK_STREAM` type.
+  The runtime MUST send exactly one [container process state](#containerprocessstate) per connection.
+  The connection MUST NOT be reused and it MUST be closed after sending a seccomp state.
+  If sending to this socket fails, the runtime MUST [generate an error](runtime.md#errors).
+  If the `SCMP_ACT_NOTIFY` action is not used this value is ignored.
 
     The runtime sends the following file descriptors using `SCM_RIGHTS` and set their names in the `fds` array of the [container process state](#containerprocessstate):
 
-    * **`seccompFd`** (string, REQUIRED) is the seccomp file descriptor returned by the seccomp syscall.
+    - **`seccompFd`** (string, REQUIRED) is the seccomp file descriptor returned by the seccomp syscall.
 
-* **`listenerMetadata`** *(string, OPTIONAL)* - specifies an opaque data to pass to the seccomp agent.
-    This string will be sent as the `metadata` field in the [container process state](#containerprocessstate).
-    This field MUST NOT be set if `listenerPath` is not set.
+- **`listenerMetadata`** _(string, OPTIONAL)_ - specifies an opaque data to pass to the seccomp agent.
+  This string will be sent as the `metadata` field in the [container process state](#containerprocessstate).
+  This field MUST NOT be set if `listenerPath` is not set.
 
-* **`syscalls`** *(array of objects, OPTIONAL)* - match a syscall in seccomp.
-    While this property is OPTIONAL, some values of `defaultAction` are not useful without `syscalls` entries.
-    For example, if `defaultAction` is `SCMP_ACT_KILL` and `syscalls` is empty or unset, the kernel will kill the container process on its first syscall.
-    Each entry has the following structure:
+- **`syscalls`** _(array of objects, OPTIONAL)_ - match a syscall in seccomp.
+  While this property is OPTIONAL, some values of `defaultAction` are not useful without `syscalls` entries.
+  For example, if `defaultAction` is `SCMP_ACT_KILL` and `syscalls` is empty or unset, the kernel will kill the container process on its first syscall.
+  Each entry has the following structure:
 
-    * **`names`** *(array of strings, REQUIRED)* - the names of the syscalls.
-        `names` MUST contain at least one entry.
-    * **`action`** *(string, REQUIRED)* - the action for seccomp rules.
-        A valid list of constants as of libseccomp v2.6.0 is shown below.
+    - **`names`** _(array of strings, REQUIRED)_ - the names of the syscalls.
+      `names` MUST contain at least one entry.
+    - **`action`** _(string, REQUIRED)_ - the action for seccomp rules.
+      A valid list of constants as of libseccomp v2.6.0 is shown below.
 
-        * `SCMP_ACT_KILL`
-        * `SCMP_ACT_KILL_PROCESS`
-        * `SCMP_ACT_KILL_THREAD`
-        * `SCMP_ACT_TRAP`
-        * `SCMP_ACT_ERRNO`
-        * `SCMP_ACT_TRACE`
-        * `SCMP_ACT_ALLOW`
-        * `SCMP_ACT_LOG`
-        * `SCMP_ACT_NOTIFY`
+        - `SCMP_ACT_KILL`
+        - `SCMP_ACT_KILL_PROCESS`
+        - `SCMP_ACT_KILL_THREAD`
+        - `SCMP_ACT_TRAP`
+        - `SCMP_ACT_ERRNO`
+        - `SCMP_ACT_TRACE`
+        - `SCMP_ACT_ALLOW`
+        - `SCMP_ACT_LOG`
+        - `SCMP_ACT_NOTIFY`
 
-    * **`errnoRet`** *(uint, OPTIONAL)* - the errno return code to use.
-        Some actions like `SCMP_ACT_ERRNO` and `SCMP_ACT_TRACE` allow to specify the errno code to return.
-        When the action doesn't support an errno, the runtime MUST print and error and fail.
-        The default is `EPERM`.
+    - **`errnoRet`** _(uint, OPTIONAL)_ - the errno return code to use.
+      Some actions like `SCMP_ACT_ERRNO` and `SCMP_ACT_TRACE` allow to specify the errno code to return.
+      When the action doesn't support an errno, the runtime MUST print and error and fail.
+      The default is `EPERM`.
 
-    * **`args`** *(array of objects, OPTIONAL)* - the specific syscall in seccomp.
-        Each entry has the following structure:
+    - **`args`** _(array of objects, OPTIONAL)_ - the specific syscall in seccomp.
+      Each entry has the following structure:
 
-        * **`index`** *(uint, REQUIRED)* - the index for syscall arguments in seccomp.
-        * **`value`** *(uint64, REQUIRED)* - the value for syscall arguments in seccomp.
-        * **`valueTwo`** *(uint64, OPTIONAL)* - the value for syscall arguments in seccomp.
-        * **`op`** *(string, REQUIRED)* - the operator for syscall arguments in seccomp.
-            A valid list of constants as of libseccomp v2.6.0 is shown below.
+        - **`index`** _(uint, REQUIRED)_ - the index for syscall arguments in seccomp.
+        - **`value`** _(uint64, REQUIRED)_ - the value for syscall arguments in seccomp.
+        - **`valueTwo`** _(uint64, OPTIONAL)_ - the value for syscall arguments in seccomp.
+        - **`op`** _(string, REQUIRED)_ - the operator for syscall arguments in seccomp.
+          A valid list of constants as of libseccomp v2.6.0 is shown below.
 
-            * `SCMP_CMP_NE`
-            * `SCMP_CMP_LT`
-            * `SCMP_CMP_LE`
-            * `SCMP_CMP_EQ`
-            * `SCMP_CMP_GE`
-            * `SCMP_CMP_GT`
-            * `SCMP_CMP_MASKED_EQ`
+            - `SCMP_CMP_NE`
+            - `SCMP_CMP_LT`
+            - `SCMP_CMP_LE`
+            - `SCMP_CMP_EQ`
+            - `SCMP_CMP_GE`
+            - `SCMP_CMP_GT`
+            - `SCMP_CMP_MASKED_EQ`
 
 ### Example
 
@@ -1010,21 +1009,19 @@ If more than one `sendmsg(2)` is used, the file descriptors MUST be sent only in
 
 The container process state includes the following properties:
 
-* **`ociVersion`** (string, REQUIRED) is version of the Open Container Initiative Runtime Specification with which the container process state complies.
-* **`fds`** (array, OPTIONAL) is a string array containing the names of the file descriptors passed.
-    The index of the name in this array corresponds to index of the file descriptors in the `SCM_RIGHTS` array.
-* **`pid`** (int, REQUIRED) is the container process ID, as seen by the runtime.
-* **`metadata`** (string, OPTIONAL) opaque metadata.
-* **`state`** ([state](runtime.md#state), REQUIRED) is the state of the container.
+- **`ociVersion`** (string, REQUIRED) is version of the Open Container Initiative Runtime Specification with which the container process state complies.
+- **`fds`** (array, OPTIONAL) is a string array containing the names of the file descriptors passed.
+  The index of the name in this array corresponds to index of the file descriptors in the `SCM_RIGHTS` array.
+- **`pid`** (int, REQUIRED) is the container process ID, as seen by the runtime.
+- **`metadata`** (string, OPTIONAL) opaque metadata.
+- **`state`** ([state](runtime.md#state), REQUIRED) is the state of the container.
 
 Example sending a single `seccompFd` file descriptor in the `SCM_RIGHTS` array:
 
 ```json
 {
     "ociVersion": "1.0.2",
-    "fds": [
-        "seccompFd"
-    ],
+    "fds": ["seccompFd"],
     "pid": 4422,
     "metadata": "MKNOD=/dev/null,/dev/net/tun;BPF_MAP_TYPES=hash,array",
     "state": {
@@ -1047,12 +1044,12 @@ Its value is either `shared`, `slave`, `private` or `unbindable`.
 It's worth noting that a peer group is defined as a group of VFS mounts that propagate events to each other.
 A nested container is defined as a container launched inside an existing container.
 
-* **`shared`**: the rootfs mount belongs to a new peer group.
-    This means that further mounts (e.g. nested containers) will also belong to that peer group and will propagate events to the rootfs.
-    Note this does not mean that it's shared with the host.
-* **`slave`**: the rootfs mount receives propagation events from the host (e.g. if something is mounted on the host it will also appear in the container) but not the other way around.
-* **`private`**: the rootfs mount doesn't receive mount propagation events from the host and further mounts in nested containers will be isolated from the host and from the rootfs (even if the nested container `rootfsPropagation` option is shared).
-* **`unbindable`**: the rootfs mount is a private mount that cannot be bind-mounted.
+- **`shared`**: the rootfs mount belongs to a new peer group.
+  This means that further mounts (e.g. nested containers) will also belong to that peer group and will propagate events to the rootfs.
+  Note this does not mean that it's shared with the host.
+- **`slave`**: the rootfs mount receives propagation events from the host (e.g. if something is mounted on the host it will also appear in the container) but not the other way around.
+- **`private`**: the rootfs mount doesn't receive mount propagation events from the host and further mounts in nested containers will be isolated from the host and from the rootfs (even if the nested container `rootfsPropagation` option is shared).
+- **`unbindable`**: the rootfs mount is a private mount that cannot be bind-mounted.
 
 The [Shared Subtrees][sharedsubtree] article in the kernel documentation has more information about mount propagation.
 
@@ -1105,16 +1102,15 @@ see the [personality][personality.2] syscall documentation. As most of the optio
 obsolete and rarely used, and some reduce security, the currently supported set is a small
 subset of the available options.
 
-* **`domain`** *(string, REQUIRED)* - the execution domain.
-    The valid list of constants is shown below. `LINUX32` will set the `uname` system call to show
-    a 32 bit CPU type, such as `i686`.
+- **`domain`** _(string, REQUIRED)_ - the execution domain.
+  The valid list of constants is shown below. `LINUX32` will set the `uname` system call to show
+  a 32 bit CPU type, such as `i686`.
 
-    * `LINUX`
-    * `LINUX32`
+    - `LINUX`
+    - `LINUX32`
 
-* **`flags`** *(array of strings, OPTIONAL)* - the additional flags to apply.
-    Currently no flag values are supported.
-
+- **`flags`** _(array of strings, OPTIONAL)_ - the additional flags to apply.
+  Currently no flag values are supported.
 
 [cgroup-v1]: https://www.kernel.org/doc/Documentation/cgroup-v1/cgroups.txt
 [cgroup-v1-blkio]: https://www.kernel.org/doc/Documentation/cgroup-v1/blkio-controller.txt
@@ -1137,7 +1133,6 @@ subset of the available options.
 [sharedsubtree]: https://www.kernel.org/doc/Documentation/filesystems/sharedsubtree.txt
 [sysfs]: https://www.kernel.org/doc/Documentation/filesystems/sysfs.txt
 [tmpfs]: https://www.kernel.org/doc/Documentation/filesystems/tmpfs.txt
-
 [full.4]: https://man7.org/linux/man-pages/man4/full.4.html
 [set_mempolicy.2]: https://man7.org/linux/man-pages/man2/set_mempolicy.2.html
 [mknod.1]: https://man7.org/linux/man-pages/man1/mknod.1.html

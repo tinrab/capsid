@@ -27,10 +27,11 @@ def main():
     args = parser.parse_args()
     files = [*REPO.glob("*.md")]
     files.extend((REPO / "cell-oci-spec").glob("*.md"))
+    files.extend((REPO / "docs").glob("*.md"))
     for name in ("network",):
         files.extend((REPO / name).rglob("*.md"))
     errors = []
-    for source in files:
+    for source in sorted(set(files)):
         # Code examples describe commands rather than navigable documentation.
         text = re.sub(
             r"^```[^\n]*\n.*?^```\s*$", "", source.read_text(), flags=re.M | re.S

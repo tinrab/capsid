@@ -1,21 +1,24 @@
 [package]
 name = "cell-p2p"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Peer networking between Cell hosts over libp2p, with relays for hosts behind firewalls."
+repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
 libp2p = { workspace = true, features = [
-  "tokio",
-  "tcp",
-  "noise",
-  "identify",
-  "ping",
-  "macros",
-  "gossipsub",
-  "relay",
-  "serde",
-  "ed25519",
+    "tokio",
+    "tcp",
+    "noise",
+    "identify",
+    "ping",
+    "macros",
+    "gossipsub",
+    "relay",
+    "serde",
+    "ed25519",
 ] }
 yamux.workspace = true
 serde.workspace = true

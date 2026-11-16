@@ -10,6 +10,7 @@ default:
 # Format workspace Rust and project Python sources.
 format:
     cargo fmt --all
+    oxfmt .
     {{ ruff }} format --no-cache scripts examples cell-oci-spec/tools
 
 # Check formatting without changing files.

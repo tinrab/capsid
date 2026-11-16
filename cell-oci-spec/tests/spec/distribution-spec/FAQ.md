@@ -8,9 +8,9 @@ and ideas about the overall design of your registry.
 By way of specifying the name of the repository (`<name>`) for upload endpoints,
 this gives you freedom to design your registry in several ways:
 
- - Having blobs linked 1:1 to a repository, and then referenced in Image Manifests only belonging to that repository (you wouldn't need to worry about blob sharing across repositories, and cleanup would be limited to ensuring the blob only isn't needed by the repository in question)
- - Having blobs linked to Image Manifests, which are linked to Repositories.
- - Having blobs not linked to any Image Manifest or Repository and shared amongst all blobs (and for this implementation idea you would need to ensure that blobs are not deleted that are still being used, and that there aren't any security loopholes with someone uploading a blob that would be used by another repository.
+- Having blobs linked 1:1 to a repository, and then referenced in Image Manifests only belonging to that repository (you wouldn't need to worry about blob sharing across repositories, and cleanup would be limited to ensuring the blob only isn't needed by the repository in question)
+- Having blobs linked to Image Manifests, which are linked to Repositories.
+- Having blobs not linked to any Image Manifest or Repository and shared amongst all blobs (and for this implementation idea you would need to ensure that blobs are not deleted that are still being used, and that there aren't any security loopholes with someone uploading a blob that would be used by another repository.
 
 If there is another design idea not listed, please contribute it to the specification. For all of the above designs, you should consider storage (organization), along with permissions and cleanup. Different registries with varying user groups will likely have different use cases that warrant different behavior.
 
@@ -54,9 +54,9 @@ There is currently no best practice for an upload size or number of chunks.
 Generally, the data dependency between components drives the order of operations.
 For example, you can't upload a mainfest without knowing the config blob and layer digests. You can't know the config blob digest without knowing the layer diffids. You can't know the layer digests until you've gzipped and uploaded them (unless you know them ahead of time). This generally means that we do an upload like:
 
- - blobs are uploaded first (config and layers)
- - blobs (optionally) are then linked to an image manifest (and the manifest uploaded)
- - the layers and manifest are linked to a repository
+- blobs are uploaded first (config and layers)
+- blobs (optionally) are then linked to an image manifest (and the manifest uploaded)
+- the layers and manifest are linked to a repository
 
 Keep in mind that along with image layers, the config is a [separate blob](https://github.com/opencontainers/image-spec/blob/master/config.md#example) that describes the container runtime specification.
 
@@ -71,13 +71,13 @@ There is no suggested behavior in the specification for what to do if the tag do
 
 **Q: How are clients expected to adopt (and probe for) automatic mount origin discovery?**
 
-The process of mounting a blob is supposed to fail in such a way that if a blob cannot be cross-mounted, the registry the registry initiates an upload. 
-Clients should try to use the automatic content mount origin discovery mechanism when they do not know of an origin in the registry with the requisite blob. 
-Nonconformant registries may return a non-201 or non-202 error code. 
+The process of mounting a blob is supposed to fail in such a way that if a blob cannot be cross-mounted, the registry the registry initiates an upload.
+Clients should try to use the automatic content mount origin discovery mechanism when they do not know of an origin in the registry with the requisite blob.
+Nonconformant registries may return a non-201 or non-202 error code.
 If the client is trying to be defensive to nonconformant registries, and receives a non-201 or non-202 error code, it should fall back to [pushing the blob](https://github.com/opencontainers/distribution-spec/blob/main/spec.md#pushing-blobs).
 
 **Q: How come `from` is required on cross-repo mount for some registries?**
 
-Mounting without having to specify `from`, also known as automatic mount origin discovery, requires the registry to determine whether or not a blob exists in any repository. 
-If the existence check for the blob is done first, an immediate failure will indicate the lack of presence of a blob. 
+Mounting without having to specify `from`, also known as automatic mount origin discovery, requires the registry to determine whether or not a blob exists in any repository.
+If the existence check for the blob is done first, an immediate failure will indicate the lack of presence of a blob.
 On the other hand, if the registry needs to perform further work to determine if the blob can be accessed by the mounter, it could create an information disclosure risk, in leaking that presence of a blob with that digest in the registry.

@@ -9,20 +9,20 @@ name = "coordinator"
 kind = "job"
 image = "crawler"
 command = [
-  "python",
-  "/app/crawler.py",
-  "coordinate",
-  "crawler",
-  "4",
-  "https://example.com",
-  "https://www.rust-lang.org",
-  "https://www.python.org",
+    "python",
+    "/app/crawler.py",
+    "coordinate",
+    "crawler",
+    "4",
+    "https://example.com",
+    "https://www.rust-lang.org",
+    "https://www.python.org",
 ]
 egress = "public"
 ledgers = [
-  { name = "tasks", access = "append" },
-  { name = "claims", access = "append" },
-  { name = "reports", access = "append" },
+    { name = "tasks", access = "append" },
+    { name = "claims", access = "append" },
+    { name = "reports", access = "append" },
 ]
 children = { max = 1, cpu = 4, memory = "4GiB", images = ["crawler"] }
 

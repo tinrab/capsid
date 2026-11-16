@@ -135,7 +135,6 @@ impl<'de> Deserialize<'de> for MediaType {
 }
 
 /// Name of the target operating system.
-#[allow(missing_docs)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Os {
     AIX,

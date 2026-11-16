@@ -1,34 +1,106 @@
-# cell
+Cell runs ordinary Linux applications in Firecracker microVMs, or in Docker containers under `runc` or gVisor, through one CLI.
 
-This is a fresh project, no need for backwards compatibility.
-You can change anything.
-It's important to implement good design early on.
+This is a greenfield project with no users to keep compatible with:
 
-## Rust development
+- No backwards compatibility.
+- No deprecated aliases, migration layers, or temporary shims.
+- No legacy code paths.
 
-Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) when writing or reviewing Rust code.
-Use the [justfile](justfile) recipes for formatting, linting, builds, and tests.
-Use host Rust inside `nix develop` and run Python tools through `uv`.
+When an API, a message, or a stored format changes, update every caller in the same change and delete the old form.
+Code must keep the boundaries between the CLI, the host controller, workers, VM supervisors, and guests.
 
-Avoid code comments. Write one only to document a workaround or something very complicated, and then explain why.
+Explore the relevant crates before changing them, and inspect the closest existing implementation before adding an API.
 
-Occasionally run `cargo sweep --maxsize 30GiB` (e.g. every third time you run tests) to clean up large target directory.
-This dev machine has limited disk space.
-Keep running compilation, tests, lints, etc. to a minimum by doing work in larger batches to speed up the development.
+Private notes for this checkout, such as the current plan and where reference material lives, are in `wip/AGENTS.md` when it exists; read it before starting larger work.
 
-# File structure
+## Environment
 
-## Thirdparty
+The toolchain comes from `flake.nix`, loaded by direnv (`.envrc`: `use flake`).
+Rust comes from the host; the Nix shell adds Firecracker, the guest kernel and tools, and the rest of what the fixtures and acceptance suites need.
+Run Python through `uv`; the justfile does this for every script.
 
-- Kubernetes: `./thirdparty/kubernetes`
+## Commands
 
-- celld: `./thirdparty/celld`
+| Task                                                      | Command                                               |
+| --------------------------------------------------------- | ----------------------------------------------------- |
+| Format Rust and Python                                    | `just format` (`just format-check` only checks)       |
+| Type-check every target and feature                       | `just check`                                          |
+| Formatting, links, Ruff, then Clippy with denied lints    | `just lint` (`--fix`, `--package <crate>`)            |
+| Workspace tests and doctests, then host-only Python tests | `just test` (a filter runs only matching Rust tests)  |
+| Build the binaries                                        | `just build`                                          |
+| Run the CLI from the checkout                             | `just run <args>`, such as `just run doctor`          |
+| An acceptance suite                                       | `just test-<suite>`, such as `just test-cli`          |
+| Build the root-capable test VM, then drive it             | `just vm-build`, `just vm up`, `just vm run <recipe>` |
 
-- Perplexity's SPACE: `./thirdparty/SPACE`
+- `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
+- `just lint` runs `scripts/dev.py` first, which checks formatting, local Markdown links (`scripts/check_docs.py`), and Ruff.
+- Acceptance suites start real VMs: they need KVM and the guest fixtures that the `build-*` recipes and `scripts/build_*.py` write to `fixtures/`, which is gitignored.
+- Suites that inject faults, such as `test-ha`, need a binary built with the `fault-injection` feature.
+- Work that needs root, such as the jailer, gVisor, and Docker daemon settings, runs in the test VM described in `nix/cell-test-vm.nix` and `scripts/vm.py`.
+  It mounts the checkout read-only and writes results to `.artifacts/vm/results`; build on the host first.
+- Do not run several cargo commands at once against the shared `target/` directory; concurrent builds delete each other's artifacts.
+- Batch changes before compiling or testing; builds and acceptance runs are slow.
 
-- NVX: `./thirdparty/nvx`
-  An Ultra-Light Micro-VM Sandbox built in Rust.
+## Repository layout
 
-- sabares: `./thirdparty/sabares`
-  This is my previous attempt at building a serverless tool with Firecracker.
-  It contains one possible way of interacting with Firecracker in Rust.
+- `cell`: the host service: the HTTP API on a Unix socket, controllers, workers, admission, networking and egress, volumes, images, and the Firecracker and Docker runtimes.
+- `cell-cli`: the `cell` binary, which holds the CLI, the daemon, and the VM supervisor.
+- `cell-agent`: the guest init and supervisor, PID 1 in every guest.
+- `cell-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
+- `cell-workspace`: the guest service behind shared workspaces.
+- `cell-protocol`: versioned, size-bounded messages between the host and the guest.
+- `cell-image`, `cell-registry`, `cell-oci-spec`: OCI digests and validation, registry pulls, and the OCI data models.
+  `cell-oci-spec` is Apache-2.0 and derives from oci-spec-rs; `PROVENANCE.md` records its sources and how to regenerate its models.
+- `cell-files`: file snapshots and publication for `cell cp`.
+- `cell-raft`: the replicated command log behind several controllers.
+- `cell-p2p`: peer networking between hosts over libp2p.
+- `guest/`: guest-side scripts and probes that the fixtures install.
+- `network/`: the nftables rules and limits for guest networking and egress; its README describes them.
+- `examples/`: manifests and images for services, jobs, the ledger examples, and the crawler swarm.
+- `scripts/`: fixture builders, the installer, release bundling, and the acceptance suites with their shared modules.
+- `nix/`: the test VM.
+- Dependency versions are declared only in the root `[workspace.dependencies]`, and members use `x.workspace = true`; lints also live at the root.
+
+## Tests
+
+- Tests that `cargo test` runs by default must not need KVM, root, or a network.
+  A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `cell/src/worker/runtime/management/tests/`.
+- Anything that starts a VM, a container, or a daemon is an acceptance test in `scripts/`, run through a `just test-*` recipe.
+  `just test` also runs the few Python tests that need neither, such as `scripts/test_scratch.py`.
+- Acceptance suites take a report directory, and write reports and the state of failed runs outside the repository.
+- A test that needs root runs in the test VM, never on the development machine.
+
+## This repo is public
+
+Everything pushed stays public in history.
+Before committing, check the staged diff:
+
+```sh
+git diff --cached | rg -n '/home/|/tmp/|/run/user/|/nix/store/|\.ts\.net|GPU-[0-9a-f]{8}|sk-ant-|ghp_|ses_[A-Za-z0-9]{20}'
+```
+
+Keep these out of commits:
+
+- secrets, tokens, registry passwords, and the contents of credential and key files;
+- anything from the development machine's filesystem: real paths, mount points, user and group names, machine names, and hostnames.
+  Write repo-relative paths, and use made-up names, such as `operator@server.example`, in docs, tests, and fixtures;
+- addresses of real servers, SSH targets, and the output of `cell doctor`, `nvidia-smi`, or `ip` that carries device UUIDs, PCI bus IDs, MAC addresses, or host addresses;
+- session IDs, chat or issue-tracker links, and quotes from private sessions, chats, or calls;
+- people's names attached to their plans, opinions, or private discussions, and private repos or branches;
+- agent handoff notes, plans, research notes, raw evidence, logs, acceptance reports, and other temporary files.
+  Keep them in `wip/`, which is gitignored, as are `.artifacts/` and `fixtures/`;
+- copies of third-party source kept for reference; they belong in `wip/` too, and code that ports from one says where it came from by project and path.
+
+## Constraints
+
+- **Style guide:** [docs/RUST_STYLE_GUIDE.md](docs/RUST_STYLE_GUIDE.md) is the source of truth for Rust engineering and style; read the relevant section before changing a crate.
+- **No documentation comments:** don't write `///` or `//!` comments.
+  The code changes too often for written API documentation to stay true, and names and types carry the contract.
+  When you change an item that has a documentation comment, delete the comment instead of updating it.
+- **Inline comments:** write an inline `//` comment only where the code cannot say something itself, such as a workaround, a non-obvious invariant, or an ordering that would otherwise look wrong, and say why.
+  Don't write comments that restate the next statement.
+- **Unsafe code:** the workspace denies `unsafe_code`; system calls go through `rustix` and `nix`.
+  The few exceptions, such as the `pre_exec` hooks in `cell-agent`, allow it on one function and explain the invariant in a `// SAFETY:` comment.
+- **One sentence per line:** write new Markdown prose with each sentence on its own line.
+- **Lock files:** `Cargo.lock` is checked in, and the justfile builds with `--locked`; let cargo and uv manage lock files.
+- **Work files:** temporary work files, notes, and todo lists go in `wip/`.

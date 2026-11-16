@@ -1,34 +1,37 @@
 [package]
 name = "cell-agent"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "The guest init and application supervisor, which runs as PID 1 in every Cell guest."
+repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
 socket2.workspace = true
-cell-protocol = { path = "../cell-protocol" }
-cell-files = { path = "../cell-files" }
+cell-protocol.workspace = true
+cell-files.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-httparse = "1.10.1"
+httparse.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 nix = { workspace = true, features = [
-  "process",
-  "signal",
-  "fs",
-  "reboot",
-  "user",
-  "mount",
-  "quota",
+    "process",
+    "signal",
+    "fs",
+    "reboot",
+    "user",
+    "mount",
+    "quota",
 ] }
 rustix = { workspace = true, features = [
-  "fs",
-  "pty",
-  "termios",
-  "process",
-  "pipe",
-  "event",
-  "mount",
+    "fs",
+    "pty",
+    "termios",
+    "process",
+    "pipe",
+    "event",
+    "mount",
 ] }
 vsock.workspace = true
 

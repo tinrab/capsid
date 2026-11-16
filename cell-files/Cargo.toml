@@ -1,11 +1,14 @@
 [package]
 name = "cell-files"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Bounded file snapshots and descriptor-rooted publication for `cell cp`."
+repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
-cell-protocol = { path = "../cell-protocol" }
+cell-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

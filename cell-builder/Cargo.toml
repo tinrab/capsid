@@ -1,12 +1,15 @@
 [package]
 name = "cell-builder"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "The guest program that unpacks OCI images into root filesystems, so the host never runs filesystem tools on image content."
+repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
-cell-image = { path = "../cell-image" }
-cell-protocol = { path = "../cell-protocol" }
+cell-image.workspace = true
+cell-protocol.workspace = true
 vsock.workspace = true
 serde_json.workspace = true
 clap.workspace = true

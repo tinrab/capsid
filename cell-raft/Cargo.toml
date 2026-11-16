@@ -1,12 +1,15 @@
 [package]
 name = "cell-raft"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "A replicated command log for Cell controllers, on openraft and SQLite."
+repository.workspace = true
+license-file.workspace = true
 publish = false
 
 [dependencies]
-openraft = { version = "0.9.21", features = ["serde", "storage-v2"] }
+openraft = { workspace = true, features = ["serde", "storage-v2"] }
 rusqlite = { workspace = true, features = ["bundled", "session", "backup"] }
 serde.workspace = true
 serde_json.workspace = true

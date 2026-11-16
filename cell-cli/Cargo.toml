@@ -3,6 +3,9 @@ name = "cell-cli"
 version = "0.1.0-alpha.3"
 edition.workspace = true
 rust-version.workspace = true
+description = "The `cell` command: the CLI, the daemon, and the VM supervisor."
+repository.workspace = true
+license-file.workspace = true
 
 [features]
 fault-injection = ["cell/fault-injection"]
@@ -12,24 +15,24 @@ name = "cell"
 path = "src/main.rs"
 
 [dependencies]
-cell = { path = "../cell" }
-cell-p2p = { path = "../cell-p2p" }
-cell-registry = { path = "../cell-registry" }
+cell.workspace = true
+cell-p2p.workspace = true
+cell-registry.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 serde.workspace = true
-toml = { version = "1.1.8", default-features = false, features = ["parse", "serde", "std"] }
+toml = { workspace = true, features = ["parse", "serde", "std"] }
 tokio = { workspace = true, features = [
-  "rt-multi-thread",
-  "time",
-  "signal",
-  "io-util",
-  "net",
-  "sync",
-  "macros",
-  "process",
+    "rt-multi-thread",
+    "time",
+    "signal",
+    "io-util",
+    "net",
+    "sync",
+    "macros",
+    "process",
 ] }
-cell-protocol = { path = "../cell-protocol" }
+cell-protocol.workspace = true
 rustix = { workspace = true, features = ["fs", "termios"] }
 tempfile.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }

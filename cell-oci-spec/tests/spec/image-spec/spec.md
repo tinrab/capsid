@@ -10,8 +10,8 @@ The goal of this specification is to enable the creation of interoperable tools 
 
 - [Notational Conventions](#notational-conventions)
 - [Overview](#overview)
-  - [Understanding the Specification](#understanding-the-specification)
-  - [Media Types](media-types.md)
+    - [Understanding the Specification](#understanding-the-specification)
+    - [Media Types](media-types.md)
 - [Content Descriptors](descriptor.md)
 - [Image Layout](image-layout.md)
 - [Image Manifest](manifest.md)
@@ -21,8 +21,8 @@ The goal of this specification is to enable the creation of interoperable tools 
 - [Annotations](annotations.md)
 - [Conversion](conversion.md)
 - [Considerations](considerations.md)
-  - [Extensibility](considerations.md#extensibility)
-  - [Canonicalization](considerations.md#canonicalization)
+    - [Extensibility](considerations.md#extensibility)
+    - [Canonicalization](considerations.md#canonicalization)
 
 ## Notational Conventions
 

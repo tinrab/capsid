@@ -1,0 +1,3 @@
+{
+  "ignorePatterns": ["cell-oci-spec/tests/spec/runtime-spec/schema/test/**"]
+}

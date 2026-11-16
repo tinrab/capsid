@@ -1,8 +1,11 @@
 [package]
 name = "cell-protocol"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Versioned, size-bounded messages between the host and the guest agent."
+repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
 serde.workspace = true

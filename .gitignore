@@ -1,8 +1,10 @@
 **/target
-/.artifacts/
 **/__pycache__/
-/fixtures/
 .direnv
 .codex
+.claude
+.ruff_cache/
 **/dist
-/thirdparty/*
+/.artifacts/
+/fixtures/
+/wip/

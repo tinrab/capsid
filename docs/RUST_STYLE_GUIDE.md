@@ -10,7 +10,7 @@ The style rules follow the [Rust Style Guide][style] and [Rust API Guidelines][a
 
 An imperative such as "use," "keep," or "do not" is a requirement. "Prefer" describes the default; depart from it for a concrete reason. "May" identifies an allowed choice. Keep exceptions narrow and explain a non-obvious exception next to the relevant code. Correctness and soundness remain requirements in every case.
 
-Use the libraries and runtime model established by the component you are changing. Do not add a framework solely to follow a generic Rust convention. Generated code follows its generator. Treat `thirdparty/` as reference material unless the task concerns it. Examples illustrate local coding choices; excerpts assume the surrounding declarations described nearby.
+Use the libraries and runtime model established by the component you are changing. Do not add a framework solely to follow a generic Rust convention. Generated code follows its generator. Treat reference checkouts in `wip/` as reference material unless the task concerns them. Examples illustrate local coding choices; excerpts assume the surrounding declarations described nearby.
 
 ## Contents
 
@@ -42,35 +42,33 @@ Use the libraries and runtime model established by the component you are changin
 
 ## Development commands
 
-Use host Rust inside `nix develop`, or the same environment through direnv. The workspace uses edition 2024 and declares its minimum Rust version in [Cargo.toml](Cargo.toml). [flake.nix](flake.nix) supplies native dependencies, Firecracker, and guest build tools. Keep Rust on the host and run Python tools through `uv`.
+Use host Rust inside `nix develop`, or the same environment through direnv. The workspace uses edition 2024 and declares its minimum Rust version in [Cargo.toml](../Cargo.toml). [flake.nix](../flake.nix) supplies native dependencies, Firecracker, and guest build tools. Keep Rust on the host and run Python tools through `uv`.
 
-Use [justfile](justfile) recipes as the entry points for development checks:
+Use [justfile](../justfile) recipes as the entry points for development checks:
 
-| Command                                | Purpose                                                                                                                                           |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `just`                                 | List available recipes.                                                                                                                           |
-| `just format`                          | Format workspace Rust and project Python sources.                                                                                                 |
-| `just format-check`                    | Check Rust and Python formatting without changing files.                                                                                          |
-| `just lint`                            | Check formatting, version metadata, documentation links, Python lint, and workspace Clippy across all targets and features, with warnings denied. |
-| `just check`                           | Type-check all workspace targets and features with the lockfile.                                                                                  |
-| `just build`                           | Build the workspace with normal features and the lockfile.                                                                                        |
-| `just build --release`                 | Build the workspace in release mode.                                                                                                              |
-| `just test`                            | Run workspace tests and doctests with all features and the lockfile.                                                                              |
-| `just test private_network`            | Run Rust tests matching a filter.                                                                                                                 |
-| `just run --help`                      | Run the `cell-cli` package's `cell` executable.                                                                                                   |
-| `just verify`                          | Run the full source tier, including the OCI feature matrix, Python tests, Clippy, workspace tests, and a normal CLI build.                        |
-| `just test-network ARCHIVE REPORT_DIR` | Qualify networking with an existing regression archive and a fresh report directory.                                                              |
+| Command                                | Purpose                                                                                                                                  |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `just`                                 | List available recipes.                                                                                                                  |
+| `just format`                          | Format workspace Rust and project Python sources.                                                                                        |
+| `just format-check`                    | Check Rust and Python formatting without changing files.                                                                                 |
+| `just lint`                            | Check formatting, documentation links, and Python lint, then run workspace Clippy across all targets and features, with warnings denied. |
+| `just check`                           | Type-check all workspace targets and features with the lockfile.                                                                         |
+| `just build`                           | Build the workspace with normal features and the lockfile.                                                                               |
+| `just build --release`                 | Build the workspace in release mode.                                                                                                     |
+| `just test`                            | Run workspace tests and doctests with all features and the lockfile.                                                                     |
+| `just test private_network`            | Run Rust tests matching a filter.                                                                                                        |
+| `just run --help`                      | Run the `cell-cli` package's `cell` executable.                                                                                          |
+| `just test-network ARCHIVE REPORT_DIR` | Qualify networking with an existing regression archive and a fresh report directory.                                                     |
 
 `build`, `test`, and `run` accept additional arguments. Invoke these variadic recipes separately so a following recipe name does not become an argument.
 
-[scripts/dev.py](scripts/dev.py) defines fast and source check tiers. Update that runner when changing tier coverage. Keep command descriptions aligned with the recipes. The justfile lists guest builds and acceptance drivers.
+[scripts/dev.py](../scripts/dev.py) runs the checks that `just lint` runs before Clippy. Keep command descriptions aligned with the recipes. The justfile lists guest builds and acceptance drivers.
 
 ## Lint policy
 
-The root [Cargo.toml](Cargo.toml) defines the workspace baseline:
+The root [Cargo.toml](../Cargo.toml) defines the workspace baseline:
 
 - `unsafe_code = "deny"`.
-- `missing_docs = "warn"`.
 - `clippy::unwrap_used = "warn"`.
 - `clippy::expect_used = "warn"`.
 
@@ -82,21 +80,24 @@ Keep lint exceptions narrow and explain the reason. Prefer `#[expect(..., reason
 
 Keep responsibilities in the existing workspace packages:
 
-| Package         | Responsibility                                                                                                      |
-| --------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `cell-cli`      | CLI parsing, output, executable entry points, and startup wiring.                                                   |
-| `cell`          | Host control API, persistence, reconciliation, workers, supervision, storage, networking, and cluster coordination. |
-| `cell-protocol` | Bounded, versioned messages shared by the host and guests.                                                          |
-| `cell-agent`    | Guest PID 1, application lifecycle, readiness, and guest operations.                                                |
-| `cell-builder`  | Guest-side OCI materialization.                                                                                     |
-| `cell-image`    | OCI content identities and image validation shared by the host and builder.                                         |
-| `cell-registry` | Bounded registry acquisition, without layer extraction.                                                             |
-| `cell-files`    | Bounded file snapshots and descriptor-rooted file publication.                                                      |
-| `cell-oci-spec` | Cell-owned OCI image, distribution, and runtime data models.                                                        |
+| Package          | Responsibility                                                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `cell-cli`       | CLI parsing, output, executable entry points, and startup wiring.                                                   |
+| `cell`           | Host control API, persistence, reconciliation, workers, supervision, storage, networking, and cluster coordination. |
+| `cell-protocol`  | Bounded, versioned messages shared by the host and guests.                                                          |
+| `cell-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                |
+| `cell-builder`   | Guest-side OCI materialization.                                                                                     |
+| `cell-image`     | OCI content identities and image validation shared by the host and builder.                                         |
+| `cell-registry`  | Bounded registry acquisition, without layer extraction.                                                             |
+| `cell-files`     | Bounded file snapshots and descriptor-rooted file publication.                                                      |
+| `cell-oci-spec`  | Cell-owned OCI image, distribution, and runtime data models.                                                        |
+| `cell-raft`      | The replicated, durable command log behind the controllers.                                                         |
+| `cell-p2p`       | Peer networking between hosts, independent of the workload runtime.                                                 |
+| `cell-workspace` | Guest-side shared-workspace storage and confined SFTP sessions.                                                     |
 
 Keep substantive behavior out of CLI argument handling. Put shared host and guest contracts in `cell-protocol` instead of duplicating their definitions. Preserve existing Linux conditional-compilation boundaries.
 
-`cell-oci-spec` is maintained here. Follow its [crate guidance](cell-oci-spec/README.md) for wire models, semantic validation, generated coverage, and pinned specification fixtures. Change generated models through their bindings and generator. Keep Cell's execution, registry routing, and platform policies in their callers.
+`cell-oci-spec` is maintained here. Follow its [crate guidance](../cell-oci-spec/README.md) for wire models, semantic validation, generated coverage, and pinned specification fixtures. Change generated models through their bindings and generator. Keep Cell's execution, registry routing, and platform policies in their callers.
 
 ## Formatting
 
@@ -238,7 +239,7 @@ Use the existing module layout. These paths show how responsibilities are divide
 
 | Path                           | Responsibility                                      |
 | ------------------------------ | --------------------------------------------------- |
-| `cell/src/lib.rs`              | Host crate documentation and module declarations    |
+| `cell/src/lib.rs`              | Host crate module declarations                      |
 | `cell/src/domain.rs`           | Execution identities and lifecycle types            |
 | `cell/src/worker.rs`           | Worker implementation and child-module declarations |
 | `cell/src/worker/retention.rs` | Retention behavior owned by the worker module       |
@@ -273,7 +274,7 @@ Keep fields private when construction or mutation must preserve an invariant. Pu
 
 ### Keep a predictable order within a file
 
-Put module documentation first, followed by module attributes, imports, declarations, implementations, and inline tests. Keep a type near its inherent implementation. Place closely related trait implementations nearby.
+Put module attributes first, followed by imports, declarations, implementations, and inline tests. Keep a type near its inherent implementation. Place closely related trait implementations nearby.
 
 Within an inherent implementation, group constructors, queries, transformations, and mutation operations in a consistent order. Keep private helpers near the operations they explain. Prefer conceptual order over alphabetical order, and avoid scattering one type's methods across many files without a clear reason.
 
@@ -359,7 +360,7 @@ Keep required inputs explicit. Use an options struct or builder when the caller 
 
 ### Represent distinct meanings with distinct types
 
-Reuse cell's existing identity types, including `InstanceId`, `AttemptId`, and `NodeId` in [cell/src/domain.rs](cell/src/domain.rs). Keep an instance's identity distinct from one execution attempt, worker incarnation, or guest session. Convert external representations at the boundary that owns validation.
+Reuse cell's existing identity types, including `InstanceId`, `AttemptId`, and `NodeId` in [cell/src/domain.rs](../cell/src/domain.rs). Keep an instance's identity distinct from one execution attempt, worker incarnation, or guest session. Convert external representations at the boundary that owns validation.
 
 Use a newtype when two values have different meanings, when an invariant deserves enforcement, or when a representation should be hidden. A type alias creates another name for the same type; it does not prevent values from being mixed.
 
@@ -771,7 +772,7 @@ Use `?` when the right behavior is propagation. Use `match` to recover or distin
 
 Add operation or resource context where the code knows what the failed operation means. Preserve the original source and actionable category. Do not attach "operation failed" repeatedly or expose credentials, secret values, or sensitive request bodies.
 
-Use the existing [boundary error types](cell/src/error.rs) when carrying failures across HTTP and SSH. Preserve categories such as conflict, storage exhaustion, permission denial, and timeout. Do not replace structured categories with message matching or flatten every failure into an internal error.
+Use the existing [boundary error types](../cell/src/error.rs) when carrying failures across HTTP and SSH. Preserve categories such as conflict, storage exhaustion, permission denial, and timeout. Do not replace structured categories with message matching or flatten every failure into an internal error.
 
 ### Handle a failure or return it
 
@@ -918,7 +919,7 @@ Reuse workspace dependencies and centralize shared versions in the root manifest
 
 Keep guest executables small. Check host and guest target implications before adding dependencies to shared crates. Preserve existing conditional-compilation boundaries rather than pulling host-only dependencies into guest contracts.
 
-Preserve `cell-oci-spec`'s independent feature combinations. `just verify` runs the existing OCI feature matrix. Keep fault injection behind its explicit feature. All-feature tests do not qualify a normal build, so retain the source tier's final normal CLI build.
+Preserve `cell-oci-spec`'s independent feature combinations. `cell-oci-spec/tools/check.py` runs the OCI feature matrix. Keep fault injection behind its explicit feature. All-feature tests do not qualify a normal build, so check one with `just build`.
 
 ## Text paths and numbers
 
@@ -955,13 +956,11 @@ Choose checked, saturating, or wrapping arithmetic when the distinction matters 
 
 ## Documentation and comments
 
-### Document the contract where it is declared
+### Do not write documentation comments
 
-Use `///` for item documentation and `//!` for a module or crate overview. Describe what the caller needs to know: the operation, input interpretation, output, failure conditions, ownership implications, and any relevant invariants.
+Do not write `///` item documentation or `//!` module documentation. The project changes too quickly for written API documentation to stay accurate; make names, types, and error variants carry the contract instead. When you change an item that has a documentation comment, delete the comment rather than updating it.
 
-Document public APIs. Document private items when their purpose or assumptions are not obvious. Do not add boilerplate that merely repeats the signature.
-
-Use `# Errors`, `# Panics`, and `# Safety` sections when applicable. State when an error or panic occurs. For unsafe functions and traits, explain the obligations required to use or implement them safely. Link related items with rustdoc links. [API documentation][documentation]
+Put the conditions under which an error or panic occurs in the error type and the assertion message. For unsafe code, the `// SAFETY:` comment beside the operation is the place for its obligations.
 
 ### Avoid implementation comments
 
@@ -974,8 +973,6 @@ Do not leave commented-out implementations in the source. A TODO should describe
 ### Keep examples representative
 
 Show the intended way to use an API, including ordinary error propagation. Prefer small examples with meaningful names and enough context to understand the code. Avoid examples that require unrelated setup before the API becomes visible.
-
-Keep documentation examples valid and executable where practical. Use `compile_fail` for an intentional compile-failure example. Use `no_run` when a valid example should compile but needs an unavailable execution environment. Do not use `ignore` merely to conceal a broken example. [Rustdoc examples][doctests]
 
 ## Tests
 
@@ -1037,7 +1034,7 @@ Keep lint exceptions on the smallest useful item or block and include a reason. 
 
 Prefer a function, type, trait, or module when ordinary Rust expresses the operation clearly. Use a declarative macro for necessary syntactic repetition or an interface that cannot be expressed naturally as a function. Standard macros and established derives, including `thiserror`, are ordinary tools.
 
-Keep a custom macro's expansion predictable. Do not hide a surprising `return`, `.await`, panic, or repeated evaluation of an argument. Document behavior that differs from an ordinary function call. Use `$crate` for references into the defining crate when writing an exported declarative macro. [Declarative macros][macros]
+Keep a custom macro's expansion predictable. Do not hide a surprising `return`, `.await`, panic, or repeated evaluation of an argument. Use `$crate` for references into the defining crate when writing an exported declarative macro. [Declarative macros][macros]
 
 ### Isolate and explain unsafe operations
 
@@ -1049,7 +1046,7 @@ Treat the safe code that maintains an unsafe abstraction's invariants as part of
 
 ## Verification before handoff
 
-For Rust changes, run `just lint`, relevant tests, and `just verify` before handoff. Use the actual recipes so verification includes metadata, documentation links, the OCI feature matrix, and the normal CLI rebuild. For documentation-only changes, check affected links and command descriptions without rebuilding unrelated runtime fixtures.
+For Rust changes, run `just lint`, the relevant tests, and `just build` before handoff, and `cell-oci-spec/tools/check.py` after changing `cell-oci-spec`. For documentation-only changes, check affected links and command descriptions without rebuilding unrelated runtime fixtures.
 
 For runtime changes, run the relevant acceptance driver against the rebuilt executable and guest assets. Rebuild affected fixtures instead of testing a stale binary or guest bundle. Keep source, binary, fixture, and report identities consistent.
 
@@ -1061,7 +1058,7 @@ Two worker namespaces on one host establish local cluster behavior. Diagnostic u
 
 These sources describe the language and crate behavior used in this guide. The coding rules above are the project's own policy; a reference does not make every recommendation a language requirement.
 
-- [Cell OCI models](cell-oci-spec/README.md) describes wire models, validation, and generation.
+- [Cell OCI models](../cell-oci-spec/README.md) describes wire models, validation, and generation.
 - [Google Rust Style Guide][google] informs the organization of focused style rules.
 - [Rust Style Guide][style] and [Rust API Guidelines][api] describe formatting, naming, and API conventions.
 - [Rust Reference][reference] and [standard library documentation][std] define language rules and type contracts.
@@ -1074,7 +1071,6 @@ These sources describe the language and crate behavior used in this guide. The c
 [naming]: https://rust-lang.github.io/api-guidelines/naming.html
 [flexibility]: https://rust-lang.github.io/api-guidelines/flexibility.html
 [interoperability]: https://rust-lang.github.io/api-guidelines/interoperability.html
-[documentation]: https://rust-lang.github.io/api-guidelines/documentation.html
 [reference]: https://doc.rust-lang.org/reference/
 [std]: https://doc.rust-lang.org/std/
 [modules]: https://doc.rust-lang.org/reference/items/modules.html
@@ -1102,7 +1098,6 @@ These sources describe the language and crate behavior used in this guide. The c
 [debug]: https://doc.rust-lang.org/std/fmt/trait.Debug.html
 [casts]: https://doc.rust-lang.org/reference/expressions/operator-expr.html#type-cast-expressions
 [overflow]: https://doc.rust-lang.org/reference/expressions/operator-expr.html#overflow
-[doctests]: https://doc.rust-lang.org/rustdoc/write-documentation/documentation-tests.html
 [test-organization]: https://doc.rust-lang.org/book/ch11-03-test-organization.html
 [cfg]: https://doc.rust-lang.org/reference/conditional-compilation.html
 [diagnostics]: https://doc.rust-lang.org/reference/attributes/diagnostics.html

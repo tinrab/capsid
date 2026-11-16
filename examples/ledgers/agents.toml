@@ -6,14 +6,14 @@ name = "planner"
 kind = "job"
 image = "ledger-examples"
 command = [
-  "python",
-  "/app/agents.py",
-  "plan",
-  "ledger-examples",
-  "3",
-  "What is a microVM?",
-  "What is a ledger?",
-  "What is a credential broker?",
+    "python",
+    "/app/agents.py",
+    "plan",
+    "ledger-examples",
+    "3",
+    "What is a microVM?",
+    "What is a ledger?",
+    "What is a credential broker?",
 ]
 environment = { MODEL = "claude-haiku-5-5" }
 ledgers = [{ name = "tasks", access = "append" }, { name = "answers", access = "append" }]

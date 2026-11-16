@@ -27,10 +27,10 @@ Implementations MAY also have expectations for the blob's media type and digest 
 - Implementations that do not have an expected media type for the blob SHOULD respect the returned media type.
 - Implementations that have an expected media type which matches the returned media type SHOULD respect the matched media type.
 - Implementations that have an expected media type which does not match the returned media type SHOULD:
-  - Respect the expected media type if the blob matches the expected digest.
-    Implementations MAY warn about the media type mismatch.
-  - Return an error if the blob does not match the expected digest (as [recommended for descriptors](descriptor.md#properties)).
-  - Return an error if they do not have an expected digest.
+    - Respect the expected media type if the blob matches the expected digest.
+      Implementations MAY warn about the media type mismatch.
+    - Return an error if the blob does not match the expected digest (as [recommended for descriptors](descriptor.md#properties)).
+    - Return an error if they do not have an expected digest.
 
 ## Compatibility Matrix
 
@@ -43,19 +43,19 @@ This section shows where the OCI Image Specification is compatible with formats 
 Similar/related schema:
 
 - [application/vnd.docker.distribution.manifest.list.v2+json](https://github.com/distribution/distribution/blob/v2.8.3/docs/spec/manifest-v2-2.md#manifest-list)
-  - `.annotations`: only present in OCI
-  - `.[]manifests.annotations`: only present in OCI
-  - `.[]manifests.urls`: only present in OCI
+    - `.annotations`: only present in OCI
+    - `.[]manifests.annotations`: only present in OCI
+    - `.[]manifests.urls`: only present in OCI
 
 ### application/vnd.oci.image.manifest.v1+json
 
 Similar/related schema:
 
 - [application/vnd.docker.distribution.manifest.v2+json](https://github.com/distribution/distribution/blob/v2.8.3/docs/spec/manifest-v2-2.md#image-manifest)
-  - `.annotations`: only present in OCI
-  - `.config.annotations`: only present in OCI
-  - `.config.urls`: only present in OCI
-  - `.[]layers.annotations`: only present in OCI
+    - `.annotations`: only present in OCI
+    - `.config.annotations`: only present in OCI
+    - `.config.urls`: only present in OCI
+    - `.[]layers.annotations`: only present in OCI
 
 ### application/vnd.oci.image.layer.v1.tar+gzip
 
@@ -68,12 +68,12 @@ Interchangeable and fully compatible mime-types:
 Similar/related schema:
 
 - [application/vnd.docker.container.image.v1+json](https://github.com/moby/moby/blob/v20.10.8/image/spec/v1.2.md#image-json-description) (Docker Image Spec v1.2)
-  - `.config.Memory`: only present in Docker, and reserved in OCI
-  - `.config.MemorySwap`: only present in Docker, and reserved in OCI
-  - `.config.CpuShares`: only present in Docker, and reserved in OCI
-  - `.config.Healthcheck`: only present in Docker, and reserved in OCI
+    - `.config.Memory`: only present in Docker, and reserved in OCI
+    - `.config.MemorySwap`: only present in Docker, and reserved in OCI
+    - `.config.CpuShares`: only present in Docker, and reserved in OCI
+    - `.config.Healthcheck`: only present in Docker, and reserved in OCI
 - [Moby/Docker](https://github.com/moby/moby)
-  - `.config.ArgsEscaped`: Windows-specific Moby/Docker extension, deprecated in OCI, available for compatibility with older images.
+    - `.config.ArgsEscaped`: Windows-specific Moby/Docker extension, deprecated in OCI, available for compatibility with older images.
 
 `.config.StopSignal` and `.config.Labels` are accidentally undocumented in Docker Image Spec v1.2, but these fields are not OCI-specific concepts.
 

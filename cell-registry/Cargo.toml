@@ -1,18 +1,21 @@
 [package]
 name = "cell-registry"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+description = "Read-only OCI registry pulls, anonymous or with credentials."
+repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
-cell-image = { path = "../cell-image" }
+cell-image.workspace = true
 cell-oci-spec = { workspace = true, default-features = false, features = ["image", "distribution"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
-reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "stream"] }
-http-auth = { version = "=0.1.10", default-features = false }
+reqwest = { workspace = true, features = ["rustls", "stream"] }
+http-auth.workspace = true
 url.workspace = true
 futures-util.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "time"] }

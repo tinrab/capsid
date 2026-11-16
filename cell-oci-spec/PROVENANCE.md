@@ -2,7 +2,7 @@
 
 This crate replaces Cell's local patch of crates.io `oci-spec` 0.10.0. Its Rust
 source baseline is youki-dev/oci-spec-rs commit
-`733383459ddafca65fd054fe232954edb801e123`, supplied in the user's reference
+`733383459ddafca65fd054fe232954edb801e123`, taken from a local reference
 checkout. The image vocabulary implementation and convenience vocabularies
 derive from that crate. The original license is retained in [LICENSE](LICENSE).
 

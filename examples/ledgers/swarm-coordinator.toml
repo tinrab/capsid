@@ -9,19 +9,19 @@ name = "swarm-coordinator"
 kind = "job"
 image = "ledger-examples"
 command = [
-  "python",
-  "/app/swarm.py",
-  "coordinate",
-  "ledger-examples",
-  "3",
-  "https://example.com",
-  "https://example.org",
+    "python",
+    "/app/swarm.py",
+    "coordinate",
+    "ledger-examples",
+    "3",
+    "https://example.com",
+    "https://example.org",
 ]
 egress = "public"
 ledgers = [
-  { name = "tasks", access = "append" },
-  { name = "claims", access = "append" },
-  { name = "results", access = "append" },
+    { name = "tasks", access = "append" },
+    { name = "claims", access = "append" },
+    { name = "results", access = "append" },
 ]
 children = { max = 1, cpu = 3, memory = "768MiB", images = ["ledger-examples"] }
 

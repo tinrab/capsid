@@ -51,9 +51,9 @@ Where supported, MUST include file attributes for Additions and Modifications in
 
 - Modification Time (`mtime`)
 - User ID (`uid`)
-  - User Name (`uname`) should be ignored on platforms that support User ID (`uid`)
+    - User Name (`uname`) should be ignored on platforms that support User ID (`uid`)
 - Group ID (`gid`)
-  - Group Name (`gname`) should be ignored on platforms that support Group ID (`gid`)
+    - Group Name (`gname`) should be ignored on platforms that support Group ID (`gid`)
 - Mode (`mode`)
 - Extended Attributes (`xattrs`)
 - Symlink reference (`linkname` + symbolic link type)
@@ -100,7 +100,7 @@ With this approach, the link map and links names of a directory could be compare
 Implementations on Windows MUST support these additional attributes, encoded in [PAX vendor
 extensions](https://github.com/libarchive/libarchive/wiki/ManPageTar5#pax-interchange-format) as follows:
 
-- [Windows file attributes](https://msdn.microsoft.com/en-us/library/windows/desktop/gg258117(v=vs.85).aspx) (`MSWINDOWS.fileattr`)
+- [Windows file attributes](<https://msdn.microsoft.com/en-us/library/windows/desktop/gg258117(v=vs.85).aspx>) (`MSWINDOWS.fileattr`)
 - [Security descriptor](https://msdn.microsoft.com/en-us/library/cc230366.aspx) (`MSWINDOWS.rawsd`): base64-encoded self-relative binary security descriptor
 - Mount points (`MSWINDOWS.mountpoint`): if present on a directory symbolic link, then the link should be created as a [directory junction](https://en.wikipedia.org/wiki/NTFS_junction_point)
 - Creation time (`LIBARCHIVE.creationtime`)
@@ -151,7 +151,7 @@ Create a new directory and initialize it with a copy or snapshot of the prior ro
 Example commands that can preserve [file attributes](#file-attributes) to make this copy are:
 
 - [cp(1)](https://linux.die.net/man/1/cp): `cp -a rootfs-c9d-v1/ rootfs-c9d-v1.s1/`
-- [rsync(1)](https://linux.die.net/man/1/rsync):  `rsync -aHAX rootfs-c9d-v1/ rootfs-c9d-v1.s1/`
+- [rsync(1)](https://linux.die.net/man/1/rsync): `rsync -aHAX rootfs-c9d-v1/ rootfs-c9d-v1.s1/`
 - [tar(1)](https://linux.die.net/man/1/tar): `mkdir rootfs-c9d-v1.s1 && tar --acls --xattrs -C rootfs-c9d-v1/ -c . | tar -C rootfs-c9d-v1.s1/ --acls --xattrs -x` (including `--selinux` where supported)
 
 Any [changes](#change-types) to the snapshot MUST NOT change or affect the directory it was copied from.
@@ -159,7 +159,7 @@ Any [changes](#change-types) to the snapshot MUST NOT change or affect the direc
 For example `rootfs-c9d-v1.s1` is an identical snapshot of `rootfs-c9d-v1`.
 In this way `rootfs-c9d-v1.s1` is prepared for updates and alterations.
 
-**Implementor's Note**: *a copy-on-write or union filesystem can efficiently make directory snapshots*
+**Implementor's Note**: _a copy-on-write or union filesystem can efficiently make directory snapshots_
 
 Initial layout of the snapshot:
 
