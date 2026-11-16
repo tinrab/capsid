@@ -11,10 +11,10 @@ use serde_json::Value;
 
 use super::{Action, ApiState, Error, Message};
 use crate::{
-    domain::{EgressGrantId, PolicyReference, RequestId},
+    domain::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId},
     egress::{
         access::{PutRequest, RemoveRequest},
-        grants::{CredentialRequest, Handle, OperationFilter, Request, RevokeRequest},
+        grants::{CredentialRequest, Handle, OperationFilter, Request},
     },
     host,
     secrets::HostKey,
@@ -125,7 +125,7 @@ pub(crate) async fn grant(
 pub(crate) async fn revoke(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
-    Json(request): Json<RevokeRequest>,
+    Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state.call(Action::EgressRevoke(id, request)).await
 }

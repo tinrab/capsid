@@ -179,10 +179,8 @@ fn test_startup_rejection_category_survives_operation_completion_and_controller_
     let retained = store.get(instance.id)?;
     assert!(matches!(job::known(&retained),
         Some(Outcome::Failed { code: Some(retained), .. }) if retained == code));
-    assert!(
-        matches!(store.attempts(instance.id)?[0].observed,
-        ObservedState::Failed { code: Some(retained), .. } if retained == code)
-    );
+    assert!(matches!(store.attempts(instance.id)?[0].observed,
+        ObservedState::Failed { code: Some(retained), .. } if retained == code));
     Ok(())
 }
 

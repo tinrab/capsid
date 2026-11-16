@@ -23,7 +23,7 @@ from cell import Ledger
 NAMESPACE = uuid.UUID("5b0b8e64-6f4e-4f39-9a8e-6b3c1f2d7a10")
 
 
-def coordinate(tasks, results, items, wait_millis=10_000, deadline=None):
+def coordinate(tasks, results, items, wait_ms=10_000, deadline=None):
     """Publish tasks once, even across restarts, and return results by task."""
     for item in items:
         # A deterministic request ID makes a restarted coordinator's append a
@@ -41,7 +41,7 @@ def coordinate(tasks, results, items, wait_millis=10_000, deadline=None):
     while len(done) < len(indexes):
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("swarm did not finish")
-        page = results.read(start, wait_millis=wait_millis)
+        page = results.read(start, wait_ms=wait_ms)
         for entry in page["entries"]:
             task = entry["data"]["task"]
             if task in indexes:
@@ -50,19 +50,19 @@ def coordinate(tasks, results, items, wait_millis=10_000, deadline=None):
     return done
 
 
-def work(tasks, claims, results, handle, name=None, idle_millis=None):
-    """Claim and handle tasks until no new task arrives within `idle_millis`."""
+def work(tasks, claims, results, handle, name=None, idle_ms=None):
+    """Claim and handle tasks until no new task arrives within `idle_ms`."""
     name = name or socket.gethostname()
     winners, start, claim_start = {}, 1, 1
     while True:
-        page = tasks.read(start, wait_millis=idle_millis or 10_000)
-        if not page["entries"] and idle_millis is not None:
+        page = tasks.read(start, wait_ms=idle_ms or 10_000)
+        if not page["entries"] and idle_ms is not None:
             return
         for entry in page["entries"]:
             task = entry["index"]
             claims.append({"task": task, "worker": name})
             while task not in winners:
-                claimed = claims.read(claim_start, wait_millis=1_000)
+                claimed = claims.read(claim_start, wait_ms=1_000)
                 for claim in claimed["entries"]:
                     winners.setdefault(claim["data"]["task"], claim["data"]["worker"])
                 claim_start = claimed["next"]

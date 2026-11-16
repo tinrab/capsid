@@ -56,12 +56,6 @@ pub struct SubmitRequest {
     pub spec: crate::workload::Spec,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MutationRequest {
-    pub request_id: RequestId,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {

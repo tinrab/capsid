@@ -39,7 +39,7 @@ fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
     connection.execute(
         "UPDATE sandbox_pools SET name=?2,record=?3 WHERE id=?1",
         params![
-            record.id.to_string(),
+            record.id,
             (record.state != State::Removed).then_some(&record.spec.name),
             serde_json::to_string(record)?
         ],
@@ -58,10 +58,7 @@ fn members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>, StoreEr
 fn save_member(connection: &Connection, member: &Member) -> Result<(), StoreError> {
     connection.execute(
         "UPDATE pool_members SET record=?2 WHERE request=?1",
-        params![
-            member.run_request.to_string(),
-            serde_json::to_string(member)?
-        ],
+        params![member.run_request, serde_json::to_string(member)?],
     )?;
     Ok(())
 }
@@ -70,7 +67,7 @@ fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Resul
     let changed = connection.execute(
         "UPDATE pool_members SET record=?2 WHERE request=?1 AND record=?3",
         params![
-            old.run_request.to_string(),
+            old.run_request,
             serde_json::to_string(next)?,
             serde_json::to_string(old)?
         ],
@@ -86,7 +83,7 @@ fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Resul
 fn member(connection: &Connection, request: RequestId) -> Result<Member, StoreError> {
     let value: String = connection.query_row(
         "SELECT record FROM pool_members WHERE request=?1",
-        [request.to_string()],
+        [request],
         |row| row.get(0),
     )?;
     Ok(serde_json::from_str(&value)?)
@@ -112,10 +109,7 @@ fn claim(connection: &Connection, target: &str) -> Result<Claim, StoreError> {
 fn save_claim(connection: &Connection, claim: &Claim) -> Result<(), StoreError> {
     connection.execute(
         "UPDATE pool_claims SET record=?2 WHERE request=?1",
-        params![
-            claim.request.request_id.to_string(),
-            serde_json::to_string(claim)?
-        ],
+        params![claim.request.request_id, serde_json::to_string(claim)?],
     )?;
     Ok(())
 }
@@ -140,7 +134,7 @@ fn replay(
     let old: Option<(String, String)> = connection
         .query_row(
             "SELECT pool,input FROM pool_requests WHERE request=?1",
-            [request.to_string()],
+            [request],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -155,7 +149,7 @@ fn replay(
 
     if connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM pool_claims WHERE request=?1)",
-        [request.to_string()],
+        [request],
         |row| row.get::<_, bool>(0),
     )? {
         return Err(StoreError::Conflict(
@@ -173,7 +167,7 @@ fn receipt(
 ) -> Result<(), StoreError> {
     connection.execute(
         "INSERT INTO pool_requests(request,pool,input) VALUES(?1,?2,?3)",
-        params![request.to_string(), pool.to_string(), input],
+        params![request, pool, input],
     )?;
     Ok(())
 }
@@ -199,7 +193,7 @@ pub(crate) fn launch_source(
     let owner: Option<String> = connection
         .query_row(
             "SELECT pool FROM pool_members WHERE request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get(0),
         )
         .optional()?;
@@ -231,7 +225,7 @@ pub(crate) fn access(
         .query_row(
             "SELECT m.record FROM pool_members m JOIN instances i ON
         i.creation_request=m.request WHERE i.id=?1",
-            [instance.to_string()],
+            [instance],
             |row| row.get(0),
         )
         .optional()?;
@@ -301,7 +295,7 @@ fn assign(
         let instance: Option<String> = connection
             .query_row(
                 "SELECT record FROM instances WHERE creation_request=?1",
-                [owned.run_request.to_string()],
+                [owned.run_request],
                 |row| row.get(0),
             )
             .optional()?;
@@ -423,11 +417,7 @@ impl ControllerStore {
         };
         tx.execute(
             "INSERT INTO sandbox_pools(id,name,record) VALUES(?1,?2,?3)",
-            params![
-                record.id.to_string(),
-                record.spec.name,
-                serde_json::to_string(&record)?
-            ],
+            params![record.id, record.spec.name, serde_json::to_string(&record)?],
         )?;
         receipt(&tx, request.request_id, record.id, &input)?;
         tx.commit()?;
@@ -437,7 +427,7 @@ impl ControllerStore {
     pub fn mutate_pool(
         &mut self,
         target: &str,
-        request: pool::MutationRequest,
+        request: pool::ChangeRequest,
     ) -> Result<Record, StoreError> {
         let input = serde_json::to_string(&(target, &request.change))?;
         let tx = self
@@ -538,11 +528,7 @@ impl ControllerStore {
         };
         tx.execute(
             "INSERT INTO pool_members(request,pool,record) VALUES(?1,?2,?3)",
-            params![
-                member.run_request.to_string(),
-                pool.to_string(),
-                serde_json::to_string(&member)?
-            ],
+            params![member.run_request, pool, serde_json::to_string(&member)?],
         )?;
         tx.commit()?;
         Ok(Some(member))
@@ -688,7 +674,7 @@ impl ControllerStore {
         budget(&tx)?;
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pool_requests WHERE request=?1)",
-            [request.request_id.to_string()],
+            [request.request_id],
             |row| row.get::<_, bool>(0),
         )? {
             return Err(StoreError::Conflict(
@@ -741,9 +727,9 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO pool_claims(request,id,pool,record) VALUES(?1,?2,?3,?4)",
             params![
-                value.request.request_id.to_string(),
-                value.id.to_string(),
-                value.pool.to_string(),
+                value.request.request_id,
+                value.id,
+                value.pool,
                 serde_json::to_string(&value)?
             ],
         )?;

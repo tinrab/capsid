@@ -5,10 +5,10 @@ use std::{
 
 use cell::{
     client::Client,
-    domain::{LedgerId, RequestId},
+    domain::{IdempotentRequest, LedgerId, RequestId},
     ledger::{
-        AppendRequest, Appended, CreateRequest, Ledger, Limits, Page, RemoveRequest, Snapshot,
-        SnapshotRequest, Spec,
+        AppendRequest, Appended, CreateRequest, Ledger, Limits, Page, Snapshot, SnapshotRequest,
+        Spec,
     },
 };
 use clap::Subcommand;
@@ -160,7 +160,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             let ledger: Ledger = client
                 .post(
                     &format!("{}/remove", path(&target)?),
-                    &RemoveRequest { request_id },
+                    &IdempotentRequest { request_id },
                 )
                 .await?;
             writeln!(output::stdout(), "{}", ledger.name)?;
@@ -212,7 +212,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             loop {
                 let wait = if follow { FOLLOW_WAIT_MILLIS } else { 0 };
                 let page: Page = client
-                    .get(&format!("{base}?from={from}&wait_millis={wait}"))
+                    .get(&format!("{base}?from={from}&wait_ms={wait}"))
                     .await?;
                 let mut stdout = output::stdout().lock();
                 if let Some(snapshot) = &page.snapshot {

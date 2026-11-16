@@ -336,12 +336,6 @@ pub struct CreateRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MutationRequest {
-    pub request_id: RequestId,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RestoreSource {
     pub checkpoint: Uuid,
 

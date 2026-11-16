@@ -5,7 +5,10 @@ use axum::{
 use serde_json::Value;
 
 use super::{Action, ApiState, Error};
-use crate::private_network::{ConnectRequest, CreateRequest, RemoveRequest};
+use crate::{
+    domain::IdempotentRequest,
+    private_network::{ConnectRequest, CreateRequest},
+};
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
@@ -36,7 +39,7 @@ pub(crate) async fn status(
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<RemoveRequest>,
+    Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state
         .call(Action::NetworkRemove(target, request.request_id))

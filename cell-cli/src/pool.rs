@@ -105,7 +105,7 @@ async fn mutate(
     request_id: Option<RequestId>,
     change: pool::Change,
 ) -> io::Result<()> {
-    let request = pool::MutationRequest {
+    let request = pool::ChangeRequest {
         request_id: request_id.unwrap_or_default(),
         change,
     };

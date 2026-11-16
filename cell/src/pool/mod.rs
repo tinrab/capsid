@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     domain::{
         AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, NAME, PoolId,
-        PullPolicy, RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, restart::BootTime,
+        PullPolicy, RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, one,
+        restart::BootTime,
     },
     error::{Error, Result},
     runs::RunIntent,
@@ -26,10 +27,6 @@ pub const MAX_WAITERS: u32 = 64;
 pub const MAX_WAIT_MS: u64 = 20_000;
 
 pub const MAX_LEASE_MS: u64 = 86_400_000;
-
-fn ready_default() -> u16 {
-    1
-}
 
 fn total_default() -> u16 {
     2
@@ -54,7 +51,7 @@ pub struct Spec {
 
     pub template: String,
 
-    #[serde(default = "ready_default")]
+    #[serde(default = "one")]
     pub ready: u16,
 
     #[serde(default = "total_default")]
@@ -180,7 +177,7 @@ pub enum Change {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MutationRequest {
+pub struct ChangeRequest {
     pub request_id: RequestId,
 
     pub change: Change,

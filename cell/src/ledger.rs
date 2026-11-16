@@ -71,7 +71,7 @@ pub const MAX_READ_BYTES: usize = 1024 * 1024;
 
 pub const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
 
-pub const MAX_LEASE_MILLIS: u64 = 10 * 60 * 1000;
+pub const MAX_LEASE_MS: u64 = 10 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -177,7 +177,7 @@ pub struct Entry {
 
     pub request: RequestId,
 
-    pub committed_millis: u64,
+    pub committed_ms: u64,
 
     pub data: Value,
 }
@@ -188,12 +188,6 @@ pub struct CreateRequest {
     pub request_id: RequestId,
 
     pub spec: Spec,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoveRequest {
-    pub request_id: RequestId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -265,7 +259,7 @@ pub struct Snapshot {
 
     pub writer: Writer,
 
-    pub committed_millis: u64,
+    pub committed_ms: u64,
 
     pub data: Value,
 }
@@ -304,13 +298,13 @@ pub struct Lease {
 
     pub token: LeaseToken,
 
-    pub expires_millis: u64,
+    pub expires_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LeaseRequest {
-    pub ttl_millis: u64,
+    pub ttl_ms: u64,
 
     #[serde(default)]
     pub release: bool,
@@ -325,7 +319,7 @@ pub enum LedgerOperation {
         query: Query,
 
         #[serde(default)]
-        wait_millis: u64,
+        wait_ms: u64,
     },
 
     Snapshot(SnapshotRequest),

@@ -57,7 +57,7 @@ fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt
     connection
         .query_row(
             "SELECT record FROM requests WHERE kind='checkpoint' AND request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -131,7 +131,7 @@ fn save_receipt(
 ) -> Result<(), StoreError> {
     connection.execute(
         "INSERT INTO requests(kind,request,record) VALUES('checkpoint',?1,?2)",
-        params![request.to_string(), serde_json::to_string(receipt)?],
+        params![request, serde_json::to_string(receipt)?],
     )?;
     Ok(())
 }
@@ -143,7 +143,7 @@ pub(crate) fn pins_instance(
     Ok(connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE instance=?1 AND
         json_extract(record,'$.state.kind') <> 'deleted')",
-        [instance.to_string()],
+        [instance],
         |row| row.get(0),
     )?)
 }
@@ -156,7 +156,7 @@ pub(crate) fn operation_busy(
         "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE instance=?1 AND
         json_extract(record,'$.state.kind') IN
         ('creating','captured','restoring','deleting'))",
-        [instance.to_string()],
+        [instance],
         |row| row.get(0),
     )?)
 }
@@ -268,7 +268,7 @@ impl ControllerStore {
 
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM operations WHERE request=?1)",
-            [request.request_id.to_string()],
+            [request.request_id],
             |row| row.get::<_, bool>(0),
         )? {
             return Err(StoreError::Conflict(
@@ -374,7 +374,7 @@ impl ControllerStore {
             params![
                 record.id.to_string(),
                 record.name,
-                record.instance.to_string(),
+                record.instance,
                 serde_json::to_string(&record)?
             ],
         )?;
@@ -412,7 +412,7 @@ impl ControllerStore {
 
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM operations WHERE request=?1)",
-            [request.to_string()],
+            [request],
             |row| row.get::<_, bool>(0),
         )? {
             return Err(StoreError::Conflict(
@@ -531,7 +531,7 @@ impl ControllerStore {
         if let State::Failed { error, .. } = &record.state {
             let value: String = tx.query_row(
                 "SELECT record FROM operations WHERE request=?1",
-                [record.create_request.to_string()],
+                [record.create_request],
                 |row| row.get(0),
             )?;
             let mut operation: Operation = serde_json::from_str(&value)?;
@@ -541,7 +541,7 @@ impl ControllerStore {
             };
             tx.execute(
                 "UPDATE operations SET record=?1 WHERE id=?2",
-                params![serde_json::to_string(&operation)?, operation.id.to_string()],
+                params![serde_json::to_string(&operation)?, operation.id],
             )?;
         }
 
@@ -564,7 +564,7 @@ impl ControllerStore {
                 };
                 tx.execute(
                     "UPDATE instances SET record=?1 WHERE id=?2",
-                    params![serde_json::to_string(&instance)?, instance.id.to_string()],
+                    params![serde_json::to_string(&instance)?, instance.id],
                 )?;
             }
         }
@@ -582,11 +582,11 @@ impl ControllerStore {
                 instance.restart.phase = Phase::Suspended;
                 tx.execute(
                     "UPDATE instances SET record=?1 WHERE id=?2",
-                    params![serde_json::to_string(&instance)?, instance.id.to_string()],
+                    params![serde_json::to_string(&instance)?, instance.id],
                 )?;
                 let value: String = tx.query_row(
                     "SELECT record FROM operations WHERE request=?1",
-                    [request_id.to_string()],
+                    [request_id],
                     |row| row.get(0),
                 )?;
                 let mut operation: Operation = serde_json::from_str(&value)?;
@@ -596,7 +596,7 @@ impl ControllerStore {
                 };
                 tx.execute(
                     "UPDATE operations SET record=?1 WHERE id=?2",
-                    params![serde_json::to_string(&operation)?, operation.id.to_string()],
+                    params![serde_json::to_string(&operation)?, operation.id],
                 )?;
             }
         }

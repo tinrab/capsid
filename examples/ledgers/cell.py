@@ -146,17 +146,17 @@ class Ledger:
         headers = {"x-cell-request-id": str(request_id or uuid.uuid4())}
         return self._call("POST", "/entries", query, data, headers)["index"]
 
-    def read(self, start=1, limit=None, wait_millis=0):
+    def read(self, start=1, limit=None, wait_ms=0):
         """Return a page: `snapshot` (when `start` was truncated), `entries`, `next`."""
-        query = {"from": start, "wait_millis": wait_millis}
+        query = {"from": start, "wait_ms": wait_ms}
         if limit is not None:
             query["limit"] = limit
         return self._call("GET", "/entries", query)
 
-    def follow(self, start=1, wait_millis=10_000):
+    def follow(self, start=1, wait_ms=10_000):
         """Yield the covering snapshot, if any, then every entry, forever."""
         while True:
-            page = self.read(start, wait_millis=wait_millis)
+            page = self.read(start, wait_ms=wait_ms)
             if page.get("snapshot") is not None:
                 yield {"snapshot": page["snapshot"]}
             yield from page["entries"]
@@ -167,9 +167,9 @@ class Ledger:
         headers = {"x-cell-request-id": str(request_id or uuid.uuid4())}
         return self._call("POST", "/snapshot", {"index": index}, data, headers)["index"]
 
-    def acquire(self, ttl_millis=30_000):
+    def acquire(self, ttl_ms=30_000):
         """Acquire or renew the exclusive lease; later writes present its token."""
-        lease = self._call("POST", "/lease", {"ttl_millis": ttl_millis})
+        lease = self._call("POST", "/lease", {"ttl_ms": ttl_ms})
         self.lease_token = lease["token"]
         return lease
 
@@ -178,32 +178,32 @@ class Ledger:
         self._call("POST", "/lease", {"release": "true"})
         self.lease_token = None
 
-    def hold(self, ttl_millis=30_000):
+    def hold(self, ttl_ms=30_000):
         """Hold the lease for a `with` block, renewing it in the background.
 
-        Renewal runs every third of `ttl_millis`. If it fails, the lease may
+        Renewal runs every third of `ttl_ms`. If it fails, the lease may
         lapse; later writes then fail with `conflict` rather than interleave.
         """
-        return _Held(self, ttl_millis)
+        return _Held(self, ttl_ms)
 
 
 class _Held:
-    def __init__(self, ledger, ttl_millis):
+    def __init__(self, ledger, ttl_ms):
         self.ledger = ledger
-        self.ttl_millis = ttl_millis
+        self.ttl_ms = ttl_ms
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._renew, daemon=True)
         self.error = None
 
     def __enter__(self):
-        lease = self.ledger.acquire(self.ttl_millis)
+        lease = self.ledger.acquire(self.ttl_ms)
         self.thread.start()
         return lease
 
     def _renew(self):
-        while not self.stopped.wait(self.ttl_millis / 3000):
+        while not self.stopped.wait(self.ttl_ms / 3000):
             try:
-                self.ledger.acquire(self.ttl_millis)
+                self.ledger.acquire(self.ttl_ms)
             except (CellError, OSError) as error:
                 self.error = error
                 return
@@ -278,24 +278,24 @@ class Child:
         self.name = name
         self.client = _client(client)
 
-    def inspect(self, wait_millis=0):
-        """The child's inspection; for a job, wait up to `wait_millis` for its result."""
-        query = {"wait_millis": wait_millis} if wait_millis else None
+    def inspect(self, wait_ms=0):
+        """The child's inspection; for a job, wait up to `wait_ms` for its result."""
+        query = {"wait_ms": wait_ms} if wait_ms else None
         return self.client.call(
             "GET", f"/children/{urllib.parse.quote(self.name)}", query
         )
 
-    def logs(self, replica=0, attempt=None, serial=False, offset=0, wait_millis=0):
+    def logs(self, replica=0, attempt=None, serial=False, offset=0, wait_ms=0):
         """Output of a replica's attempt from `offset`: `text`, `next_offset`.
 
-        Without `attempt`, reads the current attempt. With `wait_millis`, waits
+        Without `attempt`, reads the current attempt. With `wait_ms`, waits
         up to that long for output past `offset`, to follow a running child.
         """
         query = {"replica": replica, "offset": offset}
         if attempt is not None:
             query["attempt"] = attempt
-        if wait_millis:
-            query["wait_millis"] = wait_millis
+        if wait_ms:
+            query["wait_ms"] = wait_ms
         if serial:
             query["serial"] = "true"
         return self.client.call(
@@ -305,13 +305,13 @@ class Child:
     def follow(self, replica=0, offset=0):
         """Yield a running replica's output as it arrives, forever."""
         while True:
-            page = self.logs(replica, offset=offset, wait_millis=10_000)
+            page = self.logs(replica, offset=offset, wait_ms=10_000)
             if page["text"]:
                 yield page["text"]
             offset = page["next_offset"]
 
-    def exec(self, argv, replica=0, wait_millis=30_000, request_id=None):
-        """Run `argv` in a running replica and wait up to `wait_millis` for it.
+    def exec(self, argv, replica=0, wait_ms=30_000, request_id=None):
+        """Run `argv` in a running replica and wait up to `wait_ms` for it.
 
         Returns `state` (`running` or `exited`), the command's `request` and
         `attempt`, and once exited its `outcome`, `stdout`, and `stderr`.
@@ -321,23 +321,23 @@ class Child:
         return self.client.call(
             "POST",
             f"/children/{urllib.parse.quote(self.name)}/exec",
-            {"wait_millis": wait_millis},
+            {"wait_ms": wait_ms},
             {"argv": list(argv), "replica": replica},
             headers,
         )
 
-    def command(self, request, attempt, replica=0, wait_millis=30_000):
-        """Status of a command `exec` started, waiting up to `wait_millis`."""
+    def command(self, request, attempt, replica=0, wait_ms=30_000):
+        """Status of a command `exec` started, waiting up to `wait_ms`."""
         return self.client.call(
             "GET",
             f"/children/{urllib.parse.quote(self.name)}/exec/{request}",
-            {"replica": replica, "attempt": attempt, "wait_millis": wait_millis},
+            {"replica": replica, "attempt": attempt, "wait_ms": wait_ms},
         )
 
-    def wait(self, wait_millis=30_000):
+    def wait(self, wait_ms=30_000):
         """Wait for a job child's final result and return its inspection."""
         while True:
-            child = self.inspect(wait_millis)
+            child = self.inspect(wait_ms)
             if (child.get("job") or {}).get("state", {}).get("kind") == "finished":
                 return child
 

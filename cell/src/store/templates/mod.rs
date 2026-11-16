@@ -48,7 +48,7 @@ fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt
     connection
         .query_row(
             "SELECT record FROM requests WHERE kind='template' AND request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -66,7 +66,7 @@ fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
                 record.name.as_deref()
             },
             serde_json::to_string(record)?,
-            record.id.to_string()
+            record.id
         ],
     )?;
     Ok(())
@@ -79,7 +79,7 @@ fn save_receipt(
 ) -> Result<(), StoreError> {
     connection.execute(
         "INSERT INTO requests(kind,request,record) VALUES('template',?1,?2)",
-        params![request.to_string(), serde_json::to_string(record)?],
+        params![request, serde_json::to_string(record)?],
     )?;
     Ok(())
 }
@@ -93,7 +93,7 @@ pub(crate) fn operation_busy(
         (json_extract(record,'$.state.kind')='creating' OR
         (json_extract(record,'$.state.kind')='deleting' AND
         json_extract(record,'$.manifest') IS NULL)))",
-        [instance.to_string()],
+        [instance],
         |row| row.get(0),
     )?)
 }
@@ -374,9 +374,9 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO templates(id,name,instance,record) VALUES(?1,?2,?3,?4)",
             params![
-                record.id.to_string(),
+                record.id,
                 record.name,
-                record.instance.to_string(),
+                record.instance,
                 serde_json::to_string(&record)?
             ],
         )?;
@@ -470,7 +470,7 @@ impl ControllerStore {
         let instance = find_instance(&self.connection, instance)?;
         let request: String = self.connection.query_row(
             "SELECT creation_request FROM instances WHERE id=?1",
-            [instance.id.to_string()],
+            [instance.id],
             |row| row.get(0),
         )?;
         let request = request.parse().map_err(|_| {
@@ -487,7 +487,7 @@ impl ControllerStore {
             .connection
             .query_row(
                 "SELECT revision FROM workload_launches WHERE request=?1",
-                [request.to_string()],
+                [request],
                 |row| row.get(0),
             )
             .optional()?;

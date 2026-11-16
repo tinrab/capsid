@@ -218,7 +218,7 @@ fn attempt(query: &BTreeMap<String, String>) -> io::Result<Option<AttemptId>> {
 }
 
 fn wait(query: &BTreeMap<String, String>, default: Duration) -> io::Result<Duration> {
-    Ok(number(query, "wait_millis")?
+    Ok(number(query, "wait_ms")?
         .map_or(default, Duration::from_millis)
         .min(MAX_READ_WAIT))
 }
@@ -315,7 +315,7 @@ async fn ledger(
         }
         (Method::POST, "lease") => {
             let operation = LeaseRequest {
-                ttl_millis: number(query, "ttl_millis")?.unwrap_or(30_000),
+                ttl_ms: number(query, "ttl_ms")?.unwrap_or(30_000),
                 release: query.get("release").is_some_and(|value| value == "true"),
             };
             ledger_call(context, binding, LedgerOperation::Lease(operation))
@@ -334,7 +334,7 @@ async fn ledger(
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 let read = LedgerOperation::Read {
                     query: query_value,
-                    wait_millis: remaining.min(MAX_DECISION_WAIT).as_millis() as u64,
+                    wait_ms: remaining.min(MAX_DECISION_WAIT).as_millis() as u64,
                 };
                 let reply = ledger_call(context, binding, read).await?;
                 let LedgerReply::Page(page) = reply else {

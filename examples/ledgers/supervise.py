@@ -31,7 +31,7 @@ def main():
         if time.monotonic() > deadline:
             raise TimeoutError(f"no output from the running child: {output!r}")
         try:
-            page = child.logs(offset=offset, wait_millis=5_000)
+            page = child.logs(offset=offset, wait_ms=5_000)
         except cell.CellError as error:
             # The replica may not have started yet.
             if error.code not in ("not_found", "conflict"):

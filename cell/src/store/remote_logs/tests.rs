@@ -73,7 +73,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     store.worker_observation(node, &observed)?;
     let record: String = store.connection.query_row(
         "SELECT record FROM execution_assignments WHERE instance=?1",
-        [first.id.to_string()],
+        [first.id],
         |r| r.get(0),
     )?;
     let record: serde_json::Value = serde_json::from_str(&record)?;

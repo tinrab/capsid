@@ -100,11 +100,7 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
         };
         store.connection.execute_unreplicated(
             "INSERT INTO workload_revisions(id,workload,record) VALUES(?1,?2,?3)",
-            params![
-                extra.id.to_string(),
-                extra.workload.to_string(),
-                serde_json::to_string(&extra)?
-            ],
+            params![extra.id, extra.workload, serde_json::to_string(&extra)?],
         )?;
         let tx = store.connection.transaction()?;
         insert(&tx, extra.id)?;
@@ -117,11 +113,7 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
     };
     store.connection.execute_unreplicated(
         "INSERT INTO workload_revisions(id,workload,record) VALUES(?1,?2,?3)",
-        params![
-            extra.id.to_string(),
-            extra.workload.to_string(),
-            serde_json::to_string(&extra)?
-        ],
+        params![extra.id, extra.workload, serde_json::to_string(&extra)?],
     )?;
     let tx = store.connection.transaction()?;
     insert(&tx, extra.id)?;

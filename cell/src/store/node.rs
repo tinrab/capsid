@@ -118,7 +118,7 @@ impl WorkerJournal {
             None => {
                 tx.execute(
                     "UPDATE node_cluster SET cluster=?1,ca=?2 WHERE id=1",
-                    rusqlite::params![cluster.to_string(), ca],
+                    rusqlite::params![cluster, ca],
                 )?;
                 tx.execute(
                     "UPDATE node_role SET role=?1 WHERE id=1",

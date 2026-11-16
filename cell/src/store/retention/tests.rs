@@ -24,11 +24,7 @@ fn test_collection_batches_rotate_between_owners_with_large_histories()
             };
             store.connection.execute_unreplicated(
                 "INSERT INTO attempt_history (id,instance,record) VALUES (?1,?2,?3)",
-                params![
-                    attempt.id.to_string(),
-                    instance.id.to_string(),
-                    serde_json::to_string(&attempt)?
-                ],
+                params![attempt.id, instance.id, serde_json::to_string(&attempt)?],
             )?;
         }
     }

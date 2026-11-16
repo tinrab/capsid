@@ -76,12 +76,12 @@ def crawl(name):
     tasks, claims, reports = Ledger("tasks"), Ledger("claims"), Ledger("reports")
     winners, start, claim_start = {}, 1, 1
     while True:
-        page = tasks.read(start, wait_millis=10_000)
+        page = tasks.read(start, wait_ms=10_000)
         for entry in page["entries"]:
             task = entry["index"]
             claims.append({"task": task, "worker": name})
             while task not in winners:
-                claimed = claims.read(claim_start, wait_millis=1_000)
+                claimed = claims.read(claim_start, wait_ms=1_000)
                 for claim in claimed["entries"]:
                     winners.setdefault(claim["data"]["task"], claim["data"]["worker"])
                 claim_start = claimed["next"]
@@ -219,7 +219,7 @@ def coordinate(image, count, urls, leads=0):
     done, start, current, reported = {}, 1, {}, set()
     while len(done) < len(indexes):
         report_failures(workers, current, reported)
-        page = reports.read(start, wait_millis=10_000)
+        page = reports.read(start, wait_ms=10_000)
         for entry in page["entries"]:
             if entry["data"]["task"] in indexes:
                 done[entry["data"]["task"]] = entry["data"]

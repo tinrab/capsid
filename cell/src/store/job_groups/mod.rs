@@ -74,7 +74,7 @@ fn request(connection: &Connection, id: RequestId) -> Result<Option<Request>, St
     connection
         .query_row(
             "SELECT record FROM requests WHERE kind='job_group' AND request=?1",
-            [id.to_string()],
+            [id],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -105,7 +105,7 @@ fn receipt(connection: &Connection, id: RequestId, value: &Request) -> Result<()
 
     connection.execute(
         "INSERT INTO requests(kind,request,record) VALUES('job_group',?1,?2)",
-        params![id.to_string(), serde_json::to_string(value)?],
+        params![id, serde_json::to_string(value)?],
     )?;
     Ok(())
 }
@@ -151,7 +151,7 @@ pub(crate) fn save(connection: &Connection, group: &Group) -> Result<(), StoreEr
         params![
             (group.state != State::Removed).then_some(&group.spec.name),
             serde_json::to_string(group)?,
-            group.id.to_string()
+            group.id
         ],
     )?;
     Ok(())
@@ -224,7 +224,7 @@ pub(crate) fn admitted(connection: &Connection, workload: WorkloadId) -> Result<
     let row: Option<(String, Option<String>)> = connection
         .query_row(
             "SELECT group_id,slot_run FROM job_group_members WHERE workload=?1",
-            [workload.to_string()],
+            [workload],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -254,7 +254,7 @@ pub(crate) fn group_for_launch(
         .query_row(
             "SELECT m.group_id FROM job_group_members m JOIN workload_launches l ON
         l.workload=m.workload WHERE l.request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get(0),
         )
         .optional()?;
@@ -283,7 +283,7 @@ pub(crate) fn dormant(connection: &Connection, instance: &Instance) -> Result<bo
         ON l.workload=m.workload JOIN instances i ON
         i.creation_request=l.request WHERE i.id=?1 AND m.group_id=?2 AND
         m.slot_run IS NULL)",
-        params![instance.id.to_string(), group.to_string()],
+        params![instance.id, group],
         |row| row.get(0),
     )?;
     if released {
@@ -298,7 +298,7 @@ pub(crate) fn dormant(connection: &Connection, instance: &Instance) -> Result<bo
         JOIN workload_launches l ON l.workload=w.id JOIN instances i ON
         i.creation_request=l.request WHERE i.id=?1 AND m.group_id=?2 AND
         json_extract(j.record,'$.state.kind')='retrying')",
-        params![instance.id.to_string(), group.to_string()],
+        params![instance.id, group],
         |row| row.get(0),
     )?;
     Ok(retrying && super::dispatch::terminated(connection, instance)?)
@@ -322,7 +322,7 @@ pub(crate) fn retry_member(
     // rolls it back together with the selection and retry receipt.
     let retained: i64 = connection.query_row(
         "SELECT COUNT(*) FROM job_runs WHERE workload=?1",
-        [workload.to_string()],
+        [workload],
         |row| row.get(0),
     )?;
     if retained > job_group::MAX_RETAINED_RUNS as i64 {
@@ -334,13 +334,13 @@ pub(crate) fn retry_member(
     if member.slot.is_some() {
         connection.execute(
             "UPDATE job_group_members SET slot_run=?1 WHERE workload=?2",
-            params![run.to_string(), workload.to_string()],
+            params![run.to_string(), workload],
         )?;
     } else {
         let order = next_order(connection)?;
         connection.execute(
             "UPDATE job_group_members SET queue_order=?1 WHERE workload=?2",
-            params![order, workload.to_string()],
+            params![order, workload],
         )?;
     }
     Ok(())
@@ -357,7 +357,7 @@ pub(crate) fn admit_member_removal(
     let count: i64 = connection.query_row(
         "SELECT COUNT(*) FROM requests WHERE kind='workload' AND
             json_extract(record,'$.workload')=?1",
-        [workload.to_string()],
+        [workload],
         |row| row.get(0),
     )?;
     if count >= job_group::MAX_MEMBER_REQUESTS as i64 {
@@ -473,11 +473,7 @@ impl ControllerStore {
         };
         tx.execute(
             "INSERT INTO job_groups(id,name,record) VALUES(?1,?2,?3)",
-            params![
-                group.id.to_string(),
-                group.spec.name,
-                serde_json::to_string(&group)?
-            ],
+            params![group.id, group.spec.name, serde_json::to_string(&group)?],
         )?;
         receipt(
             &tx,
@@ -537,7 +533,7 @@ impl ControllerStore {
 
         let count: i64 = tx.query_row(
             "SELECT COUNT(*) FROM job_group_members WHERE group_id=?1",
-            [group.id.to_string()],
+            [group.id],
             |row| row.get(0),
         )?;
         if count >= job_group::MAX_MEMBERS as i64 {
@@ -565,7 +561,7 @@ impl ControllerStore {
         let order = next_order(&tx)?;
         tx.execute("INSERT INTO
             job_group_members(workload,group_id,submission,queue_order,cancel_request,remove_request)
-            VALUES(?1,?2,?3,?4,?5,?6)",params![workload.id.to_string(),group.id.to_string(),id.to_string(),order,RequestId::internal().to_string(),RequestId::internal().to_string()])?;
+            VALUES(?1,?2,?3,?4,?5,?6)",params![workload.id,group.id,id,order,RequestId::internal().to_string(),RequestId::internal().to_string()])?;
         receipt(
             &tx,
             id,

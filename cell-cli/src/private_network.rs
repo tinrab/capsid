@@ -37,7 +37,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             let network: cell::private_network::Network = client
                 .post(
                     &format!("/v1/networks/{target}/remove"),
-                    &cell::private_network::RemoveRequest {
+                    &cell::domain::IdempotentRequest {
                         request_id: request_id.unwrap_or_default(),
                     },
                 )

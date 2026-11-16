@@ -14,7 +14,7 @@ fn read(connection: &Connection, id: WorkloadId) -> Result<State, StoreError> {
     connection
         .query_row(
             "SELECT record FROM autoscale_queues WHERE workload=?1",
-            [id.to_string()],
+            [id],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -27,7 +27,7 @@ fn save(connection: &Connection, id: WorkloadId, state: &State) -> Result<(), St
     connection.execute(
         "INSERT INTO autoscale_queues(workload,record) VALUES(?1,?2) ON
         CONFLICT(workload) DO UPDATE SET record=excluded.record",
-        params![id.to_string(), serde_json::to_string(state)?],
+        params![id, serde_json::to_string(state)?],
     )?;
     Ok(())
 }
@@ -296,7 +296,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
-                mutation.request_id.to_string(),
+                mutation.request_id,
                 serde_json::to_string(&workloads::Request::Queue {
                     target: target.into(),
                     workload: workload.id,

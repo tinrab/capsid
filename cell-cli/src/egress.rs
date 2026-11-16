@@ -7,10 +7,10 @@ use std::{
 
 use cell::{
     client::Client,
-    domain::{EgressGrantId, EgressPolicy, NAME, PolicyReference, RequestId},
+    domain::{EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId},
     egress::{
         access::{Definition, Entry, PutRequest, RemoveRequest},
-        grants::{Grant, Inspection, OperationFilter, OperationPage, RevokeRequest},
+        grants::{Grant, Inspection, OperationFilter, OperationPage},
     },
 };
 use clap::Subcommand;
@@ -133,7 +133,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             let grant: Grant = client
                 .post(
                     &format!("/v1/egress/grants/{id}/revoke"),
-                    &RevokeRequest { request_id },
+                    &IdempotentRequest { request_id },
                 )
                 .await?;
             crate::print_json(&grant)?;

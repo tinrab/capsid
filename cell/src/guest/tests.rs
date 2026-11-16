@@ -12,7 +12,7 @@ use crate::ledger::{Commits, Page, Query};
 fn page(entries: usize) -> GuestReply {
     let entry = serde_json::json!({
         "index": 1, "writer": {"kind": "operator"}, "request": RequestId::new(),
-        "committed_millis": 1, "data": null,
+        "committed_ms": 1, "data": null,
     });
     let entries = (0..entries)
         .map(|_| serde_json::from_value(entry.clone()))
@@ -26,7 +26,7 @@ fn page(entries: usize) -> GuestReply {
     }))
 }
 
-fn read(ledger: LedgerId, wait_millis: u64) -> GuestCall {
+fn read(ledger: LedgerId, wait_ms: u64) -> GuestCall {
     GuestCall {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
@@ -34,7 +34,7 @@ fn read(ledger: LedgerId, wait_millis: u64) -> GuestCall {
             ledger,
             operation: LedgerOperation::Read {
                 query: Query::default(),
-                wait_millis,
+                wait_ms,
             },
         },
     }

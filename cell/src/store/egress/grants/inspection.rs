@@ -41,10 +41,7 @@ fn page(
     let mut query = connection.prepare(&operation_query(filter))?;
     let mut operations = query
         .query_map(
-            params![
-                grant.to_string(),
-                after.map(|id| id.to_string()).unwrap_or_default()
-            ],
+            params![grant, after.map(|id| id.to_string()).unwrap_or_default()],
             |row| row.get::<_, String>(0),
         )?
         .map(|record| Ok(serde_json::from_str::<Reservation>(&record?)?))

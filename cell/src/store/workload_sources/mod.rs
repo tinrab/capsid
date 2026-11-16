@@ -13,7 +13,7 @@ pub(crate) fn read(
 ) -> Result<Acquisition, StoreError> {
     let record: String = connection.query_row(
         "SELECT record FROM workload_sources WHERE revision=?1",
-        [revision.to_string()],
+        [revision],
         |row| row.get(0),
     )?;
     Ok(serde_json::from_str(&record)?)
@@ -22,7 +22,7 @@ pub(crate) fn read(
 fn save(connection: &Connection, source: &Acquisition) -> Result<(), StoreError> {
     connection.execute(
         "UPDATE workload_sources SET record=?1 WHERE revision=?2",
-        params![serde_json::to_string(source)?, source.revision.to_string()],
+        params![serde_json::to_string(source)?, source.revision],
     )?;
     Ok(())
 }
@@ -79,7 +79,7 @@ pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
     };
     connection.execute(
         "INSERT INTO workload_sources(revision,record) VALUES(?1,?2)",
-        params![revision.to_string(), serde_json::to_string(&source)?],
+        params![revision, serde_json::to_string(&source)?],
     )?;
     Ok(())
 }
@@ -100,7 +100,7 @@ impl ControllerStore {
         if source.state == AcquisitionState::Deferred {
             let definition: Revision = serde_json::from_str(&tx.query_row(
                 "SELECT record FROM workload_revisions WHERE id=?1",
-                [revision.to_string()],
+                [revision],
                 |row| row.get::<_, String>(0),
             )?)?;
             let workload = workloads::find(&tx, &definition.workload.to_string())?;
@@ -135,7 +135,7 @@ impl ControllerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let revision: Revision = serde_json::from_str(&tx.query_row(
             "SELECT record FROM workload_revisions WHERE id=?1",
-            [expected.revision.to_string()],
+            [expected.revision],
             |row| row.get::<_, String>(0),
         )?)?;
         let workload = workloads::find(&tx, &revision.workload.to_string())?;

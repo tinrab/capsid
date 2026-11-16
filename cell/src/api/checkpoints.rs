@@ -5,7 +5,7 @@ use axum::{
 use serde_json::Value;
 
 use super::{Action, ApiState, Error};
-use crate::checkpoint::{CreateRequest, MutationRequest};
+use crate::{checkpoint::CreateRequest, domain::IdempotentRequest};
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
@@ -28,7 +28,7 @@ pub(crate) async fn inspect(
 pub(crate) async fn restore(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<MutationRequest>,
+    Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state.call(Action::CheckpointRestore(target, request)).await
 }
@@ -36,7 +36,7 @@ pub(crate) async fn restore(
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<MutationRequest>,
+    Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state.call(Action::CheckpointRemove(target, request)).await
 }

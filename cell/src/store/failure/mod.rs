@@ -17,7 +17,7 @@ pub(crate) fn loss(connection: &Connection, node: NodeId) -> Result<Option<Loss>
     connection
         .query_row(
             "SELECT record FROM worker_losses WHERE node=?1",
-            [node.to_string()],
+            [node],
             |r| r.get::<_, String>(0),
         )
         .optional()?
@@ -81,10 +81,7 @@ impl ControllerStore {
             let current = loss(&tx, node.id)?;
             if node.availability == crate::cluster::Availability::Online {
                 if current.is_some() {
-                    tx.execute(
-                        "DELETE FROM worker_losses WHERE node=?1",
-                        [node.id.to_string()],
-                    )?;
+                    tx.execute("DELETE FROM worker_losses WHERE node=?1", [node.id])?;
                     changed = true;
                 }
 
@@ -118,7 +115,7 @@ impl ControllerStore {
                 tx.execute(
                     "INSERT INTO worker_losses VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
                     record=excluded.record",
-                    params![node.id.to_string(), serde_json::to_string(&next)?],
+                    params![node.id, serde_json::to_string(&next)?],
                 )?;
                 changed = true;
             }

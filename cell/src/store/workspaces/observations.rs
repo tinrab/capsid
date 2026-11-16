@@ -52,9 +52,7 @@ impl ControllerStore {
                     AND json_extract(record,'$.execution.grant.storage_attempt')=?2)",
             )?;
             query
-                .query_map(params![id.to_string(), attempt.to_string()], |row| {
-                    row.get::<_, String>(0)
-                })?
+                .query_map(params![id, attempt], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?
         };
         for record in records {

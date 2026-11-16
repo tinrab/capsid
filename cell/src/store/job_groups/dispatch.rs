@@ -87,14 +87,14 @@ impl ControllerStore {
                     let order = next_order(&tx)?;
                     tx.execute(
                         "UPDATE job_group_members SET queue_order=?1 WHERE workload=?2",
-                        params![order, member.workload.to_string()],
+                        params![order, member.workload],
                     )?;
                     member.queue_order = ordinal(order)?;
                 }
 
                 tx.execute(
                     "UPDATE job_group_members SET slot_run=NULL,slot_order=NULL WHERE workload=?1",
-                    [member.workload.to_string()],
+                    [member.workload],
                 )?;
                 member.slot = None;
                 member.slot_order = None;
@@ -137,7 +137,7 @@ impl ControllerStore {
                 let occupied: i64 = tx.query_row(
                     "SELECT COUNT(*) FROM job_group_members WHERE group_id=?1 AND slot_run IS
                     NOT NULL",
-                    [group.id.to_string()],
+                    [group.id],
                     |row| row.get(0),
                 )?;
                 if occupied >= i64::from(group.spec.concurrency.get()) {
@@ -165,7 +165,7 @@ impl ControllerStore {
             tx.execute(
                 "UPDATE job_group_members SET slot_run=?1,slot_order=?2 WHERE workload=?3
                 AND slot_run IS NULL",
-                params![run.to_string(), order, member.workload.to_string()],
+                params![run.to_string(), order, member.workload],
             )?;
             groups[group].last_dispatch = last;
             save(&tx, &groups[group])?;

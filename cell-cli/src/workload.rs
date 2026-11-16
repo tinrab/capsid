@@ -8,11 +8,11 @@ use std::{
 
 use cell::{
     client::Client,
-    domain::{JobRunId, ObservedState, RequestId, RevisionId},
+    domain::{IdempotentRequest, JobRunId, ObservedState, RequestId, RevisionId},
     job::{Outcome as JobOutcome, RetryRequest, Run as JobRun, State as JobState},
     workload::{
-        DeployRequest, Inspection, Lifecycle, RemoveRequest, RevisionInspection, RollbackRequest,
-        ScaleRequest, Spec, State, UpdatePhase, Workload,
+        DeployRequest, Inspection, Lifecycle, RevisionInspection, RollbackRequest, ScaleRequest,
+        Spec, State, UpdatePhase, Workload,
     },
 };
 use clap::Subcommand;
@@ -317,7 +317,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             let inspection: Inspection = client
                 .post(
                     &format!("{}/remove", path(&target)?),
-                    &RemoveRequest { request_id },
+                    &IdempotentRequest { request_id },
                 )
                 .await?;
             display(&wait(client, inspection, true).await?, json)

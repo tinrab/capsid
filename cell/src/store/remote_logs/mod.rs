@@ -33,8 +33,8 @@ impl ControllerStore {
             "INSERT INTO remote_attempt_logs VALUES(?1,?2,?3,?4) ON CONFLICT(attempt)
             DO UPDATE SET application=excluded.application,serial=excluded.serial",
             params![
-                attempt.to_string(),
-                instance.to_string(),
+                attempt,
+                instance,
                 serde_json::to_string(&completion.application)?,
                 serde_json::to_string(&completion.serial)?
             ],
@@ -61,7 +61,7 @@ impl ControllerStore {
                 &format!(
                     "SELECT {column} FROM remote_attempt_logs WHERE instance=?1 AND attempt=?2"
                 ),
-                params![instance.to_string(), attempt.to_string()],
+                params![instance, attempt],
                 |r| r.get(0),
             )
             .optional()?;

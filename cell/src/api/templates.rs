@@ -5,7 +5,7 @@ use axum::{
 use serde_json::Value;
 
 use super::{Action, ApiState, Error};
-use crate::template::{CreateRequest, RemoveRequest};
+use crate::{domain::IdempotentRequest, template::CreateRequest};
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
@@ -28,7 +28,7 @@ pub(crate) async fn inspect(
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<RemoveRequest>,
+    Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state.call(Action::TemplateRemove(target, request)).await
 }

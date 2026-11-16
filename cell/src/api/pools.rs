@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use super::{Action, ApiState, Error};
 use crate::{
     domain::{AttemptId, RequestId},
-    pool::{ClaimRequest, ClaimState, CreateRequest, End, MutationRequest},
+    pool::{ChangeRequest, ClaimRequest, ClaimState, CreateRequest, End},
     store::{ControllerStore, StoreError},
 };
 
@@ -36,7 +36,7 @@ pub(crate) async fn inspect(
 pub(crate) async fn mutate(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<MutationRequest>,
+    Json(request): Json<ChangeRequest>,
 ) -> Result<Json<Value>, Error> {
     state.call(Action::PoolMutate(target, request)).await
 }

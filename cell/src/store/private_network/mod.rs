@@ -38,7 +38,7 @@ fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt
     let value = connection
         .query_row(
             "SELECT record FROM requests WHERE kind='private_network' AND request=?1",
-            [request.to_string()],
+            [request],
             |r| r.get::<_, String>(0),
         )
         .optional()?;
@@ -78,7 +78,7 @@ impl ControllerStore {
                 "SELECT w.record,i.creation_request FROM instances i JOIN
                 workload_launches l ON l.request=i.creation_request JOIN workloads w ON
                 w.id=l.workload WHERE i.id=?1",
-                [instance.id.to_string()],
+                [instance.id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
@@ -401,7 +401,7 @@ impl ControllerStore {
             let id = ServiceId::new();
             tx.execute(
                 "INSERT INTO private_service_addresses(service) VALUES(?1)",
-                [id.to_string()],
+                [id],
             )?;
             let number = tx.last_insert_rowid();
             if !(1..=65534).contains(&number) {
@@ -427,7 +427,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO private_networks(id,name,record) VALUES(?1,?2,?3)",
             params![
-                network.id.to_string(),
+                network.id,
                 spec.name.as_str(),
                 serde_json::to_string(&network)?
             ],
@@ -435,7 +435,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO requests(kind,request,record) VALUES('private_network',?1,?2)",
             params![
-                request.to_string(),
+                request,
                 serde_json::to_string(&Receipt::Create {
                     spec,
                     network: network.clone()
@@ -471,21 +471,21 @@ impl ControllerStore {
             "SELECT COUNT(*) FROM instances WHERE
             json_extract(record,'$.spec.private_network.network')=?1 AND
             json_extract(record,'$.observed.kind')<>'removed'",
-            [network.id.to_string()],
+            [network.id],
             |r| r.get(0),
         )?;
         let pending: i64 = tx.query_row(
             "SELECT COUNT(*) FROM run_intents WHERE
             json_extract(record,'$.run.private_network.network')=?1 AND
             json_extract(record,'$.state.kind')='pending'",
-            [network.id.to_string()],
+            [network.id],
             |r| r.get(0),
         )?;
         let declarations: i64 = tx.query_row(
             "SELECT COUNT(*) FROM workload_revisions r JOIN workloads w ON
             w.id=r.workload WHERE w.name IS NOT NULL AND
             json_extract(r.record,'$.spec.private_network.network')=?1",
-            [network.id.to_string()],
+            [network.id],
             |r| r.get(0),
         )?;
         if attached + pending + declarations != 0 {
@@ -496,12 +496,12 @@ impl ControllerStore {
 
         tx.execute(
             "UPDATE private_networks SET name=NULL WHERE id=?1",
-            [network.id.to_string()],
+            [network.id],
         )?;
         tx.execute(
             "INSERT INTO requests(kind,request,record) VALUES('private_network',?1,?2)",
             params![
-                request.to_string(),
+                request,
                 serde_json::to_string(&Receipt::Remove {
                     target: target.into(),
                     network: network.clone()

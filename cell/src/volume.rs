@@ -21,12 +21,6 @@ pub struct CreateRequest {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoveRequest {
-    pub request_id: RequestId,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 pub struct Inspection {
     pub volume: Volume,
 

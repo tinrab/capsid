@@ -206,7 +206,7 @@ impl ControllerStore {
         let receipt = tx
             .query_row(
                 "SELECT record FROM requests WHERE kind='managed_secret' AND request=?1",
-                [request.to_string()],
+                [request],
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
@@ -275,7 +275,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO requests(kind,request,record) VALUES('managed_secret',?1,?2)",
             params![
-                request.to_string(),
+                request,
                 serde_json::to_string(&Receipt {
                     expected,
                     result: result.clone()

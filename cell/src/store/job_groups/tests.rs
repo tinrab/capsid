@@ -348,7 +348,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
     let count: i64 = store.connection.query_row(
         "SELECT COUNT(*) FROM requests WHERE kind='workload' AND
             json_extract(record,'$.workload')=?1",
-        [workload.id.to_string()],
+        [workload.id],
         |row| row.get(0),
     )?;
     assert_eq!(count, job_group::MAX_MEMBER_REQUESTS as i64);

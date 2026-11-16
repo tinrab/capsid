@@ -84,7 +84,7 @@ impl WorkerJournal {
         tx.execute(
             "UPDATE agent_state SET agent=?1,generation=?2 WHERE id=1",
             params![
-                tag.id.to_string(),
+                tag.id,
                 i64::try_from(generation.get()).map_err(|_| StoreError::Conflict(
                     "worker agent generation exhausted".into()
                 ))?

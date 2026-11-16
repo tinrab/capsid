@@ -46,9 +46,9 @@ impl GuestOperation {
     pub(crate) fn wait(&self) -> Duration {
         match self {
             Self::Ledger {
-                operation: LedgerOperation::Read { wait_millis, .. },
+                operation: LedgerOperation::Read { wait_ms, .. },
                 ..
-            } => Duration::from_millis(*wait_millis).min(MAX_DECISION_WAIT),
+            } => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
             _ => Duration::ZERO,
         }
     }

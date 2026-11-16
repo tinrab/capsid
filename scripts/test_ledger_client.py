@@ -76,7 +76,7 @@ class FakeLedgers:
                 return 200, {"index": index}
             if method == "GET" and action == "entries":
                 start = max(int(query.get("from", 1)), 1)
-                deadline = time.monotonic() + int(query.get("wait_millis", 0)) / 1000
+                deadline = time.monotonic() + int(query.get("wait_ms", 0)) / 1000
                 while True:
                     snapshot = None
                     if start < ledger["first"]:
@@ -117,7 +117,7 @@ class FakeLedgers:
                 if query.get("release") == "true":
                     ledger["lease"] = None
                     return 200, None
-                ttl = int(query.get("ttl_millis", 30_000)) / 1000
+                ttl = int(query.get("ttl_ms", 30_000)) / 1000
                 ledger["lease"] = {
                     "holder": holder,
                     "token": lease["token"] if lease else str(uuid.uuid4()),
@@ -248,7 +248,7 @@ class LedgerClientTest(unittest.TestCase):
                     self.ledger("results"),
                     handle,
                 ),
-                kwargs={"name": f"worker-{index}", "idle_millis": 1_000},
+                kwargs={"name": f"worker-{index}", "idle_ms": 1_000},
             )
             for index in range(3)
         ]
@@ -293,7 +293,7 @@ class LedgerClientTest(unittest.TestCase):
 
     def test_held_lease_renews_past_its_lifetime_and_releases_on_exit(self):
         holder = self.ledger("session")
-        with holder.hold(ttl_millis=300):
+        with holder.hold(ttl_ms=300):
             time.sleep(1)
             holder.append({"by": "holder"})
             with self.assertRaises(cell.CellError):

@@ -60,7 +60,7 @@ fn receipt(connection: &Connection, id: RequestId) -> Result<Option<Receipt>, St
     connection
         .query_row(
             "SELECT record FROM requests WHERE kind='workspace' AND request=?1",
-            [id.to_string()],
+            [id],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -91,7 +91,7 @@ fn remember(
 
     connection.execute(
         "INSERT INTO requests(kind,request,record) VALUES('workspace',?1,?2)",
-        params![id.to_string(), serde_json::to_string(value)?],
+        params![id, serde_json::to_string(value)?],
     )?;
     Ok(())
 }
@@ -154,7 +154,7 @@ pub(crate) fn references_attempt(
 ) -> Result<bool, StoreError> {
     Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM workspace_attachments WHERE
         (json_extract(record,'$.execution.attempt')=?1 AND json_extract(record,'$.execution.mount.kind')!='detached')
-        OR json_extract(record,'$.execution.grant.storage_attempt')=?1)", [attempt.to_string()], |row| row.get(0))?)
+        OR json_extract(record,'$.execution.grant.storage_attempt')=?1)", [attempt], |row| row.get(0))?)
 }
 
 fn find(connection: &Connection, target: &str) -> Result<Workspace, StoreError> {
@@ -178,7 +178,7 @@ fn attachment(
     connection
         .query_row(
             "SELECT record FROM workspace_attachments WHERE id=?1",
-            [id.to_string()],
+            [id],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -221,7 +221,7 @@ fn save(connection: &Connection, value: &Workspace) -> Result<(), StoreError> {
                 Some(&value.name)
             },
             serde_json::to_string(value)?,
-            value.id.to_string()
+            value.id
         ],
     )?;
     Ok(())
@@ -230,7 +230,7 @@ fn save(connection: &Connection, value: &Workspace) -> Result<(), StoreError> {
 fn save_attachment(connection: &Connection, value: &Attachment) -> Result<(), StoreError> {
     connection.execute(
         "UPDATE workspace_attachments SET record=?1 WHERE id=?2",
-        params![serde_json::to_string(value)?, value.id.to_string()],
+        params![serde_json::to_string(value)?, value.id],
     )?;
     Ok(())
 }
@@ -381,7 +381,7 @@ impl ControllerStore {
         let (reserved, inodes): (i64,i64) = tx.query_row("SELECT
             COALESCE(sum(json_extract(record,'$.quota.bytes')+?2),0),COALESCE(sum(json_extract(record,'$.quota.inodes')+16),0)
             FROM workspaces WHERE json_extract(record,'$.volume')=?1 AND
-            json_extract(record,'$.state.kind')!='removed'", params![volume.id.to_string(), workspace::METADATA_BYTES as i64], |row| Ok((row.get(0)?,row.get(1)?)))?;
+            json_extract(record,'$.state.kind')!='removed'", params![volume.id, workspace::METADATA_BYTES as i64], |row| Ok((row.get(0)?,row.get(1)?)))?;
         // Leave room for the journal, per-workspace server roots, ext4 metadata,
         // and root-reserved blocks. Reserving quotas never overcommits data.
         let reserved =
@@ -401,11 +401,11 @@ impl ControllerStore {
         tx.execute(
             "INSERT OR IGNORE INTO workspace_storage_uids(volume,storage,next_uid)
                 VALUES(?1,?2,1000000)",
-            params![volume.id.to_string(), storage.id.to_string()],
+            params![volume.id, storage.id],
         )?;
         let owner: String = tx.query_row(
             "SELECT storage FROM workspace_storage_uids WHERE volume=?1",
-            [volume.id.to_string()],
+            [volume.id],
             |row| row.get(0),
         )?;
         if owner != storage.id.to_string() {
@@ -413,7 +413,7 @@ impl ControllerStore {
                 "SELECT EXISTS(SELECT 1 FROM workspaces WHERE
                 json_extract(record,'$.volume')=?1 AND
                 json_extract(record,'$.state.kind')!='removed')",
-                [volume.id.to_string()],
+                [volume.id],
                 |row| row.get(0),
             )?;
             if retained {
@@ -424,13 +424,13 @@ impl ControllerStore {
 
             tx.execute(
                 "UPDATE workspace_storage_uids SET storage=?1 WHERE volume=?2",
-                params![storage.id.to_string(), volume.id.to_string()],
+                params![storage.id, volume.id],
             )?;
         }
 
         let uid: u32 = tx.query_row(
             "SELECT next_uid FROM workspace_storage_uids WHERE volume=?1",
-            [volume.id.to_string()],
+            [volume.id],
             |row| row.get(0),
         )?;
         let next = uid
@@ -441,7 +441,7 @@ impl ControllerStore {
             ))?;
         tx.execute(
             "UPDATE workspace_storage_uids SET next_uid=?1 WHERE volume=?2",
-            params![next, volume.id.to_string()],
+            params![next, volume.id],
         )?;
         let value = Workspace {
             id: WorkspaceId::new(),
@@ -466,9 +466,9 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO workspaces(id,name,storage,record) VALUES(?1,?2,?3,?4)",
             params![
-                value.id.to_string(),
+                value.id,
                 value.name,
-                value.storage.to_string(),
+                value.storage,
                 serde_json::to_string(&value)?
             ],
         )?;
@@ -719,9 +719,9 @@ pub(crate) fn attach(
     connection.execute(
         "INSERT INTO workspace_attachments(id,workspace,instance,record) VALUES(?1,?2,?3,?4)",
         params![
-            value.id.to_string(),
-            value.workspace.to_string(),
-            value.instance.to_string(),
+            value.id,
+            value.workspace,
+            value.instance,
             serde_json::to_string(&value)?
         ],
     )?;
@@ -735,7 +735,7 @@ pub(crate) fn instance_removing(
     let protected: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM workspaces WHERE storage=?1 AND
         json_extract(record,'$.state.kind')!='removed')",
-        [owner.to_string()],
+        [owner],
         |row| row.get(0),
     )?;
     if protected {

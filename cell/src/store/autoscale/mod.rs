@@ -23,7 +23,7 @@ pub(crate) fn read(connection: &Connection, id: WorkloadId) -> Result<Option<Con
     connection
         .query_row(
             "SELECT record FROM autoscale_policies WHERE workload=?1",
-            [id.to_string()],
+            [id],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -35,7 +35,7 @@ pub(crate) fn save(connection: &Connection, value: &Control) -> Result<(), Store
     connection.execute(
         "INSERT INTO autoscale_policies(workload,record) VALUES(?1,?2) ON
         CONFLICT(workload) DO UPDATE SET record=excluded.record",
-        params![value.workload.to_string(), serde_json::to_string(value)?],
+        params![value.workload, serde_json::to_string(value)?],
     )?;
     Ok(())
 }
@@ -75,7 +75,7 @@ pub(crate) fn configure(
             super::autoscale_queue::supersede(connection, workload.id, "policy removed")?;
             connection.execute(
                 "DELETE FROM autoscale_policies WHERE workload=?1",
-                [workload.id.to_string()],
+                [workload.id],
             )?;
             return Ok(true);
         }
@@ -221,7 +221,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
-                mutation.request_id.to_string(),
+                mutation.request_id,
                 serde_json::to_string(&workloads::Request::Autoscale {
                     target: target.into(),
                     workload: workload.id,
@@ -306,7 +306,7 @@ impl ControllerStore {
             tx.execute(
                 "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
                 params![
-                    decision.request_id.to_string(),
+                    decision.request_id,
                     serde_json::to_string(&workloads::Request::AutomaticScale {
                         workload: workload.id,
                         selection

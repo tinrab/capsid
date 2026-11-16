@@ -208,7 +208,7 @@ pub(crate) fn retire(
                 instance.restart.phase = Phase::Suspended;
                 connection.execute(
                     "UPDATE instances SET record=?1 WHERE id=?2",
-                    params![serde_json::to_string(&instance)?, instance.id.to_string()],
+                    params![serde_json::to_string(&instance)?, instance.id],
                 )?;
             }
             if instance.desired != crate::domain::DesiredState::Absent

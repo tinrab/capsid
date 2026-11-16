@@ -322,7 +322,7 @@ fn test_source_reconstruction_and_worker_reopen_preserve_close_and_unproven_owne
     assert_eq!(
         f.source.connection.query_row(
             "SELECT count(*) FROM copy_requests WHERE request=?1",
-            [request.request.to_string()],
+            [request.request],
             |row| row.get::<_, i64>(0)
         )?,
         1

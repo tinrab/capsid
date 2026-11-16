@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use super::{Action, ApiState, Error};
 use crate::{
-    domain::WorkspaceAttachmentId,
-    workspace::{AttachRequest, CreateRequest, DetachRequest, RemoveRequest, data::Source},
+    domain::{IdempotentRequest, WorkspaceAttachmentId},
+    workspace::{AttachRequest, CreateRequest, DetachRequest, data::Source},
 };
 
 pub(crate) async fn create(
@@ -59,7 +59,7 @@ pub(crate) async fn detach(
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(input): Json<RemoveRequest>,
+    Json(input): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state
         .call(Action::WorkspaceRemove(target, input.request_id))

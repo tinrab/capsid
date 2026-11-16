@@ -17,7 +17,7 @@ impl WorkerJournal {
         self.connection.execute(
             "DELETE FROM attempts WHERE id=?1 AND
                 json_extract(record,'$.cleanup')='resources_removed'",
-            [id.to_string()],
+            [id],
         )?;
         Ok(())
     }
@@ -91,7 +91,7 @@ impl WorkerJournal {
         let previous: Option<String> = tx
             .query_row(
                 "SELECT record FROM attempts WHERE id=?1",
-                [record.attempt.to_string()],
+                [record.attempt],
                 |r| r.get(0),
             )
             .optional()?;
@@ -102,7 +102,7 @@ impl WorkerJournal {
         tx.execute(
             "INSERT INTO attempts (id, record) VALUES (?1, ?2) ON CONFLICT(id) DO
             UPDATE SET record=excluded.record",
-            params![record.attempt.to_string(), bytes],
+            params![record.attempt, bytes],
         )?;
         execution::ownership_changed(&tx, record)?;
         tx.commit()?;
@@ -112,11 +112,9 @@ impl WorkerJournal {
     pub fn get(&self, id: AttemptId) -> Result<Option<WorkerRecord>, StoreError> {
         let record = self
             .connection
-            .query_row(
-                "SELECT record FROM attempts WHERE id=?1",
-                [id.to_string()],
-                |row| row.get::<_, String>(0),
-            )
+            .query_row("SELECT record FROM attempts WHERE id=?1", [id], |row| {
+                row.get::<_, String>(0)
+            })
             .optional()?;
         record
             .map(|r| serde_json::from_str(&r).map_err(StoreError::from))

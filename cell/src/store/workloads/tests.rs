@@ -143,7 +143,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
     );
     let record: String = store.connection.query_row(
         "SELECT record FROM workloads WHERE id=?1",
-        [workload.id.to_string()],
+        [workload.id],
         |row| row.get(0),
     )?;
     let record: Value = serde_json::from_str(&record)?;
@@ -160,7 +160,7 @@ fn spec() -> Result<Spec, serde_json::Error> {
 fn launch(store: &ControllerStore, revision: RevisionId) -> Result<RequestId, StoreError> {
     let request: String = store.connection.query_row(
         "SELECT request FROM workload_launches WHERE revision=?1 ORDER BY rowid DESC LIMIT 1",
-        [revision.to_string()],
+        [revision],
         |row| row.get(0),
     )?;
     request

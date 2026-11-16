@@ -167,7 +167,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
             ledger,
             Writer::Operator,
             LeaseRequest {
-                ttl_millis: 600_000,
+                ttl_ms: 600_000,
                 release: false,
             },
             1,

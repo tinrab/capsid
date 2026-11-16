@@ -15,7 +15,7 @@ fn read(connection: &Connection, workload: WorkloadId) -> Result<Option<Route>, 
     connection
         .query_row(
             "SELECT record FROM publication_routes WHERE workload=?1",
-            [workload.to_string()],
+            [workload],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -55,7 +55,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO publication_routes VALUES(?1,?2)
              ON CONFLICT(workload) DO UPDATE SET record=excluded.record",
-            params![workload.to_string(), serde_json::to_string(&route)?],
+            params![workload, serde_json::to_string(&route)?],
         )?;
         tx.commit()?;
         Ok(route)

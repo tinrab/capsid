@@ -129,7 +129,7 @@ impl ControllerStore {
         let pending: i64 = self.connection.query_row(
             "SELECT count(*) FROM volumes WHERE json_extract(record,'$.worker')=?1
             AND json_extract(record,'$.state.kind') IN ('creating','deleting')",
-            [node.to_string()],
+            [node],
             |r| r.get(0),
         )?;
         if pending >= crate::volume::MAX_PROVISIONING_JOBS as i64 {
@@ -320,7 +320,7 @@ impl WorkerJournal {
             let existing: Option<String> = tx
                 .query_row(
                     "SELECT record FROM worker_volumes WHERE id=?1",
-                    [intent.id.to_string()],
+                    [intent.id],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -351,7 +351,7 @@ impl WorkerJournal {
             tx.execute(
                 "INSERT INTO worker_volumes VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET
                 record=excluded.record",
-                params![value.id.to_string(), serde_json::to_string(&value)?],
+                params![value.id, serde_json::to_string(&value)?],
             )?;
         }
 
@@ -389,11 +389,10 @@ impl WorkerJournal {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let record: String = tx.query_row(
-            "SELECT record FROM worker_volumes WHERE id=?1",
-            [id.to_string()],
-            |r| r.get(0),
-        )?;
+        let record: String =
+            tx.query_row("SELECT record FROM worker_volumes WHERE id=?1", [id], |r| {
+                r.get(0)
+            })?;
         let mut value: Volume = serde_json::from_str(&record)?;
         if !matches!(
             (&value.state, &state),
@@ -408,7 +407,7 @@ impl WorkerJournal {
         value.state = state;
         tx.execute(
             "UPDATE worker_volumes SET record=?1 WHERE id=?2",
-            params![serde_json::to_string(&value)?, id.to_string()],
+            params![serde_json::to_string(&value)?, id],
         )?;
         tx.commit()?;
         Ok(true)

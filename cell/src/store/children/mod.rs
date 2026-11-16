@@ -74,7 +74,7 @@ fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize, Sto
         let parent: Option<String> = connection
             .query_row(
                 "SELECT parent FROM guest_children WHERE workload=?1",
-                [workload.id.to_string()],
+                [workload.id],
                 |row| row.get(0),
             )
             .optional()?;
@@ -219,7 +219,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO guest_children(workload,parent,name) VALUES(?1,?2,?3)
              ON CONFLICT(workload) DO NOTHING",
-            params![workload.id.to_string(), parent.id.to_string(), name],
+            params![workload.id, parent.id, name],
         )?;
         tx.commit()?;
         Ok((name, workload))
@@ -237,7 +237,7 @@ impl ControllerStore {
             .connection
             .query_row(
                 "SELECT workload FROM guest_children WHERE parent=?1 AND name=?2",
-                params![parent.to_string(), name],
+                params![parent, name],
                 |row| row.get(0),
             )
             .optional()?;

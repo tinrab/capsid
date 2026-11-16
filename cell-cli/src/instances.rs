@@ -5,7 +5,7 @@ use std::{
 };
 
 use cell::{
-    api::{self, CreateRequest, ExecRequest, MutationRequest, RunRequest},
+    api::{self, CreateRequest, ExecRequest, InstanceRequest, RunRequest},
     client::Client,
     domain::{
         Attempt, AttemptId, Instance, InstanceSpec, Isolation, Launch, ObservedState, Operation,
@@ -362,7 +362,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             let operation: Operation = client
                 .post(
                     &format!("{}/start", instance_path(&target)?),
-                    &MutationRequest {
+                    &InstanceRequest {
                         request_id,
                         expected_attempt: None,
                     },
@@ -652,7 +652,7 @@ pub(crate) async fn mutate(
     let operation: Operation = client
         .post(
             &format!("{}/{action}", instance_path(target)?),
-            &MutationRequest {
+            &InstanceRequest {
                 request_id,
                 expected_attempt,
             },

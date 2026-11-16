@@ -162,7 +162,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             let value: Workspace = client
                 .post(
                     &format!("{}/remove", path(&target)?),
-                    &workspace::RemoveRequest {
+                    &cell::domain::IdempotentRequest {
                         request_id: request(request_id),
                     },
                 )

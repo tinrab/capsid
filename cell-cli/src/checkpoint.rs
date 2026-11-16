@@ -4,9 +4,9 @@ use std::{
 };
 
 use cell::{
-    checkpoint::{CreateRequest, MutationRequest, Record, State},
+    checkpoint::{CreateRequest, Record, State},
     client::Client,
-    domain::{Operation, OperationState, RequestId},
+    domain::{IdempotentRequest, Operation, OperationState, RequestId},
     error::{Category, Error},
 };
 use clap::Subcommand;
@@ -99,7 +99,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             request_id,
             json,
         } => {
-            let request = MutationRequest {
+            let request = IdempotentRequest {
                 request_id: request_id.unwrap_or_default(),
             };
             let mut record: Record = client
@@ -130,7 +130,7 @@ pub async fn restore(
     request_id: Option<RequestId>,
     json: bool,
 ) -> io::Result<()> {
-    let request = MutationRequest {
+    let request = IdempotentRequest {
         request_id: request_id.unwrap_or_default(),
     };
     eprintln!("Restore request {}", request.request_id);

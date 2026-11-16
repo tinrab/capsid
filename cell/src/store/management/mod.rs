@@ -85,8 +85,8 @@ fn save(connection: &super::authority::Transaction<'_>, lease: &Lease) -> Result
         "INSERT INTO remote_management VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE
         SET record=excluded.record",
         params![
-            lease.intent.id.to_string(),
-            lease.intent.instance.to_string(),
+            lease.intent.id,
+            lease.intent.instance,
             serde_json::to_string(lease)?
         ],
     )?;
@@ -116,7 +116,7 @@ pub(crate) fn validate_observations(
         let record: String = connection
             .query_row(
                 "SELECT record FROM remote_management WHERE id=?1 AND instance=?2",
-                params![observation.id.to_string(), instance.to_string()],
+                params![observation.id, instance],
                 |row| row.get(0),
             )
             .optional()?
@@ -272,7 +272,7 @@ impl ControllerStore {
             .connection
             .query_row(
                 "SELECT record FROM remote_management WHERE id=?1",
-                [id.to_string()],
+                [id],
                 |row| row.get(0),
             )
             .optional()?
@@ -379,7 +379,7 @@ impl ControllerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let record: String = tx.query_row(
             "SELECT record FROM remote_management WHERE id=?1",
-            [id.to_string()],
+            [id],
             |row| row.get(0),
         )?;
         let mut lease: Lease = serde_json::from_str(&record)?;
@@ -424,7 +424,7 @@ impl ControllerStore {
             .query_row(
                 "SELECT json_extract(record,'$.accepted.sequence') FROM
             execution_channels WHERE node=?1",
-                [lease.node.to_string()],
+                [lease.node],
                 |row| row.get(0),
             )
             .optional()?
@@ -449,9 +449,7 @@ impl ControllerStore {
             "SELECT record FROM remote_management WHERE instance=?1 AND
             json_extract(record,'$.intent.request')=?2 ORDER BY rowid DESC",
         )?;
-        for row in query.query_map(params![instance.to_string(), request.to_string()], |row| {
-            row.get::<_, String>(0)
-        })? {
+        for row in query.query_map(params![instance, request], |row| row.get::<_, String>(0))? {
             let lease: Lease = serde_json::from_str(&row?)?;
             if lease.action == *action
                 && let State::Terminated {
@@ -540,8 +538,8 @@ pub(crate) fn save_local(connection: &Connection, value: &Local) -> Result<(), S
         "INSERT INTO execution_management VALUES(?1,?2,?3) ON CONFLICT(id) DO
         UPDATE SET record=excluded.record",
         params![
-            value.intent.id.to_string(),
-            value.intent.instance.to_string(),
+            value.intent.id,
+            value.intent.instance,
             serde_json::to_string(value)?
         ],
     )?;
@@ -592,11 +590,11 @@ pub(crate) fn accept(connection: &Connection, command: &Command) -> Result<(), S
         } else {
             let collision:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM execution_attempts WHERE attempt=?1)
                 OR EXISTS(SELECT 1 FROM attempts WHERE id=?1) OR EXISTS(SELECT 1 FROM execution_retired_attempts WHERE attempt=?1)
-                OR EXISTS(SELECT 1 FROM execution_management WHERE id=?1)", [incoming.id.to_string()],|row|row.get(0))?;
+                OR EXISTS(SELECT 1 FROM execution_management WHERE id=?1)", [incoming.id],|row|row.get(0))?;
             let proof: Option<String> = connection
                 .query_row(
                     "SELECT record FROM attempts WHERE id=?1",
-                    [incoming.source_attempt.to_string()],
+                    [incoming.source_attempt],
                     |row| row.get(0),
                 )
                 .optional()?;
@@ -666,11 +664,11 @@ pub(crate) fn accept(connection: &Connection, command: &Command) -> Result<(), S
 
             connection.execute(
                 "INSERT OR IGNORE INTO execution_retired_attempts VALUES(?1,?2)",
-                params![old.intent.id.to_string(), parent.id.to_string()],
+                params![old.intent.id, parent.id],
             )?;
             connection.execute(
                 "DELETE FROM execution_management WHERE id=?1",
-                [old.intent.id.to_string()],
+                [old.intent.id],
             )?;
         }
     }

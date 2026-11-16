@@ -13,8 +13,8 @@ use crate::{
         peers::{Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership},
     },
-    domain::NodeId,
-    drain::{DrainRequest, Mode, Policy, ResumeRequest},
+    domain::{IdempotentRequest, NodeId},
+    drain::{DrainRequest, Mode, Policy},
     failure::Loss,
 };
 
@@ -143,7 +143,7 @@ pub(crate) async fn cluster_drain(
 pub(crate) async fn cluster_resume_node(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
-    Json(request): Json<ResumeRequest>,
+    Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     require_drain_node(&state, node).await?;
     state.call(Action::NodeResume(node, request)).await

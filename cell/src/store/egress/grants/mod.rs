@@ -58,7 +58,7 @@ fn load(connection: &Connection, id: EgressGrantId) -> Result<Grant, StoreError>
     let record: String = connection
         .query_row(
             "SELECT record FROM egress_grants WHERE id=?1",
-            [id.to_string()],
+            [id],
             |row| row.get(0),
         )
         .optional()?
@@ -77,9 +77,9 @@ fn save(connection: &Connection, grant: &Grant) -> Result<(), StoreError> {
         "INSERT INTO egress_grants VALUES(?1,?2,?3,?4)
         ON CONFLICT(id) DO UPDATE SET record=excluded.record",
         params![
-            grant.id.to_string(),
-            grant.scope.instance.to_string(),
-            grant.scope.attempt.to_string(),
+            grant.id,
+            grant.scope.instance,
+            grant.scope.attempt,
             serde_json::to_string(grant)?
         ],
     )?;
@@ -90,7 +90,7 @@ fn operation(connection: &Connection, id: RequestId) -> Result<Option<Reservatio
     let record: Option<String> = connection
         .query_row(
             "SELECT record FROM egress_operations WHERE id=?1",
-            [id.to_string()],
+            [id],
             |row| row.get(0),
         )
         .optional()?;
@@ -104,8 +104,8 @@ fn save_operation(connection: &Connection, reservation: &Reservation) -> Result<
         "INSERT INTO egress_operations VALUES(?1,?2,?3)
         ON CONFLICT(id) DO UPDATE SET record=excluded.record",
         params![
-            reservation.id.to_string(),
-            reservation.grant.to_string(),
+            reservation.id,
+            reservation.grant,
             serde_json::to_string(reservation)?
         ],
     )?;
@@ -120,7 +120,7 @@ fn replay(
     let record: Option<String> = connection
         .query_row(
             "SELECT record FROM requests WHERE kind='egress_grant' AND request=?1",
-            [id.to_string()],
+            [id],
             |row| row.get(0),
         )
         .optional()?;
@@ -145,10 +145,7 @@ fn receipt(
 ) -> Result<(), StoreError> {
     connection.execute(
         "INSERT INTO requests(kind,request,record) VALUES('egress_grant',?1,?2)",
-        params![
-            id.to_string(),
-            serde_json::to_string(&Receipt { change, grant })?
-        ],
+        params![id, serde_json::to_string(&Receipt { change, grant })?],
     )?;
     Ok(())
 }
@@ -156,7 +153,7 @@ fn receipt(
 fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreError> {
     let terminated: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM egress_terminated WHERE attempt=?1)",
-        [scope.attempt.to_string()],
+        [scope.attempt],
         |row| row.get(0),
     )?;
     if terminated {
@@ -167,7 +164,7 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreEr
 
     let record: String = connection.query_row(
         "SELECT record FROM instances WHERE id=?1",
-        [scope.instance.to_string()],
+        [scope.instance],
         |row| row.get(0),
     )?;
     let instance: Instance = serde_json::from_str(&record)?;
@@ -347,7 +344,7 @@ impl ControllerStore {
             .connection
             .query_row(
                 "SELECT id FROM egress_grants WHERE attempt=?1",
-                [attempt.to_string()],
+                [attempt],
                 |row| row.get(0),
             )
             .optional()?;
@@ -451,14 +448,14 @@ impl ControllerStore {
         let id: Option<String> = tx
             .query_row(
                 "SELECT id FROM egress_grants WHERE attempt=?1",
-                [owner.attempt.to_string()],
+                [owner.attempt],
                 |row| row.get(0),
             )
             .optional()?;
         let old: Option<String> = tx
             .query_row(
                 "SELECT record FROM egress_terminated WHERE attempt=?1",
-                [owner.attempt.to_string()],
+                [owner.attempt],
                 |row| row.get(0),
             )
             .optional()?;
@@ -497,11 +494,7 @@ impl ControllerStore {
 
         tx.execute(
             "INSERT OR IGNORE INTO egress_terminated VALUES(?1,?2,?3)",
-            params![
-                owner.attempt.to_string(),
-                owner.instance.to_string(),
-                serde_json::to_string(owner)?
-            ],
+            params![owner.attempt, owner.instance, serde_json::to_string(owner)?],
         )?;
         let Some(id) = id else {
             tx.commit()?;
@@ -588,7 +581,7 @@ impl ControllerStore {
             .connection
             .query_row(
                 "SELECT id FROM egress_grants WHERE attempt=?1",
-                [scope.attempt.to_string()],
+                [scope.attempt],
                 |row| row.get(0),
             )
             .optional()?;
@@ -671,7 +664,7 @@ impl ControllerStore {
         super::validate_selection(&tx, instance.spec.egress)?;
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM egress_grants WHERE attempt=?1)",
-            [request.scope.attempt.to_string()],
+            [request.scope.attempt],
             |row| row.get(0),
         )?;
         if exists {

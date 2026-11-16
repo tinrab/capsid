@@ -126,7 +126,7 @@ fn replay(
     let record: Option<String> = connection
         .query_row(
             "SELECT record FROM requests WHERE kind='egress' AND request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get(0),
         )
         .optional()?;
@@ -151,7 +151,7 @@ fn record_receipt(
     connection.execute(
         "INSERT INTO requests(kind,request,record) VALUES('egress',?1,?2)",
         params![
-            request.to_string(),
+            request,
             serde_json::to_string(&Receipt {
                 mutation,
                 result: result.clone()

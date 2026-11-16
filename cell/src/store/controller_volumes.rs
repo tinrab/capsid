@@ -38,7 +38,7 @@ impl ControllerStore {
             .connection
             .query_row(
                 "SELECT record FROM requests WHERE kind='volume' AND request=?1",
-                [request.to_string()],
+                [request],
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
@@ -79,7 +79,7 @@ impl ControllerStore {
         if let Some(record) = tx
             .query_row(
                 "SELECT record FROM requests WHERE kind='volume' AND request=?1",
-                [request.to_string()],
+                [request],
                 |row| row.get::<_, String>(0),
             )
             .optional()?
@@ -110,7 +110,7 @@ impl ControllerStore {
             "SELECT COUNT(*) FROM volumes WHERE
                 json_extract(record,'$.state.kind')='creating' AND
                 json_extract(record,'$.worker') IS ?1",
-            [worker.map(|node| node.to_string())],
+            [worker],
             |row| row.get(0),
         )?;
         if pending >= crate::volume::MAX_PROVISIONING_JOBS as i64 {
@@ -122,7 +122,7 @@ impl ControllerStore {
             failure::admit(&tx, node)?;
             let retained: i64 = tx.query_row(
                 "SELECT count(*) FROM volumes WHERE json_extract(record,'$.worker')=?1",
-                [node.to_string()],
+                [node],
                 |row| row.get(0),
             )?;
             if retained >= CAPACITY as i64 {
@@ -142,16 +142,12 @@ impl ControllerStore {
         };
         tx.execute(
             "INSERT INTO volumes(id,name,record) VALUES(?1,?2,?3)",
-            params![
-                volume.id.to_string(),
-                volume.spec.name,
-                serde_json::to_string(&volume)?
-            ],
+            params![volume.id, volume.spec.name, serde_json::to_string(&volume)?],
         )?;
         tx.execute(
             "INSERT INTO requests(kind,request,record) VALUES('volume',?1,?2)",
             params![
-                request.to_string(),
+                request,
                 serde_json::to_string(&VolumeRequest::Create {
                     spec: volume.spec.clone(),
                     volume: volume.id,
@@ -204,7 +200,7 @@ impl ControllerStore {
             .connection
             .query_row(
                 "SELECT record FROM requests WHERE kind='volume' AND request=?1",
-                [request.to_string()],
+                [request],
                 |row| row.get::<_, String>(0),
             )
             .optional()?
@@ -259,12 +255,12 @@ impl ControllerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "UPDATE volumes SET record=?1 WHERE id=?2",
-            params![serde_json::to_string(&volume)?, volume.id.to_string()],
+            params![serde_json::to_string(&volume)?, volume.id],
         )?;
         tx.execute(
             "INSERT INTO requests(kind,request,record) VALUES('volume',?1,?2)",
             params![
-                request.to_string(),
+                request,
                 serde_json::to_string(&VolumeRequest::Remove {
                     volume: volume.id,
                     target: target.to_owned()
@@ -304,7 +300,7 @@ impl ControllerStore {
                     Some(&volume.spec.name)
                 },
                 serde_json::to_string(&volume)?,
-                id.to_string()
+                id
             ],
         )?;
         transaction.commit()?;

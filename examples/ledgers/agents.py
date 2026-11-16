@@ -64,7 +64,7 @@ def answer(count):
     tasks, answers = Ledger("tasks"), Ledger("answers")
     start = 1
     while True:
-        page = tasks.read(start, wait_millis=10_000)
+        page = tasks.read(start, wait_ms=10_000)
         for entry in page["entries"]:
             if entry["index"] % count != ordinal:
                 continue
@@ -116,12 +116,12 @@ def plan(image, count, questions):
     )
     done, start = {}, 1
     while len(done) < len(indexes):
-        page = answers.read(start, wait_millis=10_000)
+        page = answers.read(start, wait_ms=10_000)
         for entry in page["entries"]:
             if entry["data"]["task"] in indexes:
                 done[entry["data"]["task"]] = entry["data"]
         start = page["next"]
-    followed = answerers.logs(replica=0, wait_millis=5_000)["text"]
+    followed = answerers.logs(replica=0, wait_ms=5_000)["text"]
     probe = answerers.exec(["cat", "/tmp/answered"], replica=0)
     print(
         json.dumps(

@@ -78,7 +78,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 let volume: cell::volume::Volume = client
                     .post(
                         &format!("{}/remove", volume_path(&target)?),
-                        &cell::volume::RemoveRequest { request_id },
+                        &cell::domain::IdempotentRequest { request_id },
                     )
                     .await?;
                 let removed = wait_volume(&client, volume, true).await?;

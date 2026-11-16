@@ -94,7 +94,7 @@ pub(crate) fn next(sequence: NonZeroU64) -> Result<NonZeroU64, StoreError> {
 pub(crate) fn intent(connection: &Connection, id: InstanceId) -> Result<Intent, StoreError> {
     let record: String = connection.query_row(
         "SELECT record FROM execution_intents WHERE instance=?1",
-        [id.to_string()],
+        [id],
         |r| r.get(0),
     )?;
     let value: Intent = serde_json::from_str(&record)?;
@@ -234,7 +234,7 @@ impl WorkerJournal {
         let existing: Option<String> = tx
             .query_row(
                 "SELECT record FROM execution_intents WHERE instance=?1",
-                [incoming.id.to_string()],
+                [incoming.id],
                 |r| r.get(0),
             )
             .optional()?;
@@ -261,7 +261,7 @@ impl WorkerJournal {
                 let proof = tx
                     .query_row(
                         "SELECT record FROM attempts WHERE id=?1",
-                        [old.instance.attempt.to_string()],
+                        [old.instance.attempt],
                         |r| r.get::<_, String>(0),
                     )
                     .optional()?;
@@ -295,7 +295,7 @@ impl WorkerJournal {
                     let proof: Option<String> = tx
                         .query_row(
                             "SELECT record FROM attempts WHERE id=?1",
-                            [attempt.id.to_string()],
+                            [attempt.id],
                             |r| r.get(0),
                         )
                         .optional()?;
@@ -311,16 +311,16 @@ impl WorkerJournal {
 
                     tx.execute(
                         "DELETE FROM execution_attempts WHERE attempt=?1",
-                        [attempt.id.to_string()],
+                        [attempt.id],
                     )?;
                     tx.execute(
                         "INSERT OR IGNORE INTO execution_retired_attempts VALUES(?1,?2)",
-                        params![attempt.id.to_string(), incoming.id.to_string()],
+                        params![attempt.id, incoming.id],
                     )?;
                     tx.execute(
                         "DELETE FROM attempts WHERE id=?1 AND
                         json_extract(record,'$.cleanup')='resources_removed'",
-                        [attempt.id.to_string()],
+                        [attempt.id],
                     )?;
                 }
             }
@@ -348,7 +348,7 @@ impl WorkerJournal {
             let owner: Option<String> = tx
                 .query_row(
                     "SELECT instance FROM execution_attempts WHERE attempt=?1",
-                    [attempt.id.to_string()],
+                    [attempt.id],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -366,7 +366,7 @@ impl WorkerJournal {
                     "SELECT EXISTS(SELECT 1 FROM attempts WHERE id=?1) OR EXISTS(SELECT 1
                             FROM execution_retired_attempts WHERE attempt=?1) OR EXISTS(SELECT 1
                             FROM execution_management WHERE id=?1)",
-                    [attempt.id.to_string()],
+                    [attempt.id],
                     |r| r.get::<_, bool>(0),
                 )?
             {
@@ -377,11 +377,7 @@ impl WorkerJournal {
 
             tx.execute(
                 "INSERT OR IGNORE INTO execution_attempts VALUES(?1,?2,?3)",
-                params![
-                    attempt.id.to_string(),
-                    incoming.id.to_string(),
-                    serde_json::to_string(attempt)?
-                ],
+                params![attempt.id, incoming.id, serde_json::to_string(attempt)?],
             )?;
         }
 
@@ -524,7 +520,7 @@ impl WorkerJournal {
 
         let proof: String = tx.query_row(
             "SELECT record FROM attempts WHERE id=?1",
-            [record.attempt.to_string()],
+            [record.attempt],
             |r| r.get(0),
         )?;
         let proof: WorkerRecord = serde_json::from_str(&proof)?;
@@ -570,11 +566,7 @@ impl WorkerJournal {
         };
         tx.execute(
             "UPDATE execution_attempts SET record=?1 WHERE attempt=?2 AND instance=?3",
-            params![
-                serde_json::to_string(&record)?,
-                attempt.to_string(),
-                id.to_string()
-            ],
+            params![serde_json::to_string(&record)?, attempt, id],
         )?;
         Ok(tx.commit()?)
     }
@@ -601,10 +593,7 @@ impl WorkerJournal {
             return Ok(false);
         }
 
-        let changed = tx.execute(
-            "DELETE FROM execution_outbox WHERE instance=?1",
-            [id.to_string()],
-        )?;
+        let changed = tx.execute("DELETE FROM execution_outbox WHERE instance=?1", [id])?;
         if changed != 0 {
             super::management::confirmed(&tx, id)?;
         }
@@ -613,7 +602,7 @@ impl WorkerJournal {
             value.completion = None;
             tx.execute(
                 "UPDATE execution_intents SET record=?1 WHERE instance=?2",
-                params![serde_json::to_string(&value)?, id.to_string()],
+                params![serde_json::to_string(&value)?, id],
             )?;
         }
 
@@ -670,7 +659,7 @@ impl WorkerJournal {
                 .connection
                 .query_row(
                     "SELECT instance FROM execution_attempts WHERE attempt=?1",
-                    [record.attempt.to_string()],
+                    [record.attempt],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -691,7 +680,7 @@ pub(crate) fn ownership_changed(
     let row: Option<String> = connection
         .query_row(
             "SELECT record FROM execution_intents WHERE instance=?1",
-            [record.instance.to_string()],
+            [record.instance],
             |r| r.get(0),
         )
         .optional()?;

@@ -5,7 +5,10 @@ use axum::{
 use serde_json::Value;
 
 use super::{Action, ApiState, Error};
-use crate::job_group::{CreateRequest, MutationRequest, SubmitRequest};
+use crate::{
+    domain::IdempotentRequest,
+    job_group::{CreateRequest, SubmitRequest},
+};
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
@@ -38,7 +41,7 @@ pub(crate) async fn submit(
 pub(crate) async fn cancel(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<MutationRequest>,
+    Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state.call(Action::GroupCancel(target, request)).await
 }
@@ -46,7 +49,7 @@ pub(crate) async fn cancel(
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<MutationRequest>,
+    Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state.call(Action::GroupRemove(target, request)).await
 }

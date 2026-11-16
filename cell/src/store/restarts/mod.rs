@@ -33,7 +33,7 @@ impl ControllerStore {
             instance.restart = control;
             tx.execute(
                 "UPDATE instances SET record=?1 WHERE id=?2",
-                params![serde_json::to_string(&instance)?, id.to_string()],
+                params![serde_json::to_string(&instance)?, id],
             )?;
         }
 

@@ -9,10 +9,10 @@ use serde_json::Value;
 
 use super::{Action, ApiState, Error};
 use crate::{
+    domain::IdempotentRequest,
     guest::{GuestCall, attach, decide_waiting},
     ledger::{
-        AppendRequest, CreateRequest, MAX_READ_WAIT, Page, Query as LedgerQuery, RemoveRequest,
-        SnapshotRequest,
+        AppendRequest, CreateRequest, MAX_READ_WAIT, Page, Query as LedgerQuery, SnapshotRequest,
     },
 };
 
@@ -38,7 +38,7 @@ pub(crate) async fn inspect(
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<RemoveRequest>,
+    Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state
         .call(Action::LedgerRemove(target, request.request_id))
@@ -60,7 +60,7 @@ pub(crate) struct ReadParams {
     from: Option<u64>,
     limit: Option<usize>,
 
-    wait_millis: u64,
+    wait_ms: u64,
 }
 
 pub(crate) async fn read(
@@ -74,7 +74,7 @@ pub(crate) async fn read(
         limit: params.limit.unwrap_or(defaults.limit),
     };
     let deadline =
-        tokio::time::Instant::now() + Duration::from_millis(params.wait_millis).min(MAX_READ_WAIT);
+        tokio::time::Instant::now() + Duration::from_millis(params.wait_ms).min(MAX_READ_WAIT);
     loop {
         let mut appended = state.commits.any();
         let reply = state

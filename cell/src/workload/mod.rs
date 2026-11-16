@@ -9,7 +9,7 @@ use crate::{
     domain::{
         AttemptId, Instance, InstanceId, InstanceSpec, JobRunId, Launch, ProcessIdentity,
         ReplicaId, RequestId, RevisionId, RunSpec, Source, TemplateId, VolumeMount, WorkloadId,
-        WorkspaceMount, is_default, restart::BootTime,
+        WorkspaceMount, is_default, one, restart::BootTime,
     },
     drain::Migration,
     error::{Error, Result},
@@ -24,10 +24,6 @@ pub const MAX_WORKLOADS: usize = 128;
 pub const MAX_REPLICAS: u16 = 16;
 
 pub(crate) const MAX_OWNED_REPLICAS: usize = 64;
-
-fn initial_generation() -> u64 {
-    1
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesiredSelection {
@@ -115,7 +111,7 @@ pub struct Rollout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migration: Option<Migration>,
 
-    #[serde(default = "initial_generation")]
+    #[serde(default = "one")]
     pub generation: u64,
 
     #[serde(default)]
@@ -154,10 +150,6 @@ pub enum Kind {
     Service,
 
     Job,
-}
-
-fn one() -> u16 {
-    1
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,12 +345,6 @@ pub struct DeployRequest {
     pub spec: Spec,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoveRequest {
-    pub request_id: RequestId,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum State {
@@ -404,10 +390,10 @@ pub struct Workload {
     #[serde(default, skip_serializing_if = "is_default")]
     pub failover: FailoverPolicy,
 
-    #[serde(default = "initial_generation")]
+    #[serde(default = "one")]
     pub generation: u64,
 
-    #[serde(default = "initial_generation")]
+    #[serde(default = "one")]
     pub template_generation: u64,
 
     #[serde(default)]
@@ -444,7 +430,7 @@ pub struct Replica {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Retirement>,
 
-    #[serde(default = "initial_generation")]
+    #[serde(default = "one")]
     pub generation: u64,
 
     pub id: ReplicaId,

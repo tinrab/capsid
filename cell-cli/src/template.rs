@@ -5,8 +5,8 @@ use std::{
 
 use cell::{
     client::Client,
-    domain::RequestId,
-    template::{CreateRequest, Inspection, RemoveRequest, State},
+    domain::{IdempotentRequest, RequestId},
+    template::{CreateRequest, Inspection, State},
 };
 use clap::Subcommand;
 
@@ -122,7 +122,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             request_id,
             json,
         } => {
-            let request = RemoveRequest {
+            let request = IdempotentRequest {
                 request_id: request_id.unwrap_or_default(),
             };
             eprintln!("Template deletion request: {}", request.request_id);

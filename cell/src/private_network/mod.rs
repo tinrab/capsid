@@ -154,12 +154,6 @@ pub struct CreateRequest {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RemoveRequest {
-    pub request_id: RequestId,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Context {
     pub instance: InstanceId,
 

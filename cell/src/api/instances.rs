@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::{
     Action, ApiState, CopyRequest, CopyTarget, CreateRequest, Error, ExecRequest,
-    ExecSessionRequest, GuestEndpoint, MutationRequest, PeerSocket, RunRequest, StartReply,
+    ExecSessionRequest, GuestEndpoint, InstanceRequest, PeerSocket, RunRequest, StartReply,
     VERSION, attachments, client_disconnected, encode, files, transfer,
 };
 use crate::{
@@ -66,7 +66,7 @@ pub(crate) async fn volume_inspect(
 pub(crate) async fn volume_remove(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<crate::volume::RemoveRequest>,
+    Json(request): Json<crate::domain::IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     s.call(Action::VolumeRemove(target, request.request_id))
         .await
@@ -126,7 +126,7 @@ pub(crate) async fn workload_inspect(
 pub(crate) async fn workload_remove(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<crate::workload::RemoveRequest>,
+    Json(request): Json<crate::domain::IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     s.call(Action::WorkloadRemove(target, request)).await
 }
@@ -225,7 +225,7 @@ pub(crate) async fn operation(
 pub(crate) async fn stop(
     State(s): State<ApiState>,
     Path(v): Path<String>,
-    Json(r): Json<MutationRequest>,
+    Json(r): Json<InstanceRequest>,
 ) -> Result<Json<Value>, Error> {
     s.call(Action::Mutation(v, r, OperationKind::Stop)).await
 }
@@ -233,7 +233,7 @@ pub(crate) async fn stop(
 pub(crate) async fn start(
     State(s): State<ApiState>,
     Path(mut target): Path<String>,
-    Json(request): Json<MutationRequest>,
+    Json(request): Json<InstanceRequest>,
 ) -> Result<Json<Value>, Error> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -272,7 +272,7 @@ pub(crate) async fn attempt(
 pub(crate) async fn remove(
     State(s): State<ApiState>,
     Path(v): Path<String>,
-    Json(r): Json<MutationRequest>,
+    Json(r): Json<InstanceRequest>,
 ) -> Result<Json<Value>, Error> {
     s.call(Action::Mutation(v, r, OperationKind::Remove)).await
 }

@@ -14,11 +14,9 @@ use crate::{
 
 pub(crate) fn read(connection: &Connection, id: JobRunId) -> Result<Run, StoreError> {
     let record: String = connection
-        .query_row(
-            "SELECT record FROM job_runs WHERE id=?1",
-            [id.to_string()],
-            |row| row.get(0),
-        )
+        .query_row("SELECT record FROM job_runs WHERE id=?1", [id], |row| {
+            row.get(0)
+        })
         .optional()?
         .ok_or_else(|| StoreError::not_found(Resource::JobRun, id.to_string()))?;
     Ok(serde_json::from_str(&record)?)
@@ -27,7 +25,7 @@ pub(crate) fn read(connection: &Connection, id: JobRunId) -> Result<Run, StoreEr
 pub(crate) fn save(connection: &Connection, run: &Run) -> Result<(), StoreError> {
     connection.execute(
         "UPDATE job_runs SET record=?1 WHERE id=?2",
-        params![serde_json::to_string(run)?, run.id.to_string()],
+        params![serde_json::to_string(run)?, run.id],
     )?;
     Ok(())
 }
@@ -35,11 +33,7 @@ pub(crate) fn save(connection: &Connection, run: &Run) -> Result<(), StoreError>
 fn insert(connection: &Connection, run: &Run) -> Result<(), StoreError> {
     connection.execute(
         "INSERT INTO job_runs(id,workload,record) VALUES(?1,?2,?3)",
-        params![
-            run.id.to_string(),
-            run.workload.to_string(),
-            serde_json::to_string(run)?
-        ],
+        params![run.id, run.workload, serde_json::to_string(run)?],
     )?;
     Ok(())
 }
@@ -171,7 +165,7 @@ pub(crate) fn needs_operator_stop(
 ) -> Result<bool, StoreError> {
     let operation: Operation = serde_json::from_str(&connection.query_row(
         "SELECT record FROM operations WHERE id=?1",
-        [instance.operation.to_string()],
+        [instance.operation],
         |row| row.get::<_, String>(0),
     )?)?;
     if !operation.source.is_operator() {
@@ -353,7 +347,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
-                id.to_string(),
+                id,
                 serde_json::to_string(&workloads::Request::RetryJob {
                     target: target.into(),
                     workload: workload.id,
@@ -422,7 +416,7 @@ impl ControllerStore {
         if previous.operation != plan.accepted_operation && {
             let operation: Operation = serde_json::from_str(&tx.query_row(
                 "SELECT record FROM operations WHERE id=?1",
-                [previous.operation.to_string()],
+                [previous.operation],
                 |row| row.get::<_, String>(0),
             )?)?;
             operation.source.is_operator()

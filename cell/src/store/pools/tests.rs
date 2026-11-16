@@ -284,10 +284,7 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
             .end_pool_claim(&active.id.to_string(), End::Cancelled, None)?;
     assert_eq!(after_disconnect.state, active.state);
     assert_eq!(
-        fixture
-            .store
-            .pool_claim(waiting.request.request_id)?
-            .state,
+        fixture.store.pool_claim(waiting.request.request_id)?.state,
         cancelled.state
     );
     Ok(())
@@ -395,7 +392,7 @@ fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Resu
     assert!(recovered.pool_members(failed.id)?.is_empty());
     recovered.mutate_pool(
         "agents",
-        pool::MutationRequest {
+        pool::ChangeRequest {
             request_id: RequestId::new(),
             change: Change::Resume,
         },

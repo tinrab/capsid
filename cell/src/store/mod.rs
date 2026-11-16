@@ -446,7 +446,7 @@ fn find_creation(
     let old = connection
         .query_row(
             "SELECT record FROM instances WHERE creation_request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get::<_, String>(0),
         )
         .optional()?;
@@ -467,7 +467,7 @@ fn find_creation(
 
     let operation = connection.query_row(
         "SELECT record FROM operations WHERE request=?1",
-        [request.to_string()],
+        [request],
         |row| row.get::<_, String>(0),
     )?;
     Ok(Some(Creation {
@@ -483,7 +483,7 @@ fn find_intent(
     connection
         .query_row(
             "SELECT record FROM run_intents WHERE request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -493,11 +493,9 @@ fn find_intent(
 
 fn find_instance(connection: &Connection, id: InstanceId) -> Result<Instance, StoreError> {
     let record: String = connection
-        .query_row(
-            "SELECT record FROM instances WHERE id=?1",
-            [id.to_string()],
-            |row| row.get(0),
-        )
+        .query_row("SELECT record FROM instances WHERE id=?1", [id], |row| {
+            row.get(0)
+        })
         .optional()?
         .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))?;
     Ok(serde_json::from_str(&record)?)
@@ -507,11 +505,7 @@ fn save_intent(connection: &Connection, intent: &RunIntent) -> Result<(), StoreE
     let name = matches!(intent.state, RunState::Pending { .. }).then_some(&intent.run.name);
     connection.execute(
         "UPDATE run_intents SET name=?1,record=?2 WHERE request=?3",
-        params![
-            name,
-            serde_json::to_string(intent)?,
-            intent.request_id.to_string()
-        ],
+        params![name, serde_json::to_string(intent)?, intent.request_id],
     )?;
     Ok(())
 }
@@ -600,11 +594,9 @@ impl ControllerStore {
     pub fn operation(&self, id: OperationId) -> Result<Operation, StoreError> {
         let record = self
             .connection
-            .query_row(
-                "SELECT record FROM operations WHERE id=?1",
-                [id.to_string()],
-                |row| row.get::<_, String>(0),
-            )
+            .query_row("SELECT record FROM operations WHERE id=?1", [id], |row| {
+                row.get::<_, String>(0)
+            })
             .optional()?;
         record
             .map(|r| serde_json::from_str(&r).map_err(StoreError::from))
@@ -628,7 +620,7 @@ impl ControllerStore {
             .connection
             .query_row(
                 "SELECT record FROM operations WHERE request=?1",
-                [request.to_string()],
+                [request],
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
@@ -752,7 +744,7 @@ impl ControllerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute(
             "INSERT INTO completion_logs (instance, application, serial) VALUES (?1, ?2, ?3)",
-            params![id.to_string(), &application.bytes, &serial.bytes],
+            params![id, &application.bytes, &serial.bytes],
         )?;
         transaction.execute(
             "DELETE FROM completion_logs WHERE rowid NOT IN (SELECT rowid FROM
@@ -761,7 +753,7 @@ impl ControllerStore {
         )?;
         transaction.execute(
             "UPDATE instances SET record=?1 WHERE id=?2",
-            params![serde_json::to_string(&instance)?, id.to_string()],
+            params![serde_json::to_string(&instance)?, id],
         )?;
         request_in_transaction(
             &transaction,
@@ -804,7 +796,7 @@ impl ControllerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO completion_logs(instance,application,serial) VALUES(?1,?2,?3)",
-            params![id.to_string(), &application.bytes, &serial.bytes],
+            params![id, &application.bytes, &serial.bytes],
         )?;
         tx.execute(
             "DELETE FROM completion_logs WHERE rowid NOT IN (SELECT rowid FROM
@@ -813,7 +805,7 @@ impl ControllerStore {
         )?;
         tx.execute(
             "UPDATE instances SET record=?1 WHERE id=?2",
-            params![serde_json::to_string(&instance)?, id.to_string()],
+            params![serde_json::to_string(&instance)?, id],
         )?;
         tx.commit()?;
         Ok(())
@@ -840,7 +832,7 @@ impl ControllerStore {
         };
         let bytes = self
             .connection
-            .query_row(query, [id.to_string()], |row| row.get::<_, Vec<u8>>(0))
+            .query_row(query, [id], |row| row.get::<_, Vec<u8>>(0))
             .optional()?
             .unwrap_or_default();
         let start = end
@@ -875,10 +867,7 @@ impl ControllerStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if observation == ObservedState::Removed {
-            transaction.execute(
-                "DELETE FROM attempt_history WHERE instance=?1",
-                [id.to_string()],
-            )?;
+            transaction.execute("DELETE FROM attempt_history WHERE instance=?1", [id])?;
         }
 
         transaction.execute(
@@ -890,7 +879,7 @@ impl ControllerStore {
                     Some(&instance.spec.name)
                 },
                 serde_json::to_string(&instance)?,
-                id.to_string()
+                id
             ],
         )?;
         let records = {
@@ -942,7 +931,7 @@ impl ControllerStore {
                 operation.state = state;
                 transaction.execute(
                     "UPDATE operations SET record=?1 WHERE id=?2",
-                    params![serde_json::to_string(&operation)?, operation.id.to_string()],
+                    params![serde_json::to_string(&operation)?, operation.id],
                 )?;
             }
         }
@@ -984,7 +973,7 @@ fn request_in_transaction(
     if let Some(old) = transaction
         .query_row(
             "SELECT record FROM operations WHERE request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -1005,11 +994,9 @@ fn request_in_transaction(
     }
 
     let record = transaction
-        .query_row(
-            "SELECT record FROM instances WHERE id=?1",
-            [id.to_string()],
-            |row| row.get::<_, String>(0),
-        )
+        .query_row("SELECT record FROM instances WHERE id=?1", [id], |row| {
+            row.get::<_, String>(0)
+        })
         .optional()?
         .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))?;
     let mut instance: Instance = serde_json::from_str(&record)?;
@@ -1148,11 +1135,7 @@ fn request_in_transaction(
 
         transaction.execute(
             "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
-            params![
-                previous.id.to_string(),
-                id.to_string(),
-                serde_json::to_string(&previous)?
-            ],
+            params![previous.id, id, serde_json::to_string(&previous)?],
         )?;
         if !crate::restart::unallocated_admission(&instance) {
             instance.previous_attempt = Some(instance.attempt);
@@ -1213,15 +1196,11 @@ fn request_in_transaction(
 
     transaction.execute(
         "UPDATE instances SET record=?1 WHERE id=?2",
-        params![serde_json::to_string(&instance)?, id.to_string()],
+        params![serde_json::to_string(&instance)?, id],
     )?;
     transaction.execute(
         "INSERT INTO operations (id, request, record) VALUES (?1, ?2, ?3)",
-        params![
-            operation.id.to_string(),
-            request.to_string(),
-            serde_json::to_string(&operation)?
-        ],
+        params![operation.id, request, serde_json::to_string(&operation)?],
     )?;
     Ok(operation)
 }
@@ -1235,7 +1214,7 @@ fn bind_copy_in(
     let old: Option<(String, String)> = connection
         .query_row(
             "SELECT instance,action FROM copy_requests WHERE request=?1",
-            [request.to_string()],
+            [request],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -1255,7 +1234,7 @@ fn bind_copy_in(
 
     let count: i64 = connection.query_row(
         "SELECT COUNT(*) FROM copy_requests WHERE instance=?1",
-        [instance.to_string()],
+        [instance],
         |row| row.get(0),
     )?;
     if count >= cell_protocol::copy::MAX_HISTORY as i64 {
@@ -1264,11 +1243,7 @@ fn bind_copy_in(
 
     connection.execute(
         "INSERT INTO copy_requests(request,instance,action) VALUES(?1,?2,?3)",
-        params![
-            request.to_string(),
-            instance.to_string(),
-            serde_json::to_string(action)?
-        ],
+        params![request, instance, serde_json::to_string(action)?],
     )?;
 
     Ok(())

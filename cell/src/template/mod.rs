@@ -102,12 +102,6 @@ pub struct CreateRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoveRequest {
-    pub request_id: RequestId,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Inspection {
     #[serde(flatten)]
     pub record: Record,

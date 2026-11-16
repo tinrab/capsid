@@ -122,7 +122,7 @@ pub(crate) fn revision(connection: &Connection, id: RevisionId) -> Result<Revisi
     let record: String = connection
         .query_row(
             "SELECT record FROM workload_revisions WHERE id=?1",
-            [id.to_string()],
+            [id],
             |row| row.get(0),
         )
         .optional()?
@@ -137,7 +137,7 @@ pub(crate) fn request(
     connection
         .query_row(
             "SELECT record FROM requests WHERE kind='workload' AND request=?1",
-            [id.to_string()],
+            [id],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -149,7 +149,7 @@ pub(crate) fn save(connection: &Connection, workload: &Workload) -> Result<(), S
     let old: Option<Workload> = connection
         .query_row(
             "SELECT record FROM workloads WHERE id=?1",
-            [workload.id.to_string()],
+            [workload.id],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -160,7 +160,7 @@ pub(crate) fn save(connection: &Connection, workload: &Workload) -> Result<(), S
         params![
             (workload.state != Lifecycle::Removed).then_some(&workload.name),
             serde_json::to_string(workload)?,
-            workload.id.to_string(),
+            workload.id,
         ],
     )?;
     if let Some(old) = old {
@@ -177,7 +177,7 @@ fn record_changes(
     let enabled: Option<bool> = connection
         .query_row(
             "SELECT json_extract(record,'$.spec.events') FROM workload_revisions WHERE id=?1",
-            [new.revision.to_string()],
+            [new.revision],
             |row| row.get(0),
         )
         .optional()?
@@ -256,7 +256,7 @@ pub(crate) fn owner(
         .query_row(
             "SELECT w.record FROM workloads w JOIN workload_launches l ON l.workload=w.id
          JOIN instances i ON i.creation_request=l.request WHERE i.id=?1",
-            [instance.to_string()],
+            [instance],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -272,7 +272,7 @@ pub(crate) fn publisher(
         .query_row(
             "SELECT w.record FROM workloads w JOIN workload_launches l ON
         l.workload=w.id WHERE l.request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get::<_, String>(0),
         )
         .optional()?;
@@ -289,8 +289,8 @@ fn insert_revision(connection: &Connection, revision: &Revision) -> Result<(), S
     connection.execute(
         "INSERT INTO workload_revisions(id,workload,record) VALUES(?1,?2,?3)",
         params![
-            revision.id.to_string(),
-            revision.workload.to_string(),
+            revision.id,
+            revision.workload,
             serde_json::to_string(revision)?
         ],
     )?;
@@ -306,7 +306,7 @@ pub(crate) fn launch_allowed(
         .query_row(
             "SELECT w.record FROM workloads w JOIN workload_launches l ON
             l.workload=w.id WHERE l.request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get(0),
         )
         .optional()?;
@@ -332,7 +332,7 @@ pub(crate) fn created(
     let record: Option<String> = connection
         .query_row(
             "SELECT record FROM instances WHERE creation_request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get(0),
         )
         .optional()?;
@@ -348,11 +348,7 @@ fn insert_launch(
 ) -> Result<(), StoreError> {
     connection.execute(
         "INSERT INTO workload_launches(request,workload,revision) VALUES(?1,?2,?3)",
-        params![
-            selected.run_request.to_string(),
-            workload.to_string(),
-            selected.revision.to_string()
-        ],
+        params![selected.run_request, workload, selected.revision],
     )?;
     Ok(())
 }
@@ -491,7 +487,7 @@ fn start_node_migration(
 fn manual_stop(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
     let record: String = connection.query_row(
         "SELECT record FROM operations WHERE id=?1",
-        [instance.operation.to_string()],
+        [instance.operation],
         |row| row.get(0),
     )?;
     let operation: crate::domain::Operation = serde_json::from_str(&record)?;
@@ -511,7 +507,7 @@ fn cleanup_request(
     let old: Option<String> = connection
         .query_row(
             "SELECT record FROM operations WHERE request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get(0),
         )
         .optional()?;
@@ -650,7 +646,7 @@ pub(crate) fn deploy_with_source(
             tx.execute(
                 "INSERT INTO workloads(id,name,record) VALUES(?1,?2,?3)",
                 params![
-                    workload.id.to_string(),
+                    workload.id,
                     workload.name,
                     serde_json::to_string(&workload)?
                 ],
@@ -692,7 +688,7 @@ pub(crate) fn deploy_with_source(
     tx.execute(
         "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
         params![
-            id.to_string(),
+            id,
             serde_json::to_string(&Request::Deploy {
                 spec: Box::new(declared),
                 workload: workload.id,
@@ -899,7 +895,7 @@ impl ControllerStore {
             .connection
             .query_row(
                 "SELECT 1 FROM workload_launches WHERE request=?1",
-                [id.to_string()],
+                [id],
                 |_| Ok(()),
             )
             .optional()?
@@ -976,7 +972,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
-                id.to_string(),
+                id,
                 serde_json::to_string(&Request::Scale {
                     target: target.into(),
                     workload: workload.id,
@@ -1062,7 +1058,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
-                id.to_string(),
+                id,
                 serde_json::to_string(&Request::Rollback {
                     target: target.into(),
                     workload: workload.id,
@@ -1225,7 +1221,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
-                id.to_string(),
+                id,
                 serde_json::to_string(&Request::Remove {
                     target: target.to_owned(),
                     workload: workload.id

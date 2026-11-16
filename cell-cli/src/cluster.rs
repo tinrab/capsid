@@ -314,7 +314,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             let value: cell::drain::Inspection = client
                 .post(
                     &format!("/v1/cluster/nodes/{node}/resume"),
-                    &cell::drain::ResumeRequest { request_id },
+                    &cell::domain::IdempotentRequest { request_id },
                 )
                 .await?;
             crate::print_json(&value)?;

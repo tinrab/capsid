@@ -8,8 +8,8 @@ use std::{
 
 use cell::{
     client::Client,
-    domain::RequestId,
-    job_group::{CreateRequest, Group, Inspection, MutationRequest, Progress, Spec, SubmitRequest},
+    domain::{IdempotentRequest, RequestId},
+    job_group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
 };
 use clap::Subcommand;
 
@@ -209,7 +209,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             let response: Inspection = client
                 .post(
                     &format!("{}/cancel", path(&target)?),
-                    &MutationRequest {
+                    &IdempotentRequest {
                         request_id: request_id(id, json),
                     },
                 )
@@ -224,7 +224,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             let response: Inspection = client
                 .post(
                     &format!("{}/remove", path(&target)?),
-                    &MutationRequest {
+                    &IdempotentRequest {
                         request_id: request_id(id, json),
                     },
                 )

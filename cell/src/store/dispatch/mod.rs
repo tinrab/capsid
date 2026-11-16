@@ -84,7 +84,7 @@ fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignme
     let row: Option<String> = connection
         .query_row(
             "SELECT record FROM execution_assignments WHERE instance=?1",
-            [id.to_string()],
+            [id],
             |r| r.get(0),
         )
         .optional()?;
@@ -176,7 +176,7 @@ impl ControllerStore {
             .connection
             .query_row(
                 "SELECT record FROM execution_channels WHERE node=?1",
-                [node.to_string()],
+                [node],
                 |row| row.get(0),
             )
             .optional()?;
@@ -208,7 +208,7 @@ impl ControllerStore {
         let row: Option<String> = tx
             .query_row(
                 "SELECT record FROM execution_channels WHERE node=?1",
-                [node.to_string()],
+                [node],
                 |r| r.get(0),
             )
             .optional()?;
@@ -292,7 +292,7 @@ impl ControllerStore {
                 tx.execute(
                     "INSERT INTO execution_assignments VALUES(?1,?2) ON CONFLICT(instance) DO
                     UPDATE SET record=excluded.record",
-                    params![instance.id.to_string(), serde_json::to_string(&entry)?],
+                    params![instance.id, serde_json::to_string(&entry)?],
                 )?;
                 super::management::publish(&tx, instance.id, sequence)?;
                 let command = Command {
@@ -317,7 +317,7 @@ impl ControllerStore {
         tx.execute(
             "INSERT INTO execution_channels VALUES(?1,?2) ON CONFLICT(node) DO UPDATE
             SET record=excluded.record",
-            params![node.to_string(), serde_json::to_string(&channel)?],
+            params![node, serde_json::to_string(&channel)?],
         )?;
         tx.commit()?;
         Ok(channel.pending)
@@ -339,7 +339,7 @@ impl ControllerStore {
 
         let channel: String = self.connection.query_row(
             "SELECT record FROM execution_channels WHERE node=?1",
-            [node.to_string()],
+            [node],
             |r| r.get(0),
         )?;
         let channel: Channel = serde_json::from_str(&channel)?;
@@ -434,7 +434,7 @@ impl ControllerStore {
                 .connection
                 .query_row(
                     "SELECT record FROM attempt_history WHERE id=?1 AND instance=?2",
-                    params![proof.attempt.to_string(), id.to_string()],
+                    params![proof.attempt, id],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -538,7 +538,7 @@ impl ControllerStore {
         super::management::apply_observations(&tx, &management)?;
         tx.execute(
             "UPDATE execution_assignments SET record=?1 WHERE instance=?2",
-            params![serde_json::to_string(&assigned)?, id.to_string()],
+            params![serde_json::to_string(&assigned)?, id],
         )?;
         tx.commit()?;
         Ok(())

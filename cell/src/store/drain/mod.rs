@@ -27,7 +27,7 @@ pub(crate) fn policy(connection: &Connection, node: NodeId) -> Result<Option<Pol
     connection
         .query_row(
             "SELECT record FROM node_policies WHERE node=?1",
-            [node.to_string()],
+            [node],
             |r| r.get::<_, String>(0),
         )
         .optional()?
@@ -70,7 +70,7 @@ impl ControllerStore {
         let previous = tx
             .query_row(
                 "SELECT record FROM requests WHERE kind='node_policy' AND request=?1",
-                [request.to_string()],
+                [request],
                 |r| r.get::<_, String>(0),
             )
             .optional()?;
@@ -104,11 +104,11 @@ impl ControllerStore {
             tx.execute(
                 "INSERT INTO node_policies VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
                 record=excluded.record",
-                params![node.to_string(), serde_json::to_string(&value)?],
+                params![node, serde_json::to_string(&value)?],
             )?;
             tx.execute(
                 "INSERT INTO requests(kind,request,record) VALUES('node_policy',?1,?2)",
-                params![request.to_string(), serde_json::to_string(&input)?],
+                params![request, serde_json::to_string(&input)?],
             )?;
         }
 
@@ -191,7 +191,7 @@ impl ControllerStore {
                 .query_row(
                     "SELECT l.workload,l.request FROM workload_launches l JOIN instances i ON
                 i.creation_request=l.request WHERE i.id=?1",
-                    [instance.id.to_string()],
+                    [instance.id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;

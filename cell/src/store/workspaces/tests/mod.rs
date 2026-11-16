@@ -281,7 +281,7 @@ fn test_execution_recovery_replaces_grant_and_rejects_old_observations() -> Resu
     client.attempt = attempt;
     f.store.connection.execute_unreplicated(
         "UPDATE instances SET record=?1 WHERE id=?2",
-        params![serde_json::to_string(&client)?, client.id.to_string()],
+        params![serde_json::to_string(&client)?, client.id],
     )?;
     assert!(
         f.store

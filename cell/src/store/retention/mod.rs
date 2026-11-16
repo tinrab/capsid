@@ -12,7 +12,7 @@ pub(crate) fn history_count(
 ) -> Result<usize, StoreError> {
     let count: i64 = connection.query_row(
         "SELECT COUNT(*) FROM attempt_history WHERE instance=?1",
-        [id.to_string()],
+        [id],
         |row| row.get(0),
     )?;
     usize::try_from(count).map_err(|_| StoreError::Corrupt("historical attempt count"))
@@ -32,9 +32,9 @@ pub(crate) fn remote_candidates(
     query
         .query_map(
             params![
-                instance.id.to_string(),
-                instance.attempt.to_string(),
-                instance.previous_attempt.map(|id| id.to_string()),
+                instance.id,
+                instance.attempt,
+                instance.previous_attempt,
                 (HISTORY_CAPACITY - 1) as i64,
                 COLLECTION_BATCH as i64
             ],
@@ -86,7 +86,7 @@ impl ControllerStore {
             || self.connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM attempt_history WHERE id=?1)
              OR EXISTS(SELECT 1 FROM instances WHERE json_extract(record,'$.attempt')=?1)",
-                [id.to_string()],
+                [id],
                 |row| row.get(0),
             )?)
     }
@@ -110,7 +110,7 @@ impl ControllerStore {
 
         let removed = tx.execute(
             "DELETE FROM attempt_history WHERE id=?1 AND instance=?2",
-            params![attempt.id.to_string(), attempt.instance.to_string()],
+            params![attempt.id, attempt.instance],
         )?;
         if removed != 0 {
             let operations = {
@@ -121,10 +121,9 @@ impl ControllerStore {
                     AND json_extract(record,'$.source') IN ('restart','job')",
                 )?;
                 statement
-                    .query_map(
-                        params![attempt.instance.to_string(), attempt.id.to_string()],
-                        |row| row.get::<_, String>(0),
-                    )?
+                    .query_map(params![attempt.instance, attempt.id], |row| {
+                        row.get::<_, String>(0)
+                    })?
                     .collect::<Result<Vec<_>, _>>()?
             };
             for record in operations {
@@ -132,17 +131,14 @@ impl ControllerStore {
                 // Operator request IDs cannot be recognized after deletion. Keep
                 // their receipts so reusing one never becomes a new action.
                 if operation.request.is_internal() {
-                    tx.execute(
-                        "DELETE FROM operations WHERE id=?1",
-                        [operation.id.to_string()],
-                    )?;
+                    tx.execute("DELETE FROM operations WHERE id=?1", [operation.id])?;
                 }
             }
 
             instance.pruned_attempts = instance.pruned_attempts.saturating_add(1);
             tx.execute(
                 "UPDATE instances SET record=?1 WHERE id=?2",
-                params![serde_json::to_string(&instance)?, instance.id.to_string()],
+                params![serde_json::to_string(&instance)?, instance.id],
             )?;
         }
 

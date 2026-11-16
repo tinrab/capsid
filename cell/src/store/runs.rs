@@ -26,7 +26,7 @@ impl ControllerStore {
             .connection
             .query_row(
                 "SELECT record FROM instances WHERE creation_request=?1",
-                [request.to_string()],
+                [request],
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
@@ -36,7 +36,7 @@ impl ControllerStore {
         let instance: Instance = serde_json::from_str(&record)?;
         let operation = self.connection.query_row(
             "SELECT record FROM operations WHERE request=?1",
-            [request.to_string()],
+            [request],
             |row| row.get::<_, String>(0),
         )?;
         Ok(Some(Creation {
@@ -92,7 +92,7 @@ impl ControllerStore {
         if tx
             .query_row(
                 "SELECT 1 FROM operations WHERE request=?1",
-                [request.to_string()],
+                [request],
                 |row| row.get::<_, u8>(0),
             )
             .optional()?
@@ -142,11 +142,7 @@ impl ControllerStore {
         };
         tx.execute(
             "INSERT INTO run_intents(request,name,record) VALUES(?1,?2,?3)",
-            params![
-                request.to_string(),
-                intent.run.name,
-                serde_json::to_string(&intent)?
-            ],
+            params![request, intent.run.name, serde_json::to_string(&intent)?],
         )?;
         tx.commit()?;
         Ok(intent)
@@ -342,7 +338,7 @@ impl ControllerStore {
             let active: i64 = transaction.query_row(
                 "SELECT count(*) FROM instances WHERE json_extract(record,'$.worker')=?1
                 AND json_extract(record,'$.observed.kind')<>'removed'",
-                [node.to_string()],
+                [node],
                 |r| r.get(0),
             )?;
             if active >= ACTIVE_CAPACITY {
@@ -418,7 +414,7 @@ impl ControllerStore {
         if transaction
             .query_row(
                 "SELECT id FROM operations WHERE request=?1",
-                [request.to_string()],
+                [request],
                 |row| row.get::<_, String>(0),
             )
             .optional()?
@@ -461,24 +457,20 @@ impl ControllerStore {
         transaction.execute(
             "INSERT INTO instances (id, name, creation_request, record) VALUES (?1, ?2, ?3, ?4)",
             params![
-                instance.id.to_string(),
+                instance.id,
                 instance.spec.name,
-                request.to_string(),
+                request,
                 serde_json::to_string(&instance)?
             ],
         )?;
         transaction.execute(
             "INSERT INTO operations (id, request, record) VALUES (?1, ?2, ?3)",
-            params![
-                operation.id.to_string(),
-                request.to_string(),
-                serde_json::to_string(&operation)?
-            ],
+            params![operation.id, request, serde_json::to_string(&operation)?],
         )?;
         workspaces::declarations::create(&transaction, &mut instance)?;
         transaction.execute(
             "UPDATE instances SET record=?1 WHERE id=?2",
-            params![serde_json::to_string(&instance)?, instance.id.to_string()],
+            params![serde_json::to_string(&instance)?, instance.id],
         )?;
         if let Some(mut intent) = intent {
             intent.state = RunState::Created {

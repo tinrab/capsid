@@ -200,9 +200,7 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
             super::super::inspection::operation_query(filter)
         ))?;
         let plan = query
-            .query_map(params![grant.id.to_string(), ""], |row| {
-                row.get::<_, String>(3)
-            })?
+            .query_map(params![grant.id, ""], |row| row.get::<_, String>(3))?
             .collect::<std::result::Result<Vec<_>, _>>()?
             .join("\n");
         assert!(

@@ -2,11 +2,14 @@ use std::{error::Error, path::Path};
 
 use super::*;
 use crate::{
-    domain::{AttemptId, Instance, InstanceSpec, NodeId, OperationKind, RequestId, Runtime},
+    domain::{
+        AttemptId, IdempotentRequest, Instance, InstanceSpec, NodeId, OperationKind, RequestId,
+        Runtime,
+    },
     error::Category,
     guest::{GuestCall, GuestOperation, GuestReply},
     host::StateLayout,
-    ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, RemoveRequest, SnapshotRequest},
+    ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, SnapshotRequest},
     store::{ControllerStore, StoreError},
 };
 
@@ -50,7 +53,7 @@ fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
     assert_eq!(store.ledger("tasks")?, ledger);
     assert_eq!(store.ledger(&ledger.id.to_string())?, ledger);
 
-    let removal = RemoveRequest {
+    let removal = IdempotentRequest {
         request_id: RequestId::new(),
     };
     let removed = store.remove_ledger("tasks", removal.request_id)?;
@@ -312,7 +315,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
             other,
             LedgerOperation::Read {
                 query: Query::default(),
-                wait_millis: 0,
+                wait_ms: 0,
             }
         ),
         5
@@ -326,7 +329,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
                 tasks,
                 LedgerOperation::Read {
                     query: Query::default(),
-                    wait_millis: 0,
+                    wait_ms: 0,
                 }
             ),
             5
@@ -343,7 +346,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
                 results,
                 LedgerOperation::Read {
                     query: Query::default(),
-                    wait_millis: 0,
+                    wait_ms: 0,
                 }
             ),
             5,
@@ -487,8 +490,8 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
             bound_spec("second", vec![binding("leader", Access::Append)]),
         )?
         .instance;
-    let lease = |ttl_millis| LeaseRequest {
-        ttl_millis,
+    let lease = |ttl_ms| LeaseRequest {
+        ttl_ms,
         release: false,
     };
     let LedgerReply::Lease(Some(held)) = execute(
@@ -532,7 +535,7 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
         return Err("lease was not renewed".into());
     };
     assert_eq!(renewed.token, held.token);
-    assert_eq!(renewed.expires_millis, 1040);
+    assert_eq!(renewed.expires_ms, 1040);
 
     // Stopping the holder's attempt voids its lease before expiry.
     store.request(first.id, RequestId::new(), OperationKind::Stop)?;
