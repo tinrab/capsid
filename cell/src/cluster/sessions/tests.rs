@@ -4,9 +4,11 @@ use super::{
     super::{Enrollment, initialize, now, pki},
     *,
 };
-use crate::domain::{AgentId, RequestId, Runtime};
-
-type Result = std::result::Result<(), Box<dyn Error>>;
+use crate::{
+    domain::{AgentId, RequestId, Runtime},
+    error::{Category, Error},
+    testing::Result,
+};
 
 #[test]
 fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_report() -> Result {
@@ -54,7 +56,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn create() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let identity = initialize(
             root.path(),
@@ -98,11 +100,12 @@ impl Fixture {
         }
     }
 
-    fn report(&self, session: Session, boot: &str, sequence: u64) -> io::Result<Heartbeat> {
+    fn report(&self, session: Session, boot: &str, sequence: u64) -> Result<Heartbeat> {
         Ok(Heartbeat {
             protocol: versions::CLUSTER,
             session,
-            sequence: NonZeroU64::new(sequence).ok_or_else(|| invalid("test sequence is zero"))?,
+            sequence: NonZeroU64::new(sequence)
+                .ok_or_else(|| Error::invalid("test sequence is zero"))?,
             report: Inspection {
                 peer_network: None,
                 ingress: None,
@@ -284,8 +287,8 @@ fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_can
             )
             .err()
             .ok_or("accepted revoked worker")?
-            .kind(),
-        io::ErrorKind::PermissionDenied
+            .category(),
+        Category::PermissionDenied
     );
     assert_eq!(
         registry.nodes(epoch, 104)?[0].availability,

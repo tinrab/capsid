@@ -154,8 +154,8 @@ fn try_create(
         worker.validate_image(&spec)?;
         let candidates = match cluster::placement_candidates(root, &Default::default()) {
             Ok(candidates) => candidates,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
-            Err(error) => return Err(error.into()),
+            Err(error) if error.category() == Category::Busy => return Ok(None),
+            Err(error) => return Err(error),
         };
         return match store.create_instance(
             NewInstance::new(request, spec)

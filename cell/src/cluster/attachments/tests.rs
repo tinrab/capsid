@@ -1,9 +1,12 @@
 use std::num::NonZeroU64;
 
 use super::*;
-use crate::{host::StateLayout, store::NewInstance};
-
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+use crate::{
+    error::{self, Category},
+    host::StateLayout,
+    store::NewInstance,
+    testing::Result,
+};
 
 fn target() -> Target {
     Target {
@@ -27,7 +30,7 @@ fn session(node: NodeId) -> Session {
 async fn queued(
     broker: &Arc<Broker>,
     target: Target,
-) -> tokio::task::JoinHandle<io::Result<Channel>> {
+) -> tokio::task::JoinHandle<error::Result<Channel>> {
     let owner = Arc::clone(broker);
     let task = tokio::spawn(async move {
         owner
@@ -57,7 +60,7 @@ async fn test_unclaimed_tickets_fail_as_capacity_and_only_claimed_ones_become_un
     )?)?;
     tokio::time::advance(PENDING_TTL + Duration::from_millis(1)).await;
     let error = unclaimed.await?.err().ok_or("expected capacity failure")?;
-    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(error.category(), Category::Busy);
     assert!(error.to_string().contains("not started"));
     assert!(
         broker
@@ -81,7 +84,7 @@ async fn test_unclaimed_tickets_fail_as_capacity_and_only_claimed_ones_become_un
     assert!(!claimed.is_finished());
     tokio::time::advance(PREPARE_TTL).await;
     let error = claimed.await?.err().ok_or("expected uncertain failure")?;
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(error.category(), Category::TimedOut);
     assert!(error.to_string().contains("uncertain"));
     drop(held);
     broker.shutdown().await;
@@ -94,7 +97,7 @@ fn test_workspace_grant_has_one_owned_data_stream_until_drop() -> Result {
     let grant = WorkspaceGrantId::new();
     let first = broker.data_permit(grant)?;
     assert!(
-        matches!(broker.data_permit(grant), Err(error) if error.kind() == io::ErrorKind::AlreadyExists)
+        matches!(broker.data_permit(grant), Err(error) if error.category() == Category::Conflict)
     );
     drop(first);
     let _replacement = broker.data_permit(grant)?;
@@ -346,8 +349,8 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
             .await
             .err()
             .ok_or("expected capacity")?
-            .kind(),
-        io::ErrorKind::WouldBlock
+            .category(),
+        Category::Busy
     );
     let other = queued(&broker, target()).await;
     let selected = session(one.node);
@@ -503,7 +506,7 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
         .await
         .err()
         .ok_or("expected capacity")?;
-    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(error.category(), Category::Busy);
     for task in tasks {
         task.abort();
         let _ = task.await;
@@ -522,7 +525,7 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
         .await
         .err()
         .ok_or("expected byte bound")?;
-    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(error.category(), Category::InvalidInput);
     assert!(broker.entries.lock().map_err(|_| "lock")?.is_empty());
     broker.shutdown().await;
     Ok(())

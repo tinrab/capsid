@@ -1,23 +1,21 @@
-use std::{error::Error, fs};
+use std::fs;
 
-use axum::http::Method;
 use rcgen::KeyPair;
 
 use super::*;
 use crate::{
     cluster::{
         Certificate, ControlTransport, Endpoint, Enrollment, Renewal, Service, digest, now, pki,
-        private_read, registry::Registry, transport,
+        pki::Credentials, private_read, registry::Registry, transport, transport::Route,
     },
     domain::{NodeId, RequestId},
+    error::Category,
     host::{self, StateLayout},
     store::WorkerJournal,
-    testing::free_address,
+    testing::{Result, free_address},
 };
 
-type Result = std::result::Result<(), Box<dyn Error>>;
-
-fn endpoint() -> io::Result<Endpoint> {
+fn endpoint() -> Result<Endpoint> {
     Ok(Endpoint::try_from(free_address()?)?)
 }
 
@@ -72,15 +70,14 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
     );
     let denied = transport::request::<MemberInfo>(
         &info,
-        Some((&before.certificate.certificate, &before.key)),
-        Method::GET,
-        "/worker/v1/identity",
+        Some(before.credentials()),
+        Route::WorkerIdentity,
         &(),
     )
     .await
     .err()
     .ok_or("proxy authenticated as worker")?;
-    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(denied.category(), Category::PermissionDenied);
     let second = renew(&state).await?;
     assert_eq!(second.node, first.node);
     assert_eq!(second.role, Role::Proxy);
@@ -134,8 +131,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         token: grant.token,
         csr,
     };
-    let accepted: Certificate =
-        transport::request(&info, None, Method::POST, "/cluster/v1/enroll", &enrollment).await?;
+    let accepted: Certificate = transport::request(&info, None, Route::Enroll, &enrollment).await?;
     assert!(!state.membership().exists());
     assert_eq!(
         join(&state, &file, None).await?.certificate_sha256,
@@ -152,9 +148,11 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     )?;
     let accepted: Certificate = transport::request(
         &info,
-        Some((&accepted.certificate, &key.serialize_pem())),
-        Method::POST,
-        "/proxy/v1/renew",
+        Some(Credentials {
+            certificate: &accepted.certificate,
+            key: &key.serialize_pem(),
+        }),
+        Route::ProxyRenew,
         &renewal,
     )
     .await?;

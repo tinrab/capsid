@@ -2,30 +2,35 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
     body::Bytes,
-    http::{Method, Request, StatusCode},
+    http::{HeaderMap, Request, StatusCode},
 };
 use http_body_util::{BodyExt, Full, Limited};
+use hyper::{client::conn::http1, upgrade::Upgraded};
 use hyper_util::rt::TokioIo;
+use rustls::pki_types::ServerName;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio_rustls::TlsConnector;
 
-use super::{
-    BODY_LIMIT, Endpoint, Info, REQUEST_TIMEOUT, Task, artifacts, bulk_path, connect, connect_bulk,
-    controllers, pki,
-};
+use super::{CREDENTIAL_VERSION, HttpError, LEADER_HEADER, REQUEST_TIMEOUT, Route, connect};
 use crate::{
     cluster::{
+        ControlTransport, Endpoint, Info,
         attachments::{Claim, PROTOCOL},
-        dispatch::EXECUTION_BODY_LIMIT,
+        pki::{self, Credentials},
     },
-    error::{self, Error},
+    error::{self, Error, Result},
+    host::{self, ServiceTask},
 };
+
+const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(3);
+
+const MAX_ATTEMPTS: usize = 8;
 
 pub(crate) async fn attachment_connect(
     info: &Info,
-    credentials: (&str, &str),
+    credentials: Credentials<'_>,
     claim: &Claim,
-) -> io::Result<TokioIo<hyper::upgrade::Upgraded>> {
+) -> Result<TokioIo<Upgraded>> {
     let mut last = None;
     for target in &info.controllers {
         match attachment_once(info, *target, credentials, claim).await {
@@ -33,93 +38,88 @@ pub(crate) async fn attachment_connect(
             Err(error) => last = Some(error),
         }
     }
-    Err(last.unwrap_or_else(|| io::Error::other("no controller is known")))
+    Err(last.unwrap_or_else(|| Error::busy("no controller is known")))
 }
 
 async fn attachment_once(
     info: &Info,
     target: Endpoint,
-    credentials: (&str, &str),
+    credentials: Credentials<'_>,
     claim: &Claim,
-) -> io::Result<TokioIo<hyper::upgrade::Upgraded>> {
+) -> Result<TokioIo<Upgraded>> {
     let config = Arc::new(pki::client(info, Some(credentials))?);
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let stream = connect_bulk(info, target).await?;
-        let name = rustls::pki_types::ServerName::IpAddress(target.0.ip().into());
+    let body = serde_json::to_vec(claim)?;
+    host::with_deadline(ATTACHMENT_TIMEOUT, "worker attachment handshake", async {
+        let route = Route::Attachment;
+        let stream = connect(info, target, route.traffic()).await?;
+        let name = ServerName::IpAddress(target.0.ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
             .await
-            .map_err(io::Error::other)?;
-        let task = Task(tokio::spawn(async move {
+            .map_err(HttpError::from)?;
+        let connection = ServiceTask::spawn("worker attachment connection", |_| async move {
             let _ = connection.with_upgrades().await;
-        }));
+            Ok(())
+        });
         let request = Request::builder()
-            .method(Method::POST)
-            .uri("/worker/v1/attachment")
+            .method(route.method())
+            .uri(route.path())
             .header("host", "cell-cluster")
             .header("connection", "upgrade")
             .header("upgrade", PROTOCOL)
-            .body(Full::new(Bytes::from(
-                serde_json::to_vec(claim).map_err(io::Error::other)?,
-            )))
-            .map_err(io::Error::other)?;
+            .body(Full::new(Bytes::from(body)))
+            .map_err(HttpError::from)?;
         let mut response = sender
             .send_request(request)
             .await
-            .map_err(io::Error::other)?;
+            .map_err(HttpError::from)?;
         if response.status() != StatusCode::SWITCHING_PROTOCOLS
             || response
                 .headers()
                 .get("upgrade")
-                .is_none_or(|v| v != PROTOCOL)
+                .is_none_or(|value| value != PROTOCOL)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "worker attachment was rejected",
-            ));
+            return Err(Error::denied("worker attachment was rejected"));
         }
 
         let upgraded = hyper::upgrade::on(&mut response)
             .await
-            .map_err(io::Error::other)?;
-        drop(task);
+            .map_err(HttpError::from)?;
+        drop(connection);
         Ok(TokioIo::new(upgraded))
     })
-    .await
-    .map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            "worker attachment handshake timed out",
-        )
-    })?
+    .await?
 }
 
 pub(crate) async fn request<T: DeserializeOwned>(
     info: &Info,
-    credentials: Option<(&str, &str)>,
-    method: Method,
-    path: &str,
+    credentials: Option<Credentials<'_>>,
+    route: Route,
     body: &impl Serialize,
-) -> io::Result<T> {
-    let bytes = request_bytes(info, credentials, method, path, body).await?;
-    serde_json::from_slice(&bytes).map_err(|_| io::Error::other("invalid cluster response"))
+) -> Result<T> {
+    let bytes = request_bytes(info, credentials, route, body).await?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| Error::internal("invalid cluster response").with_source(error))
 }
 
 pub(crate) async fn request_bytes(
     info: &Info,
-    credentials: Option<(&str, &str)>,
-    method: Method,
-    path: &str,
+    credentials: Option<Credentials<'_>>,
+    route: Route,
     body: &impl Serialize,
-) -> io::Result<Vec<u8>> {
+) -> Result<Vec<u8>> {
+    let body = serde_json::to_vec(body)?;
+    if body.len() > route.request_limit() {
+        return Err(Error::invalid("cluster request exceeds its size limit"));
+    }
+
     // Tried from the end: the first controller first. libp2p control reaches
     // the single controller by its peer identity.
-    let mut pending: Vec<Endpoint> =
-        if info.control_transport == super::super::ControlTransport::Tcp {
-            info.controllers.iter().rev().copied().collect()
-        } else {
-            vec![info.primary()?]
-        };
+    let mut pending: Vec<Endpoint> = if info.control_transport == ControlTransport::Tcp {
+        info.controllers.iter().rev().copied().collect()
+    } else {
+        vec![info.primary()?]
+    };
     let mut tried = Vec::new();
     let mut last = None;
     while let Some(endpoint) = pending.pop() {
@@ -128,10 +128,10 @@ pub(crate) async fn request_bytes(
         }
 
         tried.push(endpoint);
-        match request_once(info, endpoint, credentials, method.clone(), path, body).await {
-            Err(error) if not_executed(&error) && tried.len() < 8 => {
+        match request_once(info, endpoint, credentials, route, &body).await {
+            Err(error) if not_executed(&error) && tried.len() < MAX_ATTEMPTS => {
                 if let Some(leader) = leader_hint(&error)
-                    && info.control_transport == super::super::ControlTransport::Tcp
+                    && info.control_transport == ControlTransport::Tcp
                 {
                     pending.push(leader);
                 }
@@ -141,130 +141,86 @@ pub(crate) async fn request_bytes(
             result => return result,
         }
     }
-    Err(last.unwrap_or_else(|| io::Error::other("no controller is reachable")))
+    Err(last.unwrap_or_else(|| Error::busy("no controller is reachable")))
 }
 
-fn not_executed(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::ConnectionRefused || error::leader(error).is_some()
+fn not_executed(error: &Error) -> bool {
+    error::leader(error).is_some()
+        || error::find::<io::Error>(error)
+            .is_some_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
 }
 
-fn leader_hint(error: &io::Error) -> Option<Endpoint> {
+fn leader_hint(error: &Error) -> Option<Endpoint> {
     let address: SocketAddr = error::leader(error)??.parse().ok()?;
     Endpoint::try_from(address).ok()
 }
 
-pub(crate) const LEADER_HEADER: &str = "x-cell-leader";
-
 async fn request_once(
     info: &Info,
     target: Endpoint,
-    credentials: Option<(&str, &str)>,
-    method: Method,
-    path: &str,
-    body: &impl Serialize,
-) -> io::Result<Vec<u8>> {
-    let egress =
-        path == super::super::egress::PATH || path == super::super::egress::CREDENTIAL_PATH;
-    let limit = if egress {
-        super::super::egress::BODY_LIMIT
-    } else if path == controllers::RAFT_PATH || path == artifacts::PATH {
-        controllers::BODY_LIMIT
-    } else if path == "/worker/v1/execution"
-        || path == "/worker/v1/secret-environment"
-        || path == "/proxy/v1/routes"
-        || path == "/proxy/v1/close"
-        || path == "/proxy/v1/relay"
-        || path == "/worker/v1/artifact"
-        || path == "/worker/v1/attachments"
-    {
-        EXECUTION_BODY_LIMIT
-    } else {
-        BODY_LIMIT
-    };
-    let body = serde_json::to_vec(body).map_err(io::Error::other)?;
-    if body.len() > limit {
-        return Err(io::Error::other("cluster request exceeds its size limit"));
-    }
-
+    credentials: Option<Credentials<'_>>,
+    route: Route,
+    body: &[u8],
+) -> Result<Vec<u8>> {
     let config = Arc::new(pki::client(info, credentials)?);
-    tokio::time::timeout(REQUEST_TIMEOUT, async {
-        let stream = if bulk_path(path) {
-            connect_bulk(info, target).await?
-        } else {
-            connect(info, target).await?
-        };
-        let name = rustls::pki_types::ServerName::IpAddress(target.0.ip().into());
+    let body = Bytes::copy_from_slice(body);
+    let exchange = async {
+        let stream = connect(info, target, route.traffic()).await?;
+        let name = ServerName::IpAddress(target.0.ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
             .await
-            .map_err(io::Error::other)?;
+            .map_err(HttpError::from)?;
         let operation = async {
             let request = Request::builder()
-                .method(method)
-                .uri(path)
+                .method(route.method())
+                .uri(route.path())
                 .header("host", "cell-cluster")
                 .header("connection", "close")
                 .header("content-type", "application/json")
-                .body(Full::new(Bytes::from(body)))
-                .map_err(io::Error::other)?;
+                .body(Full::new(body))
+                .map_err(HttpError::from)?;
             let response = sender
                 .send_request(request)
                 .await
-                .map_err(io::Error::other)?;
+                .map_err(HttpError::from)?;
             drop(sender);
             let status = response.status();
-            let leader = response
-                .headers()
-                .get(LEADER_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned);
-            if path == super::super::egress::CREDENTIAL_PATH
+            let leader = header(response.headers(), LEADER_HEADER).map(str::to_owned);
+            if route == Route::EgressCredential
                 && status == StatusCode::OK
-                && (response
-                    .headers()
-                    .get("content-type")
-                    .and_then(|value| value.to_str().ok())
-                    != Some("application/octet-stream")
-                    || response
-                        .headers()
-                        .get("x-cell-credential-version")
-                        .and_then(|value| value.to_str().ok())
-                        != Some("1"))
+                && (header(response.headers(), "content-type") != Some("application/octet-stream")
+                    || header(response.headers(), "x-cell-credential-version")
+                        != Some(CREDENTIAL_VERSION))
             {
-                return Err(io::Error::other("invalid enrolled credential response"));
+                return Err(Error::internal("invalid enrolled credential response"));
             }
 
-            let response_limit = if egress {
-                if path == super::super::egress::CREDENTIAL_PATH {
-                    4096
-                } else {
-                    super::super::egress::RESPONSE_LIMIT
-                }
-            } else {
-                limit
-            };
-            let bytes = Limited::new(response.into_body(), response_limit)
+            let bytes = Limited::new(response.into_body(), route.response_limit())
                 .collect()
                 .await
-                .map_err(io::Error::other)?
+                .map_err(HttpError::Body)?
                 .to_bytes();
             if status == StatusCode::MISDIRECTED_REQUEST {
-                return Err(Error::not_leader(leader).into());
+                return Err(Error::not_leader(leader));
             }
 
             if status != StatusCode::OK {
-                return Err(Error::response(status.as_u16(), &bytes).into());
+                return Err(Error::response(status.as_u16(), &bytes));
             }
             Ok(bytes.to_vec())
         };
         let (_, result) = tokio::join!(connection, operation);
         result
-    })
-    .await
-    .map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            "cluster request timed out; retry with the retained enrollment or renewal state",
-        )
-    })?
+    };
+    host::with_deadline(
+        REQUEST_TIMEOUT,
+        "cluster request; retry with the retained enrollment or renewal state",
+        exchange,
+    )
+    .await?
+}
+
+fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
 }

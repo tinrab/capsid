@@ -183,7 +183,7 @@ impl Jobs {
                 };
                 if let Err(error) =
                     attachments::check(store, &target, attachments::Access::WorkspaceClient)
-                        .and_then(|()| data::require_worker(root, node))
+                        .and_then(|()| Ok(data::require_worker(root, node)?))
                 {
                     store.block_workspace_attachment(
                         value.id,
@@ -287,7 +287,7 @@ async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> io::R
                     Operation::WorkspaceClient { request_id, action },
                 )
                 .await?;
-            attachments::result(&mut channel).await
+            Ok(attachments::result(&mut channel).await?)
         }
     }
 }

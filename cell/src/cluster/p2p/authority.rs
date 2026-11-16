@@ -1,46 +1,48 @@
-use std::{io, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 use cell_p2p::PeerId;
 
 use crate::{
     cluster::{self, peers},
-    error::Error,
+    error::{Error, Result},
+    host,
 };
+
+const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
+
+const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Authority {
     local_generation: u64,
     remote: Option<peers::Binding>,
 }
 
-pub(crate) async fn with_authority<F: Future<Output = io::Result<()>>>(
+pub(crate) async fn with_authority<F: Future<Output = Result<()>>>(
     root: &Path,
     role: cluster::Role,
     peer: PeerId,
     serve: impl FnOnce(Origin) -> F,
-) -> io::Result<()> {
+) -> Result<()> {
     let authority = authorize(root, role, peer).await?;
     let serving = serve(Origin(authority.remote.clone()));
     let checking = async {
         loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::sleep(AUTHORITY_INTERVAL).await;
             let current = authorize(root, role, peer).await?;
             if authority.local_generation != current.local_generation
                 || authority.remote.as_ref().map(|b| b.generation)
                     != current.remote.as_ref().map(|b| b.generation)
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "node peer authority changed",
-                ));
+                return Err(Error::denied("node peer authority changed"));
             }
         }
     };
     tokio::select! { result = serving => result, result = checking => result }
 }
 
-async fn authorize(root: &Path, role: cluster::Role, remote: PeerId) -> io::Result<Authority> {
+async fn authorize(root: &Path, role: cluster::Role, remote: PeerId) -> Result<Authority> {
     let member = cluster::worker::load_membership_as(root, role)?;
-    tokio::time::timeout(Duration::from_secs(2), async {
+    host::with_deadline(AUTHORITY_TIMEOUT, "peer authority check", async {
         let local = peers::local_binding(root, &member).await?;
         let remote = if member.cluster.libp2p == Some(remote) {
             None
@@ -52,8 +54,7 @@ async fn authorize(root: &Path, role: cluster::Role, remote: PeerId) -> io::Resu
             remote,
         })
     })
-    .await
-    .map_err(io::Error::other)?
+    .await?
 }
 
 pub(crate) struct Origin(Option<peers::Binding>);
@@ -67,23 +68,25 @@ impl Origin {
     pub fn attachment(
         &self,
         certificate: &[u8],
-    ) -> io::Result<(cluster::attachments::direct::Grant, i64)> {
+    ) -> Result<(cluster::attachments::direct::Grant, i64)> {
         let (grant, expires) = cluster::attachments::direct::Grant::parse(certificate)?;
         self.proxy(Some(grant.proxy))?;
         Ok((grant, expires))
     }
 
-    pub fn worker(&self, fingerprint: &str) -> io::Result<()> {
+    pub fn worker(&self, fingerprint: &str) -> Result<()> {
         self.member(cluster::Role::Worker, None, Some(fingerprint))
     }
 
-    pub fn proxy(&self, node: Option<crate::domain::NodeId>) -> io::Result<()> {
+    pub fn proxy(&self, node: Option<crate::domain::NodeId>) -> Result<()> {
         self.member(cluster::Role::Proxy, node, None)
     }
 
-    pub fn controller(&self) -> io::Result<()> {
+    pub fn controller(&self) -> Result<()> {
         if self.0.is_some() {
-            return Err(denied());
+            return Err(Error::denied(
+                "inner credential differs from the authenticated data peer",
+            ));
         }
         Ok(())
     }
@@ -93,20 +96,18 @@ impl Origin {
         role: cluster::Role,
         node: Option<crate::domain::NodeId>,
         fingerprint: Option<&str>,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         if let Some(binding) = &self.0
             && (binding.role != role
                 || node.is_some_and(|node| node != binding.node)
                 || fingerprint.is_some_and(|value| value != binding.certificate_sha256))
         {
-            return Err(denied());
+            return Err(Error::denied(
+                "inner credential differs from the authenticated data peer",
+            ));
         }
         Ok(())
     }
-}
-
-fn denied() -> io::Error {
-    Error::denied("inner credential differs from the authenticated data peer").into()
 }
 
 #[cfg(test)]
@@ -114,7 +115,8 @@ mod tests {
     use super::*;
     use crate::{
         domain::{ClusterId, NodeId},
-        versions,
+        error::Category,
+        testing, versions,
     };
 
     fn member(role: cluster::Role) -> Origin {
@@ -132,12 +134,12 @@ mod tests {
     }
 
     #[test]
-    fn test_worker_transport_cannot_substitute_another_valid_inner_identity() -> io::Result<()> {
+    fn test_worker_transport_cannot_substitute_another_valid_inner_identity() -> testing::Result {
         let origin = member(cluster::Role::Worker);
         origin.worker(&"a".repeat(64))?;
         assert_eq!(
-            origin.worker(&"b".repeat(64)).err().map(|e| e.kind()),
-            Some(io::ErrorKind::PermissionDenied)
+            origin.worker(&"b".repeat(64)).err().map(|e| e.category()),
+            Some(Category::PermissionDenied)
         );
         assert!(origin.proxy(None).is_err());
         assert!(origin.controller().is_err());
@@ -145,12 +147,12 @@ mod tests {
     }
 
     #[test]
-    fn test_proxy_transport_must_match_the_delegated_proxy_and_role() -> io::Result<()> {
+    fn test_proxy_transport_must_match_the_delegated_proxy_and_role() -> testing::Result {
         let origin = member(cluster::Role::Proxy);
         let node = origin
             .0
             .as_ref()
-            .ok_or_else(|| io::Error::other("missing member"))?
+            .ok_or_else(|| Error::internal("missing member"))?
             .node;
         origin.proxy(Some(node))?;
         origin.proxy(None)?;
@@ -161,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pinned_controller_preserves_scoped_credential_bridging() -> io::Result<()> {
+    fn test_pinned_controller_preserves_scoped_credential_bridging() -> testing::Result {
         let origin = Origin(None);
         origin.controller()?;
         origin.worker(&"a".repeat(64))?;

@@ -1,10 +1,13 @@
-use std::{io, num::NonZeroU64};
+use std::num::NonZeroU64;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Registry, conflict, digest, invalid, load, now};
-use crate::domain::{AgentTag, NodeId, WorkloadId};
+use super::{Registry, digest, load, now};
+use crate::{
+    domain::{AgentTag, NodeId, WorkloadId},
+    error::{Error, Result},
+};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,59 +55,47 @@ pub struct FenceReceipt {
     pub fenced_at: i64,
 }
 
-fn proxy(tx: &Transaction<'_>, node: NodeId) -> io::Result<bool> {
+fn proxy(tx: &Transaction<'_>, node: NodeId) -> Result<bool> {
     let revoked = tx
         .query_row(
             "SELECT revoked FROM nodes WHERE id=?1 AND role='proxy'",
             [node.to_string()],
             |r| r.get(0),
         )
-        .optional()
-        .map_err(io::Error::other)?;
-    revoked
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "enrolled proxy node was not found"))
+        .optional()?;
+    revoked.ok_or_else(|| Error::not_found("enrolled proxy node was not found"))
 }
 
-fn receipt(tx: &Transaction<'_>, node: NodeId) -> io::Result<Option<(String, FenceReceipt)>> {
+fn receipt(tx: &Transaction<'_>, node: NodeId) -> Result<Option<(String, FenceReceipt)>> {
     let row: Option<(String, String)> = tx
         .query_row(
             "SELECT request,receipt FROM proxy_fences WHERE node=?1",
             [node.to_string()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()
-        .map_err(io::Error::other)?;
-    row.map(|(request, value)| {
-        Ok((
-            request,
-            serde_json::from_str(&value).map_err(io::Error::other)?,
-        ))
-    })
-    .transpose()
+        .optional()?;
+    row.map(|(request, value)| Ok((request, serde_json::from_str(&value)?)))
+        .transpose()
 }
 
-fn record_sha(tx: &Transaction<'_>, node: NodeId) -> io::Result<String> {
+fn record_sha(tx: &Transaction<'_>, node: NodeId) -> Result<String> {
     let value: Option<String> = tx
         .query_row(
             "SELECT record FROM proxy_routes WHERE node=?1",
             [node.to_string()],
             |r| r.get(0),
         )
-        .optional()
-        .map_err(io::Error::other)?;
-    value.map(|v| digest(v.as_bytes())).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "proxy has no retained route ownership",
-        )
-    })
+        .optional()?;
+    value
+        .map(|v| digest(v.as_bytes()))
+        .ok_or_else(|| Error::not_found("proxy has no retained route ownership"))
 }
 
-pub(crate) fn inspect(registry: &mut Registry<'_>, node: NodeId) -> io::Result<Ownership> {
+pub(crate) fn inspect(registry: &mut Registry<'_>, node: NodeId) -> Result<Ownership> {
     let tx = registry.connection.snapshot()?;
     let revoked = proxy(&tx, node)?;
     let sha256 = record_sha(&tx, node)?;
-    let record = load(&tx, node)?.ok_or_else(|| io::Error::other("proxy ownership disappeared"))?;
+    let record = load(&tx, node)?.ok_or_else(|| Error::internal("proxy ownership disappeared"))?;
     let fence = receipt(&tx, node)?.map(|(_, receipt)| receipt);
     Ok(Ownership {
         node,
@@ -123,7 +114,7 @@ pub(crate) fn fence(
     registry: &mut Registry<'_>,
     node: NodeId,
     request: FenceRequest,
-) -> io::Result<FenceReceipt> {
+) -> Result<FenceReceipt> {
     if request.expected_sha256.len() != 64
         || !request
             .expected_sha256
@@ -133,17 +124,17 @@ pub(crate) fn fence(
         || request.evidence.len() > 1024
         || request.evidence.chars().any(char::is_control)
     {
-        return Err(invalid(
+        return Err(Error::invalid(
             "fencing requires a lowercase SHA-256 ownership digest and 1..=1024 bytes of external fencing evidence without control characters",
         ));
     }
 
-    let request_sha = digest(&serde_json::to_vec(&request).map_err(io::Error::other)?);
+    let request_sha = digest(&serde_json::to_vec(&request)?);
     let tx = registry.connection.write()?;
     proxy(&tx, node)?;
     if let Some((previous, receipt)) = receipt(&tx, node)? {
         if previous != request_sha {
-            return Err(conflict(
+            return Err(Error::conflict(
                 "proxy was already fenced by a different request; inspect its retained receipt",
             ));
         }
@@ -151,15 +142,17 @@ pub(crate) fn fence(
     }
 
     if record_sha(&tx, node)? != request.expected_sha256 {
-        return Err(conflict(
+        return Err(Error::conflict(
             "proxy ownership changed after inspection; inspect and externally fence its current actor before retrying",
         ));
     }
 
     let mut record =
-        load(&tx, node)?.ok_or_else(|| io::Error::other("proxy ownership disappeared"))?;
+        load(&tx, node)?.ok_or_else(|| Error::internal("proxy ownership disappeared"))?;
     if record.closed {
-        return Err(conflict("proxy listeners have already been released"));
+        return Err(Error::conflict(
+            "proxy listeners have already been released",
+        ));
     }
 
     let receipt = FenceReceipt {
@@ -171,25 +164,19 @@ pub(crate) fn fence(
         fenced_at: now()?,
     };
     record.closed = true;
-    tx.execute("UPDATE nodes SET revoked=1 WHERE id=?1", [node.to_string()])
-        .map_err(io::Error::other)?;
+    tx.execute("UPDATE nodes SET revoked=1 WHERE id=?1", [node.to_string()])?;
     tx.execute(
         "UPDATE proxy_routes SET record=?1 WHERE node=?2",
-        params![
-            serde_json::to_string(&record).map_err(io::Error::other)?,
-            node.to_string()
-        ],
-    )
-    .map_err(io::Error::other)?;
+        params![serde_json::to_string(&record)?, node.to_string()],
+    )?;
     tx.execute(
         "INSERT INTO proxy_fences VALUES(?1,?2,?3)",
         params![
             node.to_string(),
             request_sha,
-            serde_json::to_string(&receipt).map_err(io::Error::other)?
+            serde_json::to_string(&receipt)?
         ],
-    )
-    .map_err(io::Error::other)?;
-    tx.commit().map_err(io::Error::other)?;
+    )?;
+    tx.commit()?;
     Ok(receipt)
 }

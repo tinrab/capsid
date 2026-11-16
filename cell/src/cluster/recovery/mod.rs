@@ -1,4 +1,4 @@
-use std::{io, path::Path};
+use std::path::Path;
 
 use rcgen::KeyPair;
 use rusqlite::{OptionalExtension, params};
@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     domain::{ClusterId, NodeId, RequestId},
+    error::{Error, Result},
     host::{self, StateLayout},
 };
 
@@ -27,7 +28,7 @@ pub struct RecoveryRequest {
 }
 
 impl RecoveryRequest {
-    pub fn read(path: &Path) -> io::Result<Self> {
+    pub fn read(path: &Path) -> Result<Self> {
         private_read(path)
     }
 }
@@ -40,7 +41,7 @@ pub struct RecoveryCertificate {
 }
 
 impl RecoveryCertificate {
-    pub fn read(path: &Path) -> io::Result<Self> {
+    pub fn read(path: &Path) -> Result<Self> {
         private_read(path)
     }
 }
@@ -51,7 +52,7 @@ struct Pending {
     key: String,
 }
 
-pub fn recovery_request(root: &Path, replace_pending: bool) -> io::Result<RecoveryRequest> {
+pub fn recovery_request(root: &Path, replace_pending: bool) -> Result<RecoveryRequest> {
     recovery_request_as(root, replace_pending, Role::Worker)
 }
 
@@ -59,14 +60,14 @@ pub(crate) fn recovery_request_as(
     root: &Path,
     replace_pending: bool,
     role: Role,
-) -> io::Result<RecoveryRequest> {
+) -> Result<RecoveryRequest> {
     let _lock = lock(root)?;
     let membership = load_membership_as(root, role)?;
     let path = root.recovery_pending();
     let pending: Pending = if present(&path)? && !replace_pending {
         private_read(&path)?
     } else {
-        let key = KeyPair::generate().map_err(io::Error::other)?;
+        let key = KeyPair::generate()?;
         let pending = Pending {
             request: RecoveryRequest {
                 cluster: membership.cluster.id,
@@ -82,14 +83,14 @@ pub(crate) fn recovery_request_as(
     if pending.request.cluster != membership.cluster.id
         || pending.request.node != membership.certificate.member.node
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "recovery request belongs to different node history",
         ));
     }
     Ok(pending.request)
 }
 
-pub async fn recover(root: &Path, response: RecoveryCertificate) -> io::Result<MemberInfo> {
+pub async fn recover(root: &Path, response: RecoveryCertificate) -> Result<MemberInfo> {
     recover_as(root, response, Role::Worker).await
 }
 
@@ -97,7 +98,7 @@ pub(crate) async fn recover_as(
     root: &Path,
     response: RecoveryCertificate,
     role: Role,
-) -> io::Result<MemberInfo> {
+) -> Result<MemberInfo> {
     let _lock = lock(root)?;
     let mut membership = load_membership_as(root, role)?;
     let member = &response.certificate.member;
@@ -107,7 +108,7 @@ pub(crate) async fn recover_as(
         || member.node != response.request.node
         || member.role != role
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "recovery certificate belongs to another node, role, or cluster",
         ));
     }
@@ -116,7 +117,7 @@ pub(crate) async fn recover_as(
     if present(&path)? {
         let pending: Pending = private_read(&path)?;
         if pending.request != response.request {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "certificate does not match the retained recovery request",
             ));
         }
@@ -125,7 +126,7 @@ pub(crate) async fn recover_as(
         membership.certificate = response.certificate;
     } else {
         if member.certificate_sha256 != membership.certificate.member.certificate_sha256 {
-            return Err(io::Error::other("no matching retained recovery key"));
+            return Err(Error::internal("no matching retained recovery key"));
         }
     }
 
@@ -159,9 +160,9 @@ impl Registry<'_> {
         &mut self,
         request: &RecoveryRequest,
         current: i64,
-    ) -> io::Result<RecoveryCertificate> {
+    ) -> Result<RecoveryCertificate> {
         if request.cluster != self.identity.info.id || request.csr.len() > 16 * 1024 {
-            return Err(io::Error::other("invalid credential recovery request"));
+            return Err(Error::internal("invalid credential recovery request"));
         }
 
         let tx = self.connection.write()?;
@@ -171,10 +172,9 @@ impl Registry<'_> {
                 [request.node.to_string()],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(io::Error::other)?;
+            .optional()?;
         let role = role
-            .ok_or_else(|| io::Error::other("recovery requires an existing nonrevoked node"))?
+            .ok_or_else(|| Error::internal("recovery requires an existing nonrevoked node"))?
             .parse::<Role>()?;
         let csr_hash = digest(&request.csr);
         let accepted: Option<(String, String, String)> = tx
@@ -183,26 +183,22 @@ impl Registry<'_> {
                 [request.request_id.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .optional()
-            .map_err(io::Error::other)?;
+            .optional()?;
         if let Some((node, csr, record)) = accepted {
             if node != request.node.to_string() || csr != csr_hash {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "recovery request identity conflicts with its accepted receipt",
                 ));
             }
 
-            let certificate: Certificate =
-                serde_json::from_str(&record).map_err(io::Error::other)?;
-            let active: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM certificates WHERE hash=?1 AND expires>?2)",
-                    params![certificate.member.certificate_sha256, current],
-                    |row| row.get(0),
-                )
-                .map_err(io::Error::other)?;
+            let certificate: Certificate = serde_json::from_str(&record)?;
+            let active: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM certificates WHERE hash=?1 AND expires>?2)",
+                params![certificate.member.certificate_sha256, current],
+                |row| row.get(0),
+            )?;
             if !active {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "recovery receipt is expired or superseded; generate a fresh node request",
                 ));
             }
@@ -212,19 +208,17 @@ impl Registry<'_> {
             });
         }
 
-        let count: u32 = tx
-            .query_row("SELECT count(*) FROM credential_recoveries", [], |row| {
-                row.get(0)
-            })
-            .map_err(io::Error::other)?;
+        let count: u32 = tx.query_row("SELECT count(*) FROM credential_recoveries", [], |row| {
+            row.get(0)
+        })?;
         if count >= 4096 {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "credential recovery history capacity is full",
             ));
         }
 
         let certificate = pki::sign(self.identity, request.node, role, &request.csr, current)?;
-        let record = serde_json::to_string(&certificate).map_err(io::Error::other)?;
+        let record = serde_json::to_string(&certificate)?;
         tx.execute(
             "INSERT INTO credential_recoveries VALUES(?1,?2,?3,?4)",
             params![
@@ -233,14 +227,12 @@ impl Registry<'_> {
                 csr_hash,
                 record
             ],
-        )
-        .map_err(io::Error::other)?;
+        )?;
         // Preserve sessions and their generation fence, but retire every previous credential.
         tx.execute(
             "DELETE FROM certificates WHERE node=?1",
             [request.node.to_string()],
-        )
-        .map_err(io::Error::other)?;
+        )?;
         tx.execute(
             "INSERT INTO certificates VALUES(?1,?2,?3,?4,?5,?6)",
             params![
@@ -251,9 +243,8 @@ impl Registry<'_> {
                 certificate.member.expires_at,
                 record
             ],
-        )
-        .map_err(io::Error::other)?;
-        tx.commit().map_err(io::Error::other)?;
+        )?;
+        tx.commit()?;
         Ok(RecoveryCertificate {
             request: request.clone(),
             certificate,

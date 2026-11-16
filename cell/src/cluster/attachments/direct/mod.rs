@@ -1,21 +1,28 @@
 pub(crate) mod worker;
 
 use std::{
-    io,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose, SanType};
 use serde::{Deserialize, Serialize};
+use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
 
 use super::{Access, Broker, Entry, Operation, Target, Ticket};
 use crate::{
     client::Attachment,
-    cluster::{self, Info, pki, proxy::relay::Plan, sessions::Session},
+    cluster::{
+        self, Info,
+        pki::{self, Credentials},
+        proxy::relay::Plan,
+        sessions::Session,
+        transport::REQUEST_TIMEOUT,
+    },
     domain::{AttemptId, ClusterId, InstanceId, NodeId},
+    error::{Error, Result},
     host,
+    net::{read_frame, write_frame},
     node::Destination,
     versions,
 };
@@ -23,11 +30,12 @@ use crate::{
 pub(crate) const ALPN: &[u8] = b"cell-attachment-v3";
 pub(crate) const HEADER: &str = "x-cell-attachment-route";
 const CERT_TTL: i64 = 60;
+const SCOPE: &str = "attachment";
 const DRAIN: Duration = Duration::from_secs(3);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 // A valid check may use the full control request budget after its polling delay.
-const LEASE: Duration =
-    super::super::transport::REQUEST_TIMEOUT.saturating_add(Duration::from_secs(2));
+const LEASE: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs(2));
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,94 +61,76 @@ pub(crate) struct Grant {
 }
 
 impl Grant {
-    fn create(cluster: ClusterId, ticket: &Ticket, proxy: NodeId) -> io::Result<Self> {
+    fn create(cluster: ClusterId, ticket: &Ticket, proxy: NodeId) -> Result<Self> {
         Ok(Self {
             cluster,
             node: ticket.target.node,
             instance: ticket.target.instance,
             attempt: ticket.target.attempt,
             ticket: ticket.id,
-            operation: cluster::digest(
-                &serde_json::to_vec(&ticket.operation).map_err(io::Error::other)?,
-            ),
+            operation: cluster::digest(&serde_json::to_vec(&ticket.operation)?),
             proxy,
         })
     }
 
     fn uri(&self) -> String {
-        format!(
-            "spiffe://cell/{}/attachment/{}/{}/{}/{}/{}/{}",
+        pki::grant_uri(
             self.cluster,
-            self.node,
-            self.instance,
-            self.attempt,
-            self.ticket,
-            self.operation,
-            self.proxy
+            SCOPE,
+            &[
+                &self.node,
+                &self.instance,
+                &self.attempt,
+                &self.ticket,
+                &self.operation,
+                &self.proxy,
+            ],
         )
     }
 
-    pub(crate) fn parse(der: &[u8]) -> io::Result<(Self, i64)> {
-        let (_, certificate) =
-            x509_parser::parse_x509_certificate(der).map_err(io::Error::other)?;
-        let names = certificate
-            .subject_alternative_name()
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other("attachment certificate has no grant"))?;
-        let [x509_parser::extensions::GeneralName::URI(uri)] = names.value.general_names.as_slice()
-        else {
-            return Err(io::Error::other(
-                "attachment certificate needs exactly one scoped URI",
-            ));
-        };
-        let url = url::Url::parse(uri).map_err(io::Error::other)?;
-        let parts: Vec<_> = url
-            .path_segments()
-            .ok_or_else(|| io::Error::other("invalid attachment grant URI"))?
-            .collect();
-        let [
-            cluster,
-            "attachment",
-            node,
-            instance,
-            attempt,
-            ticket,
-            operation,
-            proxy,
-        ] = parts.as_slice()
-        else {
-            return Err(io::Error::other(
+    pub(crate) fn parse(der: &[u8]) -> Result<(Self, i64)> {
+        let certificate = pki::Grant::read(der)?;
+        let (cluster, fields) = certificate.fields(SCOPE)?;
+        let [node, instance, attempt, ticket, operation, proxy] = fields.as_slice() else {
+            return Err(Error::denied(
                 "certificate does not authorize an attachment",
             ));
         };
         let grant = Self {
-            cluster: cluster.parse().map_err(io::Error::other)?,
-            node: node.parse().map_err(io::Error::other)?,
-            instance: instance.parse().map_err(io::Error::other)?,
-            attempt: attempt.parse().map_err(io::Error::other)?,
-            ticket: ticket.parse().map_err(io::Error::other)?,
+            cluster,
+            node: pki::field(node)?,
+            instance: pki::field(instance)?,
+            attempt: pki::field(attempt)?,
+            ticket: pki::field(ticket)?,
             operation: (*operation).to_owned(),
-            proxy: proxy.parse().map_err(io::Error::other)?,
+            proxy: pki::field(proxy)?,
         };
-        if grant.uri() != *uri
+        if grant.uri() != certificate.uri
             || grant.operation.len() != 64
             || !grant
                 .operation
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
-            return Err(io::Error::other("noncanonical attachment grant"));
+            return Err(Error::denied("noncanonical attachment grant"));
         }
-        Ok((grant, certificate.validity().not_after.timestamp()))
+        Ok((grant, certificate.expires_at))
     }
 }
 
 impl Delegation {
-    pub(crate) fn validate(&self) -> io::Result<()> {
+    pub(crate) fn credentials(&self) -> Credentials<'_> {
+        Credentials {
+            certificate: &self.certificate,
+            key: &self.key,
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
         let certificates = pki::certificates(&self.certificate)?;
         let leaf = certificates
             .first()
-            .ok_or_else(|| io::Error::other("attachment certificate is empty"))?;
+            .ok_or_else(|| Error::internal("attachment certificate is empty"))?;
         let (grant, expires) = Grant::parse(leaf.as_ref())?;
         if self.version != versions::CLUSTER
             || grant != Grant::create(self.cluster.id, &self.ticket, self.proxy)?
@@ -148,8 +138,7 @@ impl Delegation {
             || expires > cluster::now()? + CERT_TTL + 30
             || self.destination.validate().is_err()
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "attachment delegation differs from its certificate or has expired",
             ));
         }
@@ -201,13 +190,11 @@ pub(crate) struct Handshake {
     pub failure: Option<super::Failure>,
 }
 
-fn validate_entry<'a>(entry: &'a Entry, request: &Request) -> io::Result<&'a EntryState> {
-    let state = entry.direct.as_ref().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "ticket does not authorize direct attachment",
-        )
-    })?;
+fn validate_entry<'a>(entry: &'a Entry, request: &Request) -> Result<&'a EntryState> {
+    let state = entry
+        .direct
+        .as_ref()
+        .ok_or_else(|| Error::denied("ticket does not authorize direct attachment"))?;
     if entry.deadline <= Instant::now()
         || entry.ticket.target.node != request.session.node
         || state.fingerprint != request.certificate_sha256
@@ -215,8 +202,7 @@ fn validate_entry<'a>(entry: &'a Entry, request: &Request) -> io::Result<&'a Ent
             .session
             .is_some_and(|session| session != request.session)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "attachment grant differs from its worker, session, certificate, or deadline",
         ));
     }
@@ -231,11 +217,10 @@ impl Broker {
         target: Target,
         operation: Operation,
         scope: Box<dyn Send>,
-    ) -> io::Result<Delegation> {
-        let operation_bytes = serde_json::to_vec(&operation).map_err(io::Error::other)?;
+    ) -> Result<Delegation> {
+        let operation_bytes = serde_json::to_vec(&operation)?;
         if operation_bytes.len() > cluster::BODY_LIMIT || target.node != plan.worker {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "invalid attachment operation size or worker",
             ));
         }
@@ -245,44 +230,32 @@ impl Broker {
             target,
             operation,
         };
-        let key = KeyPair::generate().map_err(io::Error::other)?;
-        let mut params = CertificateParams::default();
-        params.subject_alt_names = vec![SanType::URI(
-            Grant::create(identity.info.id, &ticket, plan.proxy)?
-                .uri()
-                .try_into()
-                .map_err(io::Error::other)?,
-        )];
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        let current =
-            time::OffsetDateTime::from_unix_timestamp(cluster::now()?).map_err(io::Error::other)?;
-        params.not_before = current - time::Duration::seconds(30);
-        params.not_after = current + time::Duration::seconds(CERT_TTL);
-        let cert = params
-            .signed_by(&key, &pki::issuer(identity)?)
-            .map_err(io::Error::other)?;
+        let current = cluster::now()?;
+        let issued = pki::issue_grant(
+            identity,
+            Grant::create(identity.info.id, &ticket, plan.proxy)?.uri(),
+            current - 30,
+            current + CERT_TTL,
+        )?;
+        let fingerprint = issued.fingerprint()?;
         let delegation = Delegation {
             version: versions::CLUSTER,
             cluster: identity.info.clone(),
             proxy: plan.proxy,
             destination: plan.destination,
             ticket,
-            certificate: cert.pem(),
-            key: key.serialize_pem(),
+            certificate: issued.certificate,
+            key: issued.key,
         };
         let id = delegation.ticket.id;
         let mut entries = self
             .entries
             .lock()
-            .map_err(|_| io::Error::other("attachment broker lock unavailable"))?;
+            .map_err(|_| Error::internal("attachment broker lock unavailable"))?;
         if self.stop.is_cancelled()
             || super::at_capacity(&entries, plan.worker, delegation.ticket.operation.is_data())
         {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "remote attachment capacity is unavailable",
-            ));
+            return Err(Error::busy("remote attachment capacity is unavailable"));
         }
 
         let managed = matches!(delegation.ticket.operation, Operation::ManagedCopy { .. });
@@ -308,7 +281,7 @@ impl Broker {
                 cancel: self.stop.child_token(),
                 direct: Some(EntryState {
                     plan,
-                    fingerprint: cluster::digest(cert.der()),
+                    fingerprint,
                     claim: ClaimState::Pending,
                     limit,
                     _scope: scope,
@@ -330,17 +303,14 @@ impl Broker {
         Ok(delegation)
     }
 
-    pub(crate) fn direct_target(&self, request: &Request) -> io::Result<(Target, Access, Plan)> {
+    pub(crate) fn direct_target(&self, request: &Request) -> Result<(Target, Access, Plan)> {
         let entries = self
             .entries
             .lock()
-            .map_err(|_| io::Error::other("attachment broker lock unavailable"))?;
-        let entry = entries.get(&request.ticket).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "unknown or expired attachment grant",
-            )
-        })?;
+            .map_err(|_| Error::internal("attachment broker lock unavailable"))?;
+        let entry = entries
+            .get(&request.ticket)
+            .ok_or_else(|| Error::denied("unknown or expired attachment grant"))?;
         let state = validate_entry(entry, request)?;
         Ok((
             entry.ticket.target.clone(),
@@ -349,33 +319,27 @@ impl Broker {
         ))
     }
 
-    pub(crate) fn direct_apply(&self, request: &Request, ready: bool) -> io::Result<Reply> {
+    pub(crate) fn direct_apply(&self, request: &Request, ready: bool) -> Result<Reply> {
         let mut entries = self
             .entries
             .lock()
-            .map_err(|_| io::Error::other("attachment broker lock unavailable"))?;
-        let entry = entries.get_mut(&request.ticket).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::PermissionDenied, "attachment grant expired")
-        })?;
+            .map_err(|_| Error::internal("attachment broker lock unavailable"))?;
+        let entry = entries
+            .get_mut(&request.ticket)
+            .ok_or_else(|| Error::denied("attachment grant expired"))?;
         validate_entry(entry, request)?;
         let state = entry
             .direct
             .as_mut()
-            .ok_or_else(|| io::Error::other("attachment grant missing"))?;
+            .ok_or_else(|| Error::internal("attachment grant missing"))?;
         if entry.deadline <= Instant::now() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "attachment grant expired",
-            ));
+            return Err(Error::denied("attachment grant expired"));
         }
 
         match request.action {
             Action::Claim => {
                 if state.claim != ClaimState::Pending {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "attachment grant already claimed",
-                    ));
+                    return Err(Error::denied("attachment grant already claimed"));
                 }
 
                 if !ready {
@@ -388,8 +352,7 @@ impl Broker {
             }
             Action::Check => {
                 if state.claim != ClaimState::Serving || !ready {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
+                    return Err(Error::denied(
                         "attachment grant is unclaimed or no longer authorized",
                     ));
                 }
@@ -415,63 +378,25 @@ impl Broker {
     }
 }
 
-pub(crate) async fn read<T: serde::de::DeserializeOwned>(
-    stream: &mut (impl tokio::io::AsyncRead + Unpin),
-) -> io::Result<T> {
-    use tokio::io::AsyncReadExt;
-    let length = stream.read_u32().await? as usize;
-    if length == 0 || length > cell_protocol::MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid attachment frame length",
-        ));
-    }
-
-    let mut bytes = vec![0; length];
-    stream.read_exact(&mut bytes).await?;
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
-}
-
-pub(crate) async fn write<T: Serialize>(
-    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
-    value: &T,
-) -> io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let mut bytes = Vec::new();
-    cell_protocol::write_frame(&mut bytes, value)?;
-    stream.write_all(&bytes).await?;
-    // Peer tunnels may buffer their final packet. Make the complete frame
-    // visible before a caller starts waiting for the corresponding response.
-    stream.flush().await
-}
-
 pub(crate) async fn connect(
     delegation: &Delegation,
     socket: Attachment,
-) -> io::Result<tokio_rustls::client::TlsStream<Attachment>> {
+) -> Result<TlsStream<Attachment>> {
     delegation.validate()?;
-    let mut config = pki::client(
-        &delegation.cluster,
-        Some((&delegation.certificate, &delegation.key)),
-    )?;
-    config.alpn_protocols = vec![ALPN.to_vec()];
-    let name =
-        rustls::pki_types::ServerName::try_from(pki::worker_name(delegation.ticket.target.node))
-            .map_err(io::Error::other)?;
     let mut stream = host::with_deadline(
-        Duration::from_secs(3),
+        HANDSHAKE_TIMEOUT,
         "worker attachment TLS handshake",
-        tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, socket),
+        pki::connect_worker(
+            &delegation.cluster,
+            delegation.credentials(),
+            delegation.ticket.target.node,
+            ALPN,
+            socket,
+        ),
     )
     .await??;
-    if stream.get_ref().1.alpn_protocol() != Some(ALPN) {
-        return Err(io::Error::other(
-            "worker selected an unsupported attachment protocol",
-        ));
-    }
-
-    write(&mut stream, &delegation.ticket).await?;
-    let handshake: Handshake = read(&mut stream).await?;
+    write_frame(&mut stream, &delegation.ticket).await?;
+    let handshake: Handshake = read_frame(&mut stream).await?;
     if let Some(failure) = handshake.failure {
         return Err(failure.error());
     }

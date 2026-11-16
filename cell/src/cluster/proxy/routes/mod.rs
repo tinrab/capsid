@@ -1,6 +1,6 @@
 pub(crate) mod fencing;
 
-use std::{collections::BTreeMap, io, num::NonZeroU64, path::Path};
+use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use super::super::{
 };
 use crate::{
     domain::{AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId},
-    error::Error,
+    error::{Error, Result},
     host::IgnoreNotFound,
     publication::wire::Route,
     store::ControllerStore,
@@ -30,7 +30,7 @@ pub(crate) enum Observation {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Poll {
     pub version: u32,
@@ -42,7 +42,7 @@ pub(crate) struct Poll {
     pub observation: Observation,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Close {
     pub version: u32,
@@ -80,41 +80,26 @@ struct Record {
     closed: bool,
 }
 
-fn invalid(message: &str) -> io::Error {
-    Error::invalid(message.to_owned()).into()
-}
-
-fn conflict(message: &str) -> io::Error {
-    Error::conflict(message.to_owned()).into()
-}
-
-fn load(connection: &rusqlite::Connection, node: NodeId) -> io::Result<Option<Record>> {
+fn load(connection: &rusqlite::Connection, node: NodeId) -> Result<Option<Record>> {
     let value: Option<String> = connection
         .query_row(
             "SELECT record FROM proxy_routes WHERE node=?1",
             [node.to_string()],
             |r| r.get(0),
         )
-        .optional()
-        .map_err(io::Error::other)?;
-    value
-        .map(|v| serde_json::from_str(&v).map_err(io::Error::other))
-        .transpose()
+        .optional()?;
+    Ok(value.map(|v| serde_json::from_str(&v)).transpose()?)
 }
 
-fn records(registry: &Registry<'_>, workload: WorkloadId) -> io::Result<Vec<Record>> {
+fn records(registry: &Registry<'_>, workload: WorkloadId) -> Result<Vec<Record>> {
     let mut statement = registry
         .connection
-        .prepare("SELECT record FROM proxy_routes WHERE workload=?1")
-        .map_err(io::Error::other)?;
-    let rows = statement
-        .query_map([workload.to_string()], |r| r.get::<_, String>(0))
-        .map_err(io::Error::other)?;
-    rows.map(|r| serde_json::from_str(&r.map_err(io::Error::other)?).map_err(io::Error::other))
-        .collect()
+        .prepare("SELECT record FROM proxy_routes WHERE workload=?1")?;
+    let rows = statement.query_map([workload.to_string()], |r| r.get::<_, String>(0))?;
+    rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
 }
 
-fn open(root: &Path) -> io::Result<Option<Identity>> {
+fn open(root: &Path) -> Result<Option<Identity>> {
     if !present(&root.join("cluster/identity.json"))? {
         return Ok(None);
     }
@@ -125,7 +110,7 @@ pub(crate) fn merge(
     root: &Path,
     workload: WorkloadId,
     publication: &mut Publication,
-) -> io::Result<()> {
+) -> Result<()> {
     let Some(identity) = open(root)? else {
         return Ok(());
     };
@@ -135,14 +120,11 @@ pub(crate) fn merge(
         return Ok(());
     }
 
-    let epoch: i64 = registry
-        .connection
-        .query_row(
-            "SELECT generation FROM controller_epoch WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(io::Error::other)?;
+    let epoch: i64 = registry.connection.query_row(
+        "SELECT generation FROM controller_epoch WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
     let path = root
         .join("publishers")
         .join(workload.to_string())
@@ -165,7 +147,7 @@ pub(crate) fn merge(
                     let value = publication.connections.entry(*attempt).or_default();
                     *value = value
                         .checked_add(*count)
-                        .ok_or_else(|| invalid("proxy connection accounting overflow"))?;
+                        .ok_or_else(|| Error::invalid("proxy connection accounting overflow"))?;
                 }
                 true
             }
@@ -183,7 +165,7 @@ pub(crate) fn merge(
     Ok(())
 }
 
-pub(crate) fn stopped(root: &Path, workload: WorkloadId) -> io::Result<bool> {
+pub(crate) fn stopped(root: &Path, workload: WorkloadId) -> Result<bool> {
     let Some(identity) = open(root)? else {
         return Ok(true);
     };
@@ -197,30 +179,21 @@ pub(crate) fn execute(
     registry: &mut Registry<'_>,
     peer: &str,
     epoch: NonZeroU64,
-    body: &[u8],
-    closing: bool,
-) -> io::Result<Vec<u8>> {
-    if closing {
-        return close(registry, peer, body);
-    }
-
+    request: Poll,
+) -> Result<Vec<u8>> {
     let tx = registry.connection.write()?;
     let member = super::super::registry::authorize_proxy(&tx, peer, now()?)?;
-    let relay: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM proxy_relays WHERE node=?1)",
-            [member.node.to_string()],
-            |r| r.get(0),
-        )
-        .map_err(io::Error::other)?;
+    let relay: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM proxy_relays WHERE node=?1)",
+        [member.node.to_string()],
+        |r| r.get(0),
+    )?;
     if relay {
-        return Err(conflict(
+        return Err(Error::conflict(
             "attachment relay identity cannot become a service proxy; enroll another identity",
         ));
     }
 
-    let request: Poll =
-        serde_json::from_slice(body).map_err(|_| invalid("invalid proxy route poll"))?;
     PublishedPort::validate_all(&request.ports)?;
     if request.version != versions::CLUSTER
         || request.ports.is_empty()
@@ -229,7 +202,7 @@ pub(crate) fn execute(
         || request.service.is_empty()
         || request.service.len() > 128
     {
-        return Err(invalid(
+        return Err(Error::invalid(
             "invalid proxy version, bindings, or controller epoch",
         ));
     }
@@ -239,7 +212,7 @@ pub(crate) fn execute(
     } = &request.observation
         && (!route.valid() || connections.len() > MAX_OWNED_REPLICAS)
     {
-        return Err(invalid("invalid proxy route observation"));
+        return Err(Error::invalid("invalid proxy route observation"));
     }
 
     let workload = store.find_workload(&request.service)?;
@@ -256,28 +229,27 @@ pub(crate) fn execute(
                 .any(|declared| declared.guest_port == p.guest_port)
         })
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "proxy requires a published cluster service and declared guest ports",
         ));
     }
 
-    let current: i64 = tx
-        .query_row(
-            "SELECT generation FROM controller_epoch WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(io::Error::other)?;
+    let current: i64 = tx.query_row(
+        "SELECT generation FROM controller_epoch WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
     if i64::try_from(epoch.get()).ok() != Some(current) {
-        return Err(conflict("proxy request belongs to a superseded controller"));
+        return Err(Error::conflict(
+            "proxy request belongs to a superseded controller",
+        ));
     }
 
     let previous = load(&tx, member.node)?;
-    let sha = digest(body);
+    let sha = digest(&serde_json::to_vec(&request)?);
     if let Some(previous) = &previous {
         if previous.workload != workload.id || previous.ports != request.ports {
-            return Err(conflict(
+            return Err(Error::conflict(
                 "proxy assignment is immutable; enroll another proxy identity for different bindings",
             ));
         }
@@ -286,37 +258,43 @@ pub(crate) fn execute(
             || request.agent.generation == previous.agent.generation
                 && request.agent != previous.agent
         {
-            return Err(conflict("proxy agent is superseded"));
+            return Err(Error::conflict("proxy agent is superseded"));
         }
         if request.agent == previous.agent {
             if previous.closed {
-                return Err(conflict("proxy agent has already released its listeners"));
+                return Err(Error::conflict(
+                    "proxy agent has already released its listeners",
+                ));
             }
             if request.sequence == previous.sequence {
                 if sha != previous.sha {
-                    return Err(conflict("proxy poll retry changed its contents"));
+                    return Err(Error::conflict("proxy poll retry changed its contents"));
                 }
             } else if request.sequence.get() != previous.sequence.get().saturating_add(1) {
-                return Err(conflict("proxy poll sequence is not consecutive"));
+                return Err(Error::conflict("proxy poll sequence is not consecutive"));
             }
         } else if request.sequence.get() != 1 {
-            return Err(conflict("new proxy agent must begin at sequence one"));
+            return Err(Error::conflict(
+                "new proxy agent must begin at sequence one",
+            ));
         }
     } else {
         if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
-            return Err(conflict("cannot publish a deleting or removed service"));
+            return Err(Error::conflict(
+                "cannot publish a deleting or removed service",
+            ));
         }
 
-        let count: u32 = tx
-            .query_row("SELECT count(*) FROM proxy_routes", [], |r| r.get(0))
-            .map_err(io::Error::other)?;
+        let count: u32 = tx.query_row("SELECT count(*) FROM proxy_routes", [], |r| r.get(0))?;
         if count >= 1024 {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "proxy publication ownership is at capacity",
             ));
         }
         if request.sequence.get() != 1 {
-            return Err(conflict("new proxy agent must begin at sequence one"));
+            return Err(Error::conflict(
+                "new proxy agent must begin at sequence one",
+            ));
         }
     }
 
@@ -336,7 +314,7 @@ pub(crate) fn execute(
         )?
     };
     if !route.valid() {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "service route-set publication is not ready",
         ));
     }
@@ -349,7 +327,7 @@ pub(crate) fn execute(
             || instance.attempt != target.attempt
             || instance.publisher != Some(workload.id)
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "proxy target does not identify an owned remote service attempt",
             ));
         }
@@ -379,13 +357,12 @@ pub(crate) fn execute(
         params![
             member.node.to_string(),
             workload.id.to_string(),
-            serde_json::to_string(&record).map_err(io::Error::other)?
+            serde_json::to_string(&record)?
         ],
-    )
-    .map_err(io::Error::other)?;
+    )?;
     let controllers = controllers(&tx)?;
     tx.commit()?;
-    serde_json::to_vec(&Snapshot {
+    Ok(serde_json::to_vec(&Snapshot {
         version: versions::CLUSTER,
         cluster: member.cluster,
         node: member.node,
@@ -395,11 +372,10 @@ pub(crate) fn execute(
         stop,
         ingress,
         controllers,
-    })
-    .map_err(io::Error::other)
+    })?)
 }
 
-fn close(registry: &mut Registry<'_>, peer: &str, body: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn close(registry: &mut Registry<'_>, peer: &str, request: Close) -> Result<Vec<u8>> {
     // Revocation can remove authority but must not prevent proof of listener release.
     let record: Option<String> = registry
         .connection
@@ -409,29 +385,22 @@ fn close(registry: &mut Registry<'_>, peer: &str, body: &[u8]) -> io::Result<Vec
             params![peer, now()?],
             |r| r.get(0),
         )
-        .optional()
-        .map_err(io::Error::other)?;
-    let certificate: Certificate = serde_json::from_str(&record.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "proxy closing identity is unknown or expired",
-        )
-    })?)
-    .map_err(io::Error::other)?;
+        .optional()?;
+    let certificate: Certificate = serde_json::from_str(
+        &record.ok_or_else(|| Error::denied("proxy closing identity is unknown or expired"))?,
+    )?;
     if certificate.member.role != Role::Proxy {
-        return Err(invalid("closing certificate role differs"));
+        return Err(Error::invalid("closing certificate role differs"));
     }
 
-    let request: Close =
-        serde_json::from_slice(body).map_err(|_| invalid("invalid proxy close request"))?;
     if request.version != versions::CLUSTER || request.agent.generation.get() > i64::MAX as u64 {
-        return Err(invalid("unsupported proxy close version"));
+        return Err(Error::invalid("unsupported proxy close version"));
     }
 
     let tx = registry.connection.write()?;
     if let Some(mut record) = load(&tx, certificate.member.node)? {
         if request.workload.is_some_and(|id| record.workload != id) {
-            return Err(conflict("proxy close belongs to another assignment"));
+            return Err(Error::conflict("proxy close belongs to another assignment"));
         }
 
         let newer = request.agent.generation > record.agent.generation;
@@ -439,7 +408,7 @@ fn close(registry: &mut Registry<'_>, peer: &str, body: &[u8]) -> io::Result<Vec
             if record.closed {
                 return Ok(b"{}".to_vec());
             }
-            return Err(conflict(
+            return Err(Error::conflict(
                 "proxy close belongs to another assignment or agent",
             ));
         }
@@ -452,11 +421,10 @@ fn close(registry: &mut Registry<'_>, peer: &str, body: &[u8]) -> io::Result<Vec
         tx.execute(
             "UPDATE proxy_routes SET record=?1 WHERE node=?2",
             params![
-                serde_json::to_string(&record).map_err(io::Error::other)?,
+                serde_json::to_string(&record)?,
                 certificate.member.node.to_string()
             ],
-        )
-        .map_err(io::Error::other)?;
+        )?;
     }
 
     tx.commit()?;

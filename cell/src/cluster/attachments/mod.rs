@@ -2,22 +2,6 @@ pub(crate) mod direct;
 mod tcp;
 pub(crate) mod worker;
 
-use super::sessions::Session;
-#[cfg(test)]
-use crate::domain::Runtime;
-#[cfg(test)]
-use crate::node::Capacity;
-use serde::{Deserialize, Serialize};
-
-use crate::{
-    domain::{
-        AttemptId, DesiredState, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
-    },
-    host,
-    node::{Capability, Inspection},
-    remote_management::Desired,
-    store::ControllerStore,
-};
 #[cfg(test)]
 use std::collections::BTreeSet;
 use std::{
@@ -32,12 +16,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{io::DuplexStream, sync::oneshot};
 use tokio_util::{
     sync::{CancellationToken, WaitForCancellationFutureOwned},
     task::TaskTracker,
 };
 use uuid::Uuid;
+
+use super::sessions::Session;
+#[cfg(test)]
+use crate::{domain::Runtime, node::Capacity};
+use crate::{
+    domain::{
+        AttemptId, DesiredState, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
+    },
+    error::{Error, Result},
+    host,
+    net::read_frame,
+    node::{Capability, Inspection},
+    remote_management::Desired,
+    store::ControllerStore,
+};
 
 const GLOBAL_LIMIT: usize = 32;
 const NODE_LIMIT: usize = 8;
@@ -171,15 +171,12 @@ pub(crate) struct Failure {
 }
 
 impl Failure {
-    pub(crate) fn error(self) -> io::Error {
-        io::Error::new(
-            if self.busy {
-                io::ErrorKind::AlreadyExists
-            } else {
-                io::ErrorKind::ConnectionAborted
-            },
-            self.message,
-        )
+    pub(crate) fn error(self) -> Error {
+        if self.busy {
+            Error::conflict(self.message)
+        } else {
+            Error::internal(self.message)
+        }
     }
 }
 
@@ -190,7 +187,7 @@ struct Entry {
     deadline: Instant,
     // Set once a worker holds transport for this ticket. Workers prepare only after it.
     claimed: bool,
-    response: Option<oneshot::Sender<io::Result<DuplexStream>>>,
+    response: Option<oneshot::Sender<Result<DuplexStream>>>,
     cancel: CancellationToken,
 }
 
@@ -234,7 +231,7 @@ pub(crate) struct Usage {
 pub(crate) struct Claimed {
     pub target: Target,
     pub access: Access,
-    pub response: oneshot::Sender<io::Result<DuplexStream>>,
+    pub response: oneshot::Sender<Result<DuplexStream>>,
     pub cancel: CancellationToken,
 }
 
@@ -299,26 +296,20 @@ impl Drop for Registration {
 }
 
 impl Broker {
-    pub(crate) fn data_permit(&self, grant: WorkspaceGrantId) -> io::Result<DataPermit> {
+    pub(crate) fn data_permit(&self, grant: WorkspaceGrantId) -> Result<DataPermit> {
         let permit = Arc::clone(self.data.get_or_init(|| {
             Arc::new(tokio::sync::Semaphore::new(
                 crate::workspace::data::GLOBAL_LIMIT,
             ))
         }))
         .try_acquire_owned()
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "workspace data capacity is unavailable",
-            )
-        })?;
+        .map_err(|_| Error::busy("workspace data capacity is unavailable"))?;
         let mut grants = self
             .data_grants
             .lock()
-            .map_err(|_| io::Error::other("workspace data admission is unavailable"))?;
+            .map_err(|_| Error::internal("workspace data admission is unavailable"))?;
         if !grants.insert(grant) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
+            return Err(Error::conflict(
                 "workspace grant already has an owned data stream",
             ));
         }
@@ -329,11 +320,11 @@ impl Broker {
         })
     }
 
-    pub(crate) fn usage(&self) -> io::Result<Usage> {
+    pub(crate) fn usage(&self) -> Result<Usage> {
         let entries = self
             .entries
             .lock()
-            .map_err(|_| io::Error::other("attachment broker lock is unavailable"))?;
+            .map_err(|_| Error::internal("attachment broker lock is unavailable"))?;
         let pending = entries
             .values()
             .filter(|e| {
@@ -375,16 +366,9 @@ impl Broker {
         self: &Arc<Self>,
         target: Target,
         operation: Operation,
-    ) -> io::Result<Channel> {
-        if serde_json::to_vec(&operation)
-            .map_err(io::Error::other)?
-            .len()
-            > super::BODY_LIMIT
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "attachment request exceeds 32 KiB",
-            ));
+    ) -> Result<Channel> {
+        if serde_json::to_vec(&operation)?.len() > super::BODY_LIMIT {
+            return Err(Error::invalid("attachment request exceeds 32 KiB"));
         }
 
         let id = Uuid::new_v4();
@@ -394,12 +378,9 @@ impl Broker {
             let mut entries = self
                 .entries
                 .lock()
-                .map_err(|_| io::Error::other("attachment broker lock is unavailable"))?;
+                .map_err(|_| Error::internal("attachment broker lock is unavailable"))?;
             if self.stop.is_cancelled() || at_capacity(&entries, target.node, operation.is_data()) {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "remote attachment capacity is unavailable",
-                ));
+                return Err(Error::busy("remote attachment capacity is unavailable"));
             }
 
             entries.insert(
@@ -430,10 +411,7 @@ impl Broker {
             Err(_) => {
                 // Expiry makes a late claim fail, so an unclaimed ticket never starts.
                 if !self.claimed(id)? {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "remote attachment capacity is unavailable; the operation was not started",
-                    ));
+                    return Err(Error::busy("remote attachment capacity is unavailable; the operation was not started"));
                 }
                 host::with_deadline(
                     PREPARE_TTL,
@@ -443,8 +421,7 @@ impl Broker {
             }
         }
         .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::ConnectionAborted,
+            Error::internal(
                 "remote attachment closed before preparation was reported; command outcome may be uncertain",
             )
         })??;
@@ -455,11 +432,11 @@ impl Broker {
         })
     }
 
-    pub(crate) fn poll(&self, session: Session, worker: &Inspection) -> io::Result<Vec<u8>> {
+    pub(crate) fn poll(&self, session: Session, worker: &Inspection) -> Result<Vec<u8>> {
         let mut entries = self
             .entries
             .lock()
-            .map_err(|_| io::Error::other("attachment broker lock is unavailable"))?;
+            .map_err(|_| Error::internal("attachment broker lock is unavailable"))?;
         let now = Instant::now();
         let mut tickets = Vec::new();
         let mut bytes = 2usize;
@@ -481,10 +458,7 @@ impl Broker {
                     continue;
                 }
 
-                let size = serde_json::to_vec(&entry.ticket)
-                    .map_err(io::Error::other)?
-                    .len()
-                    + 1;
+                let size = serde_json::to_vec(&entry.ticket)?.len() + 1;
                 if bytes + size > super::BODY_LIMIT {
                     continue;
                 }
@@ -494,44 +468,38 @@ impl Broker {
                 tickets.push(entry.ticket.clone());
             }
         }
-        serde_json::to_vec(&tickets).map_err(io::Error::other)
+        Ok(serde_json::to_vec(&tickets)?)
     }
 
-    fn claimed(&self, id: Uuid) -> io::Result<bool> {
+    fn claimed(&self, id: Uuid) -> Result<bool> {
         let entries = self
             .entries
             .lock()
-            .map_err(|_| io::Error::other("attachment broker lock is unavailable"))?;
+            .map_err(|_| Error::internal("attachment broker lock is unavailable"))?;
         Ok(entries.get(&id).is_some_and(|entry| entry.claimed))
     }
 
-    pub(crate) fn claim(&self, request: Claim) -> io::Result<Claimed> {
+    pub(crate) fn claim(&self, request: Claim) -> Result<Claimed> {
         let mut entries = self
             .entries
             .lock()
-            .map_err(|_| io::Error::other("attachment broker lock is unavailable"))?;
-        let entry = entries.get_mut(&request.ticket).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "unknown or expired attachment ticket",
-            )
-        })?;
+            .map_err(|_| Error::internal("attachment broker lock is unavailable"))?;
+        let entry = entries
+            .get_mut(&request.ticket)
+            .ok_or_else(|| Error::denied("unknown or expired attachment ticket"))?;
         if entry.session != Some(request.session)
             || entry.deadline <= Instant::now()
             || entry.ticket.target.node != request.session.node
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "attachment ticket belongs to another session or has expired",
             ));
         }
 
-        let response = entry.response.take().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "attachment ticket already claimed",
-            )
-        })?;
+        let response = entry
+            .response
+            .take()
+            .ok_or_else(|| Error::denied("attachment ticket already claimed"))?;
         entry.claimed = true;
         Ok(Claimed {
             target: entry.ticket.target.clone(),
@@ -581,7 +549,7 @@ fn at_capacity(entries: &BTreeMap<Uuid, Entry>, node: NodeId, data: bool) -> boo
             >= per_node
 }
 
-pub(crate) fn ready(store: &ControllerStore, target: &Target, access: Access) -> io::Result<bool> {
+pub(crate) fn ready(store: &ControllerStore, target: &Target, access: Access) -> Result<bool> {
     if access == Access::Management {
         let lease = store.find_management_lease(target.attempt)?;
         if lease.node != target.node
@@ -590,21 +558,20 @@ pub(crate) fn ready(store: &ControllerStore, target: &Target, access: Access) ->
             || host::unix_millis()? >= lease.intent.expires_ms
             || lease.state.released()
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "management attachment no longer belongs to an open grant",
             ));
         }
         return store
             .management_accepted(target.attempt)
-            .map_err(io::Error::from);
+            .map_err(Error::from);
     }
 
     check(store, target, access)?;
     Ok(true)
 }
 
-pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) -> io::Result<()> {
+pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) -> Result<()> {
     if access == Access::Management {
         let lease = store.find_management_lease(target.attempt)?;
         if lease.node != target.node
@@ -614,8 +581,7 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
             || lease.state.released()
             || !store.management_accepted(target.attempt)?
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "management attachment no longer belongs to an accepted grant",
             ));
         }
@@ -643,8 +609,7 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
             || !matches!(instance.observed, crate::domain::ObservedState::Running { application_ready, .. }
                 if application_ready || instance.spec.process.readiness.is_none()))
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "TCP attachment requires a declared port and ready application",
         ));
     }
@@ -663,28 +628,26 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
             .iter()
             .any(|a| a.id == target.attempt)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "attachment no longer belongs to the authorized instance and attempt",
         ));
     }
     Ok(())
 }
 
-pub(crate) fn require_capability(root: &Path, node: NodeId) -> io::Result<()> {
+pub(crate) fn require_capability(root: &Path, node: NodeId) -> Result<()> {
     if super::dispatch::placement_candidates(root, &Default::default())?
         .iter()
         .any(|n| n.node == node && n.report.has(Capability::Attachments))
     {
         return Ok(());
     }
-    Err(io::Error::new(
-        io::ErrorKind::NotConnected,
+    Err(Error::busy(
         "remote attachment requires an online worker with attachment support",
     ))
 }
 
-pub(crate) fn require_copy(root: &Path, node: NodeId) -> io::Result<()> {
+pub(crate) fn require_copy(root: &Path, node: NodeId) -> Result<()> {
     if super::dispatch::placement_candidates(root, &Default::default())?
         .iter()
         .any(|n| {
@@ -695,25 +658,16 @@ pub(crate) fn require_copy(root: &Path, node: NodeId) -> io::Result<()> {
     {
         return Ok(());
     }
-    Err(io::Error::new(
-        io::ErrorKind::NotConnected,
+    Err(Error::busy(
         "remote copy requires an online worker with copy support",
     ))
 }
 
-pub(crate) async fn read<T: serde::de::DeserializeOwned>(channel: &mut Channel) -> io::Result<T> {
-    use tokio::io::AsyncReadExt;
-    let length = channel.read_u32().await? as usize;
-    if length == 0 || length > cell_protocol::MAX_FRAME_BYTES {
-        return Err(io::Error::other("invalid remote attachment frame length"));
-    }
-
-    let mut bytes = vec![0; length];
-    channel.read_exact(&mut bytes).await?;
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
+pub(crate) async fn read<T: DeserializeOwned>(channel: &mut Channel) -> Result<T> {
+    Ok(read_frame(channel).await?)
 }
 
-pub(crate) async fn result(channel: &mut Channel) -> io::Result<cell_protocol::GuestResult> {
+pub(crate) async fn result(channel: &mut Channel) -> Result<cell_protocol::GuestResult> {
     let result: cell_protocol::GuestResult = read(channel).await?;
     result.validate()?;
     Ok(result)

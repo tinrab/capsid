@@ -1,42 +1,15 @@
-use std::{error::Error, fs, net::TcpListener, slice, time::Instant};
+use std::{fs, net::TcpListener, slice};
+
+use rcgen::KeyPair;
 
 use super::*;
 use crate::{
     cluster::{ControlTransport, Role, initialize},
     node::Ingress,
+    testing::Result,
     versions,
     workload::PublicationTarget,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
-
-#[tokio::test]
-async fn test_traffic_in_either_direction_resets_activity_and_abandoned_channels_become_idle()
--> Result {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (local, mut peer) = tokio::io::duplex(64);
-    let last = Arc::new(Mutex::new(Instant::now() - IDLE - Duration::from_secs(1)));
-    let mut tracked = Traffic {
-        inner: local,
-        last: Arc::clone(&last),
-    };
-    peer.write_all(b"input").await?;
-    let mut input = [0; 5];
-    tracked.read_exact(&mut input).await?;
-    assert_eq!(&input, b"input");
-    assert!(last.lock().map_err(|_| "activity lock failed")?.elapsed() < Duration::from_secs(1));
-    *last.lock().map_err(|_| "activity lock failed")? =
-        Instant::now() - IDLE - Duration::from_secs(1);
-    tracked.write_all(b"output").await?;
-    let mut output = [0; 6];
-    peer.read_exact(&mut output).await?;
-    assert_eq!(&output, b"output");
-    assert!(last.lock().map_err(|_| "activity lock failed")?.elapsed() < Duration::from_secs(1));
-    *last.lock().map_err(|_| "activity lock failed")? =
-        Instant::now() - IDLE - Duration::from_secs(1);
-    tokio::time::timeout(Duration::from_secs(2), idle(last)).await?;
-    Ok(())
-}
 
 #[test]
 fn test_withdrawn_targets_release_private_credentials_while_current_routes_remain_usable() -> Result
@@ -68,7 +41,7 @@ fn test_withdrawn_targets_release_private_credentials_while_current_routes_remai
     Ok(())
 }
 
-fn fixture() -> std::result::Result<(tempfile::TempDir, Configuration), Box<dyn Error>> {
+fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
     let root = tempfile::tempdir()?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint: Endpoint = listener.local_addr()?.try_into()?;
@@ -170,8 +143,7 @@ fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped
         .next()
         .ok_or("missing scoped credential")?;
     let der = pki::certificates(&credential.certificate)?;
-    let (_, parsed) =
-        x509_parser::parse_x509_certificate(der[0].as_ref()).map_err(io::Error::other)?;
+    let (_, parsed) = x509_parser::parse_x509_certificate(der[0].as_ref())?;
     let usage = parsed.extended_key_usage()?.ok_or("missing usage")?;
     assert!(usage.value.client_auth && !usage.value.server_auth);
     assert!(!parsed.is_ca());

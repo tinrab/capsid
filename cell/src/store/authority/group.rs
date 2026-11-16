@@ -38,7 +38,7 @@ impl Transport for Peers {
         node: &BasicNode,
         request: Request,
     ) -> std::io::Result<Response> {
-        crate::cluster::controllers::raft(&self.root, &node.addr, request).await
+        Ok(crate::cluster::controllers::raft(&self.root, &node.addr, request).await?)
     }
 }
 

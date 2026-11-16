@@ -1,6 +1,6 @@
 use std::{
     fs::File,
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -9,15 +9,14 @@ use serde::{Deserialize, Serialize};
 
 use super::connections;
 use crate::{
-    cluster::{Identity, dispatch::CHUNK_BYTES, private_read},
+    cluster::{Identity, dispatch::CHUNK_BYTES, private_read, transport::Route},
     domain::TransferId,
+    error::{Error, Result},
     host::StateLayout,
     image::{checksum, import_manifest, transfer_objects, valid_content_id},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::{Replicated, referenced_images},
 };
-
-pub(crate) const PATH: &str = "/controller/v1/artifact";
 
 const INTERVAL: Duration = Duration::from_secs(2);
 
@@ -30,14 +29,11 @@ pub(crate) struct Fetch {
     offset: u64,
 }
 
-pub(crate) fn serve(root: &Path, body: &[u8]) -> io::Result<Vec<u8>> {
-    let fetch: Fetch = serde_json::from_slice(body)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid artifact request"))?;
+pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
+    let fetch: Fetch =
+        serde_json::from_slice(body).map_err(|_| Error::invalid("invalid artifact request"))?;
     if !valid_content_id(&fetch.image) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid image identity",
-        ));
+        return Err(Error::invalid("invalid image identity"));
     }
 
     let directory = root.join("images").join(&fetch.image);
@@ -45,26 +41,18 @@ pub(crate) fn serve(root: &Path, body: &[u8]) -> io::Result<Vec<u8>> {
     let Some(object) = fetch.object else {
         return Ok(manifest);
     };
-    let objects = transfer_objects(&fetch.image, &manifest).map_err(io::Error::other)?;
+    let objects = transfer_objects(&fetch.image, &manifest)?;
     let spec = objects
         .iter()
         .find(|spec| spec.digest.hex() == object)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "object is outside the requested image",
-            )
-        })?;
+        .ok_or_else(|| Error::denied("object is outside the requested image"))?;
     if fetch.offset >= spec.bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "artifact offset exceeds content",
-        ));
+        return Err(Error::invalid("artifact offset exceeds content"));
     }
 
     let mut file = File::open(directory.join(&object))?;
     if file.metadata()?.len() != spec.bytes {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "cached artifact length differs from its manifest",
         ));
     }
@@ -91,10 +79,10 @@ pub(crate) async fn run(root: PathBuf) {
     }
 }
 
-async fn replicate(root: &Path) -> io::Result<()> {
+async fn replicate(root: &Path) -> Result<()> {
     let (missing, peers) = {
         let root = root.to_owned();
-        tokio::task::spawn_blocking(move || -> io::Result<_> {
+        tokio::task::spawn_blocking(move || -> Result<_> {
             let controller = Replicated::open_controller(&root.controller_db())?;
             let missing: Vec<_> = referenced_images(&controller)?
                 .into_iter()
@@ -108,8 +96,7 @@ async fn replicate(root: &Path) -> io::Result<()> {
                 .collect();
             Ok((missing, controller.peer_addresses()))
         })
-        .await
-        .map_err(io::Error::other)??
+        .await??
     };
     if missing.is_empty() || peers.is_empty() {
         return Ok(());
@@ -129,28 +116,18 @@ async fn replicate(root: &Path) -> io::Result<()> {
             }
         }
         if !fetched && let Some(error) = failure.take() {
-            return Err(io::Error::new(
-                error.kind(),
-                format!("image {image} is unavailable from every peer: {error}"),
-            ));
+            return Err(error.context(format!("image {image} is unavailable from every peer")));
         }
     }
     Ok(())
 }
 
-async fn request(
-    root: &Path,
-    identity: &Identity,
-    peer: &str,
-    fetch: &Fetch,
-) -> io::Result<Vec<u8>> {
-    let address = peer
-        .parse()
-        .map_err(|_| io::Error::new(io::ErrorKind::NotConnected, "controller address is unset"))?;
-    connections::request(root, identity, address, PATH, fetch).await
+async fn request(root: &Path, identity: &Identity, peer: &str, fetch: &Fetch) -> Result<Vec<u8>> {
+    let address = super::controller_address(peer)?;
+    connections::request(root, identity, address, Route::ControllerArtifact, fetch).await
 }
 
-async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> io::Result<()> {
+async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> Result<()> {
     let manifest = request(
         root,
         identity,
@@ -163,7 +140,7 @@ async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> io:
     )
     .await?;
     // Checks that the manifest is the one its identity names.
-    let objects = transfer_objects(image, &manifest).map_err(io::Error::other)?;
+    let objects = transfer_objects(image, &manifest)?;
     let cache = ArtifactCache::open(root);
     let transfer = TransferId::new();
     let writer = tokio::task::block_in_place(|| {
@@ -171,9 +148,7 @@ async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> io:
             transfer,
             objects.clone(),
             Some(ManifestSpec {
-                digest: format!("sha256:{image}")
-                    .parse()
-                    .map_err(io::Error::other)?,
+                digest: format!("sha256:{image}").parse()?,
                 bytes: manifest.len() as u64,
             }),
             WriterKind::Transfer,
@@ -181,10 +156,10 @@ async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> io:
     })?;
     for object in &objects {
         let existing = root.join("artifacts").join(object.digest.hex());
-        let cached = tokio::task::block_in_place(|| -> io::Result<bool> {
+        let cached = tokio::task::block_in_place(|| -> Result<bool> {
             Ok(existing.is_file()
                 && existing.metadata()?.len() == object.bytes
-                && checksum(&existing).map_err(io::Error::other)? == object.digest.hex())
+                && checksum(&existing)? == object.digest.hex())
         })?;
         if cached {
             continue;
@@ -207,8 +182,7 @@ async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> io:
             .await?;
             let expected = (object.bytes - offset).min(CHUNK_BYTES as u64) as usize;
             if bytes.len() != expected {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
+                return Err(Error::invalid(
                     "artifact chunk length differs from its manifest",
                 ));
             }
@@ -217,14 +191,14 @@ async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> io:
             offset += bytes.len() as u64;
         }
 
-        tokio::task::block_in_place(|| -> io::Result<()> {
+        tokio::task::block_in_place(|| -> Result<()> {
             staging.as_file().sync_all()?;
             // Publication verifies the object's digest.
-            writer.publish(object, staging.path())
+            Ok(writer.publish(object, staging.path())?)
         })?;
     }
-    tokio::task::block_in_place(|| -> io::Result<()> {
-        import_manifest(root, image, &manifest, &writer).map_err(io::Error::other)?;
+    tokio::task::block_in_place(|| -> Result<()> {
+        import_manifest(root, image, &manifest, &writer)?;
         writer.finish()?;
         cache.lock()?.consume(transfer)?;
         Ok(())

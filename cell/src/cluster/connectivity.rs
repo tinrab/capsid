@@ -6,7 +6,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::Endpoint;
 
-use crate::host;
+use crate::{
+    error::{Category, Result},
+    host,
+};
 
 pub(crate) fn configure_socket(socket: &tokio::net::TcpStream) -> io::Result<()> {
     let options = socket2::SockRef::from(socket);
@@ -39,9 +42,9 @@ pub enum Connectivity {
 }
 
 impl Connectivity {
-    pub fn load(root: &Path) -> io::Result<Self> {
+    pub fn load(root: &Path) -> Result<Self> {
         match super::private_read(&root.join("worker-connectivity.json")) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::ControlOnly),
+            Err(error) if error.category() == Category::NotFound => Ok(Self::ControlOnly),
             result => result,
         }
     }
@@ -51,13 +54,14 @@ impl Connectivity {
     }
 }
 
-pub(crate) async fn forward<T, F>(
+pub(crate) async fn forward<T, F, E>(
     mut stream: T,
     serve: impl FnOnce(UnixStream) -> F,
-) -> io::Result<()>
+) -> std::result::Result<(), E>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-    F: Future<Output = io::Result<()>>,
+    F: Future<Output = std::result::Result<(), E>>,
+    E: From<io::Error>,
 {
     use tokio::io::AsyncWriteExt as _;
 
@@ -95,9 +99,9 @@ where
             // whose operation has ended. A non-reading peer has a finite lease.
             finished.cancel();
             let drained = host::with_deadline(DRAIN_TIMEOUT, "outbound response drain", transfer).await?;
-            result.and(drained)
+            result.and(drained.map_err(E::from))
         },
-        result = &mut transfer => serving.await.and(result),
+        result = &mut transfer => serving.await.and(result.map_err(E::from)),
     }
 }
 
@@ -116,8 +120,7 @@ mod tests {
                 socket.write_all(&[0x5a; 16 * 1024]).await
             }),
         )
-        .await
-        .map_err(io::Error::other)?;
+        .await?;
         assert_eq!(
             result.err().map(|error| error.kind()),
             Some(io::ErrorKind::TimedOut)
@@ -141,7 +144,7 @@ mod tests {
             Ok::<_, io::Error>(response)
         };
         let (result, response) = tokio::join!(server, receive);
-        result.map_err(io::Error::other)??;
+        result??;
         assert_eq!(response?, b"finished");
         Ok(())
     }
@@ -155,8 +158,7 @@ mod tests {
                 Err(io::Error::from(io::ErrorKind::InvalidData))
             }),
         )
-        .await
-        .map_err(io::Error::other)?;
+        .await?;
         assert_eq!(
             result.err().map(|error| error.kind()),
             Some(io::ErrorKind::InvalidData)

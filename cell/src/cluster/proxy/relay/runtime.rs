@@ -13,31 +13,61 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::http::Method;
+use cell_p2p::Incoming;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::{TcpListener, TcpStream},
+    signal::unix::{SignalKind, signal},
     sync::Semaphore,
-    task::JoinSet,
+    task::{JoinError, JoinSet},
+    time::MissedTickBehavior,
 };
 
 use super::{Poll, Snapshot};
 use crate::{
     client::Stream,
     cluster::{
-        Role, connectivity, now,
+        self, Role, attachments, connectivity, ingress, now,
         p2p::{self, Network},
         peers::{self, DATA_PROTOCOL},
-        pki, private_read, transport, worker,
+        pki, private_read, private_services,
+        transport::{self, Route},
+        worker::{self, Membership},
     },
     domain::{AgentTag, NodeId, ProcessIdentity},
+    error::{Category, Error, Result},
     host::{self, StateLayout},
+    net::{ErrorLog, SESSION_LIFETIME},
     node::{Destination, Ingress},
     reason,
     store::WorkerJournal,
     versions,
 };
+
+const STATUS: &str = "relay-status.json";
+
+const MAX_CONNECTIONS: usize = 64;
+
+const MAX_WORKERS: usize = 1024;
+
+const MAX_HELLO_BYTES: usize = 64 * 1024;
+
+const RELAY_BUFFER_BYTES: usize = 8192;
+
+const RENEW_BEFORE: i64 = 3600;
+
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+const ROUTE_LEASE: Duration = Duration::from_secs(3);
+
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+
+const WORKER_PROTOCOLS: [&[u8]; 3] = [
+    attachments::direct::ALPN,
+    private_services::ALPN,
+    ingress::ALPN,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -51,7 +81,7 @@ pub enum Connectivity {
     Libp2p,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Status {
     pub node: NodeId,
 
@@ -78,11 +108,11 @@ pub struct Status {
     pub error: Option<String>,
 }
 
-pub fn status(root: &Path) -> io::Result<Status> {
+pub fn status(root: &Path) -> Result<Status> {
     let member = worker::load_membership_as(root, Role::Proxy)?;
-    let mut value: Status = private_read(&root.join("relay-status.json"))?;
+    let mut value: Status = private_read(&root.join(STATUS))?;
     if value.node != member.certificate.member.node {
-        return Err(io::Error::other("relay status belongs to another node"));
+        return Err(Error::internal("relay status belongs to another node"));
     }
 
     if value.host_boot_id != host::boot_id()? || !host::process_is_live(&value.process)? {
@@ -109,7 +139,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for Recording<T> {
         let result = Pin::new(&mut self.stream).poll_read(cx, buffer);
         if self.recording && matches!(result, TaskPoll::Ready(Ok(()))) {
             let bytes = &buffer.filled()[before..];
-            if self.bytes.len().saturating_add(bytes.len()) > 64 * 1024 {
+            if self.bytes.len().saturating_add(bytes.len()) > MAX_HELLO_BYTES {
                 return TaskPoll::Ready(Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "relay TLS hello exceeds 64 KiB",
@@ -151,15 +181,23 @@ struct RelayContext {
 
 struct Count(Arc<AtomicUsize>);
 
+impl Count {
+    fn start(active: &Arc<AtomicUsize>) -> Self {
+        active.fetch_add(1, Ordering::Relaxed);
+        Self(Arc::clone(active))
+    }
+}
+
 impl Drop for Count {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
-async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> io::Result<()> {
-    let hello = tokio::time::timeout(
-        Duration::from_secs(5),
+async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Result<()> {
+    let hello = host::with_deadline(
+        HELLO_TIMEOUT,
+        "relay TLS hello",
         tokio_rustls::LazyConfigAcceptor::new(
             rustls::server::Acceptor::default(),
             Recording {
@@ -169,19 +207,15 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> io::R
             },
         ),
     )
-    .await
-    .map_err(io::Error::other)??;
+    .await??;
     {
         let client = hello.client_hello();
         let protocols = client
             .alpn()
             .map(|protocols| protocols.collect::<Vec<_>>())
             .unwrap_or_default();
-        if !matches!(protocols.as_slice(), [only] if *only == crate::cluster::attachments::direct::ALPN
-            || *only == crate::cluster::private_services::ALPN || *only == crate::cluster::ingress::ALPN)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+        if !matches!(protocols.as_slice(), [only] if WORKER_PROTOCOLS.contains(only)) {
+            return Err(Error::denied(
                 "relay requires an authorized worker protocol",
             ));
         }
@@ -191,26 +225,21 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> io::R
         let client = hello.client_hello();
         let name = client
             .server_name()
-            .ok_or_else(|| io::Error::other("relay requires worker SNI"))?;
+            .ok_or_else(|| Error::internal("relay requires worker SNI"))?;
         let routes = context
             .routes
             .read()
-            .map_err(|_| io::Error::other("relay routes unavailable"))?;
+            .map_err(|_| Error::internal("relay routes unavailable"))?;
         let (deadline, routes) = routes
             .as_ref()
-            .ok_or_else(|| io::Error::other("relay is not authorized"))?;
+            .ok_or_else(|| Error::internal("relay is not authorized"))?;
         if Instant::now() >= *deadline {
-            return Err(io::Error::other("relay control lease expired"));
+            return Err(Error::internal("relay control lease expired"));
         }
         routes
             .iter()
             .find_map(|(node, path)| (name == pki::worker_name(*node)).then_some(*path))
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "SNI does not identify an authorized worker",
-                )
-            })?
+            .ok_or_else(|| Error::denied("SNI does not identify an authorized worker"))?
     };
     let mut upstream = p2p::connect_data(&context.root, path).await?;
     upstream.write_all(&hello.io.bytes).await?;
@@ -219,12 +248,17 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> io::R
     upstream.flush().await?;
     let prefix = hello.io.bytes.len() as u64;
     let mut socket = hello.io.stream;
-    let (sent, received) = tokio::time::timeout(
-        Duration::from_secs(24 * 3600),
-        tokio::io::copy_bidirectional_with_sizes(&mut socket, &mut upstream, 8192, 8192),
+    let (sent, received) = host::with_deadline(
+        SESSION_LIFETIME,
+        "relay session",
+        tokio::io::copy_bidirectional_with_sizes(
+            &mut socket,
+            &mut upstream,
+            RELAY_BUFFER_BYTES,
+            RELAY_BUFFER_BYTES,
+        ),
     )
-    .await
-    .map_err(io::Error::other)??;
+    .await??;
     context
         .traffic
         .0
@@ -233,13 +267,10 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> io::R
     Ok(())
 }
 
-pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
+pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
     if let Connectivity::Tcp { listen, advertise } = connectivity {
         if listen.port() == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "relay requires a nonzero listener",
-            ));
+            return Err(Error::invalid("relay requires a nonzero listener"));
         }
 
         Destination::Tcp {
@@ -249,9 +280,8 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
     }
 
     let _lock = worker::lock(root)?;
-    let mut member = worker::load_membership_as(root, Role::Proxy)?;
     if root.recovery_pending().try_exists()? || root.join("proxy-definition.json").try_exists()? {
-        return Err(io::Error::other(
+        return Err(Error::conflict(
             "finish pending recovery and use a separate identity from service proxy state",
         ));
     }
@@ -260,7 +290,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
     if definition.exists() {
         let old: Connectivity = private_read(&definition)?;
         if old != connectivity {
-            return Err(io::Error::other(
+            return Err(Error::conflict(
                 "relay bindings are immutable; enroll another identity",
             ));
         }
@@ -269,24 +299,18 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
     }
 
     let mut network = match connectivity {
-        Connectivity::Libp2p => Network::start_data(root, &member.cluster)?,
-        Connectivity::Tcp { .. } => Network::start(root, &member.cluster)?,
+        Connectivity::Libp2p => Network::start_data(root, &member_of(root)?.cluster)?,
+        Connectivity::Tcp { .. } => Network::start(root, &member_of(root)?.cluster)?,
     };
     let data_limit = match connectivity {
         Connectivity::Libp2p => network
             .as_ref()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "peer proxy requires its enrolled runtime",
-                )
-            })?
+            .ok_or_else(|| Error::invalid("peer proxy requires its enrolled runtime"))?
             .require_data()?,
         Connectivity::Tcp { .. } => 0,
     };
-    if crate::cluster::present(&root.renewal_pending())? {
+    if cluster::present(&root.renewal_pending())? {
         worker::renew_as_locked(root, Role::Proxy).await?;
-        member = worker::load_membership_as(root, Role::Proxy)?;
     }
 
     if network.is_some() {
@@ -300,109 +324,43 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
         Connectivity::Libp2p => Destination::Libp2p {
             peer: network
                 .as_ref()
-                .ok_or_else(|| io::Error::other("missing proxy peer runtime"))?
+                .ok_or_else(|| Error::internal("missing proxy peer runtime"))?
                 .peer_id()?,
         },
     };
-    let mut journal = WorkerJournal::open(&root.worker_db())?;
-    let started = journal.begin_proxy()?;
-    let agent = started.tag;
-    let mut epoch = started.controller_epoch;
     let listener = match connectivity {
         Connectivity::Tcp { listen, .. } => Some(TcpListener::bind(listen).await?),
         Connectivity::Libp2p => None,
     };
-    let routes: Routes = Arc::new(RwLock::new(None));
-    let active = Arc::new(AtomicUsize::new(0));
-    let traffic = Arc::new((AtomicU64::new(0), AtomicU64::new(0)));
-    let permits = Arc::new(Semaphore::new(64));
-    let forwarding = RelayContext {
-        root: root.to_owned(),
-        routes: Arc::clone(&routes),
-        traffic: Arc::clone(&traffic),
+    let mut relay = Relay::start(root, destination)?;
+    let mut connections = Connections {
+        set: JoinSet::new(),
+        permits: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+        context: RelayContext {
+            root: root.to_owned(),
+            routes: Arc::clone(&relay.routes),
+            traffic: Arc::clone(&relay.traffic),
+        },
+        active: Arc::clone(&relay.active),
+        data_limit,
     };
-    let mut connections = JoinSet::new();
-    let mut status = Status {
-        node: member.certificate.member.node,
-        agent,
-        host_boot_id: host::boot_id()?,
-        process: host::process_identity(std::process::id())?,
-        destination,
-        controller_epoch: epoch,
-        connected: false,
-        workers: 0,
-        connections: 0,
-        bytes_from_clients: 0,
-        bytes_from_workers: 0,
-        error: None,
-    };
-    host::atomic_json(&root.join("relay-status.json"), &status)?;
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    let mut tick = tokio::time::interval(Duration::from_millis(500));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut sequence = NonZeroU64::MIN;
-    let mut pending: Option<Poll> = None;
-    let mut acknowledged = BTreeMap::new();
-    let mut connection_errors = 0usize;
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut tick = tokio::time::interval(POLL_INTERVAL);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let serving = async {
         loop {
             tokio::select! {
-                Some(result)=connections.join_next(),if !connections.is_empty()=>{
-                    report_connection(result, &mut connection_errors);
-                },
-                accepted=accept(&listener)=>{
-                    let socket=accepted?;
-                    while let Some(result) = connections.try_join_next() { report_connection(result, &mut connection_errors); }
-                    connectivity::configure_socket(&socket)?;
-                    if let Ok(permit)=Arc::clone(&permits).try_acquire_owned() {
-                        let context=forwarding.clone(); let count=Arc::clone(&active); count.fetch_add(1,Ordering::Relaxed);
-                        connections.spawn(async move { let _permit=permit; let _count=Count(count); forward(socket,context).await });
-                    }
-                },
-                incoming=p2p::incoming(&mut network)=>{
-                    let incoming=incoming.ok_or_else(||io::Error::other("proxy peer runtime stopped"))?;
-                    while let Some(result) = connections.try_join_next() { report_connection(result, &mut connection_errors); }
-                    if !incoming.management || incoming.protocol!=DATA_PROTOCOL || data_limit==0 || connections.len()>=data_limit {continue;}
-                    if let Ok(permit)=Arc::clone(&permits).try_acquire_owned() {
-                        let context=forwarding.clone();let count=Arc::clone(&active); count.fetch_add(1,Ordering::Relaxed);
-                        let root=root.to_owned();
-                        connections.spawn(async move {
-                            let _permit=permit;let _count=Count(count);
-                            p2p::with_authority(&root,Role::Proxy,incoming.peer, |origin| async move { origin.controller()?; forward(incoming.stream,context).await }).await
-                        });
-                    }
-                },
-                _=tick.tick()=>{
-                    if member.certificate.member.expires_at <= now()? + 3600 {
-                        worker::renew_as_locked(root,Role::Proxy).await?;
-                        member=worker::load_membership_as(root,Role::Proxy)?;
-                    }
-                    let request=pending.get_or_insert_with(||Poll {version:versions::CLUSTER,agent,sequence,last_controller_epoch:epoch,destination,workers:acknowledged.clone()});
-                    let response=transport::request::<Snapshot>(&member.cluster,Some((&member.certificate.certificate,&member.key)),Method::POST,"/proxy/v1/relay",request).await;
-                    match response {
-                        Ok(snapshot)=>{
-                            if snapshot.version!=versions::CLUSTER || snapshot.node!=status.node || snapshot.epoch.get()<epoch {
-                                return Err(io::Error::other("relay response changed identity or moved backwards"));
-                            }
-                            for ingress in snapshot.workers.values() { ingress.validate()?; }
-                            journal.accept_controller_epoch(snapshot.epoch)?;
-                            epoch=snapshot.epoch.get(); status.controller_epoch=epoch;
-                            if snapshot.workers.len()>1024 {return Err(io::Error::other("attachment worker map exceeds capacity"));}
-                            acknowledged=snapshot.workers.clone();
-                            status.workers=snapshot.workers.len(); status.connected=true; status.error=None;
-                            *routes.write().map_err(|_|io::Error::other("relay routes unavailable"))?=Some((Instant::now()+Duration::from_secs(3),snapshot.workers));
-                            sequence=NonZeroU64::new(sequence.get().checked_add(1).ok_or_else(||io::Error::other("relay sequence exhausted"))?).ok_or_else(||io::Error::other("relay sequence exhausted"))?;
-                            pending=None;
-                        },
-                        Err(error) if matches!(error.kind(),io::ErrorKind::PermissionDenied|io::ErrorKind::InvalidInput|io::ErrorKind::AlreadyExists)=>return Err(error),
-                        Err(error)=>{status.connected=false;status.error=Some(reason::of(&error));}
-                    }
-                    status.connections=active.load(Ordering::Relaxed);
-                    status.bytes_from_clients=traffic.0.load(Ordering::Relaxed);
-                    status.bytes_from_workers=traffic.1.load(Ordering::Relaxed);
-                    host::atomic_json(&root.join("relay-status.json"),&status)?;
+                Some(result) = connections.set.join_next(), if !connections.set.is_empty() => {
+                    report_connection(result);
                 }
+                accepted = accept(listener.as_ref()) => connections.serve_tcp(accepted?)?,
+                incoming = p2p::incoming(&mut network) => {
+                    let incoming =
+                        incoming.ok_or_else(|| Error::internal("proxy peer runtime stopped"))?;
+                    connections.serve_peer(incoming);
+                }
+                _ = tick.tick() => relay.tick().await?,
             }
         }
     };
@@ -413,29 +371,227 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
         _ = interrupt.recv() => Ok(()),
         result = serving => result,
     };
-    connections.abort_all();
-    while connections.join_next().await.is_some() {}
-    status.connected = false;
-    status.connections = 0;
-    if let Err(error) = &result {
-        status.error = Some(reason::of(&error));
-    }
-
-    host::atomic_json(&root.join("relay-status.json"), &status)?;
+    connections.set.shutdown().await;
+    relay.stop(&result)?;
     Network::finish(network, result).await
 }
 
-fn report_connection(result: Result<io::Result<()>, tokio::task::JoinError>, errors: &mut usize) {
-    if let Err(error) = result.map_err(io::Error::other).and_then(|value| value) {
-        if *errors < 16 {
-            eprintln!("relay connection: {}", reason::for_log(&error));
+fn member_of(root: &Path) -> Result<Membership> {
+    worker::load_membership_as(root, Role::Proxy)
+}
+
+struct Relay<'a> {
+    root: &'a Path,
+    member: Membership,
+    journal: WorkerJournal,
+    agent: AgentTag,
+    epoch: u64,
+    sequence: NonZeroU64,
+    pending: Option<Poll>,
+    acknowledged: BTreeMap<NodeId, Ingress>,
+    status: Status,
+    routes: Routes,
+    active: Arc<AtomicUsize>,
+    traffic: Arc<(AtomicU64, AtomicU64)>,
+}
+
+impl<'a> Relay<'a> {
+    fn start(root: &'a Path, destination: Destination) -> Result<Self> {
+        let member = member_of(root)?;
+        let mut journal = WorkerJournal::open(&root.worker_db())?;
+        let started = journal.begin_proxy()?;
+        let status = Status {
+            node: member.certificate.member.node,
+            agent: started.tag,
+            host_boot_id: host::boot_id()?,
+            process: host::process_identity(std::process::id())?,
+            destination,
+            controller_epoch: started.controller_epoch,
+            connected: false,
+            workers: 0,
+            connections: 0,
+            bytes_from_clients: 0,
+            bytes_from_workers: 0,
+            error: None,
+        };
+        let relay = Self {
+            root,
+            member,
+            journal,
+            agent: started.tag,
+            epoch: started.controller_epoch,
+            sequence: NonZeroU64::MIN,
+            pending: None,
+            acknowledged: BTreeMap::new(),
+            status,
+            routes: Arc::new(RwLock::new(None)),
+            active: Arc::new(AtomicUsize::new(0)),
+            traffic: Arc::new((AtomicU64::new(0), AtomicU64::new(0))),
+        };
+        relay.save()?;
+        Ok(relay)
+    }
+
+    async fn tick(&mut self) -> Result<()> {
+        if self.member.certificate.member.expires_at <= now()? + RENEW_BEFORE {
+            worker::renew_as_locked(self.root, Role::Proxy).await?;
+            self.member = member_of(self.root)?;
         }
 
-        *errors = errors.saturating_add(1);
+        let request = self.pending.get_or_insert_with(|| Poll {
+            version: versions::CLUSTER,
+            agent: self.agent,
+            sequence: self.sequence,
+            last_controller_epoch: self.epoch,
+            destination: self.status.destination,
+            workers: self.acknowledged.clone(),
+        });
+        let response = transport::request::<Snapshot>(
+            &self.member.cluster,
+            Some(self.member.credentials()),
+            Route::ProxyRelay,
+            request,
+        )
+        .await;
+        match response {
+            Ok(snapshot) => self.apply(snapshot)?,
+            Err(error)
+                if matches!(
+                    error.category(),
+                    Category::PermissionDenied | Category::InvalidInput | Category::Conflict
+                ) =>
+            {
+                return Err(error);
+            }
+            Err(error) => {
+                self.status.connected = false;
+                self.status.error = Some(reason::of(&error));
+            }
+        }
+        self.save()
+    }
+
+    fn apply(&mut self, snapshot: Snapshot) -> Result<()> {
+        if snapshot.version != versions::CLUSTER
+            || snapshot.node != self.status.node
+            || snapshot.epoch.get() < self.epoch
+        {
+            return Err(Error::internal(
+                "relay response changed identity or moved backwards",
+            ));
+        }
+
+        for ingress in snapshot.workers.values() {
+            ingress.validate()?;
+        }
+
+        if snapshot.workers.len() > MAX_WORKERS {
+            return Err(Error::internal("attachment worker map exceeds capacity"));
+        }
+
+        self.journal.accept_controller_epoch(snapshot.epoch)?;
+        self.epoch = snapshot.epoch.get();
+        self.status.controller_epoch = self.epoch;
+        self.acknowledged.clone_from(&snapshot.workers);
+        self.status.workers = snapshot.workers.len();
+        self.status.connected = true;
+        self.status.error = None;
+        *self
+            .routes
+            .write()
+            .map_err(|_| Error::internal("relay routes unavailable"))? =
+            Some((Instant::now() + ROUTE_LEASE, snapshot.workers));
+        self.sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or_else(|| Error::internal("relay sequence exhausted"))?;
+        self.pending = None;
+        Ok(())
+    }
+
+    fn save(&self) -> Result<()> {
+        let mut status = self.status.clone();
+        status.connections = self.active.load(Ordering::Relaxed);
+        status.bytes_from_clients = self.traffic.0.load(Ordering::Relaxed);
+        status.bytes_from_workers = self.traffic.1.load(Ordering::Relaxed);
+        Ok(host::atomic_json(&self.root.join(STATUS), &status)?)
+    }
+
+    fn stop(&mut self, result: &Result<()>) -> Result<()> {
+        self.status.connected = false;
+        if let Err(error) = result {
+            self.status.error = Some(reason::of(error));
+        }
+
+        self.active.store(0, Ordering::Relaxed);
+        self.save()
     }
 }
 
-async fn accept(listener: &Option<TcpListener>) -> io::Result<TcpStream> {
+struct Connections {
+    set: JoinSet<Result<()>>,
+    permits: Arc<Semaphore>,
+    context: RelayContext,
+    active: Arc<AtomicUsize>,
+    data_limit: usize,
+}
+
+impl Connections {
+    fn collect(&mut self) {
+        while let Some(result) = self.set.try_join_next() {
+            report_connection(result);
+        }
+    }
+
+    fn serve_tcp(&mut self, socket: TcpStream) -> Result<()> {
+        self.collect();
+        connectivity::configure_socket(&socket)?;
+        let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
+            return Ok(());
+        };
+        let (context, count) = (self.context.clone(), Count::start(&self.active));
+        self.set.spawn(async move {
+            let _held = (permit, count);
+            forward(socket, context).await
+        });
+        Ok(())
+    }
+
+    fn serve_peer(&mut self, incoming: Incoming) {
+        self.collect();
+        if !incoming.management
+            || incoming.protocol != DATA_PROTOCOL
+            || self.data_limit == 0
+            || self.set.len() >= self.data_limit
+        {
+            return;
+        }
+
+        let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
+            return;
+        };
+        let (context, count) = (self.context.clone(), Count::start(&self.active));
+        self.set.spawn(async move {
+            let _held = (permit, count);
+            let root = context.root.clone();
+            p2p::with_authority(&root, Role::Proxy, incoming.peer, |origin| async move {
+                origin.controller()?;
+                forward(incoming.stream, context).await
+            })
+            .await
+        });
+    }
+}
+
+static CONNECTION_ERRORS: ErrorLog = ErrorLog::new("relay connection");
+
+fn report_connection(result: std::result::Result<Result<()>, JoinError>) {
+    if let Err(error) = result.map_err(Error::from).flatten() {
+        CONNECTION_ERRORS.report(&error);
+    }
+}
+
+async fn accept(listener: Option<&TcpListener>) -> io::Result<TcpStream> {
     match listener {
         Some(listener) => listener.accept().await.map(|(socket, _)| socket),
         None => future::pending().await,

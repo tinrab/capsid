@@ -1,18 +1,18 @@
-use std::{io, path::Path};
+use std::path::Path;
 
 use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
-use super::denied;
 use crate::{
     cluster::{self, Role, private_read, worker},
     domain::{ClusterId, NodeId},
+    error::{Error, Result},
     host,
     host::StateLayout,
     versions,
 };
 
-pub fn configure_profile(root: &Path, profile: &Config) -> io::Result<cell_p2p::MemoryReservation> {
+pub fn configure_profile(root: &Path, profile: &Config) -> Result<cell_p2p::MemoryReservation> {
     let _node = worker::lock(root)?;
     let directory = root.join("peer");
     let _store = IdentityStore::open(&directory)?;
@@ -45,7 +45,7 @@ pub fn configure_profile(root: &Path, profile: &Config) -> io::Result<cell_p2p::
     Ok(prepared.memory)
 }
 
-fn peer_data_selected(root: &Path) -> io::Result<bool> {
+fn peer_data_selected(root: &Path) -> Result<bool> {
     Ok(matches!(
         cluster::connectivity::Connectivity::load(root)?,
         cluster::connectivity::Connectivity::Libp2p
@@ -73,7 +73,7 @@ pub fn activate(
     expected: PeerId,
     identity_directory: &Path,
     role: Role,
-) -> io::Result<Activation> {
+) -> Result<Activation> {
     let _node = worker::lock(root)?;
     let membership = worker::load_membership_as(root, role)?;
     let directory = root.join("peer");
@@ -82,12 +82,14 @@ pub fn activate(
     let replacement = Identity::load(identity_directory)?;
     let peer = replacement.peer_id();
     if peer == expected {
-        return Err(denied("peer activation requires a different identity"));
+        return Err(Error::denied(
+            "peer activation requires a different identity",
+        ));
     }
 
     let mut config: Config = private_read(&directory.join("config.json"))?;
     cluster::p2p::validate_profile(&mut config, &membership.cluster, peer, false)?;
-    config.memory_reservation().map_err(io::Error::other)?;
+    config.memory_reservation()?;
     let desired = Activation {
         version: versions::STATE,
         cluster: membership.cluster.id,
@@ -108,12 +110,12 @@ pub fn activate(
             || previous.node != desired.node
             || previous.role != role
         {
-            return Err(denied(
+            return Err(Error::denied(
                 "peer activation belongs to another node, role, cluster, or format",
             ));
         }
         if previous != &desired && previous.peer != current {
-            return Err(denied(
+            return Err(Error::denied(
                 "resume the pending peer activation before choosing another key",
             ));
         }
@@ -121,12 +123,12 @@ pub fn activate(
 
     if current == peer {
         if retained.as_ref() != Some(&desired) {
-            return Err(denied(
+            return Err(Error::denied(
                 "installed peer key has no matching activation receipt",
             ));
         }
     } else if current != expected {
-        return Err(denied(
+        return Err(Error::denied(
             "retained peer key differs from the expected identity",
         ));
     }
@@ -138,7 +140,7 @@ pub fn activate(
     Ok(desired)
 }
 
-pub(crate) fn check_start(root: &Path, cluster: ClusterId, peer: PeerId) -> io::Result<()> {
+pub(crate) fn check_start(root: &Path, cluster: ClusterId, peer: PeerId) -> Result<()> {
     let path = root.join("peer-activation.json");
     if cluster::present(&path)? {
         let activation: Activation = private_read(&path)?;
@@ -146,7 +148,7 @@ pub(crate) fn check_start(root: &Path, cluster: ClusterId, peer: PeerId) -> io::
             || activation.cluster != cluster
             || activation.peer != peer
         {
-            return Err(denied(
+            return Err(Error::denied(
                 "finish the retained peer activation before starting networking",
             ));
         }

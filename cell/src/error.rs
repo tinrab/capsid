@@ -291,6 +291,14 @@ impl Error {
         }
     }
 
+    pub fn context(self, message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Context {
+            category: self.category(),
+            message: message.into(),
+            source: Box::new(self),
+        }
+    }
+
     pub fn category(&self) -> Category {
         match self {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
@@ -356,6 +364,24 @@ impl From<io::Error> for Error {
 impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
         Self::Io(error.into())
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Store(error.into())
+    }
+}
+
+impl From<std::num::TryFromIntError> for Error {
+    fn from(error: std::num::TryFromIntError) -> Self {
+        Self::internal("integer is out of range").with_source(error)
+    }
+}
+
+impl From<tokio::task::JoinError> for Error {
+    fn from(error: tokio::task::JoinError) -> Self {
+        Self::internal("background task failed").with_source(error)
     }
 }
 

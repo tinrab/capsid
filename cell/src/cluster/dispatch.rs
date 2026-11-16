@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
-    fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom},
     num::NonZeroU64,
     path::Path,
     sync::Arc,
@@ -9,12 +9,22 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{Identity, registry::Registry, sessions::Session};
+use super::{
+    Identity,
+    attachments::{self, Access, Broker, Target, direct},
+    egress, guest as guest_calls, private_services,
+    proxy::routes as proxy_routes,
+    registry::Registry,
+    secret_environment,
+    sessions::Session,
+    workspaces,
+};
 use crate::{
     domain::{AttemptId, DesiredState, InstanceId, NodeId},
+    error::{Error, Result},
     execution::{Delivery, Observation, Receipt},
-    guest, host,
-    node::Capability,
+    guest, host, image,
+    node::{Capability, Inspection},
     placement::{self, Candidate},
     private_network::Network,
     remote_management::Desired,
@@ -83,67 +93,60 @@ pub(crate) struct Asset {
     pub offset: u64,
 }
 
-pub(crate) enum Request {
+pub(crate) struct Caller {
+    pub(crate) peer: String,
+    pub(crate) epoch: NonZeroU64,
+}
+
+pub(crate) enum Call {
     Egress {
-        peer: String,
-        epoch: NonZeroU64,
-        body: Vec<u8>,
-        credential: bool,
+        request: Box<egress::Request>,
+        channel: egress::Channel,
     },
-    WorkspaceData {
-        peer: String,
-        epoch: NonZeroU64,
-        body: Vec<u8>,
+    WorkspaceData(workspaces::Request),
+    PrivateServices(private_services::Request),
+    SecretEnvironment(secret_environment::Request),
+    Guest(guest_calls::Request),
+    DirectAttachment {
+        request: direct::Request,
+        broker: Arc<Broker>,
+    },
+    ProxyRoutes(proxy_routes::Poll),
+    ProxyClose(proxy_routes::Close),
+    Poll(Box<Poll>),
+    Asset(Asset),
+}
+
+impl Call {
+    #[cfg(feature = "fault-injection")]
+    pub(crate) fn termination(&self) -> Option<AttemptId> {
+        match self {
+            Self::Egress { request, .. } => match &request.action {
+                egress::Action::Terminated { owner, .. } => Some(owner.attempt),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+pub(crate) enum Request {
+    Worker {
+        caller: Caller,
+        call: Call,
     },
     WorkspaceDataCheck {
         peer: String,
         source: Source,
         node: NodeId,
     },
-    PrivateServices {
-        peer: String,
-        epoch: NonZeroU64,
-        body: Vec<u8>,
-    },
-    SecretEnvironment {
-        peer: String,
-        epoch: NonZeroU64,
-        body: Vec<u8>,
-    },
-    Guest {
-        peer: String,
-        epoch: NonZeroU64,
-        body: Vec<u8>,
-    },
-    DirectAttachment {
-        peer: String,
-        epoch: NonZeroU64,
-        body: Vec<u8>,
-        broker: Arc<super::attachments::Broker>,
-    },
-    ProxyRoutes {
-        peer: String,
-        epoch: NonZeroU64,
-        body: Vec<u8>,
-        closing: bool,
-    },
     AttachmentCheck {
-        target: super::attachments::Target,
-        access: super::attachments::Access,
-    },
-    Poll {
-        peer: String,
-        epoch: NonZeroU64,
-        body: Vec<u8>,
-    },
-    Asset {
-        peer: String,
-        epoch: NonZeroU64,
-        body: Vec<u8>,
+        target: Target,
+        access: Access,
     },
 }
 
-pub(crate) fn require_worker(root: &Path, node: NodeId) -> io::Result<()> {
+pub(crate) fn require_worker(root: &Path, node: NodeId) -> Result<()> {
     require_capability(root, node)
 }
 
@@ -151,13 +154,10 @@ fn management_grant(
     store: &ControllerStore,
     node: NodeId,
     id: AttemptId,
-) -> io::Result<ManagementLease> {
+) -> Result<ManagementLease> {
     let lease = store.find_management_lease(id).map_err(|error| {
         if matches!(error, StoreError::NotFound { .. }) {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "management artifact has no accepted grant",
-            )
+            Error::denied("management artifact has no accepted grant")
         } else {
             error.into()
         }
@@ -168,70 +168,58 @@ fn management_grant(
         || lease.state.terminated()
         || !store.management_accepted(id)?
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "management artifact requires a live accepted grant",
         ));
     }
     Ok(lease)
 }
 
-pub(crate) fn require_secret_worker(root: &Path, node: NodeId) -> io::Result<()> {
+pub(crate) fn require_secret_worker(root: &Path, node: NodeId) -> Result<()> {
     require_worker(root, node)?;
     let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
     let registry = Registry::open(&root.join("cluster"), &identity)?;
-    let capable: bool = registry
-        .connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND
+    let capable: bool = registry.connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND
             EXISTS(SELECT 1 FROM
             json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE
             value='secret_environment'))",
-            [node.to_string()],
-            |row| row.get(0),
-        )
-        .map_err(io::Error::other)?;
+        [node.to_string()],
+        |row| row.get(0),
+    )?;
     if !capable {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
+        return Err(Error::unsupported(
             "target worker does not support managed secret environments",
         ));
     }
     Ok(())
 }
 
-fn require_capability(root: &Path, node: NodeId) -> io::Result<()> {
+fn require_capability(root: &Path, node: NodeId) -> Result<()> {
     let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
     let registry = Registry::open(&root.join("cluster"), &identity)?;
-    let allowed: bool = registry
-        .connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1 AND role='worker' AND revoked=0)",
-            [node.to_string()],
-            |r| r.get(0),
-        )
-        .map_err(io::Error::other)?;
-    let capable: bool = registry
-        .connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND
+    let allowed: bool = registry.connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1 AND role='worker' AND revoked=0)",
+        [node.to_string()],
+        |r| r.get(0),
+    )?;
+    let capable: bool = registry.connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND
         EXISTS(SELECT 1 FROM
         json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE
         value='execution'))",
-            [node.to_string()],
-            |r| r.get(0),
-        )
-        .map_err(io::Error::other)?;
+        [node.to_string()],
+        |r| r.get(0),
+    )?;
     if !allowed || !capable {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "target requires an enrolled active worker running the execution-capable agent",
         ));
     }
     Ok(())
 }
 
-pub(crate) fn worker_inventory(root: &Path) -> io::Result<Option<(u64, Vec<super::Node>)>> {
+pub(crate) fn worker_inventory(root: &Path) -> Result<Option<(u64, Vec<super::Node>)>> {
     let path = root.join("cluster/identity.json");
     if !path.try_exists()? {
         return Ok(None);
@@ -239,17 +227,14 @@ pub(crate) fn worker_inventory(root: &Path) -> io::Result<Option<(u64, Vec<super
 
     let identity: Identity = super::private_read(&path)?;
     let registry = Registry::open(&root.join("cluster"), &identity)?;
-    let generation: i64 = registry
-        .connection
-        .query_row(
-            "SELECT generation FROM controller_epoch WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(io::Error::other)?;
-    let generation = u64::try_from(generation).map_err(io::Error::other)?;
+    let generation: i64 = registry.connection.query_row(
+        "SELECT generation FROM controller_epoch WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
+    let generation = u64::try_from(generation)?;
     let epoch = NonZeroU64::new(generation)
-        .ok_or_else(|| io::Error::other("cluster listener has no accepted incarnation"))?;
+        .ok_or_else(|| Error::internal("cluster listener has no accepted incarnation"))?;
     let nodes = registry.nodes(epoch, host::boot_time()?.millis)?;
     Ok(Some((generation, nodes)))
 }
@@ -257,12 +242,9 @@ pub(crate) fn worker_inventory(root: &Path) -> io::Result<Option<(u64, Vec<super
 pub(crate) fn placement_candidates(
     root: &Path,
     labels: &BTreeMap<String, String>,
-) -> io::Result<Vec<Candidate>> {
+) -> Result<Vec<Candidate>> {
     let (_, nodes) = worker_inventory(root)?.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "cluster placement requires cell cluster init and an enrolled online worker",
-        )
+        Error::busy("cluster placement requires cell cluster init and an enrolled online worker")
     })?;
     Ok(nodes
         .into_iter()
@@ -286,33 +268,23 @@ pub(crate) fn execute(
     store: &mut ControllerStore,
     request: Request,
     secret_key: Option<&HostKey>,
-) -> io::Result<Vec<u8>> {
+) -> Result<Vec<u8>> {
     let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
     let mut registry = Registry::open(&root.join("cluster"), &identity)?;
     match request {
-        Request::Egress {
-            peer,
-            epoch,
-            body,
-            credential,
-        } => super::egress::execute(
-            store,
-            &mut registry,
-            &peer,
-            epoch,
-            &body,
-            credential,
-            secret_key,
-        ),
-        Request::WorkspaceData { peer, epoch, body } => {
-            let (plan, _, _) =
-                super::workspaces::execute(root, store, &mut registry, &peer, epoch, &body)?;
-            Ok(plan)
+        Request::Worker { caller, call } => {
+            let worker = Worker {
+                root,
+                identity: &identity,
+                registry: &mut registry,
+                store,
+                caller: &caller,
+            };
+            worker.execute(call, secret_key)
         }
         Request::WorkspaceDataCheck { peer, source, node } => {
             if registry.authenticate(&peer, super::now()?)?.node != node {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
+                return Err(Error::denied(
                     "workspace source credential changed its node",
                 ));
             }
@@ -320,14 +292,73 @@ pub(crate) fn execute(
             data::authorize(store, source, Some(node), false)?;
             Ok(Vec::new())
         }
-        Request::PrivateServices { peer, epoch, body } => {
-            super::private_services::execute(root, store, &mut registry, &peer, epoch, &body)
+        Request::AttachmentCheck { target, access } => {
+            attachments::check(store, &target, access)?;
+            Ok(Vec::new())
         }
-        Request::Guest { peer, epoch, body } => {
-            let request: super::guest::Request = serde_json::from_slice(&body).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid guest request")
-            })?;
-            registry.with_execution(&peer, request.session, epoch, |_| {
+    }
+}
+
+struct Worker<'a, 'r> {
+    root: &'a Path,
+    identity: &'a Identity,
+    registry: &'a mut Registry<'r>,
+    store: &'a mut ControllerStore,
+    caller: &'a Caller,
+}
+
+impl Worker<'_, '_> {
+    fn execute(self, call: Call, secret_key: Option<&HostKey>) -> Result<Vec<u8>> {
+        let Caller { peer, epoch } = self.caller;
+        let (peer, epoch) = (peer.as_str(), *epoch);
+        match call {
+            Call::Egress { request, channel } => egress::execute(
+                self.store,
+                self.registry,
+                peer,
+                epoch,
+                *request,
+                channel,
+                secret_key,
+            ),
+            Call::WorkspaceData(request) => {
+                let (plan, _, _) = workspaces::execute(
+                    self.root,
+                    self.store,
+                    self.registry,
+                    peer,
+                    epoch,
+                    request,
+                )?;
+                Ok(plan)
+            }
+            Call::PrivateServices(request) => private_services::execute(
+                self.root,
+                self.store,
+                self.registry,
+                peer,
+                epoch,
+                request,
+            ),
+            Call::Guest(request) => self.guest(request),
+            Call::SecretEnvironment(request) => self.secret_environment(request, secret_key),
+            Call::DirectAttachment { request, broker } => self.direct_attachment(&request, &broker),
+            Call::ProxyRoutes(request) => {
+                proxy_routes::execute(self.root, self.store, self.registry, peer, epoch, request)
+            }
+            Call::ProxyClose(request) => proxy_routes::close(self.registry, peer, request),
+            Call::Poll(request) => self.poll(*request),
+            Call::Asset(request) => self.asset(&request),
+        }
+    }
+
+    fn guest(self, request: guest_calls::Request) -> Result<Vec<u8>> {
+        let (root, store) = (self.root, self.store);
+        self.registry.with_execution(
+            &self.caller.peer,
+            request.session,
+            self.caller.epoch,
+            |_| {
                 let reply = guest::execute(
                     root,
                     store,
@@ -335,21 +366,24 @@ pub(crate) fn execute(
                     &request.call,
                     host::unix_millis()?,
                 )?;
-                serde_json::to_vec(&reply).map_err(io::Error::other)
-            })
-        }
-        Request::SecretEnvironment { peer, epoch, body } => {
-            let request: super::secret_environment::Request = serde_json::from_slice(&body)
-                .map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "invalid secret environment request",
-                    )
-                })?;
-            registry.with_execution(&peer, request.session, epoch, |report| {
+                Ok(serde_json::to_vec(&reply)?)
+            },
+        )
+    }
+
+    fn secret_environment(
+        self,
+        request: secret_environment::Request,
+        secret_key: Option<&HostKey>,
+    ) -> Result<Vec<u8>> {
+        let store = self.store;
+        self.registry.with_execution(
+            &self.caller.peer,
+            request.session,
+            self.caller.epoch,
+            |report| {
                 if !report.has(Capability::SecretEnvironment) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
+                    return Err(Error::denied(
                         "worker has no managed environment capability",
                     ));
                 }
@@ -367,253 +401,233 @@ pub(crate) fn execute(
                     &instance.spec.argv,
                     &instance.spec.process,
                 )?;
-                Ok(secrets::encode_launch_environment(
-                    instance.id,
-                    instance.attempt,
-                    &environment,
-                )?)
-            })
-        }
-        Request::DirectAttachment {
-            peer,
-            epoch,
-            body,
-            broker,
-        } => {
-            use super::attachments::{self, direct};
-            let request: direct::Request =
-                serde_json::from_slice(&body).map_err(io::Error::other)?;
-            let (target, access, plan) =
-                registry.with_execution(&peer, request.session, epoch, |_| {
-                    broker.direct_target(&request)
+                secrets::encode_launch_environment(instance.id, instance.attempt, &environment)
+            },
+        )
+    }
+
+    fn direct_attachment(self, request: &direct::Request, broker: &Broker) -> Result<Vec<u8>> {
+        let Caller { peer, epoch } = self.caller;
+        let (target, access, plan) =
+            self.registry
+                .with_execution(peer, request.session, *epoch, |_| {
+                    broker.direct_target(request)
                 })?;
-            registry.with_attachment_execution(
-                &peer,
-                request.session,
-                epoch,
-                if matches!(request.action, direct::Action::Close) {
-                    None
-                } else {
-                    Some(&plan)
-                },
-                |report| {
-                    if !report.has(Capability::DirectAttachments) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "worker does not advertise direct attachments",
-                        ));
-                    }
-
-                    let ready = if matches!(request.action, direct::Action::Close) {
-                        true
-                    } else {
-                        attachments::ready(store, &target, access)?
-                    };
-                    serde_json::to_vec(&broker.direct_apply(&request, ready)?)
-                        .map_err(io::Error::other)
-                },
-            )
-        }
-        Request::ProxyRoutes {
+        let closing = matches!(request.action, direct::Action::Close);
+        let store = self.store;
+        self.registry.with_attachment_execution(
             peer,
-            epoch,
-            body,
-            closing,
-        } => {
-            super::proxy::routes::execute(root, store, &mut registry, &peer, epoch, &body, closing)
-        }
-        Request::AttachmentCheck { target, access } => {
-            super::attachments::check(store, &target, access)?;
-            Ok(Vec::new())
-        }
-        Request::Poll { peer, epoch, body } => {
-            let request: Poll = serde_json::from_slice(&body).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid execution poll")
-            })?;
-            registry.with_execution(&peer, request.session, epoch, |report| {
-                let volumes = if let Some(facts) = &request.volumes {
-                    if !report.has(Capability::RemoteVolumes) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "worker has no volume capability",
-                        ));
-                    }
+            request.session,
+            *epoch,
+            (!closing).then_some(&plan),
+            |report| {
+                if !report.has(Capability::DirectAttachments) {
+                    return Err(Error::denied(
+                        "worker does not advertise direct attachments",
+                    ));
+                }
 
-                    let snapshot = store.volume_snapshot(identity.info.id, request.session.node)?;
-                    store.observe_volumes(&snapshot, facts)?;
-                    let snapshot = store.volume_snapshot(identity.info.id, request.session.node)?;
-                    (facts.digest.as_deref() != Some(remote_volumes::digest(&snapshot)?.as_str()))
-                        .then_some(snapshot)
-                } else {
-                    None
-                };
-                let delivery =
-                    store.worker_command(request.session.node, request.receipt.as_ref())?;
-                let acknowledged = if let Some(observation) = request.observation {
-                    store.worker_observation(request.session.node, &observation)?;
+                let ready = closing || attachments::ready(store, &target, access)?;
+                Ok(serde_json::to_vec(&broker.direct_apply(request, ready)?)?)
+            },
+        )
+    }
+
+    fn poll(self, request: Poll) -> Result<Vec<u8>> {
+        let Self {
+            root,
+            identity,
+            registry,
+            store,
+            caller,
+        } = self;
+        let node = request.session.node;
+        registry.with_execution(&caller.peer, request.session, caller.epoch, |report| {
+            let volumes = match &request.volumes {
+                Some(facts) => volume_snapshot(store, identity, node, report, facts)?,
+                None => None,
+            };
+            let delivery = store.worker_command(node, request.receipt.as_ref())?;
+            let acknowledged = match &request.observation {
+                Some(observation) => {
+                    store.worker_observation(node, observation)?;
                     Some(ObservationAck {
                         instance: observation.instance.id,
                         attempt: observation.instance.attempt,
                         sequence: observation.sequence,
                     })
-                } else {
-                    None
-                };
-                let image_id = request.image.or_else(|| {
-                    delivery
-                        .as_ref()
-                        .filter(|d| d.instance.desired == DesiredState::Running)
-                        .map(|d| d.instance.id)
-                });
-                if request.management_image.is_some() && request.image.is_some() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "image poll selects two roles",
-                    ));
                 }
+                None => None,
+            };
+            let running = request.image.or_else(|| {
+                delivery
+                    .as_ref()
+                    .filter(|delivery| delivery.instance.desired == DesiredState::Running)
+                    .map(|delivery| delivery.instance.id)
+            });
+            let image = match (request.management_image, running) {
+                (Some(_), _) if request.image.is_some() => {
+                    return Err(Error::invalid("image poll selects two roles"));
+                }
+                (Some(id), _) => Some(management_image(root, store, node, report, id)?),
+                (None, Some(id)) => instance_image(root, store, node, id)?,
+                (None, None) => None,
+            };
+            let delivery = delivery.map(|command| Delivery {
+                cluster: identity.info.id,
+                node,
+                agent: request.session.agent,
+                controller_epoch: caller.epoch,
+                command,
+            });
+            let private_networks = if report.has(Capability::PrivateNetworks) {
+                Some(store.list_private_networks()?)
+            } else {
+                None
+            };
+            Ok(serde_json::to_vec(&Polled {
+                private_networks,
+                volumes,
+                session: request.session,
+                acknowledged,
+                delivery,
+                image,
+            })?)
+        })
+    }
 
-                let image = if let Some(id) = request.management_image {
+    fn asset(self, request: &Asset) -> Result<Vec<u8>> {
+        let Self {
+            root,
+            registry,
+            store,
+            caller,
+            ..
+        } = self;
+        registry.with_execution(&caller.peer, request.session, caller.epoch, |report| {
+            let allowed_image = match request.management {
+                Some(id) => {
                     if !report.has(Capability::Management) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "worker has no management image capability",
-                        ));
-                    }
-
-                    let lease = management_grant(store, request.session.node, id)?;
-                    let image = lease.intent.runtime_image.ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "management grant has no runtime variant",
-                        )
-                    })?;
-                    Some(Image {
-                        management: Some(id),
-                        instance: lease.intent.instance,
-                        manifest: std::fs::read(
-                            root.join("images").join(&image).join("prepared.json"),
-                        )?,
-                        id: image,
-                    })
-                } else if let Some(id) = image_id {
-                    let instance = store.find_instance(id)?;
-                    if instance.worker != Some(request.session.node) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "image request belongs to another worker",
-                        ));
-                    }
-                    if instance.desired == DesiredState::Running {
-                        Some(Image {
-                            management: None,
-                            instance: id,
-                            id: instance.spec.image.clone(),
-                            manifest: std::fs::read(
-                                root.join("images")
-                                    .join(&instance.spec.image)
-                                    .join("prepared.json"),
-                            )?,
-                        })
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                let delivery = delivery.map(|command| Delivery {
-                    cluster: identity.info.id,
-                    node: request.session.node,
-                    agent: request.session.agent,
-                    controller_epoch: epoch,
-                    command,
-                });
-                serde_json::to_vec(&Polled {
-                    private_networks: (report.has(Capability::PrivateNetworks))
-                        .then(|| store.list_private_networks().map_err(io::Error::from))
-                        .transpose()?,
-                    volumes,
-                    session: request.session,
-                    acknowledged,
-                    delivery,
-                    image,
-                })
-                .map_err(io::Error::other)
-            })
-        }
-        Request::Asset { peer, epoch, body } => {
-            let request: Asset = serde_json::from_slice(&body).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid artifact request")
-            })?;
-            registry.with_execution(&peer, request.session, epoch, |report| {
-                let allowed_image = if let Some(id) = request.management {
-                    if !report.has(Capability::Management) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
+                        return Err(Error::denied(
                             "worker has no management artifact capability",
                         ));
                     }
 
                     let lease = management_grant(store, request.session.node, id)?;
                     if lease.intent.instance != request.instance {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
+                        return Err(Error::denied(
                             "management artifact belongs to another instance",
                         ));
                     }
                     lease.intent.runtime_image
-                } else {
-                    Some(store.find_instance(request.instance)?.spec.image)
-                };
-                let instance = store.find_instance(request.instance)?;
-                if instance.worker != Some(request.session.node)
-                    || allowed_image.as_deref() != Some(request.image.as_str())
-                    || !crate::image::valid_content_id(&request.digest)
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "artifact does not belong to an assigned worker image",
-                    ));
                 }
-
-                let path = root
-                    .join("images")
-                    .join(&request.image)
-                    .join("prepared.json");
-                let manifest = std::fs::read(&path)?;
-                let objects = crate::image::transfer_objects(&request.image, &manifest)
-                    .map_err(io::Error::other)?;
-                let object = objects
-                    .iter()
-                    .find(|o| o.digest.hex() == request.digest)
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "artifact is outside the assigned image",
-                        )
-                    })?;
-                if request.offset >= object.bytes {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "artifact offset exceeds content",
-                    ));
-                }
-
-                let mut file = File::open(
-                    path.parent()
-                        .ok_or_else(|| io::Error::other("image has no directory"))?
-                        .join(&request.digest),
-                )?;
-                if file.metadata()?.len() != object.bytes {
-                    return Err(io::Error::other(
-                        "cached artifact length differs from its manifest",
-                    ));
-                }
-
-                file.seek(SeekFrom::Start(request.offset))?;
-                let mut bytes = Vec::with_capacity(CHUNK_BYTES);
-                file.take(CHUNK_BYTES as u64).read_to_end(&mut bytes)?;
-                Ok(bytes)
-            })
-        }
+                None => Some(store.find_instance(request.instance)?.spec.image),
+            };
+            let instance = store.find_instance(request.instance)?;
+            if instance.worker != Some(request.session.node)
+                || allowed_image.as_deref() != Some(request.image.as_str())
+                || !image::valid_content_id(&request.digest)
+            {
+                return Err(Error::denied(
+                    "artifact does not belong to an assigned worker image",
+                ));
+            }
+            read_chunk(root, request)
+        })
     }
+}
+
+fn volume_snapshot(
+    store: &mut ControllerStore,
+    identity: &Identity,
+    node: NodeId,
+    report: &Inspection,
+    facts: &Report,
+) -> Result<Option<Snapshot>> {
+    if !report.has(Capability::RemoteVolumes) {
+        return Err(Error::denied("worker has no volume capability"));
+    }
+
+    let snapshot = store.volume_snapshot(identity.info.id, node)?;
+    store.observe_volumes(&snapshot, facts)?;
+    let snapshot = store.volume_snapshot(identity.info.id, node)?;
+    let current = remote_volumes::digest(&snapshot)?;
+    Ok((facts.digest.as_deref() != Some(current.as_str())).then_some(snapshot))
+}
+
+fn prepared_manifest(root: &Path, image: &str) -> Result<Vec<u8>> {
+    Ok(fs::read(
+        root.join("images").join(image).join("prepared.json"),
+    )?)
+}
+
+fn management_image(
+    root: &Path,
+    store: &ControllerStore,
+    node: NodeId,
+    report: &Inspection,
+    id: AttemptId,
+) -> Result<Image> {
+    if !report.has(Capability::Management) {
+        return Err(Error::denied("worker has no management image capability"));
+    }
+
+    let lease = management_grant(store, node, id)?;
+    let image = lease
+        .intent
+        .runtime_image
+        .ok_or_else(|| Error::denied("management grant has no runtime variant"))?;
+    Ok(Image {
+        management: Some(id),
+        instance: lease.intent.instance,
+        manifest: prepared_manifest(root, &image)?,
+        id: image,
+    })
+}
+
+fn instance_image(
+    root: &Path,
+    store: &ControllerStore,
+    node: NodeId,
+    id: InstanceId,
+) -> Result<Option<Image>> {
+    let instance = store.find_instance(id)?;
+    if instance.worker != Some(node) {
+        return Err(Error::denied("image request belongs to another worker"));
+    }
+
+    if instance.desired != DesiredState::Running {
+        return Ok(None);
+    }
+    Ok(Some(Image {
+        management: None,
+        instance: id,
+        manifest: prepared_manifest(root, &instance.spec.image)?,
+        id: instance.spec.image,
+    }))
+}
+
+fn read_chunk(root: &Path, request: &Asset) -> Result<Vec<u8>> {
+    let directory = root.join("images").join(&request.image);
+    let manifest = fs::read(directory.join("prepared.json"))?;
+    let objects = image::transfer_objects(&request.image, &manifest)?;
+    let object = objects
+        .iter()
+        .find(|object| object.digest.hex() == request.digest)
+        .ok_or_else(|| Error::denied("artifact is outside the assigned image"))?;
+    if request.offset >= object.bytes {
+        return Err(Error::invalid("artifact offset exceeds content"));
+    }
+
+    let mut file = File::open(directory.join(&request.digest))?;
+    if file.metadata()?.len() != object.bytes {
+        return Err(Error::internal(
+            "cached artifact length differs from its manifest",
+        ));
+    }
+
+    file.seek(SeekFrom::Start(request.offset))?;
+    let mut bytes = Vec::with_capacity(CHUNK_BYTES);
+    file.take(CHUNK_BYTES as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }

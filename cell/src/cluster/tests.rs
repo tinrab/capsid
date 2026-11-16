@@ -1,17 +1,21 @@
-use std::{error::Error, sync::Arc};
+use std::sync::Arc;
 
 use rcgen::KeyPair;
 use registry::Registry;
 
 use super::*;
 use crate::{
+    cluster::{
+        pki::Credentials,
+        testing::{bootstrap, enrollment},
+        transport::Route,
+    },
+    error::Category,
     host::{self, StateLayout},
     store::{ControllerStore, WorkerJournal},
-    testing::free_address,
+    testing::{Result, free_address},
     versions,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
 fn test_management_endpoints_require_explicit_private_addresses_and_ports() -> Result {
@@ -39,7 +43,7 @@ fn test_management_endpoints_require_explicit_private_addresses_and_ports() -> R
 fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_verification() -> Result
 {
     use rustls::{pki_types::UnixTime, server::WebPkiClientVerifier};
-    let identity = pki::bootstrap(NodeId::new(), endpoint()?)?;
+    let identity = bootstrap(NodeId::new(), endpoint()?)?;
     let node = NodeId::new();
     let key = KeyPair::generate()?;
     let mut parameters = rcgen::CertificateParams::default();
@@ -101,7 +105,6 @@ fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_ver
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certificates() -> Result {
-    use axum::http::Method;
     let root = tempfile::tempdir()?;
     let service = Service::default();
     let info = service
@@ -140,8 +143,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
         token: grant.token.clone(),
         csr,
     };
-    let accepted: Certificate =
-        transport::request(&info, None, Method::POST, "/cluster/v1/enroll", &request).await?;
+    let accepted: Certificate = transport::request(&info, None, Route::Enroll, &request).await?;
     assert!(!state.membership().exists());
     let recovered = join(&state, &grant_path, None).await?;
     assert_eq!(
@@ -159,9 +161,11 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     )?;
     let accepted: Certificate = transport::request(
         &info,
-        Some((&accepted.certificate, &key.serialize_pem())),
-        Method::POST,
-        "/worker/v1/renew",
+        Some(Credentials {
+            certificate: &accepted.certificate,
+            key: &key.serialize_pem(),
+        }),
+        Route::WorkerRenew,
         &request,
     )
     .await?;
@@ -176,7 +180,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     Ok(())
 }
 
-fn endpoint() -> io::Result<Endpoint> {
+fn endpoint() -> Result<Endpoint> {
     Ok(Endpoint::try_from(free_address()?)?)
 }
 
@@ -206,16 +210,6 @@ async fn test_copied_credentials_cannot_replace_another_workers_journal_identity
     assert!(renew(&root.path().join("second")).await.is_err());
     service.shutdown().await;
     Ok(())
-}
-
-fn enrollment(grant: &Grant, node: NodeId) -> io::Result<Enrollment> {
-    Ok(Enrollment {
-        cluster: grant.cluster.id,
-        node,
-        role: Role::Worker,
-        token: grant.token.clone(),
-        csr: pki::csr(&KeyPair::generate().map_err(io::Error::other)?)?,
-    })
 }
 
 #[test]
@@ -248,7 +242,7 @@ fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Resul
     let root = tempfile::tempdir()?;
     let directory = root.path().join("cluster");
     host::private_directory(&directory)?;
-    let initial = pki::bootstrap(NodeId::new(), endpoint()?)?;
+    let initial = bootstrap(NodeId::new(), endpoint()?)?;
     host::atomic_json(&directory.join("bootstrap.json"), &initial)?;
     File::create(directory.join("registry.db"))?;
     let resumed = initialize(
@@ -279,7 +273,7 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
     let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
     let current = now()?;
     let grant = registry.token(Role::Worker, 60, current)?;
-    let mut request = enrollment(&grant, NodeId::new())?;
+    let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     let accepted = registry.enroll(&request, current)?;
     assert_eq!(
         registry.enroll(&request, current + 120)?.certificate,
@@ -296,24 +290,30 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
     let proxy = registry.token(Role::Proxy, 60, current)?;
     assert!(
         registry
-            .enroll(&enrollment(&proxy, NodeId::new())?, current)
+            .enroll(&enrollment(&proxy, NodeId::new(), Role::Worker)?, current)
             .is_err()
     );
     let expired = registry.token(Role::Worker, 1, current)?;
     assert!(
         registry
-            .enroll(&enrollment(&expired, NodeId::new())?, current + 1)
+            .enroll(
+                &enrollment(&expired, NodeId::new(), Role::Worker)?,
+                current + 1
+            )
             .is_err()
     );
     let unused = registry.token(Role::Worker, 60, current)?;
     assert!(
         registry
-            .enroll(&enrollment(&unused, accepted.member.node)?, current)
+            .enroll(
+                &enrollment(&unused, accepted.member.node, Role::Worker)?,
+                current
+            )
             .is_err()
     );
     assert!(
         registry
-            .enroll(&enrollment(&unused, NodeId::new())?, current)
+            .enroll(&enrollment(&unused, NodeId::new(), Role::Worker)?, current)
             .is_ok()
     );
     Ok(())
@@ -332,8 +332,8 @@ fn test_rejected_certificates_do_not_consume_tokens_or_leave_partial_node_owners
     let mut registry = Registry::open(&directory, &identity)?;
     let current = now()?;
     let grant = registry.token(Role::Worker, 60, current)?;
-    let request = enrollment(&grant, NodeId::new())?;
-    let mut corrupt = enrollment(&grant, NodeId::new())?;
+    let request = enrollment(&grant, NodeId::new(), Role::Worker)?;
+    let mut corrupt = enrollment(&grant, NodeId::new(), Role::Worker)?;
     *corrupt.csr.last_mut().ok_or("missing CSR")? ^= 1;
     assert!(registry.enroll(&corrupt, current).is_err());
     let connection = rusqlite::Connection::open(root.path().join("controller.db.registry"))?;
@@ -370,7 +370,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
     let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
     let current = now()?;
     let grant = registry.token(Role::Worker, 60, current)?;
-    let request = enrollment(&grant, NodeId::new())?;
+    let request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     let first = registry.enroll(&request, current)?;
     let mut renewal = Renewal {
         request_id: RequestId::new(),
@@ -456,7 +456,6 @@ fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_bec
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -> Result {
-    use axum::http::Method;
     let root = tempfile::tempdir()?;
     let service = Service::default();
     let controller = NodeId::new();
@@ -477,30 +476,14 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
     );
     assert_eq!(probe(&state).await?.node, member.node);
     assert!(
-        transport::request::<MemberInfo>(&info, None, Method::GET, "/worker/v1/identity", &())
+        transport::request::<MemberInfo>(&info, None, Route::WorkerIdentity, &())
             .await
             .is_err()
     );
-    let credentials: serde_json::Value = private_read(&state.membership())?;
-    let certificate = credentials["certificate"]["certificate"]
-        .as_str()
-        .ok_or("missing certificate")?;
-    let key = credentials["key"].as_str().ok_or("missing key")?;
-    assert!(
-        transport::request::<serde_json::Value>(
-            &info,
-            Some((certificate, key)),
-            Method::POST,
-            "/v1/instances",
-            &()
-        )
-        .await
-        .is_err()
-    );
     let mut wrong = info.clone();
-    wrong.ca_certificate = pki::bootstrap(NodeId::new(), address)?.info.ca_certificate;
+    wrong.ca_certificate = bootstrap(NodeId::new(), address)?.info.ca_certificate;
     assert!(
-        transport::request::<MemberInfo>(&wrong, None, Method::GET, "/worker/v1/identity", &())
+        transport::request::<MemberInfo>(&wrong, None, Route::WorkerIdentity, &())
             .await
             .is_err()
     );
@@ -533,8 +516,8 @@ fn test_libp2p_control_without_a_profile_rejects_before_bootstrap_persistence() 
         ControlTransport::Libp2p,
     );
     assert_eq!(
-        result.err().map(|e| e.kind()),
-        Some(io::ErrorKind::InvalidInput)
+        result.err().map(|e| e.category()),
+        Some(Category::InvalidInput)
     );
     assert!(!root.path().join("cluster").exists());
     Ok(())
@@ -543,7 +526,7 @@ fn test_libp2p_control_without_a_profile_rejects_before_bootstrap_persistence() 
 #[tokio::test]
 async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -> Result {
     let temporary = tempfile::tempdir()?;
-    let initial = pki::bootstrap(NodeId::new(), endpoint()?)?;
+    let initial = bootstrap(NodeId::new(), endpoint()?)?;
     for missing_peer in [false, true] {
         let mut info = initial.info.clone();
         if missing_peer {
@@ -564,8 +547,8 @@ async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -
         let root = temporary.path().join("worker");
         let result = join(&root, &file, None).await;
         assert_eq!(
-            result.err().map(|e| e.kind()),
-            Some(io::ErrorKind::InvalidInput)
+            result.err().map(|e| e.category()),
+            Some(Category::InvalidInput)
         );
         assert!(!root.exists());
     }
@@ -578,8 +561,8 @@ async fn test_missing_enrollment_file_does_not_create_node_state() -> Result {
     let root = temporary.path().join("worker");
     let result = join(&root, &temporary.path().join("missing.json"), None).await;
     assert_eq!(
-        result.err().map(|error| error.kind()),
-        Some(io::ErrorKind::NotFound)
+        result.err().map(|error| error.category()),
+        Some(Category::NotFound)
     );
     assert!(!root.exists());
     Ok(())

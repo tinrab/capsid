@@ -11,7 +11,9 @@ use zeroize::Zeroizing;
 
 use super::sessions::Session;
 use crate::{
+    cluster::transport::Route,
     domain::{AttemptId, Instance, InstanceId},
+    error::{Error, Result},
     host::StateLayout,
     secrets::LaunchEnvironment,
     store::WorkerJournal,
@@ -37,7 +39,7 @@ struct Delivery {
     instance: Instance,
     session: Session,
     deadline: Instant,
-    reply: tokio::sync::oneshot::Receiver<io::Result<LaunchEnvironment>>,
+    reply: tokio::sync::oneshot::Receiver<Result<LaunchEnvironment>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -55,10 +57,12 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    pub(crate) fn create(root: PathBuf) -> io::Result<Self> {
+    pub(crate) fn create(root: PathBuf) -> Result<Self> {
         Ok(Self {
             root,
-            runtime: tokio::runtime::Handle::try_current().map_err(io::Error::other)?,
+            runtime: tokio::runtime::Handle::try_current().map_err(|error| {
+                Error::internal("secret delivery requires a runtime").with_source(error)
+            })?,
             state: Arc::new(Mutex::new(State {
                 session: None,
                 next_request: Instant::now(),
@@ -87,7 +91,7 @@ impl Source {
         self.state.lock().ok().and_then(|state| state.error.clone())
     }
 
-    pub(crate) fn fetch(&self, instance: &Instance) -> io::Result<Option<LaunchEnvironment>> {
+    pub(crate) fn fetch(&self, instance: &Instance) -> Result<Option<LaunchEnvironment>> {
         if instance.spec.secret_environment.is_empty() {
             return Ok(None);
         }
@@ -169,7 +173,7 @@ impl Source {
         &self,
         session: Session,
         instance: &Instance,
-    ) -> io::Result<LaunchEnvironment> {
+    ) -> Result<LaunchEnvironment> {
         if instance.worker != Some(session.node) {
             return Err(pending("secret launch belongs to another worker"));
         }
@@ -182,8 +186,7 @@ impl Source {
             let membership = super::worker::load_membership(&root)?;
             Ok::<_, io::Error>((command, membership))
         })
-        .await
-        .map_err(io::Error::other)??;
+        .await??;
         let request = Request {
             session,
             instance: instance.id,
@@ -193,9 +196,8 @@ impl Source {
         let bytes = Zeroizing::new(
             super::transport::request_bytes(
                 &membership.cluster,
-                Some((&membership.certificate.certificate, &membership.key)),
-                axum::http::Method::POST,
-                "/worker/v1/secret-environment",
+                Some(membership.credentials()),
+                Route::SecretEnvironment,
                 &request,
             )
             .await?,
@@ -211,8 +213,7 @@ impl Source {
         let current = tokio::task::spawn_blocking(move || {
             WorkerJournal::open(&root.worker_db())?.accepted_execution_command(&selected)
         })
-        .await
-        .map_err(io::Error::other)??;
+        .await??;
         if current != command {
             return Err(pending("secret launch command changed during delivery"));
         }
@@ -220,6 +221,6 @@ impl Source {
     }
 }
 
-fn pending(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::WouldBlock, message)
+fn pending(message: &'static str) -> Error {
+    Error::busy(message)
 }

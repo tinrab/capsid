@@ -12,7 +12,7 @@ pub(crate) use authority::{Origin, with_authority};
 use cell_p2p::{Config, Identity, Incoming, LocalServer, Management, Runtime};
 use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
-pub(crate) use worker::Task as WorkerTask;
+pub(crate) use worker::PeerIngress;
 
 use super::{
     Info,
@@ -23,12 +23,13 @@ use crate::{
     admission::{self, Reservations},
     client::Attachment,
     egress::protection,
+    error::{Error, Result},
     host::{self, StateLayout},
     node::{Destination, Ingress},
     versions,
 };
 
-pub(crate) fn configured(root: &Path) -> io::Result<bool> {
+pub(crate) fn configured(root: &Path) -> Result<bool> {
     present(&root.join("peer/config.json"))
 }
 
@@ -36,7 +37,7 @@ pub(crate) async fn connect(
     directory: &Path,
     peer: cell_p2p::PeerId,
     protocol: &str,
-) -> io::Result<Attachment> {
+) -> Result<Attachment> {
     let request = cell_p2p::LocalRequest::Open {
         peer,
         protocol: protocol.into(),
@@ -45,24 +46,19 @@ pub(crate) async fn connect(
         cell_p2p::connect_control(directory, &request).await
     } else {
         cell_p2p::connect_local(directory, &request).await
-    }
-    .map_err(io::Error::other)?;
-    match cell_p2p::receive_local(&mut stream)
-        .await
-        .map_err(io::Error::other)?
-    {
+    }?;
+    match cell_p2p::receive_local(&mut stream).await? {
         cell_p2p::LocalReply::Ok { .. } => Ok(Box::new(cell_p2p::Tunnel::new(stream))),
-        cell_p2p::LocalReply::Error { message, .. } => Err(io::Error::other(format!(
+        cell_p2p::LocalReply::Error { message, .. } => Err(Error::internal(format!(
             "selected libp2p transport: {message}"
         ))),
     }
 }
 
-pub(crate) async fn connect_data(root: &Path, ingress: Ingress) -> io::Result<Attachment> {
+pub(crate) async fn connect_data(root: &Path, ingress: Ingress) -> Result<Attachment> {
     ingress.validate()?;
     if !ingress.available() || ingress.version() != versions::CLUSTER {
-        return Err(io::Error::new(
-            io::ErrorKind::NotConnected,
+        return Err(Error::busy(
             "worker data route is unavailable or unsupported",
         ));
     }
@@ -76,11 +72,13 @@ pub(crate) async fn connect_data(root: &Path, ingress: Ingress) -> io::Result<At
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+const LOCAL_TIMEOUT: Duration = Duration::from_secs(3);
+
 pub(crate) async fn connect_destination(
     directory: Option<&Path>,
     destination: Destination,
     protocol: &str,
-) -> io::Result<Attachment> {
+) -> Result<Attachment> {
     destination.validate()?;
     let connect = async {
         match destination {
@@ -89,10 +87,7 @@ pub(crate) async fn connect_destination(
             }
             Destination::Libp2p { peer } => {
                 let directory = directory.ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        "selected libp2p transport has no local peer runtime",
-                    )
+                    Error::busy("selected libp2p transport has no local peer runtime")
                 })?;
                 connect(directory, peer, protocol).await
             }
@@ -100,16 +95,15 @@ pub(crate) async fn connect_destination(
     };
     tokio::time::timeout(CONNECT_TIMEOUT, connect)
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "destination connect timed out"))?
+        .map_err(|_| Error::timed_out("destination connect timed out"))?
 }
 
-pub(crate) fn normalize_profile(config: &Config) -> io::Result<Config> {
+pub(crate) fn normalize_profile(config: &Config) -> Result<Config> {
     let mut config = config.clone();
     if config.limits.management_reserved < 2
         || config.limits.management_streams <= config.limits.management_reserved
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::invalid(
             "cell peer profiles must reserve control capacity and a separate bulk stream permit",
         ));
     }
@@ -133,16 +127,14 @@ pub(crate) fn normalize_profile(config: &Config) -> io::Result<Config> {
             Some(management)
         }
         Some(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "cell peer profiles derive management protocols; omit the management section",
             ));
         }
     };
-    config.validate().map_err(io::Error::other)?;
-    if serde_json::to_vec(&config).map_err(io::Error::other)?.len() > 64 * 1024 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+    config.validate()?;
+    if serde_json::to_vec(&config)?.len() > 64 * 1024 {
+        return Err(Error::invalid(
             "cell peer profile exceeds its persistent size limit",
         ));
     }
@@ -159,11 +151,11 @@ pub(crate) fn prepare_profile(
     cluster: &Info,
     peer: cell_p2p::PeerId,
     require_data: bool,
-) -> io::Result<PreparedProfile> {
+) -> Result<PreparedProfile> {
     let config = normalize_profile(config)?;
     let mut resolved = config.clone();
     validate_profile(&mut resolved, cluster, peer, require_data)?;
-    let memory = resolved.memory_reservation().map_err(io::Error::other)?;
+    let memory = resolved.memory_reservation()?;
     require_memory(memory)?;
     Ok(PreparedProfile { config, memory })
 }
@@ -172,26 +164,26 @@ pub(crate) fn install_prepared(
     root: &Path,
     identity: &Identity,
     profile: &PreparedProfile,
-) -> io::Result<()> {
+) -> Result<()> {
     let directory = root.join("peer");
     if !present(&directory.join("identity.json"))? {
         identity.persist_new(&directory)?;
     }
-    host::atomic_json(&directory.join("config.json"), &profile.config)
+    Ok(host::atomic_json(
+        &directory.join("config.json"),
+        &profile.config,
+    )?)
 }
 
-fn require_memory(memory: cell_p2p::MemoryReservation) -> io::Result<()> {
+fn require_memory(memory: cell_p2p::MemoryReservation) -> Result<()> {
     let (_, available) = admission::host_memory()?;
     if !Reservations::default().fits_memory(available, memory.memory_mib) {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "insufficient host memory for peer networking",
-        ));
+        return Err(Error::busy("insufficient host memory for peer networking"));
     }
     Ok(())
 }
 
-pub(crate) fn configure(root: &Path, config: &Config) -> io::Result<()> {
+pub(crate) fn configure(root: &Path, config: &Config) -> Result<()> {
     let config = normalize_profile(config)?;
     let directory = root.join("peer");
     let retained = configured(root)?;
@@ -201,8 +193,7 @@ pub(crate) fn configure(root: &Path, config: &Config) -> io::Result<()> {
         Identity::generate()
     };
     if config.peers.iter().any(|p| p.id == identity.peer_id()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::invalid(
             "local peer identity is listed as a remote peer",
         ));
     }
@@ -221,8 +212,7 @@ pub(crate) fn configure(root: &Path, config: &Config) -> io::Result<()> {
     if let Some(cluster) = trust {
         cluster.validate()?;
         if cluster.libp2p != Some(identity.peer_id()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "controller peer key differs from its retained trust record",
             ));
         }
@@ -234,18 +224,15 @@ pub(crate) fn configure(root: &Path, config: &Config) -> io::Result<()> {
         .as_ref()
         .is_none_or(|m| m.domain != "auto")
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::invalid(
             "new controller peer profiles require the auto cluster domain",
         ));
     }
 
     if retained {
         let retained: Config = private_read(&directory.join("config.json"))?;
-        if serde_json::to_vec(&retained).map_err(io::Error::other)?
-            != serde_json::to_vec(&config).map_err(io::Error::other)?
-        {
-            return Err(io::Error::other(
+        if serde_json::to_vec(&retained)? != serde_json::to_vec(&config)? {
+            return Err(Error::internal(
                 "retained Cell peer profile differs; restart with its original profile",
             ));
         }
@@ -256,35 +243,32 @@ pub(crate) fn configure(root: &Path, config: &Config) -> io::Result<()> {
         || present(&root.join("cluster/bootstrap.json"))?
         || present(&root.membership())?
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "select libp2p before cluster bootstrap or node enrollment",
         ));
     }
 
-    require_memory(config.memory_reservation().map_err(io::Error::other)?)?;
+    require_memory(config.memory_reservation()?)?;
     if !present(&directory.join("identity.json"))? {
         identity.persist_new(&directory)?;
     }
-    host::atomic_json(&directory.join("config.json"), &config)
+    Ok(host::atomic_json(&directory.join("config.json"), &config)?)
 }
 
-pub(crate) fn memory_reservation(root: &Path) -> io::Result<Option<cell_p2p::MemoryReservation>> {
+pub(crate) fn memory_reservation(root: &Path) -> Result<Option<cell_p2p::MemoryReservation>> {
     if !configured(root)? {
         return Ok(None);
     }
 
     let config: Config = private_read(&root.join("peer/config.json"))?;
-    config
-        .memory_reservation()
-        .map(Some)
-        .map_err(io::Error::other)
+    Ok(Some(config.memory_reservation()?))
 }
 
 pub(crate) struct Network {
     data_streams: Option<usize>,
     runtime: Option<Runtime>,
     pub incoming: mpsc::Receiver<Incoming>,
-    api: JoinSet<io::Result<()>>,
+    api: JoinSet<Result<()>>,
     stop: CancellationToken,
 }
 
@@ -298,51 +282,50 @@ impl Network {
         });
     }
 
-    pub fn require_data(&self) -> io::Result<usize> {
-        self.data_streams.ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"peer ingress requires its data protocol, controller permission, and at least three management stream permits"))
+    pub fn require_data(&self) -> Result<usize> {
+        self.data_streams.ok_or_else(||Error::invalid("peer ingress requires its data protocol, controller permission, and at least three management stream permits"))
     }
 
-    pub fn peer_id(&self) -> io::Result<cell_p2p::PeerId> {
+    pub fn peer_id(&self) -> Result<cell_p2p::PeerId> {
         Ok(self
             .runtime
             .as_ref()
-            .ok_or_else(|| io::Error::other("peer runtime is missing"))?
+            .ok_or_else(|| Error::internal("peer runtime is missing"))?
             .handle()
             .status()
             .peer)
     }
 
-    pub async fn client(root: &Path, cluster: &Info) -> io::Result<Option<Self>> {
+    pub async fn client(root: &Path, cluster: &Info) -> Result<Option<Self>> {
         if cluster.libp2p.is_none() {
             return Ok(None);
         }
 
         let directory = local_directory(root);
         let identity = Identity::load(&directory)?;
-        let connection = tokio::time::timeout(
-            Duration::from_secs(3),
+        let connection = host::with_deadline(
+            LOCAL_TIMEOUT,
+            "local peer runtime connection",
             cell_p2p::connect_control(&directory, &cell_p2p::LocalRequest::Inspect),
         )
-        .await
-        .map_err(io::Error::other)?;
+        .await?;
         match connection {
             Ok(mut stream) => {
-                let reply: cell_p2p::LocalReply = tokio::time::timeout(
-                    Duration::from_secs(3),
+                let reply: cell_p2p::LocalReply = host::with_deadline(
+                    LOCAL_TIMEOUT,
+                    "local peer runtime inspection",
                     cell_p2p::receive_local(&mut stream),
                 )
-                .await
-                .map_err(io::Error::other)?
-                .map_err(io::Error::other)?;
+                .await??;
                 let cell_p2p::LocalReply::Ok { value } = reply else {
-                    return Err(io::Error::other("local peer runtime rejected inspection"));
+                    return Err(Error::internal("local peer runtime rejected inspection"));
                 };
                 if value["status"]["peer"].as_str() != Some(identity.peer_id().to_string().as_str())
                     || value["status"]["management"]["domain"].as_str()
                         != Some(cluster.id.to_string().as_str())
                     || value["status"]["stopped"] != false
                 {
-                    return Err(io::Error::other(
+                    return Err(Error::internal(
                         "local peer runtime differs from this node's enrolled transport",
                     ));
                 }
@@ -356,11 +339,11 @@ impl Network {
             {
                 Self::start(root, cluster)
             }
-            Err(error) => Err(io::Error::other(error)),
+            Err(error) => Err(error.into()),
         }
     }
 
-    pub async fn finish<T>(network: Option<Self>, result: io::Result<T>) -> io::Result<T> {
+    pub async fn finish<T>(network: Option<Self>, result: Result<T>) -> Result<T> {
         let cleanup = match network {
             Some(network) => network.shutdown().await,
             None => Ok(()),
@@ -376,19 +359,15 @@ impl Network {
         }
     }
 
-    pub fn start(root: &Path, cluster: &Info) -> io::Result<Option<Self>> {
+    pub fn start(root: &Path, cluster: &Info) -> Result<Option<Self>> {
         Self::start_with_data(root, cluster, false)
     }
 
-    pub fn start_data(root: &Path, cluster: &Info) -> io::Result<Option<Self>> {
+    pub fn start_data(root: &Path, cluster: &Info) -> Result<Option<Self>> {
         Self::start_with_data(root, cluster, true)
     }
 
-    fn start_with_data(
-        root: &Path,
-        cluster: &Info,
-        require_data: bool,
-    ) -> io::Result<Option<Self>> {
+    fn start_with_data(root: &Path, cluster: &Info, require_data: bool) -> Result<Option<Self>> {
         if cluster.libp2p.is_none() {
             return Ok(None);
         }
@@ -399,27 +378,24 @@ impl Network {
         super::peers::check_activation(root, cluster.id, identity.peer_id())?;
         let data_streams =
             validate_profile(&mut config, cluster, identity.peer_id(), require_data)?;
-        let memory = config.memory_reservation().map_err(io::Error::other)?;
+        let memory = config.memory_reservation()?;
         let (_, available) = admission::host_memory()?;
         if !Reservations::default().fits_memory(available, memory.memory_mib) {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "insufficient host memory for peer networking",
-            ));
+            return Err(Error::busy("insufficient host memory for peer networking"));
         }
 
         protection::publish(root, [], None)?;
-        let mut runtime = Runtime::start(identity, config, None).map_err(io::Error::other)?;
+        let mut runtime = Runtime::start(identity, config, None)?;
         let handle = runtime.handle();
-        let incoming = runtime.take_incoming().map_err(io::Error::other)?;
+        let incoming = runtime.take_incoming()?;
         let server = LocalServer::bind(handle.clone(), &directory)?;
         let stop = CancellationToken::new();
         let cancelled = stop.clone();
         let mut api = JoinSet::new();
         api.spawn(async move {
-            let result = server.run(cancelled).await.map_err(io::Error::other);
+            let result = server.run(cancelled).await;
             handle.cancel();
-            result
+            Ok(result?)
         });
         Ok(Some(Self {
             data_streams,
@@ -430,18 +406,18 @@ impl Network {
         }))
     }
 
-    pub async fn shutdown(mut self) -> io::Result<()> {
+    pub async fn shutdown(mut self) -> Result<()> {
         self.stop.cancel();
         let mut result = Ok(());
         while let Some(joined) = self.api.join_next().await {
-            if let Err(error) = joined.map_err(io::Error::other).and_then(|result| result) {
+            if let Err(error) = joined.map_err(Error::from).flatten() {
                 result = Err(error);
             }
         }
 
         if let Some(runtime) = self.runtime.take() {
-            let stopped = runtime.shutdown().await.map_err(io::Error::other);
-            result = result.and(stopped);
+            let stopped = runtime.shutdown().await;
+            result = result.and(Ok(stopped?));
         }
         result
     }
@@ -466,14 +442,13 @@ pub(crate) fn validate_profile(
     cluster: &Info,
     peer: cell_p2p::PeerId,
     require_data: bool,
-) -> io::Result<Option<usize>> {
+) -> Result<Option<usize>> {
     let controller = cluster
         .libp2p
-        .ok_or_else(|| io::Error::other("cluster does not select peer management"))?;
+        .ok_or_else(|| Error::internal("cluster does not select peer management"))?;
     *config = normalize_profile(config)?;
     if config.peers.iter().any(|entry| entry.id == peer) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::invalid(
             "local peer identity is listed as a remote peer",
         ));
     }
@@ -482,9 +457,9 @@ pub(crate) fn validate_profile(
     let management = config
         .management
         .as_mut()
-        .ok_or_else(|| io::Error::other("cell peer profile has no management domain"))?;
+        .ok_or_else(|| Error::internal("cell peer profile has no management domain"))?;
     if management.domain != "auto" && management.domain != domain {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "cell peer profile belongs to a different cluster",
         ));
     }
@@ -497,7 +472,7 @@ pub(crate) fn validate_profile(
                 && peer.protocols.contains(BULK_PROTOCOL)
         })
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "cell peer profile does not authorize its enrolled controller",
         ));
     }
@@ -519,8 +494,7 @@ pub(crate) fn validate_profile(
             .saturating_sub(config.limits.management_reserved),
     );
     if require_data && data_streams.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::invalid(
             "peer ingress requires its data protocol, controller permission, and at least three management stream permits",
         ));
     }

@@ -26,6 +26,7 @@ pub mod job_group;
 pub mod ledger;
 pub mod logs;
 pub(crate) mod management;
+mod net;
 pub mod network;
 pub mod node;
 mod placement;

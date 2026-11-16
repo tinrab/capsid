@@ -1,23 +1,23 @@
-use std::{collections::BTreeSet, error::Error, fs, future, io, time::Duration};
+use std::{collections::BTreeSet, fs, future, io, time::Duration};
 
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
 use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, configure};
 use crate::{
-    cluster::{self, Role, Service},
+    cluster::{
+        self, Role, Service,
+        transport::{Route, Traffic},
+    },
     domain::{NodeId, RequestId},
+    error::{self, Category, Error},
     host::{self, StateLayout},
     node::{Destination, Ingress},
-    testing::free_address,
+    testing::{Result, free_address},
     versions,
 };
 
-type Result = std::result::Result<(), Box<dyn Error>>;
-
-fn address() -> io::Result<Multiaddr> {
-    format!("/ip4/127.0.0.1/tcp/{}", free_address()?.port())
-        .parse()
-        .map_err(io::Error::other)
+fn address() -> Result<Multiaddr> {
+    Ok(format!("/ip4/127.0.0.1/tcp/{}", free_address()?.port()).parse()?)
 }
 
 fn permission(id: PeerId, addresses: Vec<Multiaddr>) -> Peer {
@@ -80,7 +80,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                     vec![
                         peer_address
                             .with_p2p(controller_peer)
-                            .map_err(|_| io::Error::other("conflicting peer address"))?,
+                            .map_err(|_| Error::internal("conflicting peer address"))?,
                     ],
                 )],
             ),
@@ -166,7 +166,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             unavailable.controllers = vec![free_address()?.try_into()?];
             // The live peer path must not rescue an unavailable selected TCP endpoint.
             assert!(
-                cluster::transport::connect(&unavailable, unavailable.primary()?)
+                cluster::transport::connect(&unavailable, unavailable.primary()?, Traffic::Control)
                     .await
                     .is_err()
             );
@@ -178,10 +178,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             &member.key,
             vec![alpn.to_vec()],
         )?;
-        let mut client = cluster::pki::client(
-            &member.cluster,
-            Some((&member.certificate.certificate, &member.key)),
-        )?;
+        let mut client = cluster::pki::client(&member.cluster, Some(member.credentials()))?;
         client.alpn_protocols = vec![alpn.to_vec()];
         let name =
             rustls::pki_types::ServerName::try_from(cluster::pki::worker_name(enrolled.node))?;
@@ -198,7 +195,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                 .incoming
                 .recv()
                 .await
-                .ok_or_else(|| io::Error::other("worker receiver closed"))?;
+                .ok_or_else(|| Error::internal("worker receiver closed"))?;
             assert!(incoming.management);
             assert_eq!(incoming.peer, controller_peer);
             assert_eq!(incoming.protocol, DATA_PROTOCOL);
@@ -211,7 +208,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                 assert_eq!(bytes, payload);
                 stream.write_all(&bytes).await?;
                 stream.flush().await?;
-                let result = future::pending::<io::Result<()>>().await;
+                let result = future::pending::<error::Result<()>>().await;
                 drop(stream);
                 result
             });
@@ -239,8 +236,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         .await?;
         requested?;
         assert_eq!(
-            served.err().map(|error| error.kind()),
-            Some(io::ErrorKind::PermissionDenied)
+            served.err().map(|error| error.category()),
+            Some(Category::PermissionDenied)
         );
         assert!(cluster::probe(&worker).await.is_err());
         assert!(service.peer_bindings(controller.clone()).await?[0].revoked);
@@ -297,13 +294,13 @@ fn test_worker_data_preflight_requires_its_control_peer_permission() -> Result {
     let mut permission = permission(controller, vec![]);
     permission.protocols.remove(DATA_PROTOCOL);
     configure(&worker, &profile(address()?, vec![permission]))?;
-    let mut identity = cluster::pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
+    let mut identity = cluster::testing::authority()?;
     identity.info.libp2p = Some(controller);
     assert_eq!(
         super::Network::start_data(&worker, &identity.info)
             .err()
-            .map(|error| error.kind()),
-        Some(io::ErrorKind::InvalidInput)
+            .map(|error| error.category()),
+        Some(Category::InvalidInput)
     );
     assert!(!worker.join("peer/peer.sock").exists());
     Ok(())
@@ -328,13 +325,13 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
         .priority_protocols
         .clear();
     host::atomic_json(&path, &config)?;
-    let mut identity = cluster::pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
+    let mut identity = cluster::testing::authority()?;
     identity.info.libp2p = Some(controller);
     assert_eq!(
         super::Network::start(&worker, &identity.info)
             .err()
-            .map(|error| error.kind()),
-        Some(io::ErrorKind::InvalidInput)
+            .map(|error| error.category()),
+        Some(Category::InvalidInput)
     );
     assert!(!worker.join("peer/peer.sock").exists());
     assert!(!worker.join("peer/control.sock").exists());
@@ -347,7 +344,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let node = temporary.path().join("worker");
     let controller = Identity::create(&temporary.path().join("controller-peer"))?.peer_id();
     let endpoint = free_address()?.try_into()?;
-    let mut authority = cluster::pki::bootstrap(NodeId::new(), endpoint)?;
+    let mut authority = cluster::testing::bootstrap(NodeId::new(), endpoint)?;
     authority.info.libp2p = Some(controller);
     let grant = cluster::Grant {
         cluster: authority.info,
@@ -388,7 +385,7 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
     let temporary = tempfile::tempdir()?;
     let node = temporary.path().join("worker");
     let controller = Identity::create(&temporary.path().join("controller-peer"))?.peer_id();
-    let mut authority = cluster::pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
+    let mut authority = cluster::testing::authority()?;
     authority.info.libp2p = Some(controller);
     let grant = cluster::Grant {
         cluster: authority.info,
@@ -645,10 +642,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     // Both certificates are current enrolled worker credentials. Only the source
     // certificate belongs to the authenticated peer opening this data stream.
     for (member, substituted) in [(&destination_member, true), (&source_member, false)] {
-        let mut client = cluster::pki::client(
-            &member.cluster,
-            Some((&member.certificate.certificate, &member.key)),
-        )?;
+        let mut client = cluster::pki::client(&member.cluster, Some(member.credentials()))?;
         client.alpn_protocols = vec![cluster::private_services::ALPN.to_vec()];
         let name = rustls::pki_types::ServerName::try_from(cluster::pki::worker_name(
             destination_member.certificate.member.node,
@@ -658,7 +652,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                 .incoming
                 .recv()
                 .await
-                .ok_or_else(|| io::Error::other("destination runtime closed"))?;
+                .ok_or_else(|| Error::internal("destination runtime closed"))?;
             assert_eq!(incoming.peer, source_peer);
             assert_eq!(incoming.protocol, DATA_PROTOCOL);
             super::with_authority(&destination, Role::Worker, incoming.peer, |origin| {
@@ -691,7 +685,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         let error = served
             .err()
             .ok_or("disconnected private service accepted")?;
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.category(), Category::PermissionDenied);
         // The matching peer passes the identity boundary and reaches ordinary
         // private-service session admission; the substituted credential cannot.
         assert_eq!(
@@ -764,9 +758,8 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     // control certificate still authenticates this same enrolled node.
     let authenticated: cluster::MemberInfo = cluster::transport::request(
         &member.cluster,
-        Some((&member.certificate.certificate, &member.key)),
-        axum::http::Method::GET,
-        "/worker/v1/identity",
+        Some(member.credentials()),
+        Route::WorkerIdentity,
         &(),
     )
     .await?;

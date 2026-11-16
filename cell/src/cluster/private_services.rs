@@ -1,42 +1,26 @@
 use std::{
-    fs::{self, Permissions},
-    io,
+    fs,
     num::NonZeroU64,
-    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
 };
 
-use axum::http::Method;
-use cell_protocol::{forwarding, read_frame, write_frame};
+use cell_protocol::forwarding;
 use serde::{Deserialize, Serialize};
-use tokio::{
-    net::{UnixListener, UnixStream},
-    sync::{Semaphore, watch},
-    task::JoinSet,
-};
-use tokio_rustls::TlsConnector;
-use tokio_util::sync::CancellationToken;
+use tokio::{net::UnixStream, sync::watch};
 
 use super::{
-    attachments::direct::{read, write},
-    pki,
-    registry::Registry,
-    sessions::Session,
-    transport,
-    worker::load_membership,
+    Availability, backend::Backend, ingress, p2p, pki, registry::Registry, sessions::Session,
+    transport, worker::load_membership, worker_inventory,
 };
 use crate::{
     client::Stream,
-    domain::{AttemptId, DesiredState, InstanceId, NodeId, ServiceId},
-    error::Error,
-    host::StateLayout,
+    cluster::transport::Route,
+    domain::{AttemptId, InstanceId, NodeId, ServiceId},
+    error::{Error, Result},
+    host::{self, ServiceTask, StateLayout},
+    net::{self, read_frame, write_frame},
     node::{Capability, Ingress, Inspection},
-    private_network::ConnectRequest,
-    runtime::Channel,
+    private_network::{self, ConnectRequest},
     store::{Backends, ControllerStore, WorkerJournal},
 };
 
@@ -45,7 +29,7 @@ const PLAN_MILLIS: u64 = 5_000;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Dial {
+pub(crate) struct Dial {
     source_session: Session,
     destination_session: Session,
     source: ConnectRequest,
@@ -58,7 +42,7 @@ struct Dial {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Request {
+pub(crate) enum Request {
     Connect {
         session: Session,
         source: ConnectRequest,
@@ -70,23 +54,19 @@ enum Request {
     },
 }
 
-fn denied(reason: &str) -> io::Error {
-    Error::denied(reason.to_owned()).into()
-}
-
 pub(crate) fn capable(report: &Inspection) -> bool {
-    report.has(Capability::PrivateNetworks) && super::ingress::capable(report)
+    report.has(Capability::PrivateNetworks) && ingress::capable(report)
 }
 
-pub(crate) fn require(root: &Path, node: NodeId) -> io::Result<()> {
-    let (_, nodes) = super::worker_inventory(root)?
-        .ok_or_else(|| denied("private worker requires a cluster"))?;
+pub(crate) fn require(root: &Path, node: NodeId) -> Result<()> {
+    let (_, nodes) = worker_inventory(root)?
+        .ok_or_else(|| Error::denied("private worker requires a cluster"))?;
     if !nodes.iter().any(|n| {
         n.id == node
-            && n.availability == super::Availability::Online
+            && n.availability == Availability::Online
             && n.report.as_ref().is_some_and(capable)
     }) {
-        return Err(denied(
+        return Err(Error::denied(
             "private worker requires online private-service capability and direct ingress",
         ));
     }
@@ -99,16 +79,16 @@ pub(crate) fn execute(
     registry: &mut Registry<'_>,
     peer: &str,
     epoch: NonZeroU64,
-    body: &[u8],
-) -> io::Result<Vec<u8>> {
-    let request: Request =
-        serde_json::from_slice(body).map_err(|_| denied("invalid private-service request"))?;
+    request: Request,
+) -> Result<Vec<u8>> {
     let authenticate = |registry: &mut Registry<'_>, peer: &str, session| {
         registry.with_execution(peer, session, epoch, |report| {
             if capable(report) {
                 Ok(())
             } else {
-                Err(denied("worker has no direct private-service capability"))
+                Err(Error::denied(
+                    "worker has no direct private-service capability",
+                ))
             }
         })
     };
@@ -120,32 +100,34 @@ pub(crate) fn execute(
                 instances: targets,
             } = store.private_destinations(&source, Some(session.node))?;
             let (_, nodes) =
-                super::worker_inventory(root)?.ok_or_else(|| denied("cluster is unavailable"))?;
+                worker_inventory(root)?.ok_or_else(|| Error::denied("cluster is unavailable"))?;
             let (target, target_node) = targets
                 .into_iter()
                 .find_map(|target| {
                     let node = nodes.iter().find(|n| {
                         Some(n.id) == target.worker
-                            && n.availability == super::Availability::Online
+                            && n.availability == Availability::Online
                             && n.report.as_ref().is_some_and(capable)
                     })?;
                     Some((target, node))
                 })
                 .ok_or_else(|| {
-                    denied("private service has no ready backend with a connected worker gateway")
+                    Error::denied(
+                        "private service has no ready backend with a connected worker gateway",
+                    )
                 })?;
             let node = target_node.id;
             let agent = target_node
                 .agent
-                .ok_or_else(|| denied("private backend has no active worker session"))?;
+                .ok_or_else(|| Error::denied("private backend has no active worker session"))?;
             let report = target_node
                 .report
                 .as_ref()
-                .ok_or_else(|| denied("private backend has no capacity report"))?;
+                .ok_or_else(|| Error::denied("private backend has no capacity report"))?;
             let ingress = report
                 .ingress
-                .ok_or_else(|| denied("private backend has no ingress"))?;
-            serde_json::to_vec(&Dial {
+                .ok_or_else(|| Error::denied("private backend has no ingress"))?;
+            Ok(serde_json::to_vec(&Dial {
                 source_session: session,
                 destination_session: Session {
                     node,
@@ -157,9 +139,8 @@ pub(crate) fn execute(
                 instance: target.id,
                 attempt: target.attempt,
                 ingress,
-                expires_ms: crate::host::unix_millis()?.saturating_add(PLAN_MILLIS),
-            })
-            .map_err(io::Error::other)
+                expires_ms: host::unix_millis()?.saturating_add(PLAN_MILLIS),
+            })?)
         }
         Request::Check {
             session,
@@ -169,14 +150,14 @@ pub(crate) fn execute(
             authenticate(registry, peer, session)?;
             authenticate(registry, &source_peer, dial.source_session)?;
             if session != dial.destination_session {
-                return Err(denied(
+                return Err(Error::denied(
                     "private route belongs to another destination session",
                 ));
             }
 
-            let remaining = dial.expires_ms.saturating_sub(crate::host::unix_millis()?);
+            let remaining = dial.expires_ms.saturating_sub(host::unix_millis()?);
             if remaining == 0 || remaining > PLAN_MILLIS {
-                return Err(denied("private connection authorization expired"));
+                return Err(Error::denied("private connection authorization expired"));
             }
 
             let target = store.check_private_destination(
@@ -187,146 +168,93 @@ pub(crate) fn execute(
                 dial.attempt,
             )?;
             if target.worker != Some(session.node) {
-                return Err(denied("private backend belongs to another worker"));
+                return Err(Error::denied("private backend belongs to another worker"));
             }
-            serde_json::to_vec(&()).map_err(io::Error::other)
+            Ok(serde_json::to_vec(&())?)
         }
     }
 }
 
-async fn control<T: serde::de::DeserializeOwned>(root: &Path, request: &Request) -> io::Result<T> {
+async fn control<T: serde::de::DeserializeOwned>(root: &Path, request: &Request) -> Result<T> {
     let member = load_membership(root)?;
     tokio::time::timeout(
         forwarding::CONNECT_TIMEOUT,
         transport::request(
             &member.cluster,
-            Some((&member.certificate.certificate, &member.key)),
-            Method::POST,
-            "/worker/v1/private",
+            Some(member.credentials()),
+            Route::Private,
             request,
         ),
     )
     .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "private authorization timed out"))?
+    .map_err(|_| Error::timed_out("private authorization timed out"))?
 }
 
 pub(crate) fn socket(root: &Path) -> PathBuf {
     root.join("private.sock")
 }
 
-pub(crate) struct Task {
+pub(crate) struct Gateway {
     current: watch::Sender<Option<Session>>,
-    stop: CancellationToken,
-    task: tokio::task::JoinHandle<io::Result<()>>,
+    task: ServiceTask,
 }
 
-impl Task {
-    pub async fn start(root: PathBuf) -> io::Result<Self> {
+impl Gateway {
+    pub(crate) fn start(root: PathBuf) -> Result<Self> {
         let path = socket(&root);
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) => {
-                if !metadata.file_type().is_socket()
-                    || metadata.uid() != rustix::process::geteuid().as_raw()
-                {
-                    return Err(denied("private gateway path is not an owned socket"));
-                }
-
-                fs::remove_file(&path)?;
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-
-        let listener = UnixListener::bind(&path)?;
-        fs::set_permissions(&path, Permissions::from_mode(0o600))?;
+        let listener = net::bind_owned_socket(&path)?;
         let (current, session) = watch::channel(None);
-        let stop = CancellationToken::new();
-        let cancelled = stop.clone();
-        let task = tokio::spawn(async move {
-            let permits = Arc::new(Semaphore::new(forwarding::MAX_CONNECTIONS));
-            let errors = Arc::new(AtomicUsize::new(0));
-            let mut connections = JoinSet::new();
-            loop {
-                tokio::select! {
-                    _ = cancelled.cancelled() => break,
-                    Some(_) = connections.join_next(), if !connections.is_empty() => {},
-                    accepted = listener.accept() => {
-                        let (stream, _) = accepted?;
-                        let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-                            continue;
-                        };
-                        let root = root.clone();
-                        let session = *session.borrow();
-                        let errors = Arc::clone(&errors);
-                        connections.spawn(async move {
-                            let _permit = permit;
-                            if let Err(error) = outgoing(&root, stream, session).await {
-                                let count = errors.fetch_add(1, Ordering::Relaxed);
-                                if count < 16 {
-                                    eprintln!("private service connection denied or failed: {error}");
-                                } else if count == 16 {
-                                    eprintln!("private service connection: further errors suppressed");
-                                }
-                            }
-                        });
-                    }
-                }
-            }
-
-            connections.abort_all();
-            while connections.join_next().await.is_some() {}
-            drop(listener);
-            fs::remove_file(path)
+        let task = ServiceTask::spawn("private worker gateway", move |stop| async move {
+            let result = net::serve_connections(
+                listener,
+                forwarding::MAX_CONNECTIONS,
+                stop,
+                "private service connection denied or failed",
+                move |stream| {
+                    let root = root.clone();
+                    let session = *session.borrow();
+                    async move { outgoing(&root, stream, session).await }
+                },
+            )
+            .await;
+            fs::remove_file(path)?;
+            result
         });
-        Ok(Self {
-            current,
-            stop,
-            task,
-        })
+        Ok(Self { current, task })
     }
 
-    pub fn update(&self, session: Option<Session>) {
+    pub(crate) fn update(&self, session: Option<Session>) {
         self.current.send_replace(session);
     }
 
-    pub fn context(&self) -> watch::Receiver<Option<Session>> {
+    pub(crate) fn context(&self) -> watch::Receiver<Option<Session>> {
         self.current.subscribe()
     }
 
-    pub fn check(&self) -> io::Result<()> {
-        if self.task.is_finished() {
-            Err(io::Error::other("private worker gateway stopped"))
-        } else {
-            Ok(())
-        }
+    pub(crate) fn check(&self) -> Result<()> {
+        self.task.check()
     }
 
-    pub async fn shutdown(mut self) -> io::Result<()> {
-        self.stop.cancel();
-        (&mut self.task).await.map_err(io::Error::other)?
+    pub(crate) async fn shutdown(self) -> Result<()> {
+        self.task.shutdown().await
     }
 }
 
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.stop.cancel();
-        self.task.abort();
-    }
-}
-
-async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>) -> io::Result<()> {
-    let session = session.ok_or_else(|| denied("private source worker is disconnected"))?;
-    let source: ConnectRequest =
-        tokio::time::timeout(forwarding::CONNECT_TIMEOUT, read(&mut stream))
-            .await
-            .map_err(io::Error::other)??;
+async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>) -> Result<()> {
+    let session = session.ok_or_else(|| Error::denied("private source worker is disconnected"))?;
+    let source: ConnectRequest = host::with_deadline(
+        forwarding::CONNECT_TIMEOUT,
+        "private connection request",
+        read_frame(&mut stream),
+    )
+    .await??;
     let instance =
         WorkerJournal::open(&root.worker_db())?.find_execution_instance(source.instance)?;
     if instance.worker != Some(session.node) {
-        return Err(denied("private source belongs to another worker"));
+        return Err(Error::denied("private source belongs to another worker"));
     }
 
-    crate::private_network::verify_source(root, &instance, &source)?;
+    private_network::verify_source(root, &instance, &source)?;
     let dial: Dial = control(
         root,
         &Request::Connect {
@@ -341,66 +269,67 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
         || dial.source.address != source.address
         || dial.source.port != source.port
     {
-        return Err(denied(
+        return Err(Error::denied(
             "controller returned a different private caller or destination",
         ));
     }
 
     let member = load_membership(root)?;
-    let mut config = pki::client(
-        &member.cluster,
-        Some((&member.certificate.certificate, &member.key)),
-    )?;
-    config.alpn_protocols = vec![ALPN.to_vec()];
-    let name =
-        rustls::pki_types::ServerName::try_from(pki::worker_name(dial.destination_session.node))
-            .map_err(io::Error::other)?;
-    let mut remote = tokio::time::timeout(forwarding::CONNECT_TIMEOUT, async {
-        let socket = super::p2p::connect_data(root, dial.ingress).await?;
-        let mut remote = TlsConnector::from(Arc::new(config))
-            .connect(name, socket)
+    let mut remote = host::with_deadline(
+        forwarding::CONNECT_TIMEOUT,
+        "private worker connection",
+        async {
+            let socket = p2p::connect_data(root, dial.ingress).await?;
+            let mut remote = pki::connect_worker(
+                &member.cluster,
+                member.credentials(),
+                dial.destination_session.node,
+                ALPN,
+                socket,
+            )
             .await?;
-        if remote.get_ref().1.alpn_protocol() != Some(ALPN) {
-            return Err(denied("private worker ALPN mismatch"));
-        }
-
-        write(&mut remote, &dial).await?;
-        let accepted: forwarding::Response = read(&mut remote).await?;
-        accepted
-            .verify(&dial.attempt.to_string())
-            .map_err(|_| denied("private backend rejected the connection"))?;
-        Ok::<_, io::Error>(remote)
-    })
-    .await
-    .map_err(io::Error::other)??;
-    write(
+            write_frame(&mut remote, &dial).await?;
+            let accepted: forwarding::Response = read_frame(&mut remote).await?;
+            accepted
+                .verify(&dial.attempt.to_string())
+                .map_err(|error| {
+                    Error::denied("private backend rejected the connection").with_source(error)
+                })?;
+            Ok::<_, Error>(remote)
+        },
+    )
+    .await??;
+    write_frame(
         &mut stream,
         &forwarding::Response::new(source.attempt.to_string(), true),
     )
     .await?;
-    super::ingress::relay(&mut stream, &mut remote).await
+    Ok(net::relay(&mut stream, &mut remote).await?)
 }
 
 pub(crate) async fn incoming<T>(
     root: PathBuf,
     mut stream: tokio_rustls::server::TlsStream<T>,
     current: watch::Receiver<Option<Session>>,
-) -> io::Result<()>
+) -> Result<()>
 where
     T: Stream + 'static,
 {
-    let session =
-        (*current.borrow()).ok_or_else(|| denied("private destination worker is disconnected"))?;
+    let session = (*current.borrow())
+        .ok_or_else(|| Error::denied("private destination worker is disconnected"))?;
     let source_peer = stream
         .get_ref()
         .1
         .peer_certificates()
         .and_then(|c| c.first())
         .map(|c| super::digest(c.as_ref()))
-        .ok_or_else(|| denied("private source worker certificate required"))?;
-    let dial: Dial = tokio::time::timeout(forwarding::CONNECT_TIMEOUT, read(&mut stream))
-        .await
-        .map_err(io::Error::other)??;
+        .ok_or_else(|| Error::denied("private source worker certificate required"))?;
+    let dial: Dial = host::with_deadline(
+        forwarding::CONNECT_TIMEOUT,
+        "private connection plan",
+        read_frame(&mut stream),
+    )
+    .await??;
     control::<()>(
         &root,
         &Request::Check {
@@ -411,69 +340,39 @@ where
     )
     .await?;
     let attempt = dial.attempt;
-    let guest = tokio::task::spawn_blocking(move || guest(&root, &dial))
-        .await
-        .map_err(io::Error::other)??;
+    let guest = tokio::task::spawn_blocking(move || guest(&root, &dial)).await??;
     let mut guest = UnixStream::from_std(guest)?;
-    write(
+    write_frame(
         &mut stream,
         &forwarding::Response::new(attempt.to_string(), true),
     )
     .await?;
-    super::ingress::relay(&mut stream, &mut guest).await
+    Ok(net::relay(&mut stream, &mut guest).await?)
 }
 
-fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream> {
-    use crate::{
-        host,
-        supervisor::{self, SupervisorConfig},
+fn guest(root: &Path, dial: &Dial) -> Result<std::os::unix::net::UnixStream> {
+    let backend = Backend {
+        node: dial.destination_session.node,
+        instance: dial.instance,
+        attempt: dial.attempt,
+        port: dial.source.port,
     };
-    let journal = WorkerJournal::open(&root.worker_db())?;
-    let instance = journal.find_execution_instance(dial.instance)?;
-    if journal.node_id()? != dial.destination_session.node
-        || instance.attempt != dial.attempt
-        || instance.desired != DesiredState::Running
-    {
-        return Err(denied("private destination attempt is no longer active"));
-    }
-
-    let directory = root.attempt(dial.attempt);
-    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
-    let status: supervisor::Snapshot = host::read_json(&directory.status())?;
-    if config.instance != dial.instance
-        || config.attempt != dial.attempt
-        || config.spec != instance.spec
-        || status.attempt != dial.attempt
-        || status.host_boot_id != host::boot_id()?
-        || !host::process_is_live(&status.supervisor)?
-        || !status
-            .observed
-            .serves_traffic(instance.spec.process.readiness.is_some())
-        || !config
-            .spec
-            .private_network
-            .as_ref()
-            .is_some_and(|a| a.provide.iter().any(|p| p.port == dial.source.port))
-    {
-        return Err(denied(
-            "private destination requires the current ready application VM",
-        ));
-    }
-
-    let mut guest = Channel::of(root, &config).connect(
-        cell_protocol::ports::FORWARDING,
-        forwarding::CONNECT_TIMEOUT,
-    )?;
-    write_frame(
-        &mut guest,
-        &forwarding::Request::new(dial.attempt.to_string(), dial.source.port),
-    )?;
-    let response: forwarding::Response = read_frame(&mut guest)?;
-    response
-        .verify(&dial.attempt.to_string())
-        .map_err(|_| denied("private guest rejected the connection"))?;
-
-    let stream: std::os::unix::net::UnixStream = guest.into_socket().into();
-    stream.set_nonblocking(true)?;
-    Ok(stream)
+    backend.open(root, |running| {
+        if running.config.spec != running.instance.spec
+            || running.status.attempt != dial.attempt
+            || running.status.host_boot_id != host::boot_id()?
+            || !host::process_is_live(&running.status.supervisor)?
+            || !running
+                .config
+                .spec
+                .private_network
+                .as_ref()
+                .is_some_and(|network| network.provide.iter().any(|p| p.port == dial.source.port))
+        {
+            return Err(Error::denied(
+                "private destination requires the current ready application VM",
+            ));
+        }
+        Ok(())
+    })
 }

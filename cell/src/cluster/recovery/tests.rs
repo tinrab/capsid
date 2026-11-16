@@ -1,4 +1,4 @@
-use std::{error::Error, fs, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 use super::*;
 use crate::{
@@ -8,21 +8,14 @@ use crate::{
     },
     host::{self, StateLayout},
     store::WorkerJournal,
-    testing::free_address,
+    testing::{Result, free_address},
 };
 
-type Result = std::result::Result<(), Box<dyn Error>>;
-
-async fn fixture(
-    age: i64,
-) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn Error>> {
+async fn fixture(age: i64) -> Result<(tempfile::TempDir, Service, PathBuf)> {
     fixture_as(age, Role::Worker).await
 }
 
-async fn fixture_as(
-    age: i64,
-    role: Role,
-) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn Error>> {
+async fn fixture_as(age: i64, role: Role) -> Result<(tempfile::TempDir, Service, PathBuf)> {
     fixture_transport(age, role, false).await
 }
 
@@ -30,7 +23,7 @@ async fn fixture_transport(
     age: i64,
     role: Role,
     peer: bool,
-) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn Error>> {
+) -> Result<(tempfile::TempDir, Service, PathBuf)> {
     let root = tempfile::tempdir()?;
     let endpoint = free_address()?.try_into()?;
     let service = Service::default();
@@ -87,16 +80,12 @@ async fn fixture_transport(
     Ok((root, service, worker))
 }
 
-fn configure_peers(controller: &Path, worker: &Path) -> io::Result<()> {
+fn configure_peers(controller: &Path, worker: &Path) -> Result<()> {
     use std::collections::BTreeSet;
 
     use cell_p2p::{Config, Identity, Limits, Peer};
-    let controller_id = Identity::create(&controller.join("peer"))
-        .map_err(io::Error::other)?
-        .peer_id();
-    let worker_id = Identity::create(&worker.join("peer"))
-        .map_err(io::Error::other)?
-        .peer_id();
+    let controller_id = Identity::create(&controller.join("peer"))?.peer_id();
+    let worker_id = Identity::create(&worker.join("peer"))?.peer_id();
     let port = free_address()?.port();
     let protocols = BTreeSet::from([
         cluster::peers::CONTROL_PROTOCOL.into(),
@@ -114,18 +103,14 @@ fn configure_peers(controller: &Path, worker: &Path) -> io::Result<()> {
             worker,
             controller_id,
             "/ip4/127.0.0.1/tcp/0".into(),
-            vec![
-                format!("/ip4/127.0.0.1/tcp/{port}/p2p/{controller_id}")
-                    .parse()
-                    .map_err(io::Error::other)?,
-            ],
+            vec![format!("/ip4/127.0.0.1/tcp/{port}/p2p/{controller_id}").parse()?],
         ),
     ] {
         cluster::p2p::configure(
             directory,
             &Config {
                 network: "credential-recovery-tests".into(),
-                listen: vec![listen.parse().map_err(io::Error::other)?],
+                listen: vec![listen.parse()?],
                 advertise: vec![],
                 peers: vec![Peer {
                     id: remote,

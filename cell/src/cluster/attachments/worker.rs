@@ -1,24 +1,29 @@
 use std::{
     collections::BTreeMap,
-    io,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     thread,
     time::Duration,
 };
 
-use axum::http::Method;
-use tokio::{io::AsyncWriteExt, sync::watch, task::JoinSet};
+use cell_protocol::copy;
+use tokio::{io::AsyncWriteExt, task::JoinSet};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
-use super::{
-    super::{sessions::Session, transport, worker::load_membership},
-    Claim, Failure, Operation, Poll, Ticket,
-    direct::Handshake,
-};
+use super::{Claim, Failure, Operation, Poll, Ticket, direct, direct::Handshake};
 use crate::{
+    cluster::{
+        polling::{SessionPoller, SessionWork},
+        sessions::Session,
+        transport::{self, Route},
+        worker::load_membership,
+    },
     domain::{AttemptId, DesiredState, ObservedState},
+    error::{Category, Error, Result},
     host::{self, StateLayout},
     logs::RetainedLog,
+    net::write_frame,
     reason,
     remote_management::{self, Desired},
     runtime::Channel,
@@ -28,125 +33,126 @@ use crate::{
     workspace::{data::NODE_LIMIT, storage},
 };
 
-pub(crate) struct Task {
-    session: watch::Sender<Option<Session>>,
-    stop: watch::Sender<bool>,
-    task: tokio::task::JoinHandle<()>,
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+const IMAGE_INTERVAL: Duration = Duration::from_millis(100);
+
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+const RELAY_BUFFER_BYTES: usize = 8192;
+
+pub(crate) struct Attachments {
+    poller: SessionPoller<Session>,
 }
 
-impl Task {
+impl Attachments {
     pub(crate) fn start(root: PathBuf, management: ManagementHandle) -> Self {
-        let (session, mut current) = watch::channel(None);
-        let (stop, mut stopping) = watch::channel(false);
-        let task = tokio::spawn(async move {
-            let mut channels = JoinSet::new();
-            let mut active = BTreeMap::new();
-            let mut poll_error = None;
-            loop {
-                while let Some(result) = channels.try_join_next() {
-                    if let Ok(id) = result {
-                        active.remove(&id);
-                    }
-                }
-
-                let selected = *current.borrow_and_update();
-                if let Some(session) = selected {
-                    let polling = async {
-                        let member = load_membership(&root)?;
-                        transport::request::<Vec<Ticket>>(
-                            &member.cluster,
-                            Some((&member.certificate.certificate, &member.key)),
-                            Method::POST,
-                            "/worker/v1/attachments",
-                            &Poll { session },
-                        )
-                        .await
-                    };
-                    let result = tokio::select! {
-                        _=stopping.changed()=>break,
-                        _=current.changed()=>{channels.abort_all(); while channels.join_next().await.is_some() {} active.clear(); continue;},
-                        result=polling=>result,
-                    };
-                    if let Err(error) = &result {
-                        let message = reason::of(&error);
-                        if poll_error.as_ref() != Some(&message) {
-                            eprintln!("worker attachment poll: {message}");
-                            poll_error = Some(message);
-                        }
-                    } else {
-                        poll_error = None;
-                    }
-                    if let Ok(tickets) = result {
-                        for ticket in tickets {
-                            let data = ticket.operation.is_data();
-                            let limit = if data { NODE_LIMIT } else { super::NODE_LIMIT };
-                            if active.values().filter(|value| **value == data).count() >= limit {
-                                continue;
-                            }
-
-                            if active.insert(ticket.id, data).is_some() {
-                                continue;
-                            }
-
-                            let directory = root.clone();
-                            let management = management.clone();
-                            channels.spawn(async move {
-                                let id = ticket.id;
-                                if let Err(error) =
-                                    serve(&directory, session, ticket, management).await
-                                {
-                                    eprintln!("worker attachment {id}: {error}");
-                                }
-                                id
-                            });
-                        }
-                    }
-                }
-                tokio::select! {
-                    _=stopping.changed()=>break,
-                    _=current.changed()=>{channels.abort_all(); while channels.join_next().await.is_some() {} active.clear();},
-                    _=tokio::time::sleep(Duration::from_millis(100))=>{},
-                }
-            }
-
-            channels.abort_all();
-            while channels.join_next().await.is_some() {}
-        });
+        let work = Tickets {
+            root,
+            management,
+            channels: JoinSet::new(),
+            active: BTreeMap::new(),
+            poll_error: None,
+        };
         Self {
-            session,
-            stop,
-            task,
+            poller: SessionPoller::start("worker attachment poll", POLL_INTERVAL, work),
         }
     }
 
-    pub(crate) fn direct(&self, management: ManagementHandle) -> super::direct::worker::Context {
-        super::direct::worker::Context {
-            current: self.session.subscribe(),
+    pub(crate) fn direct(&self, management: ManagementHandle) -> direct::worker::Context {
+        direct::worker::Context {
+            current: self.poller.subscribe(),
             management,
         }
     }
 
     pub(crate) fn update(&self, session: Option<Session>) {
-        self.session.send_if_modified(|old| {
-            if *old == session {
-                false
-            } else {
-                *old = session;
-                true
-            }
-        });
+        self.poller.update(session);
     }
 
-    pub(crate) async fn shutdown(self) {
-        let _ = self.stop.send(true);
-        let _ = self.task.await;
+    pub(crate) async fn shutdown(self) -> Result<()> {
+        self.poller.shutdown().await
+    }
+}
+
+struct Tickets {
+    root: PathBuf,
+    management: ManagementHandle,
+    channels: JoinSet<Uuid>,
+    // Ticket identifiers in flight, mapped to whether each one moves data.
+    active: BTreeMap<Uuid, bool>,
+    poll_error: Option<String>,
+}
+
+impl Tickets {
+    fn report(&mut self, result: &Result<Vec<Ticket>>) {
+        let Err(error) = result else {
+            self.poll_error = None;
+            return;
+        };
+        let message = reason::of(error);
+        if self.poll_error.as_ref() != Some(&message) {
+            eprintln!("worker attachment poll: {message}");
+            self.poll_error = Some(message);
+        }
+    }
+
+    fn serve(&mut self, session: Session, ticket: Ticket) {
+        let data = ticket.operation.is_data();
+        let limit = if data { NODE_LIMIT } else { super::NODE_LIMIT };
+        if self.active.values().filter(|value| **value == data).count() >= limit
+            || self.active.insert(ticket.id, data).is_some()
+        {
+            return;
+        }
+
+        let root = self.root.clone();
+        let management = self.management.clone();
+        self.channels.spawn(async move {
+            let id = ticket.id;
+            if let Err(error) = serve(&root, session, ticket, management).await {
+                eprintln!("worker attachment {id}: {error}");
+            }
+            id
+        });
+    }
+}
+
+impl SessionWork<Session> for Tickets {
+    async fn poll(&mut self, session: Session) {
+        while let Some(result) = self.channels.try_join_next() {
+            if let Ok(id) = result {
+                self.active.remove(&id);
+            }
+        }
+
+        let result = async {
+            let member = load_membership(&self.root)?;
+            transport::request::<Vec<Ticket>>(
+                &member.cluster,
+                Some(member.credentials()),
+                Route::Attachments,
+                &Poll { session },
+            )
+            .await
+        }
+        .await;
+        self.report(&result);
+        for ticket in result.into_iter().flatten() {
+            self.serve(session, ticket);
+        }
+    }
+
+    async fn reset(&mut self) {
+        self.channels.shutdown().await;
+        self.active.clear();
     }
 }
 
 pub(crate) enum Prepared {
     Tcp(UnixStream),
     Managed {
-        request: cell_protocol::copy::Request,
+        request: copy::Request,
         id: AttemptId,
         staging: PathBuf,
     },
@@ -155,7 +161,7 @@ pub(crate) enum Prepared {
     Stream(UnixStream),
 }
 
-fn validate_workspace_action(action: &cell_protocol::GuestAction) -> io::Result<()> {
+fn validate_workspace_action(action: &cell_protocol::GuestAction) -> Result<()> {
     if !matches!(
         action,
         cell_protocol::GuestAction::Capabilities
@@ -163,25 +169,21 @@ fn validate_workspace_action(action: &cell_protocol::GuestAction) -> io::Result<
             | cell_protocol::GuestAction::WorkspaceMountStatus { .. }
             | cell_protocol::GuestAction::WorkspaceUnmount { .. }
     ) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "workspace client channel rejects unrelated guest operations",
         ));
     }
     Ok(())
 }
 
-pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Result<Prepared> {
+pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> Result<Prepared> {
     if let Operation::WorkspaceClient { action, .. } = &ticket.operation {
         validate_workspace_action(action)?;
     }
 
     let journal = WorkerJournal::open(&root.worker_db())?;
     if journal.node_id()? != ticket.target.node || ticket.target.node != session.node {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "attachment belongs to another node",
-        ));
+        return Err(Error::denied("attachment belongs to another node"));
     }
 
     let instance = journal.find_execution_instance(ticket.target.instance)?;
@@ -191,25 +193,19 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             .list_management_intents()?
             .into_iter()
             .find(|intent| intent.id == ticket.target.attempt)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "management attachment has no accepted grant",
-                )
-            })?;
+            .ok_or_else(|| Error::denied("management attachment has no accepted grant"))?;
         if intent.instance != instance.id
             || intent.request.to_string() != *request_id
             || intent.action_digest != remote_management::action_digest(action)?
             || intent.desired != Desired::Open
             || host::unix_millis()? >= intent.expires_ms
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "management attachment differs from its accepted action",
             ));
         }
         return Ok(Prepared::Managed {
-            request: cell_protocol::copy::Request {
+            request: copy::Request {
                 version: cell_protocol::VERSION,
                 attempt_id: intent.id.to_string(),
                 request_id: request_id.clone(),
@@ -225,8 +221,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         .iter()
         .any(|a| a.id == ticket.target.attempt)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "attachment attempt is not in accepted worker intent",
         ));
     }
@@ -248,8 +243,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
     }
 
     if instance.attempt != ticket.target.attempt || instance.desired != DesiredState::Running {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "attachment attempt is no longer current and running",
         ));
     }
@@ -259,10 +253,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         || snapshot.host_boot_id != host::boot_id()?
         || !host::process_is_live(&snapshot.supervisor)?
     {
-        return Err(io::Error::new(
-            io::ErrorKind::NotConnected,
-            "attachment VM supervisor is not live",
-        ));
+        return Err(Error::busy("attachment VM supervisor is not live"));
     }
 
     let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
@@ -284,10 +275,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                 || grant.attachment != attachment.to_string()
                 || grant.id != id.to_string()
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "workspace data ticket changed authority",
-                ));
+                return Err(Error::denied("workspace data ticket changed authority"));
             }
 
             let channel = storage::endpoint(root, &instance)?;
@@ -297,8 +285,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         }
         Operation::WorkspaceStorage { request } => {
             if request.storage_attempt != ticket.target.attempt.to_string() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
+                return Err(Error::denied(
                     "workspace RPC differs from the authorized storage execution",
                 ));
             }
@@ -322,8 +309,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                 || config.attempt != ticket.target.attempt
                 || config.spec != instance.spec
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
+                return Err(Error::denied(
                     "TCP attachment requires the current ready attempt and declared port",
                 ));
             }
@@ -345,7 +331,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             socket.set_nonblocking(true)?;
             Ok(Prepared::Tcp(socket))
         }
-        Operation::ManagedCopy { .. } => Err(io::Error::other(
+        Operation::ManagedCopy { .. } => Err(Error::internal(
             "management attachment reached application execution",
         )),
         Operation::Copy { request_id, action } => {
@@ -353,7 +339,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             let mut wire = socket.connect(cell_protocol::ports::COPY, Duration::from_secs(2))?;
             cell_protocol::write_frame(
                 &mut wire,
-                &cell_protocol::copy::Request {
+                &copy::Request {
                     version: cell_protocol::VERSION,
                     attempt_id: ticket.target.attempt.to_string(),
                     request_id: request_id.clone(),
@@ -373,8 +359,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     | cell_protocol::GuestAction::ExecSession { .. }
                     | cell_protocol::GuestAction::ExecStatus { .. }
             ) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
+                return Err(Error::denied(
                     "guest action is not an authorized attachment operation",
                 ));
             }
@@ -411,13 +396,13 @@ async fn serve(
     session: Session,
     ticket: Ticket,
     management: ManagementHandle,
-) -> io::Result<()> {
+) -> Result<()> {
     // Claim transport capacity before any guest side effect. A ticket that cannot
     // obtain a stream expires unclaimed, so the controller knows it never started.
     let member = load_membership(root)?;
     let channel = transport::attachment_connect(
         &member.cluster,
-        (&member.certificate.certificate, &member.key),
+        member.credentials(),
         &Claim {
             session,
             ticket: ticket.id,
@@ -435,28 +420,22 @@ pub(crate) async fn answer<
     ticket: Ticket,
     mut channel: T,
     management: ManagementHandle,
-) -> io::Result<()> {
+) -> Result<()> {
     let directory = root.to_owned();
-    let prepared = tokio::task::spawn_blocking(move || prepare(&directory, session, &ticket))
-        .await
-        .map_err(io::Error::other)?;
+    let prepared =
+        tokio::task::spawn_blocking(move || prepare(&directory, session, &ticket)).await?;
     let failure = prepared.as_ref().err().map(|error| Failure {
-        busy: error.kind() == io::ErrorKind::AlreadyExists,
+        busy: error.category() == Category::Conflict,
         message: reason::of(&error),
     });
-    super::direct::write(&mut channel, &Handshake { failure })
+    write_frame(&mut channel, &Handshake { failure })
         .await
-        .map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("sending attachment handshake: {error}"),
-            )
-        })?;
+        .map_err(|error| Error::from(error).context("sending attachment handshake"))?;
     match prepared {
         Ok(prepared) => transfer(root, prepared, channel, management).await,
         Err(error) => {
             // Dropping a peer tunnel can discard its buffered final frame.
-            let _ = tokio::time::timeout(Duration::from_secs(2), channel.shutdown()).await;
+            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, channel.shutdown()).await;
             Err(error)
         }
     }
@@ -467,7 +446,7 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
     prepared: Prepared,
     mut channel: T,
     management: ManagementHandle,
-) -> io::Result<()> {
+) -> Result<()> {
     match prepared {
         Prepared::WorkspaceData(socket) => {
             let mut guest = tokio::net::UnixStream::from_std(socket)?;
@@ -481,76 +460,76 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
             request,
             id,
             staging,
-        } => {
-            let cancel = tokio_util::sync::CancellationToken::new();
-            let _cancel_on_drop = cancel.clone().drop_guard();
-            let root = root.to_owned();
-            tokio::task::spawn_blocking(move || {
-                let owner = match wait_management_image(&root, id, &cancel)
-                    .and_then(|()| management.acquire(id, request.clone(), cancel.clone()))
-                {
-                    Ok(owner) => owner,
-                    Err(error) => {
-                        let mut response = Vec::new();
-                        cell_protocol::write_frame(
-                            &mut response,
-                            &cell_protocol::copy::Response::Rejected {
-                                message: reason::of(&error),
-                            },
-                        )?;
-                        tokio::runtime::Handle::current().block_on(async {
-                            channel.write_all(&response).await?;
-                            channel.shutdown().await
-                        })?;
-                        return Ok(());
-                    }
-                };
-                // Claim the transport before bootstrap; the public client may stage input
-                // while the bounded helper is starting.
-                let mut prefix = Vec::new();
-                cell_protocol::write_frame(&mut prefix, &cell_protocol::copy::Response::Ready)?;
-                let handle = tokio::runtime::Handle::current();
-                handle.block_on(channel.write_all(&prefix))?;
-                let result = crate::management::transfer::run(
-                    &mut channel,
-                    staging,
-                    request,
-                    &owner,
-                    cancel,
-                );
-                let closed = handle
-                    .block_on(tokio::time::timeout(
-                        Duration::from_secs(2),
-                        channel.shutdown(),
-                    ))
-                    .map_err(io::Error::other)?;
-                result?;
-                closed
-            })
-            .await
-            .map_err(io::Error::other)??;
-        }
+        } => managed(root, request, id, staging, channel, management).await?,
         Prepared::Result(bytes) => {
             channel.write_all(&bytes).await?;
             channel.shutdown().await?;
         }
         Prepared::Stream(socket) => {
             let mut guest = tokio::net::UnixStream::from_std(socket)?;
-            tokio::io::copy_bidirectional_with_sizes(&mut channel, &mut guest, 8192, 8192).await?;
+            tokio::io::copy_bidirectional_with_sizes(
+                &mut channel,
+                &mut guest,
+                RELAY_BUFFER_BYTES,
+                RELAY_BUFFER_BYTES,
+            )
+            .await?;
         }
     }
     Ok(())
 }
 
-fn wait_management_image(
+async fn managed<T>(
     root: &Path,
+    request: copy::Request,
     id: AttemptId,
-    cancel: &tokio_util::sync::CancellationToken,
-) -> io::Result<()> {
+    staging: PathBuf,
+    mut channel: T,
+    management: ManagementHandle,
+) -> Result<()>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let cancel = CancellationToken::new();
+    let _cancel_on_drop = cancel.clone().drop_guard();
+    let acquiring = {
+        let (root, request, cancel) = (root.to_owned(), request.clone(), cancel.clone());
+        tokio::task::spawn_blocking(move || {
+            wait_management_image(&root, id, &cancel)?;
+            Ok::<_, Error>(management.acquire(id, request, cancel)?)
+        })
+    };
+    let owner = match acquiring.await? {
+        Ok(owner) => owner,
+        Err(error) => {
+            let rejection = copy::Response::Rejected {
+                message: reason::of(&error),
+            };
+            write_frame(&mut channel, &rejection).await?;
+            channel.shutdown().await?;
+            return Ok(());
+        }
+    };
+    // Claim the transport before bootstrap; the public client may stage input
+    // while the bounded helper is starting.
+    write_frame(&mut channel, &copy::Response::Ready).await?;
+    let (mut channel, result) = tokio::task::spawn_blocking(move || {
+        let result =
+            crate::management::transfer::run(&mut channel, staging, request, &owner, cancel);
+        (channel, result)
+    })
+    .await?;
+    let closed =
+        host::with_deadline(SHUTDOWN_TIMEOUT, "attachment shutdown", channel.shutdown()).await;
+    result?;
+    Ok(closed??)
+}
+
+fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken) -> Result<()> {
     let journal = WorkerJournal::open(&root.worker_db())?;
     loop {
         if cancel.is_cancelled() {
-            return Err(io::ErrorKind::ConnectionAborted.into());
+            return Err(Error::busy("attachment was cancelled"));
         }
 
         let intent = journal
@@ -558,10 +537,7 @@ fn wait_management_image(
             .into_iter()
             .find(|intent| intent.id == id)
             .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "management grant was retired before image installation",
-                )
+                Error::not_found("management grant was retired before image installation")
             })?;
         if intent.desired != Desired::Open
             || host::unix_millis()? >= intent.expires_ms
@@ -570,8 +546,7 @@ fn wait_management_image(
                 .iter()
                 .any(|observation| observation.id == id && observation.state.terminated())
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "management grant closed before image installation",
             ));
         }
@@ -585,7 +560,7 @@ fn wait_management_image(
             return Ok(());
         }
 
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(IMAGE_INTERVAL);
     }
 }
 
@@ -604,7 +579,7 @@ mod tests {
             cell_protocol::GuestAction::ManageFiles { user: "0".into() },
         ] {
             assert!(
-                matches!(validate_workspace_action(&action), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+                matches!(validate_workspace_action(&action), Err(error) if error.category() == Category::PermissionDenied)
             );
         }
         assert!(validate_workspace_action(&cell_protocol::GuestAction::Capabilities).is_ok());

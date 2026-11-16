@@ -1,6 +1,6 @@
 mod activation;
 
-use std::{io, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 pub(crate) use activation::check_start as check_activation;
 pub use activation::{Activation, activate, configure_profile};
@@ -13,8 +13,9 @@ use super::{
     registry::{self, Registry},
 };
 use crate::{
+    cluster::transport::Route,
     domain::{ClusterId, NodeId, RequestId},
-    error::Error,
+    error::{Error, Result},
     host::{self, IgnoreNotFound},
     reason, versions,
 };
@@ -25,22 +26,21 @@ pub const BULK_PROTOCOL: &str = "cell-bulk-v1";
 
 pub const DATA_PROTOCOL: &str = "cell-data-v1";
 
-pub async fn inspect(root: &Path, role: Role) -> io::Result<serde_json::Value> {
+pub async fn inspect(root: &Path, role: Role) -> Result<serde_json::Value> {
     let member = super::worker::load_membership_as(root, role)?;
     let data = match role {
-        Role::Worker => serde_json::to_value(super::connectivity::Connectivity::load(root)?)
-            .map_err(io::Error::other)?,
+        Role::Worker => serde_json::to_value(super::connectivity::Connectivity::load(root)?)?,
         Role::Proxy => {
             let path = root.join("relay-definition.json");
             if super::present(&path)? {
                 let connectivity: super::proxy::relay::Connectivity = super::private_read(&path)?;
-                serde_json::to_value(connectivity).map_err(io::Error::other)?
+                serde_json::to_value(connectivity)?
             } else {
                 serde_json::json!({"kind": "service_proxy", "selection": "controller_authorized_routes"})
             }
         }
         Role::Controller => {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "controllers do not use worker credential flows",
             ));
         }
@@ -53,7 +53,7 @@ pub async fn inspect(root: &Path, role: Role) -> io::Result<serde_json::Value> {
             || binding.node != member.certificate.member.node
             || binding.role != role
     }) {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "retained peer binding belongs to another enrolled identity",
         ));
     }
@@ -79,11 +79,8 @@ pub async fn inspect(root: &Path, role: Role) -> io::Result<serde_json::Value> {
         let query = async {
             let mut socket =
                 cell_p2p::connect_control(&root.join("peer"), &cell_p2p::LocalRequest::Inspect)
-                    .await
-                    .map_err(io::Error::other)?;
-            cell_p2p::receive_local::<cell_p2p::LocalReply>(&mut socket)
-                .await
-                .map_err(io::Error::other)
+                    .await?;
+            cell_p2p::receive_local::<cell_p2p::LocalReply>(&mut socket).await
         };
         match tokio::time::timeout(Duration::from_secs(3), query).await {
             Ok(Ok(cell_p2p::LocalReply::Ok { value })) => {
@@ -134,7 +131,7 @@ pub struct ReplaceRequest {
     pub binding: BindRequest,
 }
 
-pub async fn bind(root: &Path, role: Role) -> io::Result<Binding> {
+pub async fn bind(root: &Path, role: Role) -> Result<Binding> {
     let _lock = super::worker::lock(root)?;
     let member = super::worker::load_membership_as(root, role)?;
     let network = super::p2p::Network::client(root, &member.cluster).await?;
@@ -142,7 +139,7 @@ pub async fn bind(root: &Path, role: Role) -> io::Result<Binding> {
     super::p2p::Network::finish(network, result).await
 }
 
-pub(crate) async fn bind_locked(root: &Path, role: Role) -> io::Result<Binding> {
+pub(crate) async fn bind_locked(root: &Path, role: Role) -> Result<Binding> {
     let member = super::worker::load_membership_as(root, role)?;
     bind_membership(root, role, &member).await
 }
@@ -151,7 +148,7 @@ pub(crate) async fn bind_membership(
     root: &Path,
     role: Role,
     member: &super::worker::Membership,
-) -> io::Result<Binding> {
+) -> Result<Binding> {
     let identity = PeerIdentity::load(&root.join("peer"))?;
     let path = root.join("peer-binding.pending.json");
     let retained = root.join("peer-binding.request.json");
@@ -178,17 +175,8 @@ pub(crate) async fn bind_membership(
     };
     let binding: Binding = super::transport::request(
         &member.cluster,
-        Some((&member.certificate.certificate, &member.key)),
-        axum::http::Method::POST,
-        match role {
-            Role::Worker => "/worker/v1/peer-binding",
-            Role::Proxy => "/proxy/v1/peer-binding",
-            Role::Controller => {
-                return Err(io::Error::other(
-                    "controllers do not use worker credential flows",
-                ));
-            }
-        },
+        Some(member.credentials()),
+        Route::peer_binding(role)?,
         &request,
     )
     .await?;
@@ -202,7 +190,7 @@ pub(crate) async fn bind_membership(
         || binding.expires_at != member.certificate.member.expires_at
         || binding.expires_at <= super::now()?
     {
-        return Err(denied(
+        return Err(Error::denied(
             "controller peer binding reply changed the accepted identity",
         ));
     }
@@ -219,7 +207,7 @@ pub fn replacement_proof(
     root: &Path,
     identity_directory: &Path,
     role: Role,
-) -> io::Result<BindRequest> {
+) -> Result<BindRequest> {
     let member = super::worker::load_membership_as(root, role)?;
     BindRequest::sign(
         &PeerIdentity::load(identity_directory)?,
@@ -255,7 +243,7 @@ impl BindRequest {
         identity: &PeerIdentity,
         member: &MemberInfo,
         request_id: RequestId,
-    ) -> io::Result<Self> {
+    ) -> Result<Self> {
         let mut request = Self {
             version: versions::STATE,
             cluster: member.cluster,
@@ -271,40 +259,37 @@ impl BindRequest {
         Ok(request)
     }
 
-    fn signing_bytes(&self) -> io::Result<Vec<u8>> {
+    fn signing_bytes(&self) -> Result<Vec<u8>> {
         let mut bytes = b"cell-management-peer-binding-v1\0".to_vec();
-        bytes.extend(
-            serde_json::to_vec(&(
-                self.version,
-                self.cluster,
-                self.node,
-                self.role,
-                self.peer,
-                self.request_id,
-                &self.certificate_sha256,
-            ))
-            .map_err(io::Error::other)?,
-        );
+        bytes.extend(serde_json::to_vec(&(
+            self.version,
+            self.cluster,
+            self.node,
+            self.role,
+            self.peer,
+            self.request_id,
+            &self.certificate_sha256,
+        ))?);
         Ok(bytes)
     }
 
-    fn verify(&self, member: &MemberInfo) -> io::Result<()> {
+    fn verify(&self, member: &MemberInfo) -> Result<()> {
         if self.version != versions::STATE
             || self.cluster != member.cluster
             || self.node != member.node
             || self.role != member.role
             || self.certificate_sha256 != member.certificate_sha256
         {
-            return Err(denied(
+            return Err(Error::denied(
                 "peer binding differs from the authenticated enrollment identity",
             ));
         }
-        PeerIdentity::verify(
+        Ok(PeerIdentity::verify(
             self.peer,
             &self.public_key,
             &self.signing_bytes()?,
             &self.signature,
-        )
+        )?)
     }
 }
 
@@ -330,10 +315,6 @@ pub struct Binding {
     pub revoked: bool,
 }
 
-fn denied(message: &'static str) -> io::Error {
-    Error::denied(message).into()
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Check {
@@ -344,20 +325,11 @@ pub(crate) struct Check {
 pub(crate) async fn current_binding(
     member: &super::worker::Membership,
     peer: PeerId,
-) -> io::Result<Binding> {
+) -> Result<Binding> {
     let binding: Binding = super::transport::request(
         &member.cluster,
-        Some((&member.certificate.certificate, &member.key)),
-        axum::http::Method::POST,
-        match member.certificate.member.role {
-            Role::Worker => "/worker/v1/peer-authority",
-            Role::Proxy => "/proxy/v1/peer-authority",
-            Role::Controller => {
-                return Err(io::Error::other(
-                    "controllers do not use worker credential flows",
-                ));
-            }
-        },
+        Some(member.credentials()),
+        Route::peer_authority(member.certificate.member.role)?,
         &Check {
             version: versions::STATE,
             peer,
@@ -370,7 +342,7 @@ pub(crate) async fn current_binding(
         || binding.revoked
         || binding.expires_at <= super::now()?
     {
-        return Err(denied("invalid node peer authority reply"));
+        return Err(Error::denied("invalid node peer authority reply"));
     }
     Ok(binding)
 }
@@ -378,7 +350,7 @@ pub(crate) async fn current_binding(
 pub(crate) async fn local_binding(
     root: &Path,
     member: &super::worker::Membership,
-) -> io::Result<Binding> {
+) -> Result<Binding> {
     let own = PeerIdentity::load(&super::p2p::local_directory(root))?.peer_id();
     let binding = current_binding(member, own).await?;
     let expected = &member.certificate.member;
@@ -387,7 +359,9 @@ pub(crate) async fn local_binding(
         || binding.certificate_sha256 != expected.certificate_sha256
         || binding.expires_at != expected.expires_at
     {
-        return Err(denied("local peer binding differs from the enrolled node"));
+        return Err(Error::denied(
+            "local peer binding differs from the enrolled node",
+        ));
     }
     Ok(binding)
 }
@@ -398,7 +372,7 @@ pub(crate) fn authorize(
     peer: PeerId,
     certificate: &str,
     current: i64,
-) -> io::Result<Binding> {
+) -> Result<Binding> {
     let record: Option<String> = connection
         .query_row(
             "SELECT p.record FROM peer_bindings p JOIN nodes n ON n.id=p.node JOIN
@@ -407,12 +381,10 @@ pub(crate) fn authorize(
             params![peer.to_string(), certificate, current],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(io::Error::other)?;
+        .optional()?;
     let binding: Binding = serde_json::from_str(
-        &record.ok_or_else(|| denied("peer has no current enrollment binding"))?,
-    )
-    .map_err(io::Error::other)?;
+        &record.ok_or_else(|| Error::denied("peer has no current enrollment binding"))?,
+    )?;
     if binding.version != versions::STATE
         || binding.cluster != cluster
         || binding.peer != peer
@@ -420,7 +392,7 @@ pub(crate) fn authorize(
         || binding.expires_at <= current
         || binding.revoked
     {
-        return Err(denied(
+        return Err(Error::denied(
             "management peer binding is expired, revoked, or inconsistent",
         ));
     }
@@ -433,7 +405,7 @@ impl Registry<'_> {
         peer: PeerId,
         certificate: &str,
         current: i64,
-    ) -> io::Result<Binding> {
+    ) -> Result<Binding> {
         authorize(
             &self.connection,
             self.identity.info.id,
@@ -443,7 +415,7 @@ impl Registry<'_> {
         )
     }
 
-    pub(crate) fn binding_for_peer(&self, peer: PeerId, current: i64) -> io::Result<Binding> {
+    pub(crate) fn binding_for_peer(&self, peer: PeerId, current: i64) -> Result<Binding> {
         let record: Option<String> = self
             .connection
             .query_row(
@@ -451,11 +423,10 @@ impl Registry<'_> {
                 [peer.to_string()],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(io::Error::other)?;
-        let binding: Binding =
-            serde_json::from_str(&record.ok_or_else(|| denied("peer has no enrolled authority"))?)
-                .map_err(io::Error::other)?;
+            .optional()?;
+        let binding: Binding = serde_json::from_str(
+            &record.ok_or_else(|| Error::denied("peer has no enrolled authority"))?,
+        )?;
         self.authorize_transport_peer(peer, &binding.certificate_sha256, current)
     }
 
@@ -465,12 +436,12 @@ impl Registry<'_> {
         role: Role,
         request: &BindRequest,
         current: i64,
-    ) -> io::Result<Binding> {
+    ) -> Result<Binding> {
         let member = match role {
             Role::Worker => registry::authorize(&self.connection, certificate, current)?,
             Role::Proxy => registry::authorize_proxy(&self.connection, certificate, current)?,
             Role::Controller => {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "controllers do not use worker credential flows",
                 ));
             }
@@ -484,7 +455,7 @@ impl Registry<'_> {
         expected: PeerId,
         request: &BindRequest,
         current: i64,
-    ) -> io::Result<Binding> {
+    ) -> Result<Binding> {
         let member = match request.role {
             Role::Worker => {
                 registry::authorize(&self.connection, &request.certificate_sha256, current)?
@@ -493,7 +464,7 @@ impl Registry<'_> {
                 registry::authorize_proxy(&self.connection, &request.certificate_sha256, current)?
             }
             Role::Controller => {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "controllers do not use worker credential flows",
                 ));
             }
@@ -508,15 +479,15 @@ impl Registry<'_> {
         member: &MemberInfo,
         current: i64,
         replace: Option<PeerId>,
-    ) -> io::Result<Binding> {
+    ) -> Result<Binding> {
         if self.identity.info.libp2p == Some(request.peer) {
-            return Err(denied(
+            return Err(Error::denied(
                 "controller peer identity cannot be assigned an enrolled node role",
             ));
         }
 
-        let encoded = serde_json::to_vec(request).map_err(io::Error::other)?;
-        let hash = digest(&serde_json::to_vec(&(replace, &encoded)).map_err(io::Error::other)?);
+        let encoded = serde_json::to_vec(request)?;
+        let hash = digest(&serde_json::to_vec(&(replace, &encoded))?);
         let tx = self.connection.write()?;
         // Recheck enrollment after taking the write transaction. Revocation can race
         // the cryptographic preflight, but must never race binding acceptance.
@@ -524,13 +495,15 @@ impl Registry<'_> {
             Role::Worker => registry::authorize(&tx, &member.certificate_sha256, current)?,
             Role::Proxy => registry::authorize_proxy(&tx, &member.certificate_sha256, current)?,
             Role::Controller => {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "controllers do not use worker credential flows",
                 ));
             }
         };
         if actual.node != member.node || actual.cluster != member.cluster {
-            return Err(denied("enrollment changed before peer binding acceptance"));
+            return Err(Error::denied(
+                "enrollment changed before peer binding acceptance",
+            ));
         }
 
         let retained: Option<(String, String)> = tx
@@ -539,31 +512,27 @@ impl Registry<'_> {
                 [request.request_id.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .optional()
-            .map_err(io::Error::other)?;
+            .optional()?;
         if let Some((retained_hash, record)) = retained {
             if hash != retained_hash {
-                return Err(denied(
+                return Err(Error::denied(
                     "peer binding request identity conflicts with retained receipt",
                 ));
             }
-            return serde_json::from_str(&record).map_err(io::Error::other);
+            return Ok(serde_json::from_str(&record)?);
         }
 
         tx.execute(
             "DELETE FROM peer_binding_receipts WHERE expires<=?1",
             [current],
-        )
-        .map_err(io::Error::other)?;
-        let receipts: u32 = tx
-            .query_row(
-                "SELECT count(*) FROM peer_binding_receipts WHERE node=?1",
-                [member.node.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(io::Error::other)?;
+        )?;
+        let receipts: u32 = tx.query_row(
+            "SELECT count(*) FROM peer_binding_receipts WHERE node=?1",
+            [member.node.to_string()],
+            |row| row.get(0),
+        )?;
         if receipts >= 32 {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "peer binding receipt capacity exhausted until certificate expiry",
             ));
         }
@@ -574,18 +543,15 @@ impl Registry<'_> {
                 [member.node.to_string()],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(io::Error::other)?;
+            .optional()?;
         let previous: Option<Binding> = previous
             .map(|record| serde_json::from_str(&record))
-            .transpose()
-            .map_err(io::Error::other)?;
+            .transpose()?;
         if previous.is_none() {
-            let count: u32 = tx
-                .query_row("SELECT count(*) FROM peer_bindings", [], |row| row.get(0))
-                .map_err(io::Error::other)?;
+            let count: u32 =
+                tx.query_row("SELECT count(*) FROM peer_bindings", [], |row| row.get(0))?;
             if count >= 4096 {
-                return Err(io::Error::other("peer binding capacity exhausted"));
+                return Err(Error::internal("peer binding capacity exhausted"));
             }
         }
 
@@ -595,43 +561,39 @@ impl Registry<'_> {
                 .is_some_and(|binding| binding.peer == expected)
                 || expected == request.peer
             {
-                return Err(denied(
+                return Err(Error::denied(
                     "peer replacement no longer matches the retained identity",
                 ));
             }
 
-            let retired: u32 = tx
-                .query_row("SELECT count(*) FROM retired_peer_keys", [], |row| {
+            let retired: u32 =
+                tx.query_row("SELECT count(*) FROM retired_peer_keys", [], |row| {
                     row.get(0)
-                })
-                .map_err(io::Error::other)?;
+                })?;
             if retired >= 4096 {
-                return Err(io::Error::other("retired peer key capacity exhausted"));
+                return Err(Error::internal("retired peer key capacity exhausted"));
             }
 
             tx.execute(
                 "INSERT INTO retired_peer_keys(peer,node) VALUES(?1,?2)",
                 params![expected.to_string(), member.node.to_string()],
-            )
-            .map_err(io::Error::other)?;
+            )?;
         } else if previous
             .as_ref()
             .is_some_and(|binding| binding.peer != request.peer || binding.revoked)
         {
-            return Err(denied(
+            return Err(Error::denied(
                 "peer-key changes or revoked bindings require explicit administrator replacement",
             ));
         }
 
-        let retired: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM retired_peer_keys WHERE peer=?1)",
-                [request.peer.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(io::Error::other)?;
+        let retired: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM retired_peer_keys WHERE peer=?1)",
+            [request.peer.to_string()],
+            |row| row.get(0),
+        )?;
         if retired {
-            return Err(denied("peer key has been retired"));
+            return Err(Error::denied("peer key has been retired"));
         }
 
         let owner: Option<String> = tx
@@ -640,10 +602,9 @@ impl Registry<'_> {
                 [request.peer.to_string()],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(io::Error::other)?;
+            .optional()?;
         if owner.is_some_and(|owner| owner != member.node.to_string()) {
-            return Err(denied("peer key is already bound to another node"));
+            return Err(Error::denied("peer key is already bound to another node"));
         }
 
         let generation = match &previous {
@@ -656,7 +617,7 @@ impl Registry<'_> {
             Some(binding) => binding
                 .generation
                 .checked_add(1)
-                .ok_or_else(|| io::Error::other("peer generation exhausted"))?,
+                .ok_or_else(|| Error::internal("peer generation exhausted"))?,
             None => 1,
         };
         let binding = Binding {
@@ -670,13 +631,12 @@ impl Registry<'_> {
             generation,
             revoked: false,
         };
-        let record = serde_json::to_string(&binding).map_err(io::Error::other)?;
+        let record = serde_json::to_string(&binding)?;
         tx.execute(
             "INSERT INTO peer_bindings(node,peer,record) VALUES(?1,?2,?3) ON
             CONFLICT(node) DO UPDATE SET peer=excluded.peer,record=excluded.record",
             params![member.node.to_string(), binding.peer.to_string(), record],
-        )
-        .map_err(io::Error::other)?;
+        )?;
         tx.execute(
             "INSERT INTO peer_binding_receipts(request,node,hash,expires,record)
             VALUES(?1,?2,?3,?4,?5)",
@@ -687,37 +647,29 @@ impl Registry<'_> {
                 member.expires_at,
                 record
             ],
-        )
-        .map_err(io::Error::other)?;
-        tx.commit().map_err(io::Error::other)?;
+        )?;
+        tx.commit()?;
         Ok(binding)
     }
 
-    pub(crate) fn peer_bindings(&self) -> io::Result<Vec<Binding>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT p.record,n.revoked FROM peer_bindings p JOIN nodes n ON
+    pub(crate) fn peer_bindings(&self) -> Result<Vec<Binding>> {
+        let mut statement = self.connection.prepare(
+            "SELECT p.record,n.revoked FROM peer_bindings p JOIN nodes n ON
             n.id=p.node ORDER BY p.node LIMIT 4097",
-            )
-            .map_err(io::Error::other)?;
-        let records = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
-            })
-            .map_err(io::Error::other)?;
+        )?;
+        let records = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })?;
         let mut bindings = Vec::new();
         for record in records {
-            let (record, revoked) = record.map_err(io::Error::other)?;
-            let mut binding: Binding = serde_json::from_str(&record).map_err(io::Error::other)?;
+            let (record, revoked) = record?;
+            let mut binding: Binding = serde_json::from_str(&record)?;
             binding.revoked |= revoked;
             bindings.push(binding);
         }
 
         if bindings.len() > 4096 {
-            return Err(io::Error::other(
-                "peer binding inspection capacity exceeded",
-            ));
+            return Err(Error::internal("peer binding inspection capacity exceeded"));
         }
         Ok(bindings)
     }

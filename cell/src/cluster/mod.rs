@@ -1,5 +1,6 @@
 pub mod agent;
 pub(crate) mod attachments;
+mod backend;
 pub mod connectivity;
 pub(crate) mod controllers;
 mod dispatch;
@@ -10,6 +11,7 @@ pub(crate) mod ingress;
 mod p2p;
 pub mod peers;
 mod pki;
+mod polling;
 pub(crate) mod private_services;
 mod protection;
 pub mod proxy;
@@ -23,7 +25,6 @@ pub(crate) mod workspaces;
 
 use std::{
     fs::{self, File},
-    io::{self, Read},
     net::{IpAddr, SocketAddr},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -31,6 +32,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use cell_protocol::read_bounded;
 pub use controllers::join_controller;
 pub(crate) use dispatch::{
     Request as ControlRequest, execute as execute_control, placement_candidates,
@@ -50,7 +52,7 @@ pub use worker::{join, probe, renew};
 
 use crate::{
     domain::{ClusterId, NodeId, RequestId},
-    error::Error,
+    error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
     node::Destination,
     store, versions,
@@ -58,6 +60,8 @@ use crate::{
 
 const BODY_LIMIT: usize = 32 * 1024;
 const CERT_SECONDS: i64 = 24 * 60 * 60;
+
+const MAX_CREDENTIAL_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "SocketAddr", into = "SocketAddr")]
@@ -160,7 +164,7 @@ pub struct Info {
 }
 
 impl Info {
-    pub fn control_destination(&self, target: Endpoint) -> io::Result<Destination> {
+    pub fn control_destination(&self, target: Endpoint) -> Result<Destination> {
         self.validate()?;
         match self.control_transport {
             ControlTransport::Tcp => Ok(Destination::Tcp {
@@ -169,32 +173,31 @@ impl Info {
             ControlTransport::Libp2p => Ok(Destination::Libp2p {
                 peer: self
                     .libp2p
-                    .ok_or_else(|| io::Error::other("controller PeerId is missing"))?,
+                    .ok_or_else(|| Error::internal("controller PeerId is missing"))?,
             }),
         }
     }
 
-    pub fn primary(&self) -> io::Result<Endpoint> {
+    pub fn primary(&self) -> Result<Endpoint> {
         self.controllers
             .first()
             .copied()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no controller is known"))
+            .ok_or_else(|| Error::invalid("no controller is known"))
     }
 
-    fn validate(&self) -> io::Result<()> {
+    fn validate(&self) -> Result<()> {
         if self.version != versions::STATE
             || self.controllers.is_empty()
             || self.control_transport == ControlTransport::Libp2p && self.libp2p.is_none()
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "unsupported cluster trust record or missing controller PeerId",
             ));
         }
         Ok(())
     }
 
-    pub(crate) fn with_local_peer(mut self, root: &Path) -> io::Result<Self> {
+    pub(crate) fn with_local_peer(mut self, root: &Path) -> Result<Self> {
         self.validate()?;
         self.peer_directory = self.libp2p.map(|_| p2p::local_directory(root));
         Ok(self)
@@ -286,21 +289,21 @@ pub(crate) struct Certificate {
     certificate: String,
 }
 
-fn now() -> io::Result<i64> {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_secs(),
-    )
-    .map_err(io::Error::other)
+fn now() -> Result<i64> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| {
+            Error::internal("system clock is before the Unix epoch").with_source(error)
+        })?;
+    i64::try_from(elapsed.as_secs())
+        .map_err(|error| Error::internal("system clock is out of range").with_source(error))
 }
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-pub(crate) fn private_read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
+pub(crate) fn private_read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let fd = rustix::fs::open(
         path,
         rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK,
@@ -311,28 +314,28 @@ pub(crate) fn private_read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
     if !metadata.is_file()
         || metadata.uid() != rustix::process::geteuid().as_raw()
         || metadata.permissions().mode() & 0o077 != 0
-        || metadata.len() > 64 * 1024
+        || metadata.len() > MAX_CREDENTIAL_BYTES
     {
-        return Err(io::Error::other(
+        return Err(Error::denied(
             "credential must be an owned private bounded regular file",
         ));
     }
 
-    let mut bytes = Vec::new();
-    file.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
-    serde_json::from_slice(&bytes).map_err(|_| io::Error::other("invalid credential file"))
+    let bytes = read_bounded(file, MAX_CREDENTIAL_BYTES)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| Error::invalid("invalid credential file").with_source(error))
 }
 
-fn present(path: &Path) -> io::Result<bool> {
+fn present(path: &Path) -> Result<bool> {
     Ok(fs::symlink_metadata(path).ignore_not_found()?.is_some())
 }
 
-pub(crate) fn check_standalone(root: &Path) -> io::Result<()> {
+pub(crate) fn check_standalone(root: &Path) -> Result<()> {
     if store::cluster_worker(root)?
         || present(&root.membership())?
         || present(&root.enrollment_pending())?
     {
-        return Err(io::Error::other(
+        return Err(Error::conflict(
             "state is enrolled or enrolling as a cluster worker; standalone daemon startup is forbidden",
         ));
     }
@@ -344,12 +347,9 @@ fn initialize(
     node: NodeId,
     endpoint: Endpoint,
     control_transport: ControlTransport,
-) -> io::Result<Identity> {
+) -> Result<Identity> {
     if control_transport == ControlTransport::Libp2p && !p2p::configured(root)? {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "libp2p control requires a peer profile",
-        ));
+        return Err(Error::invalid("libp2p control requires a peer profile"));
     }
 
     let directory = root.join("cluster");
@@ -361,10 +361,7 @@ fn initialize(
         .truncate(false)
         .open(directory.join("bootstrap.lock"))?;
     lock.try_lock().map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "cluster bootstrap is already in progress; retry its original endpoint",
-        )
+        Error::busy("cluster bootstrap is already in progress; retry its original endpoint")
     })?;
     let committed = directory.join("identity.json");
     let pending = directory.join("bootstrap.json");
@@ -375,7 +372,7 @@ fn initialize(
             || identity.endpoint != endpoint
             || identity.info.control_transport != control_transport
         {
-            return Err(io::Error::other(
+            return Err(Error::conflict(
                 "cluster already belongs to a different node, endpoint, or control transport",
             ));
         }
@@ -389,12 +386,12 @@ fn initialize(
         private_read::<Identity>(&pending)?
     } else {
         if registry::Registry::initialized(&directory)? {
-            return Err(io::Error::other(
+            return Err(Error::conflict(
                 "cluster registry exists without its retained signing identity",
             ));
         }
 
-        let mut identity = pki::bootstrap(node, endpoint)?;
+        let mut identity = pki::bootstrap(node, endpoint, now()?)?;
         identity.info.control_transport = control_transport;
         if p2p::configured(root)? {
             identity.info.libp2p = Some(cell_p2p::Identity::load(&root.join("peer"))?.peer_id());
@@ -408,7 +405,7 @@ fn initialize(
         || identity.endpoint != endpoint
         || identity.info.control_transport != control_transport
     {
-        return Err(io::Error::other(
+        return Err(Error::conflict(
             "resume bootstrap with its original node, endpoint, and control transport",
         ));
     }
@@ -419,6 +416,9 @@ fn initialize(
     host::sync_directory(directory)?;
     Ok(identity)
 }
+
+#[cfg(test)]
+mod testing;
 
 #[cfg(test)]
 mod tests;

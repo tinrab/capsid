@@ -1,4 +1,4 @@
-use std::{error::Error, mem, path::Path};
+use std::{mem, path::Path};
 
 use super::*;
 use crate::{
@@ -7,14 +7,14 @@ use crate::{
         AgentId, AgentTag, EgressPolicy, Instance, NodeId, ObservedState, OperationKind, RequestId,
     },
     egress::access,
+    error::{self, Category},
     execution::{self, Command},
     host,
     host::StateLayout,
     store::NewInstance,
+    testing::Result,
     versions,
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -141,19 +141,24 @@ impl Fixture {
         }
     }
 
-    fn request(&mut self, action: Action) -> io::Result<Vec<u8>> {
+    fn request(&mut self, action: Action) -> error::Result<Vec<u8>> {
+        let channel = if matches!(&action, Action::Credential { .. }) {
+            Channel::Credential
+        } else {
+            Channel::Grant
+        };
         let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
         execute(
             &mut self.store,
             &mut registry,
             &self.peer,
             self.epoch,
-            &serde_json::to_vec(&Request {
+            Request {
                 version: versions::CLUSTER,
                 session: self.session,
                 action,
-            })?,
-            false,
+            },
+            channel,
             None,
         )
     }
@@ -492,10 +497,7 @@ fn test_replaced_worker_session_cannot_issue_a_grant() -> Result {
         .request(fixture.launch())
         .err()
         .ok_or("stale session admitted")?;
-    assert_eq!(
-        crate::error::Category::from_io(&stale),
-        crate::error::Category::Busy
-    );
+    assert_eq!(stale.category(), Category::Busy);
     assert!(
         fixture
             .store
@@ -523,19 +525,13 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         .request(fixture.launch())
         .err()
         .ok_or("old controller admitted")?;
-    assert_eq!(
-        crate::error::Category::from_io(&stale_controller),
-        crate::error::Category::Busy
-    );
+    assert_eq!(stale_controller.category(), Category::Busy);
     fixture.epoch = epoch;
     let stale_session = fixture
         .request(fixture.launch())
         .err()
         .ok_or("old session admitted")?;
-    assert_eq!(
-        crate::error::Category::from_io(&stale_session),
-        crate::error::Category::Busy
-    );
+    assert_eq!(stale_session.category(), Category::Busy);
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     fixture.session = registry
         .connect(
@@ -555,10 +551,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         .request(fixture.launch())
         .err()
         .ok_or("session without heartbeat admitted")?;
-    assert_eq!(
-        crate::error::Category::from_io(&not_reported),
-        crate::error::Category::Busy
-    );
+    assert_eq!(not_reported.category(), Category::Busy);
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     registry.heartbeat(
         &fixture.peer,
@@ -580,17 +573,14 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         .request(fixture.launch())
         .err()
         .ok_or("foreign node admitted")?;
-    assert_eq!(
-        crate::error::Category::from_io(&foreign),
-        crate::error::Category::PermissionDenied
-    );
+    assert_eq!(foreign.category(), Category::PermissionDenied);
     Ok(())
 }
 
 #[test]
 fn test_enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another_request() -> Result
 {
-    use crate::error::{self, Category};
+    use crate::error::Category;
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let handle: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
@@ -611,9 +601,9 @@ fn test_enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another
             result?;
         } else {
             let error = result.err().ok_or("over-capacity request was admitted")?;
-            assert_eq!(Category::from_io(&error), Category::QuotaExceeded);
-            let forwarded = error::Error::response(
-                Category::from_io(&error).status(),
+            assert_eq!(error.category(), Category::QuotaExceeded);
+            let forwarded = Error::response(
+                error.category().status(),
                 b"authority denied or unavailable",
             );
             assert_eq!(forwarded.category(), Category::QuotaExceeded);

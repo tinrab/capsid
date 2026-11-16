@@ -175,14 +175,14 @@ async fn remote(
     operation: Operation,
 ) -> io::Result<GuestResult> {
     let mut channel = broker.open(target, operation).await?;
-    tokio::time::timeout(REPLY_TIMEOUT, result(&mut channel))
+    Ok(tokio::time::timeout(REPLY_TIMEOUT, result(&mut channel))
         .await
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::TimedOut,
                 "child worker reply timed out; a command's outcome may be uncertain",
             )
-        })?
+        })??)
 }
 
 #[derive(Serialize)]

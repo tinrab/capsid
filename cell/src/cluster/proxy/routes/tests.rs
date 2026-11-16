@@ -1,19 +1,16 @@
-use std::error::Error;
-
 use rcgen::KeyPair;
 
 use super::*;
 use crate::{
     cluster::{self, Enrollment, pki},
     domain::{AgentId, RequestId},
+    error::{self, Category},
     host,
     host::StateLayout,
     node::Destination,
-    testing::free_address,
+    testing::{Result, free_address},
     versions,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -28,7 +25,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn create() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let endpoint = free_address()?.try_into()?;
         let identity = cluster::initialize(
@@ -99,7 +96,7 @@ impl Fixture {
         }
     }
 
-    fn send(&mut self, poll: &Poll) -> io::Result<Snapshot> {
+    fn send(&mut self, poll: &Poll) -> error::Result<Snapshot> {
         let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
         let bytes = execute(
             self.root.path(),
@@ -107,13 +104,12 @@ impl Fixture {
             &mut registry,
             &self.peer,
             self.epoch,
-            &serde_json::to_vec(poll)?,
-            false,
+            poll.clone(),
         )?;
-        serde_json::from_slice(&bytes).map_err(io::Error::other)
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
-    fn publication(&self) -> io::Result<Publication> {
+    fn publication(&self) -> Result<Publication> {
         let mut publication = Publication {
             sampled_at: None,
             http: None,
@@ -128,16 +124,16 @@ impl Fixture {
         Ok(publication)
     }
 
-    fn close(&mut self, poll: &Poll) -> io::Result<()> {
+    fn close(&mut self, poll: &Poll) -> Result<()> {
         let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
         close(
             &mut registry,
             &self.peer,
-            &serde_json::to_vec(&Close {
+            Close {
                 version: versions::CLUSTER,
                 agent: poll.agent,
                 workload: Some(self.workload),
-            })?,
+            },
         )?;
         Ok(())
     }
@@ -162,7 +158,7 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
     assert_eq!(fixture.publication()?.connections.get(&old), Some(&3));
     assert!(fixture.publication()?.bound);
     fixture.send(&poll)?;
-    let mut conflicting: Poll = serde_json::from_slice(&serde_json::to_vec(&poll)?)?;
+    let mut conflicting = poll.clone();
     conflicting.observation = Observation::Pending;
     assert!(fixture.send(&conflicting).is_err());
     assert_eq!(fixture.publication()?.connections.get(&old), Some(&3));
@@ -257,8 +253,8 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
             .send(&poll)
             .err()
             .ok_or("revoked routes accepted")?
-            .kind(),
-        io::ErrorKind::PermissionDenied
+            .category(),
+        Category::PermissionDenied
     );
     fixture.close(&poll)?;
     fixture.close(&poll)?;
@@ -282,8 +278,8 @@ fn test_proxy_bindings_and_guest_ports_cannot_change_an_accepted_assignment() ->
             .send(&poll)
             .err()
             .ok_or("undeclared port accepted")?
-            .kind(),
-        io::ErrorKind::PermissionDenied
+            .category(),
+        Category::PermissionDenied
     );
     poll.ports = vec!["127.0.0.1:9000:8080".parse()?];
     fixture.send(&poll)?;
@@ -320,11 +316,11 @@ fn test_a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() ->
         },
         workload: None,
     };
-    assert!(close(&mut registry, &fixture.peer, &serde_json::to_vec(&request)?).is_err());
+    assert!(close(&mut registry, &fixture.peer, request.clone()).is_err());
     assert!(!stopped(fixture.root.path(), fixture.workload)?);
     request.agent = poll.agent;
-    close(&mut registry, &fixture.peer, &serde_json::to_vec(&request)?)?;
-    close(&mut registry, &fixture.peer, &serde_json::to_vec(&request)?)?;
+    close(&mut registry, &fixture.peer, request.clone())?;
+    close(&mut registry, &fixture.peer, request.clone())?;
     assert!(stopped(fixture.root.path(), fixture.workload)?);
     Ok(())
 }
@@ -374,8 +370,8 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
         fencing::fence(&mut registry, fixture.node, fencing_request(&old))
             .err()
             .ok_or("stale fence accepted")?
-            .kind(),
-        io::ErrorKind::AlreadyExists
+            .category(),
+        Category::Conflict
     );
     let current = fencing::inspect(&mut registry, fixture.node)?;
     assert!(!current.closed && !current.revoked && current.fence.is_none());
@@ -408,8 +404,8 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
         fencing::fence(&mut registry, fixture.node, different)
             .err()
             .ok_or("changed retry accepted")?
-            .kind(),
-        io::ErrorKind::AlreadyExists
+            .category(),
+        Category::Conflict
     );
     Ok(())
 }
@@ -505,25 +501,15 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
             endpoint: "127.0.0.1:45555".parse()?,
         },
     };
-    cluster::proxy::relay::execute(
-        &mut registry,
-        &fixture.peer,
-        fixture.epoch,
-        &serde_json::to_vec(&relay)?,
-    )?;
+    cluster::proxy::relay::execute(&mut registry, &fixture.peer, fixture.epoch, relay.clone())?;
     drop(registry);
     assert!(fixture.send(&fixture.poll()).is_err());
     let mut fixture = Fixture::create()?;
     fixture.send(&fixture.poll())?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     assert!(
-        cluster::proxy::relay::execute(
-            &mut registry,
-            &fixture.peer,
-            fixture.epoch,
-            &serde_json::to_vec(&relay)?
-        )
-        .is_err()
+        cluster::proxy::relay::execute(&mut registry, &fixture.peer, fixture.epoch, relay.clone())
+            .is_err()
     );
     Ok(())
 }

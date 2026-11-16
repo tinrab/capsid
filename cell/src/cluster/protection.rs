@@ -1,15 +1,13 @@
 use std::{
     collections::BTreeSet,
-    io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
 };
 
 use super::{Identity, connectivity::Connectivity, present, private_read, worker::Membership};
+use crate::{error::Result, host::StateLayout};
 
-use crate::host::StateLayout;
-
-pub(crate) fn protected_addresses(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>> {
+pub(crate) fn protected_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
     let mut addresses = BTreeSet::new();
     let mut add = |address: IpAddr| {
         if let IpAddr::V4(address) = address.to_canonical() {
@@ -39,7 +37,7 @@ pub(crate) fn protected_addresses(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>>
 
     if present(&root.join("peer/config.json"))? {
         let config: cell_p2p::Config = private_read(&root.join("peer/config.json"))?;
-        config.validate().map_err(io::Error::other)?;
+        config.validate()?;
         for address in config.ip_addresses() {
             add(address);
         }
@@ -50,10 +48,11 @@ pub(crate) fn protected_addresses(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing;
 
     #[test]
     fn test_derives_configured_peers_and_worker_paths_without_publishing_credentials()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> testing::Result {
         let root = tempfile::tempdir()?;
         std::fs::create_dir(root.path().join("peer"))?;
         let remote = cell_p2p::Identity::generate().peer_id();

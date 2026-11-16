@@ -1,4 +1,4 @@
-use std::{io, sync::Arc};
+use std::{fmt::Display, str::FromStr, sync::Arc};
 
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
@@ -6,24 +6,75 @@ use rcgen::{
 };
 use rustls::{
     RootCertStore,
-    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject},
 };
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_rustls::{TlsConnector, client::TlsStream};
+use x509_parser::extensions::GeneralName;
 
-use super::{CERT_SECONDS, Certificate, Endpoint, Identity, Info, MemberInfo, Role, digest, now};
+use super::{CERT_SECONDS, Certificate, Endpoint, Identity, Info, MemberInfo, Role, digest};
 use crate::{
     domain::{ClusterId, NodeId},
+    error::Category,
     versions,
 };
 
-pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> io::Result<Identity> {
-    let key = KeyPair::generate().map_err(io::Error::other)?;
+pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    #[error("certificate: {0}")]
+    Issue(#[from] rcgen::Error),
+
+    #[error("TLS configuration: {0}")]
+    Tls(#[from] rustls::Error),
+
+    #[error("PEM: {0}")]
+    Pem(#[from] rustls::pki_types::pem::Error),
+
+    #[error("client verifier: {0}")]
+    Verifier(#[from] rustls::server::VerifierBuilderError),
+
+    #[error("certificate validity: {0}")]
+    Validity(#[from] time::error::ComponentRange),
+
+    #[error("invalid certificate request or proof of private key possession")]
+    Request,
+
+    #[error("server name: {0}")]
+    ServerName(#[from] rustls::pki_types::InvalidDnsNameError),
+
+    #[error("{0}")]
+    Invalid(&'static str),
+}
+
+impl From<rcgen::Error> for crate::error::Error {
+    fn from(error: rcgen::Error) -> Self {
+        Error::from(error).into()
+    }
+}
+
+impl From<Error> for crate::error::Error {
+    fn from(error: Error) -> Self {
+        let category = match error {
+            Error::Request => Category::InvalidInput,
+            Error::Invalid(_) => Category::PermissionDenied,
+            _ => Category::Internal,
+        };
+        Self::new(category, "cluster certificate authority").with_source(error)
+    }
+}
+
+pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint, current: i64) -> Result<Identity> {
+    let key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let current = time::OffsetDateTime::from_unix_timestamp(now()?).map_err(io::Error::other)?;
+    let current = time::OffsetDateTime::from_unix_timestamp(current)?;
     params.not_before = current - time::Duration::minutes(5);
     params.not_after = current + time::Duration::days(365 * 5);
-    let certificate = params.self_signed(&key).map_err(io::Error::other)?;
+    let certificate = params.self_signed(&key)?;
     Ok(Identity {
         info: Info {
             controllers: vec![endpoint],
@@ -40,18 +91,16 @@ pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> io::Result<Identity
     })
 }
 
-pub(crate) fn issuer(identity: &Identity) -> io::Result<Issuer<'static, KeyPair>> {
-    Issuer::from_ca_cert_pem(
+pub(crate) fn issuer(identity: &Identity) -> Result<Issuer<'static, KeyPair>> {
+    Ok(Issuer::from_ca_cert_pem(
         &identity.info.ca_certificate,
-        KeyPair::from_pem(&identity.ca_key).map_err(io::Error::other)?,
-    )
-    .map_err(io::Error::other)
+        KeyPair::from_pem(&identity.ca_key)?,
+    )?)
 }
 
-pub(crate) fn csr(key: &KeyPair) -> io::Result<Vec<u8>> {
+pub(crate) fn csr(key: &KeyPair) -> Result<Vec<u8>> {
     Ok(CertificateParams::default()
-        .serialize_request(key)
-        .map_err(io::Error::other)?
+        .serialize_request(key)?
         .der()
         .to_vec())
 }
@@ -62,10 +111,9 @@ pub(crate) fn sign(
     role: Role,
     csr: &[u8],
     current: i64,
-) -> io::Result<Certificate> {
-    let mut request = CertificateSigningRequestParams::from_der(&csr.into()).map_err(|_| {
-        io::Error::other("invalid certificate request or proof of private key possession")
-    })?;
+) -> Result<Certificate> {
+    let mut request =
+        CertificateSigningRequestParams::from_der(&csr.into()).map_err(|_| Error::Request)?;
     let mut params = CertificateParams::default();
     let role_name = match role {
         Role::Worker => "worker",
@@ -73,9 +121,7 @@ pub(crate) fn sign(
         Role::Controller => "controller",
     };
     params.subject_alt_names = vec![SanType::URI(
-        format!("spiffe://cell/{}/{role_name}/{node}", identity.info.id)
-            .try_into()
-            .map_err(io::Error::other)?,
+        format!("spiffe://cell/{}/{role_name}/{node}", identity.info.id).try_into()?,
     )];
     params.distinguished_name = DistinguishedName::new();
     params
@@ -93,15 +139,13 @@ pub(crate) fn sign(
     };
     params
         .subject_alt_names
-        .push(SanType::DnsName(name.try_into().map_err(io::Error::other)?));
+        .push(SanType::DnsName(name.try_into()?));
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    let current = time::OffsetDateTime::from_unix_timestamp(current).map_err(io::Error::other)?;
+    let current = time::OffsetDateTime::from_unix_timestamp(current)?;
     params.not_before = current - time::Duration::minutes(5);
     params.not_after = current + time::Duration::seconds(CERT_SECONDS);
     request.params = params;
-    let certificate = request
-        .signed_by(&issuer(identity)?)
-        .map_err(io::Error::other)?;
+    let certificate = request.signed_by(&issuer(identity)?)?;
     Ok(Certificate {
         member: MemberInfo {
             cluster: identity.info.id,
@@ -114,22 +158,20 @@ pub(crate) fn sign(
     })
 }
 
-pub(crate) fn certificates(pem: &str) -> io::Result<Vec<CertificateDer<'static>>> {
-    CertificateDer::pem_slice_iter(pem.as_bytes())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(io::Error::other)
+pub(crate) fn certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>> {
+    Ok(CertificateDer::pem_slice_iter(pem.as_bytes()).collect::<Result<Vec<_>, _>>()?)
 }
 
-pub(crate) fn roots(pem: &str) -> io::Result<RootCertStore> {
+pub(crate) fn roots(pem: &str) -> Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
     for certificate in certificates(pem)? {
-        roots.add(certificate).map_err(io::Error::other)?;
+        roots.add(certificate)?;
     }
     Ok(roots)
 }
 
-pub(crate) fn key(pem: &str) -> io::Result<PrivateKeyDer<'static>> {
-    PrivateKeyDer::from_pem_slice(pem.as_bytes()).map_err(io::Error::other)
+pub(crate) fn key(pem: &str) -> Result<PrivateKeyDer<'static>> {
+    Ok(PrivateKeyDer::from_pem_slice(pem.as_bytes())?)
 }
 
 pub(crate) fn worker_name(node: NodeId) -> String {
@@ -149,26 +191,23 @@ pub(crate) fn node_server(
     certificate: &str,
     private_key: &str,
     protocols: Vec<Vec<u8>>,
-) -> io::Result<rustls::ServerConfig> {
+) -> Result<rustls::ServerConfig> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots(&info.ca_certificate)?),
         Arc::clone(&provider),
     )
-    .build()
-    .map_err(io::Error::other)?;
+    .build()?;
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(io::Error::other)?
+        .with_safe_default_protocol_versions()?
         .with_client_cert_verifier(verifier)
-        .with_single_cert(certificates(certificate)?, key(private_key)?)
-        .map_err(io::Error::other)?;
+        .with_single_cert(certificates(certificate)?, key(private_key)?)?;
     config.alpn_protocols = protocols;
     Ok(config)
 }
 
-pub(crate) fn server(identity: &Identity) -> io::Result<rustls::ServerConfig> {
-    let key = KeyPair::generate().map_err(io::Error::other)?;
+pub(crate) fn server(identity: &Identity, current: i64) -> Result<rustls::ServerConfig> {
+    let key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
     params.subject_alt_names = vec![SanType::IpAddress(identity.endpoint.0.ip())];
     params.distinguished_name = DistinguishedName::new();
@@ -179,46 +218,200 @@ pub(crate) fn server(identity: &Identity) -> io::Result<rustls::ServerConfig> {
     params.use_authority_key_identifier_extension = true;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    let current = time::OffsetDateTime::from_unix_timestamp(now()?).map_err(io::Error::other)?;
+    let current = time::OffsetDateTime::from_unix_timestamp(current)?;
     params.not_before = current - time::Duration::minutes(5);
     params.not_after = current + time::Duration::days(90);
-    let certificate = params
-        .signed_by(&key, &issuer(identity)?)
-        .map_err(io::Error::other)?;
+    let certificate = params.signed_by(&key, &issuer(identity)?)?;
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots(&identity.info.ca_certificate)?),
         Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
     )
     .allow_unauthenticated()
-    .build()
-    .map_err(io::Error::other)?;
-    rustls::ServerConfig::builder_with_provider(Arc::new(
+    .build()?;
+    Ok(rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
-    .with_safe_default_protocol_versions()
-    .map_err(io::Error::other)?
+    .with_safe_default_protocol_versions()?
     .with_client_cert_verifier(verifier)
     .with_single_cert(
         vec![certificate.der().clone()],
         self::key(&key.serialize_pem())?,
-    )
-    .map_err(io::Error::other)
+    )?)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Credentials<'a> {
+    pub(crate) certificate: &'a str,
+    pub(crate) key: &'a str,
 }
 
 pub(crate) fn client(
     info: &Info,
-    credentials: Option<(&str, &str)>,
-) -> io::Result<rustls::ClientConfig> {
+    credentials: Option<Credentials<'_>>,
+) -> Result<rustls::ClientConfig> {
     let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
-    .with_safe_default_protocol_versions()
-    .map_err(io::Error::other)?
+    .with_safe_default_protocol_versions()?
     .with_root_certificates(roots(&info.ca_certificate)?);
     match credentials {
-        Some((certificate, pem_key)) => builder
-            .with_client_auth_cert(certificates(certificate)?, key(pem_key)?)
-            .map_err(io::Error::other),
+        Some(credentials) => Ok(builder.with_client_auth_cert(
+            certificates(credentials.certificate)?,
+            key(credentials.key)?,
+        )?),
         None => Ok(builder.with_no_client_auth()),
     }
+}
+
+const GRANT_PREFIX: &str = "spiffe://cell/";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Issued {
+    pub(crate) certificate: String,
+    pub(crate) key: String,
+}
+
+impl Issued {
+    pub(crate) fn fingerprint(&self) -> Result<String> {
+        let certificates = certificates(&self.certificate)?;
+        let leaf = certificates
+            .first()
+            .ok_or(Error::Invalid("certificate chain is empty"))?;
+        Ok(digest(leaf.as_ref()))
+    }
+
+    pub(crate) fn credentials(&self) -> Credentials<'_> {
+        Credentials {
+            certificate: &self.certificate,
+            key: &self.key,
+        }
+    }
+}
+
+pub(crate) fn grant_uri(cluster: ClusterId, scope: &str, fields: &[&dyn Display]) -> String {
+    let mut uri = format!("{GRANT_PREFIX}{cluster}/{scope}");
+    for field in fields {
+        uri.push('/');
+        uri.push_str(&field.to_string());
+    }
+    uri
+}
+
+pub(crate) fn issue_grant(
+    identity: &Identity,
+    uri: String,
+    not_before: i64,
+    not_after: i64,
+) -> Result<Issued> {
+    let key = KeyPair::generate()?;
+    let mut params = CertificateParams::default();
+    params.subject_alt_names = vec![SanType::URI(uri.try_into()?)];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.not_before = time::OffsetDateTime::from_unix_timestamp(not_before)?;
+    params.not_after = time::OffsetDateTime::from_unix_timestamp(not_after)?;
+    let certificate = params.signed_by(&key, &issuer(identity)?)?;
+    Ok(Issued {
+        certificate: certificate.pem(),
+        key: key.serialize_pem(),
+    })
+}
+
+pub(crate) struct Grant {
+    pub(crate) uri: String,
+    pub(crate) expires_at: i64,
+}
+
+impl Grant {
+    pub(crate) fn read(der: &[u8]) -> Result<Self> {
+        let certificate = parse(der)?;
+        let names = certificate
+            .subject_alternative_name()
+            .map_err(|_| Error::Invalid("grant certificate has invalid names"))?
+            .ok_or(Error::Invalid("grant certificate has no grant"))?;
+        let [GeneralName::URI(uri)] = names.value.general_names.as_slice() else {
+            return Err(Error::Invalid(
+                "grant certificate needs exactly one scoped URI",
+            ));
+        };
+        Ok(Self {
+            uri: (*uri).to_owned(),
+            expires_at: certificate.validity().not_after.timestamp(),
+        })
+    }
+
+    pub(crate) fn fields(&self, scope: &str) -> Result<(ClusterId, Vec<&str>)> {
+        let mut fields = self
+            .uri
+            .strip_prefix(GRANT_PREFIX)
+            .ok_or(Error::Invalid("grant URI is not a cell identity"))?
+            .split('/');
+        let cluster = fields.next().map(field).transpose()?;
+        match (cluster, fields.next()) {
+            (Some(cluster), Some(actual)) if actual == scope => Ok((cluster, fields.collect())),
+            _ => Err(Error::Invalid("certificate does not carry this grant")),
+        }
+    }
+}
+
+pub(crate) fn field<T: FromStr>(value: &str) -> Result<T> {
+    value
+        .parse()
+        .map_err(|_| Error::Invalid("grant field is malformed"))
+}
+
+fn parse(der: &[u8]) -> Result<x509_parser::certificate::X509Certificate<'_>> {
+    let (_, certificate) = x509_parser::parse_x509_certificate(der)
+        .map_err(|_| Error::Invalid("certificate is not valid X.509"))?;
+    Ok(certificate)
+}
+
+pub(crate) fn serves_worker_name(certificate: &str, node: NodeId) -> Result<bool> {
+    let certificates = certificates(certificate)?;
+    let leaf = certificates
+        .first()
+        .ok_or(Error::Invalid("certificate chain is empty"))?;
+    let certificate = parse(leaf.as_ref())?;
+    let server = certificate
+        .extended_key_usage()
+        .map_err(|_| Error::Invalid("certificate has invalid key usages"))?
+        .is_some_and(|usage| usage.value.server_auth);
+    let name = worker_name(node);
+    let named = certificate
+        .subject_alternative_name()
+        .map_err(|_| Error::Invalid("certificate has invalid names"))?
+        .is_some_and(|names| {
+            names
+                .value
+                .general_names
+                .iter()
+                .any(|entry| matches!(entry, GeneralName::DNSName(dns) if *dns == name))
+        });
+    Ok(server && named)
+}
+
+// Opens TLS to a worker's node identity and requires the worker to select `alpn`.
+pub(crate) async fn connect_worker<S>(
+    info: &Info,
+    credentials: Credentials<'_>,
+    node: NodeId,
+    alpn: &[u8],
+    stream: S,
+) -> crate::error::Result<TlsStream<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut config = client(info, Some(credentials))?;
+    config.alpn_protocols = vec![alpn.to_vec()];
+    let name = ServerName::try_from(worker_name(node)).map_err(Error::from)?;
+    let stream = TlsConnector::from(Arc::new(config))
+        .connect(name, stream)
+        .await?;
+    if stream.get_ref().1.alpn_protocol() != Some(alpn) {
+        return Err(crate::error::Error::denied(
+            "worker selected another protocol",
+        ));
+    }
+    Ok(stream)
 }

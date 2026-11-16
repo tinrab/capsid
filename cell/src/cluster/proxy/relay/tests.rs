@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, error::Error};
+use std::collections::BTreeSet;
 
 use rcgen::KeyPair;
 
@@ -6,15 +6,16 @@ use super::*;
 use crate::{
     cluster::{
         self, Enrollment, pki,
+        pki::Credentials,
         sessions::{Connect, Heartbeat},
+        transport::Route,
     },
     domain::{AgentId, RequestId, Runtime},
+    error::Error,
     node::{Capability, Capacity, Destination, Ingress, Inspection},
-    testing::free_address,
+    testing::{Result, free_address},
     versions,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -29,7 +30,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn create() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let identity = cluster::initialize(
             root.path(),
@@ -39,7 +40,7 @@ impl Fixture {
         )?;
         let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
         let epoch = registry.next_controller_epoch()?;
-        let mut enroll = |role| -> io::Result<(NodeId, String)> {
+        let mut enroll = |role| -> Result<(NodeId, String)> {
             let node = NodeId::new();
             let token = registry.token(role, 900, now()?)?;
             let cert = registry.enroll(
@@ -48,7 +49,7 @@ impl Fixture {
                     node,
                     role,
                     token: token.token,
-                    csr: pki::csr(&KeyPair::generate().map_err(io::Error::other)?)?,
+                    csr: pki::csr(&KeyPair::generate()?)?,
                 },
                 now()?,
             )?;
@@ -127,7 +128,7 @@ impl Fixture {
         })
     }
 
-    fn poll(&self) -> io::Result<Poll> {
+    fn poll(&self) -> Result<Poll> {
         Ok(Poll {
             version: versions::CLUSTER,
             agent: tag(1)?,
@@ -138,30 +139,29 @@ impl Fixture {
                 self.report
                     .report
                     .ingress
-                    .ok_or_else(|| io::Error::other("endpoint"))?,
+                    .ok_or_else(|| Error::internal("endpoint"))?,
             )]),
             destination: Destination::Tcp {
-                endpoint: "127.0.0.1:45555".parse().map_err(io::Error::other)?,
+                endpoint: "127.0.0.1:45555".parse()?,
             },
         })
     }
 
-    fn send(&self, poll: &Poll) -> io::Result<Snapshot> {
+    fn send(&self, poll: &Poll) -> Result<Snapshot> {
         let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
-        serde_json::from_slice(&execute(
+        Ok(serde_json::from_slice(&execute(
             &mut registry,
             &self.proxy_peer,
             self.epoch,
-            &serde_json::to_vec(poll).map_err(io::Error::other)?,
-        )?)
-        .map_err(io::Error::other)
+            poll.clone(),
+        )?)?)
     }
 }
 
-fn tag(generation: u64) -> io::Result<AgentTag> {
+fn tag(generation: u64) -> Result<AgentTag> {
     Ok(AgentTag {
         id: AgentId::new(),
-        generation: NonZeroU64::new(generation).ok_or_else(|| io::Error::other("zero"))?,
+        generation: NonZeroU64::new(generation).ok_or_else(|| Error::internal("zero"))?,
     })
 }
 
@@ -225,15 +225,7 @@ fn test_relay_assignment_fences_incarnations_sequences_addresses_and_controller_
     f.epoch = registry.next_controller_epoch()?;
     assert!(select(&registry, f.worker).is_err());
     assert!(check(&registry.connection, &plan).is_err());
-    assert!(
-        execute(
-            &mut registry,
-            &f.proxy_peer,
-            plan.epoch,
-            &serde_json::to_vec(&poll)?
-        )
-        .is_err()
-    );
+    assert!(execute(&mut registry, &f.proxy_peer, plan.epoch, poll.clone()).is_err());
     // A retained exact request may reconnect to the newer controller, but its
     // cached worker report must reconnect before another ticket is issued.
     f.send(&poll)?;
@@ -292,15 +284,7 @@ fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_r
             .with_attachment_execution(&f.worker_peer, f.session, f.epoch, Some(&plan), |_| Ok(()))
             .is_ok()
     );
-    assert!(
-        execute(
-            &mut registry,
-            &f.worker_peer,
-            f.epoch,
-            &serde_json::to_vec(&poll)?
-        )
-        .is_err()
-    );
+    assert!(execute(&mut registry, &f.worker_peer, f.epoch, poll.clone()).is_err());
     registry.connection.execute_unreplicated(
         "UPDATE proxy_relays SET record=json_set(record,'$.seen',0)",
         [],
@@ -408,9 +392,11 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
     };
     let snapshot: Snapshot = cluster::transport::request(
         &info,
-        Some((&cert.certificate, &key.serialize_pem())),
-        axum::http::Method::POST,
-        "/proxy/v1/relay",
+        Some(Credentials {
+            certificate: &cert.certificate,
+            key: &key.serialize_pem(),
+        }),
+        Route::ProxyRelay,
         &request,
     )
     .await?;

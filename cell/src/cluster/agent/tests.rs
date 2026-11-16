@@ -5,17 +5,15 @@ use super::{
     *,
 };
 use crate::{
-    domain::Runtime as InstanceRuntime, host::StateLayout, node::Capacity, testing::free_address,
+    cluster::transport::Route,
+    domain::Runtime as InstanceRuntime,
+    error::Category,
+    host::StateLayout,
+    node::Capacity,
+    testing::{Result, free_address},
 };
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
-
-async fn fixture(
-    age: i64,
-) -> std::result::Result<
-    (tempfile::TempDir, Service, PathBuf, Inspection),
-    Box<dyn std::error::Error>,
-> {
+async fn fixture(age: i64) -> Result<(tempfile::TempDir, Service, PathBuf, Inspection)> {
     let root = tempfile::tempdir()?;
     let endpoint = free_address()?.try_into()?;
     let service = Service::default();
@@ -167,15 +165,14 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     };
     let error = transport::request::<Ack>(
         &after.cluster,
-        Some((&after.certificate.certificate, &after.key)),
-        Method::POST,
-        "/worker/v1/heartbeat",
+        Some(after.credentials()),
+        Route::Heartbeat,
         &delayed,
     )
     .await
     .err()
     .ok_or("accepted stale incarnation")?;
-    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(error.category(), Category::Conflict);
     assert_ne!(third.session.agent.id, second.session.agent.id);
     newer.disconnect().await;
     assert_eq!(
@@ -202,9 +199,8 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
     )?;
     let accepted: super::super::Certificate = transport::request(
         &before.cluster,
-        Some((&before.certificate.certificate, &before.key)),
-        Method::POST,
-        "/worker/v1/renew",
+        Some(before.credentials()),
+        Route::WorkerRenew,
         &request,
     )
     .await?;
@@ -239,8 +235,8 @@ async fn test_expired_worker_credentials_are_fenced_without_reenrollment_or_sess
             .await
             .err()
             .ok_or("accepted expired credential")?
-            .kind(),
-        io::ErrorKind::PermissionDenied
+            .category(),
+        Category::PermissionDenied
     );
     assert_eq!(
         super::super::digest(&fs::read(worker.membership())?),

@@ -4,6 +4,7 @@ pub mod internal;
 mod layout;
 mod process;
 pub mod systemd;
+mod task;
 
 pub use deadline::timed_out;
 pub(crate) use deadline::{poll_until, poll_until_async, with_deadline};
@@ -14,6 +15,7 @@ pub use files::{
 pub use layout::{AttemptDir, StateLayout};
 pub use process::{boot_id, process_identity, terminate_process, unix_millis};
 pub(crate) use process::{boot_time, detach_supervisor_session, inspect_process, process_is_live};
+pub(crate) use task::{ServiceTask, lock};
 
 #[cfg(test)]
 mod tests;

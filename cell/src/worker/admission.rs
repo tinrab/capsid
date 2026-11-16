@@ -91,7 +91,7 @@ impl Worker {
         self.reserve_peer_network(Some(reservation))?;
         if let Err(error) = cluster::install_peer_profile(&self.root, &config) {
             self.peer_network = previous;
-            return Err(error);
+            return Err(error.into());
         }
         Ok(())
     }

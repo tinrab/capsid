@@ -60,7 +60,7 @@ impl IntentStore for Enrolled<'_> {
             .ok_or_else(|| unavailable("network authority"))?;
         let proof =
             proof.ok_or_else(|| io::Error::other("network cleanup ownership proof missing"))?;
-        source.finish(owner, proof)
+        Ok(source.finish(owner, proof)?)
     }
 
     fn launch_egress_grant(&mut self, instance: &Instance, _node: NodeId) -> io::Result<Handle> {
@@ -69,7 +69,7 @@ impl IntentStore for Enrolled<'_> {
             .egress
             .as_ref()
             .ok_or_else(|| unavailable("network authority"))?;
-        source.launch(instance, self.journal.accepted_command(instance)?)
+        Ok(source.launch(instance, self.journal.accepted_command(instance)?)?)
     }
 
     fn launch_environment(
@@ -80,11 +80,12 @@ impl IntentStore for Enrolled<'_> {
         if instance.spec.secret_environment.is_empty() {
             return Ok(None);
         }
-        self.authority
+        Ok(self
+            .authority
             .secrets
             .as_ref()
             .ok_or_else(|| unavailable("secret delivery"))?
-            .fetch(instance)
+            .fetch(instance)?)
     }
 
     fn management_busy(&self, id: InstanceId) -> io::Result<bool> {

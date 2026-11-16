@@ -1,32 +1,44 @@
-use super::{
-    BODY_LIMIT, Connect, Context, Disconnect, Enrollment, Heartbeat, Registry, Renewal, Role,
-    artifacts, bulk_path, client, controllers, now,
-};
-use crate::{
-    cluster::dispatch::EXECUTION_BODY_LIMIT,
-    error::{self, Category},
-    guest::{GuestReply, attach, decide_waiting},
-    host,
-    store::NOT_LEADER,
-    versions,
-};
+mod attachments;
+mod workspaces;
+
 #[cfg(feature = "fault-injection")]
-use crate::{domain::AttemptId, egress::grants::Handle, fault};
-use std::{convert::Infallible, io, sync::Arc, time::Duration};
+use std::path::Path;
+use std::sync::Arc;
 
 use axum::{
     body::Bytes,
-    http::{HeaderValue, Method, Request, Response, StatusCode},
+    http::{HeaderValue, Request, Response, StatusCode},
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
-use hyper_util::rt::TokioIo;
+use serde::de::DeserializeOwned;
+use tokio::sync::OwnedSemaphorePermit;
+use zeroize::Zeroizing;
+
+use super::{
+    CREDENTIAL_VERSION, Context, LEADER_HEADER, Route,
+    route::{Audience, Traffic},
+};
+use crate::{
+    cluster::{
+        Enrollment, Renewal, Role,
+        controllers::{self, artifacts},
+        dispatch::{self, Call, Caller},
+        egress, guest, now, peers,
+        proxy::relay,
+        registry::Registry,
+        sessions::{Connect, Disconnect, Heartbeat},
+    },
+    error::{self, Category, Error, Result},
+    guest::{GuestReply, attach, decide_waiting},
+    host, versions,
+};
 #[cfg(feature = "fault-injection")]
-use std::{path::Path, sync::OnceLock};
+use crate::{domain::AttemptId, egress::grants::Handle, fault};
 
 struct SecretBytes {
-    bytes: zeroize::Zeroizing<Vec<u8>>,
-    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    bytes: Zeroizing<Vec<u8>>,
+    _permit: Option<OwnedSemaphorePermit>,
 }
 
 impl AsRef<[u8]> for SecretBytes {
@@ -35,66 +47,45 @@ impl AsRef<[u8]> for SecretBytes {
     }
 }
 
-mod workspaces;
-
 pub(crate) async fn handle(
-    mut request: Request<Incoming>,
+    request: Request<Incoming>,
     peer: Option<String>,
     context: Context,
-) -> Result<Response<Full<Bytes>>, Infallible> {
-    let method = request.method().clone();
-    let path = request.uri().path().to_owned();
-    let bulk = bulk_path(&path);
-    if !traffic_class_allows(context.transport_protocol, bulk) {
-        let mut response = Response::new(Full::new(Bytes::from_static(
-            b"request uses the wrong management traffic class",
-        )));
-        *response.status_mut() = StatusCode::FORBIDDEN;
-        return Ok(response);
+) -> Response<Full<Bytes>> {
+    let Some(route) = Route::parse(request.uri().path()) else {
+        return text(
+            StatusCode::FORBIDDEN,
+            "endpoint is not authorized on the cluster worker listener",
+        );
+    };
+    if !traffic_allows(context.transport_protocol, route.traffic()) {
+        return text(
+            StatusCode::FORBIDDEN,
+            "request uses the wrong management traffic class",
+        );
     }
 
-    if path == controllers::RAFT_PATH || path == controllers::JOIN_PATH || path == artifacts::PATH {
-        let result = controller(request, &path, &context).await;
-        let (status, bytes) = outcome(result);
-        let mut response = Response::new(Full::new(Bytes::from(bytes)));
-        *response.status_mut() = status;
-        return Ok(response);
+    if request.method() != route.method() {
+        return text(StatusCode::FORBIDDEN, "endpoint uses another method");
+    }
+
+    if route.audience() == Audience::Controllers {
+        return reply(route, controller(request, route, &context).await, None);
     }
 
     if !context.leading {
-        // Only the leading controller serves nodes; followers replicate.
-        let mut response = Response::new(Full::new(Bytes::from_static(NOT_LEADER.as_bytes())));
-        *response.status_mut() = StatusCode::MISDIRECTED_REQUEST;
-        if let Some(leader) = context
-            .leader
-            .as_deref()
-            .and_then(|leader| HeaderValue::from_str(leader).ok())
-        {
-            response.headers_mut().insert(client::LEADER_HEADER, leader);
-        }
-        return Ok(response);
+        return misdirected(&context);
     }
 
-    if path == super::super::guest::PATH {
-        let result = guest(request, peer, &context).await;
-        let (status, bytes) = outcome(result);
-        let mut response = Response::new(Full::new(Bytes::from(bytes)));
-        *response.status_mut() = status;
-        response
-            .headers_mut()
-            .insert("content-type", HeaderValue::from_static("application/json"));
-        return Ok(response);
+    if route == Route::Guest {
+        return reply(route, guest(request, peer, &context).await, None);
     }
 
     if let Some(transport) = &context.transport_peer
-        && path != "/cluster/v1/enroll"
-        && path != "/worker/v1/peer-binding"
-        && path != "/proxy/v1/peer-binding"
+        && !route.binds_peer()
     {
-        let root = Arc::clone(&context.root);
-        let identity = Arc::clone(&context.identity);
-        let certificate = peer.clone();
-        let transport_peer = transport.id;
+        let (root, identity) = (Arc::clone(&context.root), Arc::clone(&context.identity));
+        let (certificate, transport_peer) = (peer.clone(), transport.id);
         let authorized = context
             .operations
             .run(move || {
@@ -106,375 +97,255 @@ pub(crate) async fn handle(
                 )
             })
             .await;
-        if let Ok(binding) = authorized {
-            transport.arm(binding);
-        } else {
-            let mut response = Response::new(Full::new(Bytes::from_static(
-                b"management peer binding is not authorized",
-            )));
-            *response.status_mut() = StatusCode::FORBIDDEN;
-            return Ok(response);
+        match authorized {
+            Ok(binding) => transport.arm(binding),
+            Err(_) => {
+                return text(
+                    StatusCode::FORBIDDEN,
+                    "management peer binding is not authorized",
+                );
+            }
         }
     }
 
-    if path == "/worker/v1/workspace-data" {
-        return Ok(workspaces::open(request, peer, context)
+    match route {
+        Route::WorkspaceData => workspaces::open(request, peer, context)
             .await
-            .unwrap_or_else(|error| {
-                let status = if error.kind() == io::ErrorKind::PermissionDenied {
-                    StatusCode::FORBIDDEN
-                } else {
-                    StatusCode::SERVICE_UNAVAILABLE
-                };
-                Response::builder()
-                    .status(status)
-                    .body(Full::new(Bytes::from(error.to_string())))
-                    .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
-            }));
-    }
-
-    if path == "/worker/v1/attachments" || path == "/worker/v1/attachment" {
-        let upgrade = hyper::upgrade::on(&mut request);
-        return Ok(attachment(request, upgrade, peer, context)
+            .unwrap_or_else(|error| upgrade_failure(&error)),
+        Route::Attachments | Route::Attachment => attachments::serve(request, route, peer, context)
             .await
-            .unwrap_or_else(|error| {
-                let mut response = Response::new(Full::new(Bytes::from(error.to_string())));
-                *response.status_mut() = if error.kind() == io::ErrorKind::PermissionDenied {
-                    StatusCode::FORBIDDEN
-                } else {
-                    StatusCode::SERVICE_UNAVAILABLE
-                };
-                response
-            }));
+            .unwrap_or_else(|error| upgrade_failure(&error)),
+        _ => call(request, route, peer, context).await,
     }
+}
 
-    let Context {
-        root,
-        identity,
-        operations,
-        epoch,
-        execution,
-        attachments,
-        transport_peer,
-        transport_protocol: _,
-        certificate: _,
-        leading: _,
-        leader: _,
-    } = context;
-    let direct_attachment = path == "/worker/v1/direct-attachment";
-    let artifact = path == "/worker/v1/artifact";
-    let execution_request = path == "/worker/v1/execution";
-    let secret_environment = path == "/worker/v1/secret-environment";
-    let egress_request =
-        path == super::super::egress::PATH || path == super::super::egress::CREDENTIAL_PATH;
-    let credential_response = path == super::super::egress::CREDENTIAL_PATH;
-    #[cfg(feature = "fault-injection")]
-    let grant_reply_root = (egress_request && !credential_response).then(|| Arc::clone(&root));
-    #[cfg(feature = "fault-injection")]
-    let termination_reply = Arc::new(OnceLock::new());
-    #[cfg(feature = "fault-injection")]
-    let termination_binding = Arc::clone(&termination_reply);
-    let egress_permit = if egress_request {
-        match Arc::clone(&operations.egress).try_acquire_owned() {
+async fn call(
+    request: Request<Incoming>,
+    route: Route,
+    peer: Option<String>,
+    context: Context,
+) -> Response<Full<Bytes>> {
+    let permit = if matches!(route, Route::Egress | Route::EgressCredential) {
+        match Arc::clone(&context.operations.egress).try_acquire_owned() {
             Ok(permit) => Some(permit),
             Err(_) => {
-                let mut response = Response::new(Full::new(Bytes::from_static(
-                    b"network authority capacity exhausted",
-                )));
-                *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
-                return Ok(response);
+                return text(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "network authority capacity exhausted",
+                );
             }
         }
     } else {
         None
     };
-    let private_services = path == "/worker/v1/private";
-    let proxy_request = path == "/proxy/v1/routes"
-        || path == "/proxy/v1/close"
-        || path == "/proxy/v1/relay"
-        || path == "/proxy/v1/outbound";
-    let limit = if egress_request {
-        super::super::egress::BODY_LIMIT
-    } else if execution_request || proxy_request || secret_environment {
-        EXECUTION_BODY_LIMIT
-    } else {
-        BODY_LIMIT
+    let result = match Limited::new(request.into_body(), route.request_limit())
+        .collect()
+        .await
+    {
+        Ok(body) => execute(route, body.to_bytes(), peer, &context).await,
+        Err(_) => Err(Error::invalid("cluster request exceeds its size limit")),
     };
-    let body = Limited::new(request.into_body(), limit).collect().await;
-    let result = match body {
-        Ok(body) => {
-            operations
-                .run(move || {
-                    if path == "/worker/v1/execution"
-                        || path == "/worker/v1/artifact"
-                        || proxy_request
-                        || direct_attachment
-                        || secret_environment
-                        || egress_request
-                        || private_services
-                    {
-                        if method != Method::POST {
-                            return Err(io::Error::new(
-                                io::ErrorKind::PermissionDenied,
-                                "execution requires POST",
-                            ));
-                        }
+    reply(route, result, permit)
+}
 
-                        let peer = require_peer(peer)?;
-                        if path == "/proxy/v1/relay" {
-                            // Relay liveness is registry metadata. It must not wait behind
-                            // image preparation or execution work in the controller actor.
-                            let mut registry = Registry::open(&root.join("cluster"), &identity)?;
-                            return crate::cluster::proxy::relay::execute(
-                                &mut registry,
-                                &peer,
-                                epoch,
-                                &body.to_bytes(),
-                            );
-                        }
-
-                        let owner = execution.get().ok_or_else(|| {
-                            io::Error::new(
-                                io::ErrorKind::NotConnected,
-                                "controller execution owner is unavailable",
-                            )
-                        })?;
-                        let body = body.to_bytes().to_vec();
-                        #[cfg(feature = "fault-injection")]
-                        if egress_request
-                            && !credential_response
-                            && let Ok(request) =
-                                serde_json::from_slice::<super::super::egress::Request>(&body)
-                            && let super::super::egress::Action::Terminated { owner, .. } =
-                                request.action
-                        {
-                            let _ = termination_binding.set(owner.attempt);
-                        }
-
-                        let request = if private_services {
-                            crate::cluster::dispatch::Request::PrivateServices { peer, epoch, body }
-                        } else if direct_attachment {
-                            crate::cluster::dispatch::Request::DirectAttachment {
-                                peer,
-                                epoch,
-                                body,
-                                broker: attachments,
-                            }
-                        } else if proxy_request {
-                            crate::cluster::dispatch::Request::ProxyRoutes {
-                                peer,
-                                epoch,
-                                body,
-                                closing: path == "/proxy/v1/close",
-                            }
-                        } else if egress_request {
-                            crate::cluster::dispatch::Request::Egress {
-                                peer,
-                                epoch,
-                                body,
-                                credential: credential_response,
-                            }
-                        } else if secret_environment {
-                            crate::cluster::dispatch::Request::SecretEnvironment {
-                                peer,
-                                epoch,
-                                body,
-                            }
-                        } else if path == "/worker/v1/execution" {
-                            crate::cluster::dispatch::Request::Poll { peer, epoch, body }
-                        } else {
-                            crate::cluster::dispatch::Request::Asset { peer, epoch, body }
-                        };
-                        return owner.call(request);
-                    }
-
-                    let mut registry = Registry::open(&root.join("cluster"), &identity)?;
-                    let current = now()?;
-                    match (method, path.as_str()) {
-                        (
-                            Method::POST,
-                            "/worker/v1/peer-authority" | "/proxy/v1/peer-authority",
-                        ) => {
-                            let certificate = require_peer(peer)?;
-                            if path == "/proxy/v1/peer-authority" {
-                                registry.authenticate_proxy(&certificate, current)?;
-                            } else {
-                                registry.authenticate(&certificate, current)?;
-                            }
-
-                            let request: super::super::peers::Check =
-                                serde_json::from_slice(&body.to_bytes())
-                                    .map_err(io::Error::other)?;
-                            if request.version != versions::STATE {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::InvalidInput,
-                                    "unsupported peer authority request",
-                                ));
-                            }
-                            serde_json::to_vec(&registry.binding_for_peer(request.peer, current)?)
-                                .map_err(io::Error::other)
-                        }
-                        (Method::POST, "/cluster/v1/enroll") => {
-                            let request: Enrollment = serde_json::from_slice(&body.to_bytes())
-                                .map_err(|_| io::Error::other("invalid enrollment request"))?;
-                            serde_json::to_vec(&registry.enroll(&request, current)?)
-                                .map_err(io::Error::other)
-                        }
-                        (Method::GET, "/worker/v1/identity" | "/proxy/v1/identity") => {
-                            let peer = require_peer(peer)?;
-                            let member = if path == "/proxy/v1/identity" {
-                                registry.authenticate_proxy(&peer, current)?
-                            } else {
-                                registry.authenticate(&peer, current)?
-                            };
-                            serde_json::to_vec(&member).map_err(io::Error::other)
-                        }
-                        (Method::POST, "/worker/v1/renew" | "/proxy/v1/renew") => {
-                            let peer = require_peer(peer)?;
-                            let request: Renewal = serde_json::from_slice(&body.to_bytes())
-                                .map_err(|_| io::Error::other("invalid renewal request"))?;
-                            let certificate = if path == "/proxy/v1/renew" {
-                                registry.renew_as(&peer, &request, current, Role::Proxy)?
-                            } else {
-                                registry.renew(&peer, &request, current)?
-                            };
-                            serde_json::to_vec(&certificate).map_err(io::Error::other)
-                        }
-                        (Method::POST, "/worker/v1/peer-binding" | "/proxy/v1/peer-binding") => {
-                            let peer = require_peer(peer)?;
-                            let request: super::super::peers::BindRequest =
-                                serde_json::from_slice(&body.to_bytes()).map_err(|_| {
-                                    io::Error::other("invalid peer binding request")
-                                })?;
-                            if transport_peer.is_some_and(|peer| peer.id != request.peer) {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::PermissionDenied,
-                                    "binding proof differs from Noise peer",
-                                ));
-                            }
-
-                            let role = if path == "/proxy/v1/peer-binding" {
-                                Role::Proxy
-                            } else {
-                                Role::Worker
-                            };
-                            let binding = registry.bind_peer(&peer, role, &request, current)?;
-                            serde_json::to_vec(&binding).map_err(io::Error::other)
-                        }
-                        (Method::POST, "/worker/v1/connect") => {
-                            let peer = require_peer(peer)?;
-                            let request: Connect = serde_json::from_slice(&body.to_bytes())
-                                .map_err(|_| {
-                                    io::Error::new(
-                                        io::ErrorKind::InvalidInput,
-                                        "invalid worker connection request",
-                                    )
-                                })?;
-                            serde_json::to_vec(&registry.connect(&peer, &request, epoch, current)?)
-                                .map_err(io::Error::other)
-                        }
-                        (Method::POST, "/worker/v1/heartbeat") => {
-                            let peer = require_peer(peer)?;
-                            let request: Heartbeat = serde_json::from_slice(&body.to_bytes())
-                                .map_err(|_| {
-                                    io::Error::new(
-                                        io::ErrorKind::InvalidInput,
-                                        "invalid worker observation",
-                                    )
-                                })?;
-                            serde_json::to_vec(&registry.heartbeat(
-                                &peer,
-                                &request,
-                                epoch,
-                                current,
-                                host::boot_time()?.millis,
-                            )?)
-                            .map_err(io::Error::other)
-                        }
-                        (Method::POST, "/worker/v1/disconnect") => {
-                            let peer = require_peer(peer)?;
-                            let request: Disconnect = serde_json::from_slice(&body.to_bytes())
-                                .map_err(|_| {
-                                    io::Error::new(
-                                        io::ErrorKind::InvalidInput,
-                                        "invalid worker disconnect",
-                                    )
-                                })?;
-                            serde_json::to_vec(
-                                &registry.disconnect(&peer, &request, epoch, current)?,
-                            )
-                            .map_err(io::Error::other)
-                        }
-                        _ => Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "endpoint is not authorized on the cluster worker listener",
-                        )),
-                    }
-                })
-                .await
+async fn execute(
+    route: Route,
+    body: Bytes,
+    peer: Option<String>,
+    context: &Context,
+) -> Result<Vec<u8>> {
+    let call = match route {
+        Route::Execution => Call::Poll(Box::new(parse(&body, "invalid execution poll")?)),
+        Route::Artifact => Call::Asset(parse(&body, "invalid artifact request")?),
+        Route::SecretEnvironment => {
+            Call::SecretEnvironment(parse(&body, "invalid secret environment request")?)
         }
-        Err(_) => Err(io::Error::other("cluster request exceeds its size limit")),
+        Route::Egress | Route::EgressCredential => Call::Egress {
+            request: Box::new(
+                serde_json::from_slice(&body)
+                    .map_err(|_| Error::denied("enrolled network authority denied"))?,
+            ),
+            channel: if route == Route::EgressCredential {
+                egress::Channel::Credential
+            } else {
+                egress::Channel::Grant
+            },
+        },
+        Route::Private => Call::PrivateServices(
+            serde_json::from_slice(&body)
+                .map_err(|_| Error::denied("invalid private-service request"))?,
+        ),
+        Route::DirectAttachment => Call::DirectAttachment {
+            request: parse(&body, "invalid direct attachment request")?,
+            broker: Arc::clone(&context.attachments),
+        },
+        Route::ProxyRoutes | Route::ProxyOutbound => {
+            Call::ProxyRoutes(parse(&body, "invalid proxy route poll")?)
+        }
+        Route::ProxyClose => Call::ProxyClose(parse(&body, "invalid proxy close request")?),
+        _ => return registry(route, &body, peer, context).await,
+    };
+    let caller = Caller {
+        peer: require_peer(peer)?,
+        epoch: context.epoch,
     };
     #[cfg(feature = "fault-injection")]
-    let result = match grant_reply_root {
-        Some(root) => grant_reply(&root, result, termination_reply.get().copied()).await,
-        None => result,
+    let termination = call.termination();
+    let result = owner(context, dispatch::Request::Worker { caller, call }).await;
+    #[cfg(feature = "fault-injection")]
+    let result = match route {
+        Route::Egress => grant_reply(&context.root, result, termination).await,
+        _ => result,
     };
-    let (status, bytes) = outcome(result);
-    let bytes = if egress_request {
-        Bytes::from_owner(SecretBytes {
-            bytes: zeroize::Zeroizing::new(bytes),
-            _permit: egress_permit,
+    result
+}
+
+async fn owner(context: &Context, request: dispatch::Request) -> Result<Vec<u8>> {
+    let owner = context
+        .execution
+        .get()
+        .cloned()
+        .ok_or_else(|| Error::busy("controller execution owner is unavailable"))?;
+    context
+        .operations
+        .run(move || Ok(owner.call(request)?))
+        .await
+}
+
+async fn registry(
+    route: Route,
+    body: &[u8],
+    peer: Option<String>,
+    context: &Context,
+) -> Result<Vec<u8>> {
+    let (root, identity) = (Arc::clone(&context.root), Arc::clone(&context.identity));
+    let (epoch, transport_peer) = (context.epoch, context.transport_peer.clone());
+    let body = body.to_vec();
+    context
+        .operations
+        .run(move || {
+            let mut registry = Registry::open(&root.join("cluster"), &identity)?;
+            let current = now()?;
+            let reply =
+                match route {
+                    Route::Enroll => {
+                        let request: Enrollment = parse(&body, "invalid enrollment request")?;
+                        serde_json::to_vec(&registry.enroll(&request, current)?)
+                    }
+                    Route::ProxyRelay => {
+                        // Relay liveness is registry metadata. It must not wait behind
+                        // image preparation or execution work in the controller actor.
+                        let request = parse(&body, "invalid proxy relay poll")?;
+                        return relay::execute(&mut registry, &require_peer(peer)?, epoch, request);
+                    }
+                    Route::WorkerPeerAuthority | Route::ProxyPeerAuthority => {
+                        let certificate = require_peer(peer)?;
+                        authenticate(&registry, route, &certificate, current)?;
+                        let request: peers::Check = parse(&body, "invalid peer authority request")?;
+                        if request.version != versions::STATE {
+                            return Err(Error::invalid("unsupported peer authority request"));
+                        }
+                        serde_json::to_vec(&registry.binding_for_peer(request.peer, current)?)
+                    }
+                    Route::WorkerIdentity | Route::ProxyIdentity => serde_json::to_vec(
+                        &authenticate(&registry, route, &require_peer(peer)?, current)?,
+                    ),
+                    Route::WorkerRenew | Route::ProxyRenew => {
+                        let peer = require_peer(peer)?;
+                        let request: Renewal = parse(&body, "invalid renewal request")?;
+                        let certificate = if route == Route::ProxyRenew {
+                            registry.renew_as(&peer, &request, current, Role::Proxy)?
+                        } else {
+                            registry.renew(&peer, &request, current)?
+                        };
+                        serde_json::to_vec(&certificate)
+                    }
+                    Route::WorkerPeerBinding | Route::ProxyPeerBinding => {
+                        let peer = require_peer(peer)?;
+                        let request: peers::BindRequest =
+                            parse(&body, "invalid peer binding request")?;
+                        if transport_peer.is_some_and(|transport| transport.id != request.peer) {
+                            return Err(Error::denied("binding proof differs from Noise peer"));
+                        }
+
+                        let role = if route == Route::ProxyPeerBinding {
+                            Role::Proxy
+                        } else {
+                            Role::Worker
+                        };
+                        serde_json::to_vec(&registry.bind_peer(&peer, role, &request, current)?)
+                    }
+                    Route::Connect => {
+                        let request: Connect = parse(&body, "invalid worker connection request")?;
+                        serde_json::to_vec(&registry.connect(
+                            &require_peer(peer)?,
+                            &request,
+                            epoch,
+                            current,
+                        )?)
+                    }
+                    Route::Heartbeat => {
+                        let request: Heartbeat = parse(&body, "invalid worker observation")?;
+                        serde_json::to_vec(&registry.heartbeat(
+                            &require_peer(peer)?,
+                            &request,
+                            epoch,
+                            current,
+                            host::boot_time()?.millis,
+                        )?)
+                    }
+                    Route::Disconnect => {
+                        let request: Disconnect = parse(&body, "invalid worker disconnect")?;
+                        serde_json::to_vec(&registry.disconnect(
+                            &require_peer(peer)?,
+                            &request,
+                            epoch,
+                            current,
+                        )?)
+                    }
+                    _ => {
+                        return Err(Error::denied(
+                            "endpoint is not authorized on the cluster worker listener",
+                        ));
+                    }
+                };
+            Ok(reply?)
         })
-    } else {
-        Bytes::from(bytes)
-    };
-    let mut response = Response::new(Full::new(bytes));
-    *response.status_mut() = status;
-    response.headers_mut().insert(
-        "content-type",
-        HeaderValue::from_static(
-            if (artifact || credential_response) && status == StatusCode::OK {
-                "application/octet-stream"
-            } else {
-                "application/json"
-            },
-        ),
-    );
-    if credential_response {
-        response
-            .headers_mut()
-            .insert("x-cell-credential-version", HeaderValue::from_static("1"));
-        response
-            .headers_mut()
-            .insert("cache-control", HeaderValue::from_static("no-store"));
+        .await
+}
+
+fn authenticate(
+    registry: &Registry<'_>,
+    route: Route,
+    certificate: &str,
+    current: i64,
+) -> Result<crate::cluster::MemberInfo> {
+    match route {
+        Route::ProxyIdentity | Route::ProxyPeerAuthority => {
+            registry.authenticate_proxy(certificate, current)
+        }
+        _ => registry.authenticate(certificate, current),
     }
-    Ok(response)
+}
+
+fn parse<T: DeserializeOwned>(body: &[u8], message: &'static str) -> Result<T> {
+    serde_json::from_slice(body).map_err(|error| Error::invalid(message).with_source(error))
 }
 
 #[cfg(feature = "fault-injection")]
 async fn grant_reply(
     root: &Path,
-    result: io::Result<Vec<u8>>,
+    result: Result<Vec<u8>>,
     termination: Option<AttemptId>,
-) -> io::Result<Vec<u8>> {
+) -> Result<Vec<u8>> {
     let bytes = result?;
     // Only a committed launch returns a Handle. Accounting replies have another
     // shape, and raw credentials never enter this test-only decoder.
     if let Ok(handle) = serde_json::from_slice::<Handle>(&bytes) {
+        let attempt = handle.scope.attempt.to_string();
         fault::reject_egress_launch(root, handle.scope.attempt).await?;
-        fault::delay_reply(
-            root,
-            "egress_launch_delayed",
-            &handle.scope.attempt.to_string(),
-        )
-        .await?;
-        fault::reply(
-            root,
-            "egress_launch_reply",
-            &handle.scope.attempt.to_string(),
-        )
-        .await?;
+        fault::delay_reply(root, "egress_launch_delayed", &attempt).await?;
+        fault::reply(root, "egress_launch_reply", &attempt).await?;
     } else if bytes == b"null"
         && let Some(attempt) = termination
     {
@@ -485,216 +356,39 @@ async fn grant_reply(
     Ok(bytes)
 }
 
-fn traffic_class_allows(protocol: Option<&str>, bulk: bool) -> bool {
-    protocol.is_none_or(|protocol| (protocol == super::super::peers::BULK_PROTOCOL) == bulk)
-}
-
-async fn attachment(
-    request: Request<Incoming>,
-    upgrade: hyper::upgrade::OnUpgrade,
-    peer: Option<String>,
-    context: Context,
-) -> io::Result<Response<Full<Bytes>>> {
-    let Context {
-        root,
-        identity,
-        operations,
-        epoch,
-        execution,
-        attachments: broker,
-        ..
-    } = context;
-    use crate::cluster::attachments::{
-        Claim, PREPARE_TTL, PROTOCOL, Poll,
-        direct::{Handshake, read},
-    };
-    if request.method() != Method::POST {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "attachments require POST",
-        ));
-    }
-
-    let polling = request.uri().path() == "/worker/v1/attachments";
-    let upgrading = request
-        .headers()
-        .get("upgrade")
-        .is_some_and(|v| v == PROTOCOL)
-        && request
-            .headers()
-            .get("connection")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| {
-                v.split(',')
-                    .any(|v| v.trim().eq_ignore_ascii_case("upgrade"))
-            });
-    let bytes = Limited::new(request.into_body(), BODY_LIMIT)
-        .collect()
-        .await
-        .map_err(io::Error::other)?
-        .to_bytes();
-    let peer = require_peer(peer)?;
-    let (session, claim) = if polling {
-        (
-            serde_json::from_slice::<Poll>(&bytes)
-                .map_err(io::Error::other)?
-                .session,
-            None,
-        )
-    } else {
-        let claim: Claim = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        if !upgrading {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "attachment requires the worker upgrade protocol",
-            ));
-        }
-        (claim.session, Some(claim))
-    };
-    let (directory, authority, certificate, selected) = (
-        Arc::clone(&root),
-        Arc::clone(&identity),
-        peer.clone(),
-        Arc::clone(&broker),
-    );
-    let (bytes, claimed) = operations
-        .run(move || {
-            Registry::open(&directory.join("cluster"), &authority)?.with_execution(
-                &certificate,
-                session,
-                epoch,
-                |report| {
-                    if let Some(claim) = claim {
-                        Ok((Vec::new(), Some(selected.claim(claim)?)))
-                    } else {
-                        Ok((selected.poll(session, report)?, None))
-                    }
-                },
-            )
-        })
-        .await?;
-    let Some(claimed) = claimed else {
-        return Ok(Response::new(Full::new(Bytes::from(bytes))));
-    };
-    let target = claimed.target.clone();
-    let access = claimed.access;
-    let cancel = claimed.cancel.clone();
-    broker.tasks.spawn(async move {
-        let Ok(Ok(upgraded)) = tokio::time::timeout(Duration::from_secs(3), upgrade).await else {
-            let _ = claimed.response.send(Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "worker attachment upgrade failed; the operation was not started",
-            )));
-            return;
-        };
-        let mut wire = TokioIo::new(upgraded);
-        // The worker claims transport before preparing, then reports the preparation result.
-        let handshake = tokio::select! {
-            _=cancel.cancelled()=>return,
-            result=tokio::time::timeout(PREPARE_TTL, read::<Handshake>(&mut wire))=>result,
-        };
-        let handshake = match handshake.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())) {
-            Ok(handshake) => handshake,
-            Err(error) => {
-                eprintln!("remote attachment {} {}: preparation report: {error}", target.node, target.attempt);
-                let _ = claimed.response.send(Err(io::Error::new(
-                    io::ErrorKind::ConnectionAborted,
-                    "worker attachment closed before preparation was reported; command outcome may be uncertain",
-                )));
-                return;
-            }
-        };
-        if let Some(failure) = handshake.failure {
-            let _ = claimed.response.send(Err(failure.error()));
-            return;
-        }
-
-        let (channel, mut relay) = tokio::io::duplex(8192);
-        if claimed.response.send(Ok(channel)).is_err() {
-            return;
-        }
-
-        let monitor = async {
-            loop {
-                let (directory, authority, certificate, owner, selected) = (
-                    Arc::clone(&root),
-                    Arc::clone(&identity),
-                    peer.clone(),
-                    Arc::clone(&execution),
-                    target.clone(),
-                );
-                let result =
-                    operations
-                        .run(move || {
-                            Registry::open(&directory.join("cluster"), &authority)?
-                                .with_execution(&certificate, session, epoch, |_| Ok(()))?;
-                            owner
-                                .get()
-                                .ok_or_else(|| io::Error::other("attachment owner is unavailable"))?
-                                .call(crate::cluster::dispatch::Request::AttachmentCheck {
-                                    target: selected,
-                                    access,
-                                })?;
-                            Ok(())
-                        })
-                        .await;
-                if let Err(error) = result {
-                    break Err::<(), io::Error>(error);
-                }
-
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        };
-        let result = tokio::select! {
-            _=cancel.cancelled()=>Ok(()),
-            result=monitor=>result,
-            result=tokio::io::copy_bidirectional_with_sizes(&mut wire, &mut relay, 8192, 8192)=>result.map(|_| ()),
-        };
-        if let Err(error) = result {
-            cancel.cancel();
-            eprintln!("remote attachment {} {}: {error}", target.node, target.attempt);
-        }
-    });
-    Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header("connection", "upgrade")
-        .header("upgrade", PROTOCOL)
-        .body(Full::new(Bytes::new()))
-        .map_err(io::Error::other)
+fn traffic_allows(protocol: Option<&str>, traffic: Traffic) -> bool {
+    protocol.is_none_or(|protocol| (protocol == peers::BULK_PROTOCOL) == (traffic == Traffic::Bulk))
 }
 
 async fn controller(
     request: Request<Incoming>,
-    path: &str,
+    route: Route,
     context: &Context,
-) -> io::Result<Vec<u8>> {
-    if request.method() != Method::POST || context.transport_peer.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "controller requests require POST over the controller listener",
+) -> Result<Vec<u8>> {
+    if context.transport_peer.is_some() {
+        return Err(Error::denied(
+            "controller requests require the controller listener",
         ));
     }
 
-    let body = Limited::new(request.into_body(), controllers::BODY_LIMIT)
+    let body = Limited::new(request.into_body(), route.request_limit())
         .collect()
         .await
-        .map_err(|_| io::Error::other("controller request exceeds its size limit"))?
+        .map_err(|_| Error::invalid("controller request exceeds its size limit"))?
         .to_bytes();
     let root = Arc::clone(&context.root);
     let identity = Arc::clone(&context.identity);
-    if path == controllers::JOIN_PATH {
+    if route == Route::JoinController {
         return context
             .operations
             .run(move || controllers::join(&root, &identity, &body))
             .await;
     }
 
-    let certificate = context.certificate.clone().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "controller client certificate is required",
-        )
-    })?;
+    let certificate = context
+        .certificate
+        .clone()
+        .ok_or_else(|| Error::denied("controller client certificate is required"))?;
     let node = controllers::authorize(&identity, &certificate)?;
     {
         let (root, identity) = (Arc::clone(&root), Arc::clone(&identity));
@@ -704,7 +398,7 @@ async fn controller(
             .await?;
     }
 
-    if path == artifacts::PATH {
+    if route == Route::ControllerArtifact {
         return context
             .operations
             .run(move || artifacts::serve(&root, &body))
@@ -713,16 +407,81 @@ async fn controller(
     controllers::serve(&root, &body).await
 }
 
-fn require_peer(peer: Option<String>) -> io::Result<String> {
-    peer.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "worker client certificate is required",
-        )
-    })
+fn require_peer(peer: Option<String>) -> Result<String> {
+    peer.ok_or_else(|| Error::denied("worker client certificate is required"))
 }
 
-fn outcome(result: io::Result<Vec<u8>>) -> (StatusCode, Vec<u8>) {
+async fn guest(
+    request: Request<Incoming>,
+    peer: Option<String>,
+    context: &Context,
+) -> Result<Vec<u8>> {
+    let peer = require_peer(peer)?;
+    let body = Limited::new(request.into_body(), Route::Guest.request_limit())
+        .collect()
+        .await
+        .map_err(|_| Error::invalid("cluster request exceeds its size limit"))?
+        .to_bytes();
+    let request: guest::Request = parse(&body, "invalid guest request")?;
+    let owner = context
+        .execution
+        .get()
+        .ok_or_else(|| Error::busy("controller execution owner is unavailable"))?;
+    let reply = decide_waiting(&owner.commits, &request.call, || {
+        let caller = Caller {
+            peer: peer.clone(),
+            epoch: context.epoch,
+        };
+        let call = Call::Guest(request.clone());
+        async move {
+            let reply = self::owner(context, dispatch::Request::Worker { caller, call }).await?;
+            serde_json::from_slice::<GuestReply>(&reply)
+                .map_err(|error| Error::internal("invalid guest reply").with_source(error))
+        }
+    })
+    .await?;
+    Ok(serde_json::to_vec(
+        &attach(reply, &context.attachments).await?,
+    )?)
+}
+
+fn reply(
+    route: Route,
+    result: Result<Vec<u8>>,
+    permit: Option<OwnedSemaphorePermit>,
+) -> Response<Full<Bytes>> {
+    let (status, bytes) = outcome(result);
+    let bytes = if matches!(route, Route::Egress | Route::EgressCredential) {
+        Bytes::from_owner(SecretBytes {
+            bytes: Zeroizing::new(bytes),
+            _permit: permit,
+        })
+    } else {
+        Bytes::from(bytes)
+    };
+    let mut response = Response::new(Full::new(bytes));
+    *response.status_mut() = status;
+    let binary = matches!(route, Route::Artifact | Route::EgressCredential);
+    response.headers_mut().insert(
+        "content-type",
+        HeaderValue::from_static(if binary && status == StatusCode::OK {
+            "application/octet-stream"
+        } else {
+            "application/json"
+        }),
+    );
+    if route == Route::EgressCredential {
+        let headers = response.headers_mut();
+        headers.insert(
+            "x-cell-credential-version",
+            HeaderValue::from_static(CREDENTIAL_VERSION),
+        );
+        headers.insert("cache-control", HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
+fn outcome(result: Result<Vec<u8>>) -> (StatusCode, Vec<u8>) {
     match result {
         Ok(bytes) => (StatusCode::OK, bytes),
         Err(error) if error::leader(&error).is_some() => (
@@ -730,55 +489,42 @@ fn outcome(result: io::Result<Vec<u8>>) -> (StatusCode, Vec<u8>) {
             error.to_string().into_bytes(),
         ),
         Err(error) => (
-            StatusCode::from_u16(Category::from_io(&error).status())
+            StatusCode::from_u16(error.category().status())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            error.to_string().into_bytes(),
+            serde_json::to_vec(&error).unwrap_or_else(|_| error.to_string().into_bytes()),
         ),
     }
 }
 
-async fn guest(
-    request: Request<Incoming>,
-    peer: Option<String>,
-    context: &Context,
-) -> io::Result<Vec<u8>> {
-    if request.method() != Method::POST {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "execution requires POST",
-        ));
-    }
+fn text(status: StatusCode, message: &'static str) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from_static(message.as_bytes())));
+    *response.status_mut() = status;
+    response
+}
 
-    let peer = require_peer(peer)?;
-    let body = Limited::new(request.into_body(), BODY_LIMIT)
-        .collect()
-        .await
-        .map_err(|_| io::Error::other("cluster request exceeds its size limit"))?
-        .to_bytes()
-        .to_vec();
-    let call: super::super::guest::Request = serde_json::from_slice(&body)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid guest request"))?;
-    let owner = context.execution.get().cloned().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotConnected,
-            "controller execution owner is unavailable",
-        )
-    })?;
-    let epoch = context.epoch;
-    let reply = decide_waiting(&owner.commits, &call.call, || {
-        let (owner, peer, body) = (owner.clone(), peer.clone(), body.clone());
-        async move {
-            let reply = context
-                .operations
-                .run(move || {
-                    owner.call(crate::cluster::dispatch::Request::Guest { peer, epoch, body })
-                })
-                .await?;
-            serde_json::from_slice::<GuestReply>(&reply).map_err(io::Error::other)
-        }
-    })
-    .await?;
-    serde_json::to_vec(&attach(reply, &context.attachments).await?).map_err(io::Error::other)
+fn misdirected(context: &Context) -> Response<Full<Bytes>> {
+    // Only the leading controller serves nodes; followers replicate.
+    let mut response = text(StatusCode::MISDIRECTED_REQUEST, crate::store::NOT_LEADER);
+    if let Some(leader) = context
+        .leader
+        .as_deref()
+        .and_then(|leader| HeaderValue::from_str(leader).ok())
+    {
+        response.headers_mut().insert(LEADER_HEADER, leader);
+    }
+    response
+}
+
+fn upgrade_failure(error: &Error) -> Response<Full<Bytes>> {
+    let status = if error.category() == Category::PermissionDenied {
+        StatusCode::FORBIDDEN
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    Response::builder()
+        .status(status)
+        .body(Full::new(Bytes::from(error.to_string())))
+        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
 }
 
 #[cfg(test)]
@@ -787,37 +533,29 @@ mod tests {
 
     #[test]
     fn test_peer_management_paths_cannot_cross_control_and_bulk_classes() {
-        for path in [
-            super::super::super::egress::PATH,
-            super::super::super::egress::CREDENTIAL_PATH,
-        ] {
-            assert!(bulk_path(path));
-            assert!(!traffic_class_allows(
-                Some(super::super::super::peers::CONTROL_PROTOCOL),
-                bulk_path(path)
+        for route in [Route::Egress, Route::EgressCredential] {
+            assert_eq!(route.traffic(), Traffic::Bulk);
+            assert!(!traffic_allows(
+                Some(peers::CONTROL_PROTOCOL),
+                route.traffic()
             ));
-            assert!(traffic_class_allows(
-                Some(super::super::super::peers::BULK_PROTOCOL),
-                bulk_path(path)
-            ));
+            assert!(traffic_allows(Some(peers::BULK_PROTOCOL), route.traffic()));
         }
-        assert!(traffic_class_allows(None, false));
-        assert!(traffic_class_allows(None, true));
-        assert!(traffic_class_allows(
-            Some(super::super::super::peers::CONTROL_PROTOCOL),
-            false
+        for traffic in [Traffic::Control, Traffic::Bulk] {
+            assert!(traffic_allows(None, traffic));
+        }
+        assert!(traffic_allows(
+            Some(peers::CONTROL_PROTOCOL),
+            Traffic::Control
         ));
-        assert!(!traffic_class_allows(
-            Some(super::super::super::peers::CONTROL_PROTOCOL),
-            true
+        assert!(!traffic_allows(
+            Some(peers::CONTROL_PROTOCOL),
+            Traffic::Bulk
         ));
-        assert!(traffic_class_allows(
-            Some(super::super::super::peers::BULK_PROTOCOL),
-            true
-        ));
-        assert!(!traffic_class_allows(
-            Some(super::super::super::peers::BULK_PROTOCOL),
-            false
+        assert!(traffic_allows(Some(peers::BULK_PROTOCOL), Traffic::Bulk));
+        assert!(!traffic_allows(
+            Some(peers::BULK_PROTOCOL),
+            Traffic::Control
         ));
     }
 }

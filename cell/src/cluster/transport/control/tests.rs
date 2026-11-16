@@ -1,37 +1,43 @@
-use std::error::Error;
-
-use tokio::io::AsyncReadExt as _;
-use tokio_rustls::TlsConnector;
-
-use super::*;
-use crate::{
-    cluster::{self, peers::BindRequest},
-    domain::RequestId,
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
 };
 
-type Result = std::result::Result<(), Box<dyn Error>>;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    sync::oneshot,
+};
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-fn fixture()
--> std::result::Result<(tempfile::TempDir, Context, cluster::Certificate, String), Box<dyn Error>> {
+use super::{Peer, bridge, serve};
+use crate::{
+    cluster::{
+        self, Role, now,
+        peers::BindRequest,
+        pki::{self, Credentials},
+        registry::Registry,
+        testing::{authority, enrollment},
+        transport::{Context, Operations},
+    },
+    domain::{NodeId, RequestId},
+    error::{Category, Error},
+    host,
+    testing::Result,
+};
+
+fn fixture() -> Result<(tempfile::TempDir, Context, cluster::Certificate, String)> {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("cluster");
     host::private_directory(&directory)?;
-    let identity = pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
+    let identity = authority()?;
     Registry::initialize(&directory, &identity)?;
     let mut registry = Registry::open(&directory, &identity)?;
     let current = now()?;
     let grant = registry.token(Role::Worker, 900, current)?;
     let key = rcgen::KeyPair::generate()?;
-    let certificate = registry.enroll(
-        &Enrollment {
-            cluster: identity.info.id,
-            node: NodeId::new(),
-            role: Role::Worker,
-            token: grant.token,
-            csr: pki::csr(&key)?,
-        },
-        current,
-    )?;
+    let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
+    request.csr = pki::csr(&key)?;
+    let certificate = registry.enroll(&request, current)?;
     let peer_identity = cell_p2p::Identity::create(&root.path().join("peer"))?;
     let proof = BindRequest::sign(&peer_identity, &certificate.member, RequestId::new())?;
     registry.bind_peer(
@@ -61,10 +67,13 @@ fn fixture()
 #[tokio::test]
 async fn test_partial_management_request_closes_after_node_revocation() -> Result {
     let (_root, context, certificate, key) = fixture()?;
-    let acceptor = TlsAcceptor::from(Arc::new(pki::server(&context.identity)?));
+    let acceptor = TlsAcceptor::from(Arc::new(pki::server(&context.identity, now()?)?));
     let config = pki::client(
         &context.identity.info,
-        Some((&certificate.certificate, &key)),
+        Some(Credentials {
+            certificate: &certificate.certificate,
+            key: &key,
+        }),
     )?;
     let name = rustls::pki_types::ServerName::IpAddress(context.identity.endpoint.0.ip().into());
     let (client, server) = tokio::io::duplex(4096);
@@ -78,7 +87,7 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
         let peer = context
             .transport_peer
             .as_ref()
-            .ok_or_else(|| io::Error::other("missing test transport"))?;
+            .ok_or_else(|| Error::internal("missing test transport"))?;
         tokio::time::timeout(Duration::from_secs(2), async {
             while peer.binding.get().is_none() {
                 tokio::task::yield_now().await;
@@ -90,13 +99,13 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
         let mut byte = [0];
         let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
         assert!(closed.is_err() || matches!(closed, Ok(0)));
-        Ok::<_, Box<dyn Error>>(())
+        Ok::<_, Box<dyn std::error::Error>>(())
     };
     let (served, requested) = tokio::join!(serving, requesting);
     requested?;
     assert_eq!(
-        served.err().map(|error| error.kind()),
-        Some(io::ErrorKind::PermissionDenied)
+        served.err().map(|error| error.category()),
+        Some(Category::PermissionDenied)
     );
     Ok(())
 }
@@ -119,7 +128,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
     let serving = async {
         tokio::select! {
             result = bridge(server, |socket| async move {
-                upgraded.send(socket).map_err(|_| io::Error::other("upgrade receiver closed"))?;
+                upgraded.send(socket).map_err(|_| Error::internal("upgrade receiver closed"))?;
                 Ok(true)
             }) => result,
             result = peer.monitor(&context) => result,
@@ -137,19 +146,19 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
         let closed = tokio::time::timeout(Duration::from_secs(5), client.read_u8()).await?;
         assert!(closed.is_err());
         assert_eq!(held.read(&mut [0]).await?, 0);
-        Ok::<_, Box<dyn Error>>(())
+        Ok::<_, Box<dyn std::error::Error>>(())
     };
     let (served, requested) = tokio::join!(serving, requesting);
     requested?;
     assert_eq!(
-        served.err().map(|error| error.kind()),
-        Some(io::ErrorKind::PermissionDenied)
+        served.err().map(|error| error.category()),
+        Some(Category::PermissionDenied)
     );
     Ok(())
 }
 
 #[tokio::test]
-async fn test_completed_response_drains_without_waiting_for_peer_eof() -> io::Result<()> {
+async fn test_completed_response_drains_without_waiting_for_peer_eof() -> Result {
     let (mut client, server) = tokio::io::duplex(32);
     let serving = bridge(server, |mut socket| async move {
         socket.write_all(b"completed response").await?;
@@ -159,13 +168,12 @@ async fn test_completed_response_drains_without_waiting_for_peer_eof() -> io::Re
         let mut bytes = Vec::new();
         client.read_to_end(&mut bytes).await?;
         assert_eq!(bytes, b"completed response");
-        Ok::<_, io::Error>(())
+        Ok::<_, Error>(())
     };
     tokio::time::timeout(Duration::from_secs(1), async {
         tokio::try_join!(serving, receiving)
     })
-    .await
-    .map_err(io::Error::other)??;
+    .await??;
     Ok(())
 }
 
@@ -176,7 +184,7 @@ async fn test_upgraded_stream_retains_binary_io_and_half_close_after_http_comple
     let serving = bridge(server, |socket| async move {
         upgraded
             .send(socket)
-            .map_err(|_| io::Error::other("upgrade receiver closed"))?;
+            .map_err(|_| Error::internal("upgrade receiver closed"))?;
         Ok(true)
     });
     let transferring = async {
@@ -191,7 +199,7 @@ async fn test_upgraded_stream_retains_binary_io_and_half_close_after_http_comple
         bytes.clear();
         client.read_to_end(&mut bytes).await?;
         assert_eq!(bytes, [128, 255, 0]);
-        Ok::<_, Box<dyn Error>>(())
+        Ok::<_, Box<dyn std::error::Error>>(())
     };
     let (served, transferred) = tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(serving, transferring)

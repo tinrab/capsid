@@ -328,7 +328,7 @@ async fn authority(context: &Context, operation: GuestOperation) -> io::Result<G
                 let session = (*context.session.borrow()).ok_or_else(|| {
                     io::Error::new(io::ErrorKind::NotConnected, "worker is disconnected")
                 })?;
-                guest::call(&context.root, session, call).await
+                Ok(guest::call(&context.root, session, call).await?)
             }
         }
     };

@@ -1,21 +1,39 @@
 use std::{
-    io,
     os::fd::{AsFd, OwnedFd},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
-use axum::http::Method;
 use tokio::sync::watch;
 
-use super::{Action, Grant, Reply, Request, Ticket, read};
+use super::{Action, Grant, Reply, Request, Ticket};
 use crate::{
     client::Stream,
-    cluster::{self, transport, worker::load_membership},
+    cluster::{
+        self,
+        transport::{self, Route},
+        worker::load_membership,
+    },
+    error::{Error, Result},
     host,
+    net::read_frame,
     worker::ManagementHandle,
 };
+
+const DISCONNECT_INTERVAL: Duration = Duration::from_millis(20);
+
+const TICKET_TIMEOUT: Duration = Duration::from_secs(3);
+
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(35);
+
+const CLAIM_INTERVAL: Duration = Duration::from_millis(100);
+
+const CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+fn session_changed() -> Error {
+    Error::busy("worker attachment session changed")
+}
 
 #[derive(Clone)]
 pub(crate) struct Context {
@@ -23,20 +41,19 @@ pub(crate) struct Context {
     pub management: ManagementHandle,
 }
 
-async fn control(root: &Path, request: &Request) -> io::Result<Reply> {
+async fn control(root: &Path, request: &Request) -> Result<Reply> {
     let member = load_membership(root)?;
     transport::request(
         &member.cluster,
-        Some((&member.certificate.certificate, &member.key)),
-        Method::POST,
-        "/worker/v1/direct-attachment",
+        Some(member.credentials()),
+        Route::DirectAttachment,
         request,
     )
     .await
-    .map_err(|error| io::Error::new(error.kind(), format!("attachment control: {error}")))
+    .map_err(|error| error.context("attachment control"))
 }
 
-async fn disconnected(descriptor: Arc<OwnedFd>) -> io::Result<()> {
+async fn disconnected(descriptor: Arc<OwnedFd>) -> Result<()> {
     loop {
         let mut poll = [rustix::event::PollFd::new(
             descriptor.as_ref(),
@@ -57,7 +74,7 @@ async fn disconnected(descriptor: Arc<OwnedFd>) -> io::Result<()> {
             return Ok(());
         }
 
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(DISCONNECT_INTERVAL).await;
     }
 }
 
@@ -66,23 +83,19 @@ pub(crate) async fn serve<T>(
     mut stream: tokio_rustls::server::TlsStream<T>,
     mut context: Context,
     origin: Option<cluster::p2p::Origin>,
-) -> io::Result<()>
+) -> Result<()>
 where
     T: Stream + AsFd + 'static,
 {
-    let selected = (*context.current.borrow_and_update()).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotConnected,
-            "worker attachment session is not connected",
-        )
-    })?;
+    let selected = (*context.current.borrow_and_update())
+        .ok_or_else(|| Error::busy("worker attachment session is not connected"))?;
     let member = load_membership(&root)?;
     let certificate = stream
         .get_ref()
         .1
         .peer_certificates()
         .and_then(|c| c.first())
-        .ok_or_else(|| io::Error::other("attachment client certificate required"))?;
+        .ok_or_else(|| Error::denied("attachment client certificate required"))?;
     let (grant, expires) = match &origin {
         Some(origin) => origin.attachment(certificate.as_ref())?,
         None => Grant::parse(certificate.as_ref())?,
@@ -94,23 +107,18 @@ where
         || expires <= cluster::now()?
         || expires > cluster::now()? + super::CERT_TTL + 30
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "attachment certificate differs from this worker or its admission lifetime",
         ));
     }
 
     let descriptor = Arc::new(stream.get_ref().0.as_fd().try_clone_to_owned()?);
-    let ticket: Ticket = host::with_deadline(
-        Duration::from_secs(3),
-        "attachment ticket",
-        read(&mut stream),
-    )
-    .await?
-    .map_err(|error| io::Error::new(error.kind(), format!("reading attachment ticket: {error}")))?;
+    let ticket: Ticket =
+        host::with_deadline(TICKET_TIMEOUT, "attachment ticket", read_frame(&mut stream))
+            .await?
+            .map_err(|error| Error::from(error).context("reading attachment ticket"))?;
     if grant != Grant::create(member.cluster.id, &ticket, grant.proxy)? {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "attachment payload differs from its signed operation",
         ));
     }
@@ -124,16 +132,16 @@ where
     let claim = async {
         loop {
             if control(&root, &request).await?.ready {
-                return Ok::<(), io::Error>(());
+                return Ok::<(), Error>(());
             }
 
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(CLAIM_INTERVAL).await;
         }
     };
     let accepted = tokio::select! {
-        result=tokio::time::timeout(Duration::from_secs(35),claim)=>result.map_err(io::Error::other)?,
-        result=disconnected(Arc::clone(&descriptor))=>result.and_then(|()|Err(io::ErrorKind::ConnectionAborted.into())),
-        _=context.current.changed()=>Err(io::Error::new(io::ErrorKind::ConnectionAborted,"worker attachment session changed")),
+        result = host::with_deadline(CLAIM_TIMEOUT, "attachment claim", claim) => result.map_err(Error::from).flatten(),
+        result = disconnected(Arc::clone(&descriptor)) => result.and(Err(Error::busy("attachment caller disconnected"))),
+        _ = context.current.changed() => Err(session_changed()),
     };
     if let Err(error) = accepted {
         request.action = Action::Close;
@@ -149,14 +157,12 @@ where
     let work = async {
         cluster::attachments::worker::answer(&root, selected, ticket, stream, context.management)
             .await
-            .map_err(|error| io::Error::new(error.kind(), format!("serving attachment: {error}")))
+            .map_err(|error| error.context("serving attachment"))
     };
     let monitor = async {
         loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            if let Err(error) = control(&root, &request).await {
-                break Err::<(), io::Error>(error);
-            }
+            tokio::time::sleep(CHECK_INTERVAL).await;
+            control(&root, &request).await?;
         }
     };
     let result = tokio::select! {
@@ -165,7 +171,7 @@ where
         // TCP FIN closes only the caller's write half. The TCP codec must
         // continue returning data until the guest also closes its write half.
         result=disconnected(descriptor),if disconnect_on_fin=>result,
-        _=context.current.changed()=>Err(io::Error::new(io::ErrorKind::ConnectionAborted,"worker attachment session changed")),
+        _ = context.current.changed() => Err(session_changed()),
     };
     request.action = Action::Close;
     let _ = control(&root, &request).await;

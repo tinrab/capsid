@@ -11,14 +11,30 @@ use uuid::Uuid;
 const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
 
 pub trait IgnoreNotFound<T> {
-    fn ignore_not_found(self) -> io::Result<Option<T>>;
+    type Error;
+
+    fn ignore_not_found(self) -> Result<Option<T>, Self::Error>;
 }
 
 impl<T> IgnoreNotFound<T> for io::Result<T> {
+    type Error = io::Error;
+
     fn ignore_not_found(self) -> io::Result<Option<T>> {
         match self {
             Ok(value) => Ok(Some(value)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl<T> IgnoreNotFound<T> for crate::error::Result<T> {
+    type Error = crate::error::Error;
+
+    fn ignore_not_found(self) -> crate::error::Result<Option<T>> {
+        match self {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.category() == crate::error::Category::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }

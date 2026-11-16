@@ -1,34 +1,21 @@
-use std::{error::Error, fs, io};
+use std::fs;
 
 use super::{BindRequest, PeerIdentity, Registry};
 use crate::{
-    cluster::{Certificate, Enrollment, Renewal, Role, pki},
-    domain::{NodeId, RequestId},
+    cluster::{
+        Renewal, Role, pki,
+        testing::{authority, enroll},
+    },
+    domain::RequestId,
+    testing::Result,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
-
-fn enroll(registry: &mut Registry<'_>, role: Role, current: i64) -> io::Result<Certificate> {
-    let grant = registry.token(role, 900, current)?;
-    let key = rcgen::KeyPair::generate().map_err(io::Error::other)?;
-    registry.enroll(
-        &Enrollment {
-            cluster: grant.cluster.id,
-            node: NodeId::new(),
-            role,
-            token: grant.token,
-            csr: pki::csr(&key)?,
-        },
-        current,
-    )
-}
 
 #[test]
 fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> Result {
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().join("registry");
     fs::create_dir(&directory)?;
-    let authority = pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
+    let authority = authority()?;
     Registry::initialize(&directory, &authority)?;
     let mut registry = Registry::open(&directory, &authority)?;
     let current = crate::cluster::now()?;
@@ -90,7 +77,7 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().join("registry");
     fs::create_dir(&directory)?;
-    let authority = pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
+    let authority = authority()?;
     Registry::initialize(&directory, &authority)?;
     let mut registry = Registry::open(&directory, &authority)?;
     let current = crate::cluster::now()?;
@@ -157,7 +144,7 @@ fn test_peer_key_replacement_requires_explicit_expected_identity_and_retires_old
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().join("registry");
     fs::create_dir(&directory)?;
-    let authority = pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
+    let authority = authority()?;
     Registry::initialize(&directory, &authority)?;
     let mut registry = Registry::open(&directory, &authority)?;
     let current = crate::cluster::now()?;

@@ -6,7 +6,7 @@ use super::{registry::Registry, sessions::Session};
 use crate::{
     domain::{AttemptId, EgressPolicy, InstanceId, NodeId, ProcessIdentity},
     egress::grants::{self, Handle, Scope},
-    error::Error,
+    error::{Error, Result},
     host,
     node::Capability,
     secrets::HostKey,
@@ -15,21 +15,20 @@ use crate::{
     worker::CleanupState,
 };
 
-pub(crate) const PATH: &str = "/worker/v1/egress";
-pub(crate) const CREDENTIAL_PATH: &str = "/worker/v1/egress-credential";
 pub(crate) const BODY_LIMIT: usize = 8192;
 pub(crate) const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 
 mod worker;
 
-pub(crate) use worker::{MEMORY_MIB, Source, Task};
+pub(crate) use worker::{Authority, MEMORY_MIB, Source};
 
-pub(crate) fn require(root: &Path, node: NodeId, policy: EgressPolicy) -> io::Result<()> {
+pub(crate) fn require(root: &Path, node: NodeId, policy: EgressPolicy) -> Result<()> {
     if policy.policy().is_none() {
         return Ok(());
     }
 
-    let (_, nodes) = super::worker_inventory(root)?.ok_or_else(denied)?;
+    let (_, nodes) = super::worker_inventory(root)?
+        .ok_or_else(|| Error::denied("enrolled network authority denied"))?;
     if !nodes.iter().any(|entry| {
         entry.id == node
             && entry.availability == super::Availability::Online
@@ -38,8 +37,7 @@ pub(crate) fn require(root: &Path, node: NodeId, policy: EgressPolicy) -> io::Re
                 .as_ref()
                 .is_some_and(|report| report.has(Capability::RestrictedEgress))
     }) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "selected worker does not support restricted network authority",
         ));
     }
@@ -84,8 +82,10 @@ pub(crate) enum Action {
     },
 }
 
-fn denied() -> io::Error {
-    Error::denied("enrolled network authority denied").into()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Channel {
+    Grant,
+    Credential,
 }
 
 pub(crate) fn execute(
@@ -93,36 +93,30 @@ pub(crate) fn execute(
     registry: &mut Registry<'_>,
     peer: &str,
     epoch: NonZeroU64,
-    body: &[u8],
-    credential: bool,
+    request: Request,
+    channel: Channel,
     key: Option<&HostKey>,
-) -> io::Result<Vec<u8>> {
-    if body.len() > BODY_LIMIT {
-        return Err(denied());
-    }
-
-    let request: Request = serde_json::from_slice(body).map_err(|_| denied())?;
-    if request.version != versions::CLUSTER
-        || matches!(&request.action, Action::Credential { .. }) != credential
-    {
-        return Err(denied());
+) -> Result<Vec<u8>> {
+    let credential = matches!(&request.action, Action::Credential { .. });
+    if request.version != versions::CLUSTER || credential != (channel == Channel::Credential) {
+        return Err(Error::denied("enrolled network authority denied"));
     }
 
     let cluster = registry.identity.info.id;
     let session = request.session;
     registry.with_execution(peer, session, epoch, |report| {
         if !report.has(Capability::RestrictedEgress) {
-            return Err(denied());
+            return Err(Error::denied("enrolled network authority denied"));
         }
 
         let owner = |scope: &Scope| {
             if scope.cluster != Some(cluster) || scope.node != session.node {
-                Err(denied())
+                Err(Error::denied("enrolled network authority denied"))
             } else {
                 Ok(())
             }
         };
-        let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
+        let now = i64::try_from(host::unix_millis()?)?;
         match request.action {
             Action::Launch {
                 instance,
@@ -139,21 +133,23 @@ pub(crate) fn execute(
                     },
                     now,
                 )?;
-                serde_json::to_vec(&Handle {
+                Ok(serde_json::to_vec(&Handle {
                     grant: grant.id,
                     scope: grant.scope,
-                })
-                .map_err(io::Error::other)
+                })?)
             }
             Action::Account { request } => {
                 owner(&request.handle.scope)?;
-                serde_json::to_vec(&store.egress_request(&request.handle, request.action, now)?)
-                    .map_err(io::Error::other)
+                Ok(serde_json::to_vec(&store.egress_request(
+                    &request.handle,
+                    request.action,
+                    now,
+                )?)?)
             }
             Action::Credential { request } => {
                 owner(&request.handle.scope)?;
                 if request.version != versions::CLUSTER {
-                    return Err(denied());
+                    return Err(Error::denied("enrolled network authority denied"));
                 }
 
                 let key = key.ok_or_else(|| {
@@ -176,14 +172,14 @@ pub(crate) fn execute(
                     || proof.attempt != scope.attempt
                     || proof.cleanup != CleanupState::TerminationConfirmed
                 {
-                    return Err(denied());
+                    return Err(Error::denied("enrolled network authority denied"));
                 }
 
                 if let Some(grant) = store.get_attempt_egress_grant(scope.attempt)? {
                     // Historical cleanup follows the accepted grant owner even
                     // when a newer attempt has moved to another worker.
                     if grant.scope != scope {
-                        return Err(denied());
+                        return Err(Error::denied("enrolled network authority denied"));
                     }
                 } else {
                     let instance = store.find_instance(scope.instance)?;
@@ -195,10 +191,10 @@ pub(crate) fn execute(
                         {
                             return Ok(b"null".to_vec());
                         }
-                        return Err(denied());
+                        return Err(Error::denied("enrolled network authority denied"));
                     }
                     if instance.worker != Some(session.node) {
-                        return Err(denied());
+                        return Err(Error::denied("enrolled network authority denied"));
                     }
                 }
 

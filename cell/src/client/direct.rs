@@ -13,6 +13,7 @@ use crate::{
     domain::{InstanceId, NodeId},
     error::Error,
     host,
+    net::{read_frame, write_frame},
     node::Destination,
 };
 
@@ -29,7 +30,7 @@ pub(crate) async fn control(client: &Client, bytes: &[u8]) -> io::Result<Vec<u8>
     }
 
     let mut stream = connect(client, &delegation).await?;
-    let result: cell_protocol::GuestResult = direct::read(&mut stream).await?;
+    let result: cell_protocol::GuestResult = read_frame(&mut stream).await?;
     result.validate()?;
     serde_json::to_vec(&result).map_err(io::Error::other)
 }
@@ -44,7 +45,7 @@ pub(crate) async fn attach(client: &Client, bytes: &[u8]) -> io::Result<Attachme
 
     let mut stream = connect(client, &delegation).await?;
     use cell_protocol::session::{Event, Rejection};
-    match direct::read(&mut stream).await? {
+    match read_frame(&mut stream).await? {
         Event::Attached => Ok(Box::new(stream)),
         Event::Rejected {
             reason: Rejection::Busy,
@@ -121,14 +122,14 @@ pub(crate) async fn copy(
     let mut stream = connect(client, &delegation).await?;
     use cell_protocol::copy::{Ack, Response};
     use tokio::io::AsyncReadExt;
-    match direct::read(&mut stream).await? {
+    match read_frame(&mut stream).await? {
         Response::Ready => Ok(Copy::Stream(Box::new(stream))),
         Response::Complete { receipt } => {
             if receipt.request_id != expected.request_id.to_string() {
                 return Err(io::Error::other("remote copy receipt identity mismatch"));
             }
 
-            direct::write(
+            write_frame(
                 &mut stream,
                 &Ack {
                     request_id: receipt.request_id.clone(),
@@ -169,7 +170,7 @@ async fn connect(
         Destination::Libp2p { peer } => peer_data(client, delegation.proxy, peer).await?,
         destination => connect_destination(None, destination, DATA_PROTOCOL).await?,
     };
-    direct::connect(delegation, socket).await
+    Ok(direct::connect(delegation, socket).await?)
 }
 
 async fn peer_data(

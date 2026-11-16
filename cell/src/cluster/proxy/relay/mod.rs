@@ -12,7 +12,7 @@ use super::super::{
 };
 use crate::{
     domain::{AgentTag, NodeId},
-    error::Error,
+    error::{Error, Result},
     host,
     node::{Capability, Destination, Ingress},
     versions,
@@ -76,31 +76,22 @@ pub(crate) struct Plan {
     pub epoch: NonZeroU64,
 }
 
-fn conflict(message: &str) -> io::Error {
-    Error::conflict(message.to_owned()).into()
-}
-
-fn records(connection: &rusqlite::Connection) -> io::Result<Vec<Record>> {
-    let mut query = connection
-        .prepare("SELECT record FROM proxy_relays ORDER BY node")
-        .map_err(io::Error::other)?;
+fn records(connection: &rusqlite::Connection) -> Result<Vec<Record>> {
+    let mut query = connection.prepare("SELECT record FROM proxy_relays ORDER BY node")?;
     query
-        .query_map([], |r| r.get::<_, String>(0))
-        .map_err(io::Error::other)?
-        .map(|r| serde_json::from_str(&r.map_err(io::Error::other)?).map_err(io::Error::other))
+        .query_map([], |r| r.get::<_, String>(0))?
+        .map(|row| Ok(serde_json::from_str(&row?)?))
         .collect()
 }
 
-fn current(connection: &rusqlite::Connection) -> io::Result<NonZeroU64> {
-    let value: i64 = connection
-        .query_row(
-            "SELECT generation FROM controller_epoch WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(io::Error::other)?;
-    NonZeroU64::new(u64::try_from(value).map_err(io::Error::other)?)
-        .ok_or_else(|| io::Error::other("relay requires an active controller"))
+fn current(connection: &rusqlite::Connection) -> Result<NonZeroU64> {
+    let value: i64 = connection.query_row(
+        "SELECT generation FROM controller_epoch WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
+    NonZeroU64::new(u64::try_from(value)?)
+        .ok_or_else(|| Error::internal("relay requires an active controller"))
 }
 
 fn fresh(record: &Record, epoch: NonZeroU64, millis: u64) -> bool {
@@ -114,9 +105,8 @@ pub(crate) fn execute(
     registry: &mut Registry<'_>,
     peer: &str,
     epoch: NonZeroU64,
-    body: &[u8],
-) -> io::Result<Vec<u8>> {
-    let request: Poll = serde_json::from_slice(body).map_err(io::Error::other)?;
+    request: Poll,
+) -> Result<Vec<u8>> {
     if request.version != versions::CLUSTER
         || request.destination.validate().is_err()
         || request.last_controller_epoch > epoch.get()
@@ -128,8 +118,7 @@ pub(crate) fn execute(
                 || ingress.validate().is_err()
         })
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::invalid(
             "invalid relay version, endpoint, generation, or epoch",
         ));
     }
@@ -148,23 +137,25 @@ pub(crate) fn execute(
             now()?,
         )?;
         if binding.node != member.node || binding.role != Role::Proxy {
-            return Err(conflict("relay peer destination belongs to another node"));
+            return Err(Error::conflict(
+                "relay peer destination belongs to another node",
+            ));
         }
     }
 
     if current(&tx)? != epoch {
-        return Err(conflict("relay request belongs to a superseded controller"));
+        return Err(Error::conflict(
+            "relay request belongs to a superseded controller",
+        ));
     }
 
-    let service: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM proxy_routes WHERE node=?1)",
-            [member.node.to_string()],
-            |r| r.get(0),
-        )
-        .map_err(io::Error::other)?;
+    let service: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM proxy_routes WHERE node=?1)",
+        [member.node.to_string()],
+        |r| r.get(0),
+    )?;
     if service {
-        return Err(conflict(
+        return Err(Error::conflict(
             "service proxy identity cannot become an attachment relay; enroll a separate identity",
         ));
     }
@@ -175,18 +166,17 @@ pub(crate) fn execute(
             [member.node.to_string()],
             |r| r.get(0),
         )
-        .optional()
-        .map_err(io::Error::other)?;
-    let sha = super::super::digest(body);
+        .optional()?;
+    let sha = super::super::digest(&serde_json::to_vec(&request)?);
     if let Some(previous) = previous {
-        let previous: Record = serde_json::from_str(&previous).map_err(io::Error::other)?;
+        let previous: Record = serde_json::from_str(&previous)?;
         if previous.request.destination != request.destination
             && !(matches!(
                 (previous.request.destination, request.destination),
                 (Destination::Libp2p { .. }, Destination::Libp2p { .. })
             ) && request.agent.generation > previous.request.agent.generation)
         {
-            return Err(conflict(
+            return Err(Error::conflict(
                 "relay address is immutable; enroll another relay identity",
             ));
         }
@@ -195,25 +185,27 @@ pub(crate) fn execute(
             || request.agent.generation == previous.request.agent.generation
                 && request.agent != previous.request.agent
         {
-            return Err(conflict("relay process incarnation is superseded"));
+            return Err(Error::conflict("relay process incarnation is superseded"));
         }
         if request.agent == previous.request.agent {
             if request.sequence == previous.request.sequence {
                 if sha != previous.sha {
-                    return Err(conflict("relay retry changed its contents"));
+                    return Err(Error::conflict("relay retry changed its contents"));
                 }
             } else if request.sequence.get() != previous.request.sequence.get().saturating_add(1) {
-                return Err(conflict("relay sequence is not consecutive"));
+                return Err(Error::conflict("relay sequence is not consecutive"));
             }
         } else if request.sequence.get() != 1 {
-            return Err(conflict("new relay actor must start at sequence one"));
+            return Err(Error::conflict(
+                "new relay actor must start at sequence one",
+            ));
         }
     } else {
-        let count: u32 = tx
-            .query_row("SELECT count(*) FROM proxy_relays", [], |r| r.get(0))
-            .map_err(io::Error::other)?;
+        let count: u32 = tx.query_row("SELECT count(*) FROM proxy_relays", [], |r| r.get(0))?;
         if count >= 1024 || request.sequence.get() != 1 {
-            return Err(conflict("relay capacity or initial sequence is invalid"));
+            return Err(Error::conflict(
+                "relay capacity or initial sequence is invalid",
+            ));
         }
     }
 
@@ -228,13 +220,9 @@ pub(crate) fn execute(
     tx.execute(
         "INSERT INTO proxy_relays VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
         record=excluded.record",
-        params![
-            member.node.to_string(),
-            serde_json::to_string(&record).map_err(io::Error::other)?
-        ],
-    )
-    .map_err(io::Error::other)?;
-    tx.commit().map_err(io::Error::other)?;
+        params![member.node.to_string(), serde_json::to_string(&record)?],
+    )?;
+    tx.commit()?;
     let workers = registry
         .nodes(epoch, host::boot_time()?.millis)?
         .into_iter()
@@ -256,16 +244,15 @@ pub(crate) fn execute(
             .then_some((node.id, ingress))
         })
         .collect();
-    serde_json::to_vec(&Snapshot {
+    Ok(serde_json::to_vec(&Snapshot {
         version: versions::CLUSTER,
         node: member.node,
         epoch,
         workers,
-    })
-    .map_err(io::Error::other)
+    })?)
 }
 
-pub(crate) fn inspect(registry: &Registry<'_>) -> io::Result<Vec<Inspection>> {
+pub(crate) fn inspect(registry: &Registry<'_>) -> Result<Vec<Inspection>> {
     let epoch = current(&registry.connection)?;
     let millis = host::boot_time()?.millis;
     records(&registry.connection)?
@@ -285,7 +272,7 @@ pub(crate) fn inspect(registry: &Registry<'_>) -> io::Result<Vec<Inspection>> {
         .collect()
 }
 
-pub(crate) fn select(registry: &Registry<'_>, worker: NodeId) -> io::Result<Option<Plan>> {
+pub(crate) fn select(registry: &Registry<'_>, worker: NodeId) -> Result<Option<Plan>> {
     let rows = records(&registry.connection)?;
     if rows.is_empty() {
         return Ok(None);
@@ -314,8 +301,7 @@ pub(crate) fn select(registry: &Registry<'_>, worker: NodeId) -> io::Result<Opti
     });
     let capable = worker_endpoint.is_some();
     if !capable {
-        return Err(io::Error::new(
-            io::ErrorKind::NotConnected,
+        return Err(Error::busy(
             "proxy attachment requires an online worker with current attachment and ingress capabilities",
         ));
     }
@@ -335,31 +321,28 @@ pub(crate) fn select(registry: &Registry<'_>, worker: NodeId) -> io::Result<Opti
             }));
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::NotConnected,
+    Err(Error::busy(
         "configured attachment relays are unavailable; payload was not routed through the controller",
     ))
 }
 
-pub(crate) fn check(connection: &rusqlite::Connection, plan: &Plan) -> io::Result<()> {
+pub(crate) fn check(connection: &rusqlite::Connection, plan: &Plan) -> Result<()> {
     authorize_proxy(connection, &plan.peer, now()?)?;
     if current(connection)? != plan.epoch {
-        return Err(conflict("attachment controller incarnation changed"));
+        return Err(Error::conflict("attachment controller incarnation changed"));
     }
 
-    let row: String = connection
-        .query_row(
-            "SELECT record FROM proxy_relays WHERE node=?1",
-            [plan.proxy.to_string()],
-            |r| r.get(0),
-        )
-        .map_err(io::Error::other)?;
-    let row: Record = serde_json::from_str(&row).map_err(io::Error::other)?;
+    let row: String = connection.query_row(
+        "SELECT record FROM proxy_relays WHERE node=?1",
+        [plan.proxy.to_string()],
+        |r| r.get(0),
+    )?;
+    let row: Record = serde_json::from_str(&row)?;
     if row.request.agent != plan.agent
         || row.request.destination != plan.destination
         || !fresh(&row, plan.epoch, host::boot_time()?.millis)
     {
-        return Err(conflict(
+        return Err(Error::conflict(
             "attachment relay incarnation is superseded or unavailable",
         ));
     }
@@ -370,29 +353,26 @@ pub(crate) fn peer_actor(
     connection: &rusqlite::Connection,
     node: NodeId,
     peer: cell_p2p::PeerId,
-) -> io::Result<AgentTag> {
+) -> Result<AgentTag> {
     let record: Option<String> = connection
         .query_row(
             "SELECT record FROM proxy_relays WHERE node=?1",
             [node.to_string()],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(io::Error::other)?;
+        .optional()?;
     let record: Record = serde_json::from_str(&record.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotConnected,
             "proxy has no active peer ingress",
         )
-    })?)
-    .map_err(io::Error::other)?;
+    })?)?;
     if record.node != node
         || record.request.destination != (Destination::Libp2p { peer })
         || !fresh(&record, current(connection)?, host::boot_time()?.millis)
         || authorize_proxy(connection, &record.peer, now()?)?.node != node
     {
-        return Err(io::Error::new(
-            io::ErrorKind::NotConnected,
+        return Err(Error::busy(
             "proxy peer destination or process lease is unavailable",
         ));
     }

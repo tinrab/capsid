@@ -104,12 +104,15 @@ impl Actor {
             }
             Message::Api { action, reply } => self.api(*action, reply),
             Message::Worker { request, reply } => {
-                let _ = reply.send(cluster::execute_control(
-                    &self.root,
-                    &mut self.store,
-                    request,
-                    self.secret_key.as_deref(),
-                ));
+                let _ = reply.send(
+                    cluster::execute_control(
+                        &self.root,
+                        &mut self.store,
+                        request,
+                        self.secret_key.as_deref(),
+                    )
+                    .map_err(io::Error::from),
+                );
             }
             Message::PeerProfile { config, reply } => {
                 let result = refresh_admission(

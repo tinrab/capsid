@@ -1,12 +1,11 @@
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
     num::NonZeroU64,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use axum::http::Method;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -16,8 +15,10 @@ use super::{
     worker::{load_membership, renew_locked, save_controllers},
 };
 use crate::{
+    cluster::transport::Route,
     domain::{AgentTag, ClusterId, NodeId, ProcessIdentity},
     egress::{NetworkOptions, protection},
+    error::{Category, Error, Result},
     host::{self, StateLayout},
     node::{Capability, Ingress, Inspection},
     reason, recovery,
@@ -84,7 +85,7 @@ pub struct Status {
     pub connectivity: super::connectivity::Connectivity,
 }
 
-pub fn status(root: &Path) -> io::Result<Status> {
+pub fn status(root: &Path) -> Result<Status> {
     let record: Record = private_read(&root.join("agent-status.json"))?;
     let process_live =
         record.host_boot_id == host::boot_id()? && host::process_is_live(&record.process)?;
@@ -109,7 +110,7 @@ struct ClientState {
 }
 
 impl ClientState {
-    fn open(root: &Path) -> io::Result<Self> {
+    fn open(root: &Path) -> Result<Self> {
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_agent()?;
         Ok(Self {
@@ -125,12 +126,11 @@ impl ClientState {
         })
     }
 
-    async fn tick(&mut self, report: Inspection) -> io::Result<Ack> {
+    async fn tick(&mut self, report: Inspection) -> Result<Ack> {
         let mut membership = load_membership(&self.root)?;
         let current = now()?;
         if current >= membership.certificate.member.expires_at {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "worker certificate expired; recover credentials with the operator before restarting",
             ));
         }
@@ -146,8 +146,8 @@ impl ClientState {
                 }
                 Err(error)
                     if matches!(
-                        error.kind(),
-                        io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput
+                        error.category(),
+                        Category::PermissionDenied | Category::InvalidInput
                     ) =>
                 {
                     return Err(error);
@@ -168,9 +168,8 @@ impl ClientState {
             };
             let connected: Connected = transport::request(
                 &membership.cluster,
-                Some((&membership.certificate.certificate, &membership.key)),
-                Method::POST,
-                "/worker/v1/connect",
+                Some(membership.credentials()),
+                Route::Connect,
                 &request,
             )
             .await?;
@@ -178,15 +177,13 @@ impl ClientState {
                 || connected.session.node != report.id
                 || connected.session.agent != self.tag
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
+                return Err(Error::invalid(
                     "controller returned a different worker session",
                 ));
             }
 
             if connected.session.controller_epoch.get() < self.last_epoch {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
+                return Err(Error::conflict(
                     "controller incarnation moved backwards; restore accepted controller history",
                 ));
             }
@@ -204,14 +201,14 @@ impl ClientState {
 
         let session = self
             .session
-            .ok_or_else(|| io::Error::other("worker session was not established"))?;
+            .ok_or_else(|| Error::internal("worker session was not established"))?;
         if self.pending.is_none() {
             let sequence = self
                 .sequence
                 .checked_add(1)
                 .filter(|v| *v <= i64::MAX as u64)
                 .and_then(NonZeroU64::new)
-                .ok_or_else(|| io::Error::other("worker observation sequence exhausted"))?;
+                .ok_or_else(|| Error::internal("worker observation sequence exhausted"))?;
             self.pending = Some(Heartbeat {
                 protocol: versions::CLUSTER,
                 session,
@@ -223,12 +220,11 @@ impl ClientState {
         let pending = self
             .pending
             .as_ref()
-            .ok_or_else(|| io::Error::other("worker report was not prepared"))?;
+            .ok_or_else(|| Error::internal("worker report was not prepared"))?;
         let ack: Ack = match transport::request(
             &membership.cluster,
-            Some((&membership.certificate.certificate, &membership.key)),
-            Method::POST,
-            "/worker/v1/heartbeat",
+            Some(membership.credentials()),
+            Route::Heartbeat,
             pending,
         )
         .await
@@ -243,8 +239,7 @@ impl ClientState {
             || ack.session != session
             || ack.sequence != pending.sequence
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "controller acknowledged a different worker observation",
             ));
         }
@@ -280,9 +275,8 @@ impl ClientState {
                 Duration::from_secs(2),
                 transport::request::<Ack>(
                     &membership.cluster,
-                    Some((&membership.certificate.certificate, &membership.key)),
-                    Method::POST,
-                    "/worker/v1/disconnect",
+                    Some(membership.credentials()),
+                    Route::Disconnect,
                     &request,
                 ),
             )
@@ -301,11 +295,15 @@ fn label(state: &State) -> &'static str {
     }
 }
 
-fn diagnostic(error: &io::Error) -> String {
+fn kvm_unavailable(error: kvm_ioctls::Error) -> Error {
+    Error::unsupported("KVM is unavailable").with_source(error)
+}
+
+fn diagnostic(error: &Error) -> String {
     reason::of(&error)
 }
 
-pub async fn serve(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> io::Result<()> {
+pub async fn serve(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> Result<()> {
     let connectivity = super::connectivity::Connectivity::load(&root)?;
     serve_with_connectivity(
         root,
@@ -325,7 +323,7 @@ pub async fn serve_with_connectivity(
     labels: BTreeMap<String, String>,
     connectivity: super::connectivity::Connectivity,
     network_options: NetworkOptions,
-) -> io::Result<()> {
+) -> Result<()> {
     network_options.validate()?;
     let endpoint = match connectivity {
         super::connectivity::Connectivity::Direct(endpoint) => Some(endpoint),
@@ -336,7 +334,7 @@ pub async fn serve_with_connectivity(
     let root = fs::canonicalize(root)?;
     recovery::check(&root)?;
     if super::present(&root.recovery_pending())? {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "finish pending credential recovery before starting the worker",
         ));
     }
@@ -356,12 +354,7 @@ pub async fn serve_with_connectivity(
     if matches!(connectivity, super::connectivity::Connectivity::Libp2p) {
         network
             .as_ref()
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "libp2p ingress requires an enrolled peer runtime",
-                )
-            })?
+            .ok_or_else(|| Error::invalid("libp2p ingress requires an enrolled peer runtime"))?
             .require_data()?;
     }
 
@@ -394,7 +387,7 @@ pub async fn serve_with_connectivity(
     let status_path = root.join("agent-status.json");
     host::atomic_json(&status_path, &record)?;
     let secret_source = super::secret_environment::Source::create(root.clone())?;
-    let egress = super::egress::Task::start(root.clone()).await?;
+    let egress = super::egress::Authority::start(root.clone())?;
     let workspace_gateway = crate::workspace::gateway::Service::start(
         root.clone(),
         mode,
@@ -405,9 +398,9 @@ pub async fn serve_with_connectivity(
         mode,
         crate::guest::gateway::Endpoint::Worker,
     );
-    let startup = (|| {
-        let kvm = kvm_ioctls::Kvm::new().map_err(io::Error::other)?;
-        drop(kvm.create_vm().map_err(io::Error::other)?);
+    let startup = (|| -> Result<_> {
+        let kvm = kvm_ioctls::Kvm::new().map_err(kvm_unavailable)?;
+        drop(kvm.create_vm().map_err(kvm_unavailable)?);
         let mut worker = Worker::open(root.clone(), mode, paths)?;
         worker.configure_network(network_options)?;
         worker.configure_workspace_gateway(workspace_gateway.handle());
@@ -415,13 +408,13 @@ pub async fn serve_with_connectivity(
         if connectivity.ingress() {
             worker.configure_private_relay(super::private_services::socket(&root));
         }
-        Runtime::start(
+        Ok(Runtime::start(
             worker,
             Authority {
                 secrets: Some(secret_source.clone()),
                 egress: Some(egress.source()),
             },
-        )
+        )?)
     })();
     let worker = match startup {
         Ok(worker) => worker,
@@ -435,16 +428,17 @@ pub async fn serve_with_connectivity(
     };
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    let execution = super::execution::Task::start(root.clone())?;
-    let attachments = super::attachments::worker::Task::start(root.clone(), worker.management());
+    let execution = super::execution::Delivery::start(root.clone())?;
+    let attachments =
+        super::attachments::worker::Attachments::start(root.clone(), worker.management());
     let private = if connectivity.ingress() {
-        Some(super::private_services::Task::start(root.clone()).await?)
+        Some(super::private_services::Gateway::start(root.clone())?)
     } else {
         None
     };
     let ingress = match endpoint {
         Some(endpoint) => Some(
-            super::ingress::Task::start(
+            super::ingress::listen(
                 root.clone(),
                 endpoint,
                 Some(attachments.direct(worker.management())),
@@ -457,7 +451,7 @@ pub async fn serve_with_connectivity(
 
     let peer = network
         .map(|network| {
-            super::p2p::WorkerTask::start(
+            super::p2p::PeerIngress::start(
                 root.clone(),
                 network,
                 matches!(connectivity, super::connectivity::Connectivity::Libp2p)
@@ -481,7 +475,7 @@ pub async fn serve_with_connectivity(
             super::connectivity::Connectivity::Direct(endpoint) => Some(Ingress::Direct {
                 version:versions::CLUSTER,endpoint:endpoint.into(),
             }),
-            super::connectivity::Connectivity::Libp2p => Some(peer.as_ref().ok_or_else(||io::Error::other("worker peer task missing"))?.ingress()?),
+            super::connectivity::Connectivity::Libp2p => Some(peer.as_ref().ok_or_else(||Error::internal("worker peer task missing"))?.ingress()?),
         };
         if let Some(scheduling) = &mut report.scheduling {
             scheduling.labels.clone_from(&labels);
@@ -493,7 +487,7 @@ pub async fn serve_with_connectivity(
             _=interrupt.recv()=>break,
             result=client.tick(report)=>result,
         };
-        execution.update(result.as_ref().ok().map(|ack|(ack.session,ack.volumes)));
+        execution.update(result.as_ref().ok().map(|ack|super::execution::Assignment { session: ack.session, volumes: ack.volumes }));
         attachments.update(result.as_ref().ok().map(|ack|ack.session));
         secret_source.update(result.as_ref().ok().map(|ack|ack.session));
         egress.source().update(result.as_ref().ok().map(|ack|ack.session));
@@ -509,8 +503,8 @@ pub async fn serve_with_connectivity(
             }
             Err(error)
                 if matches!(
-                    error.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput
+                    error.category(),
+                    Category::PermissionDenied | Category::InvalidInput
                 ) =>
             {
                 record.state = State::Unavailable {
@@ -544,15 +538,16 @@ pub async fn serve_with_connectivity(
 
     client.disconnect().await;
     record.state = State::Stopped;
-    host::atomic_json(&status_path, &record)
+    Ok(host::atomic_json(&status_path, &record)?)
     }.await;
-    execution.shutdown().await;
+    let execution_result = execution.shutdown().await;
     workspace_gateway.shutdown().await;
     guest_gateway.shutdown().await;
-    attachments.shutdown().await;
-    if let Some(ingress) = ingress {
-        ingress.shutdown().await;
-    }
+    let attachments_result = attachments.shutdown().await;
+    let ingress_result = match ingress {
+        Some(ingress) => ingress.shutdown().await,
+        None => Ok(()),
+    };
 
     let private_result = match private {
         Some(private) => private.shutdown().await,
@@ -564,6 +559,9 @@ pub async fn serve_with_connectivity(
     };
     result
         .and(egress.shutdown().await)
+        .and(execution_result)
+        .and(attachments_result)
+        .and(ingress_result)
         .and(private_result)
         .and(peer_result)
 }

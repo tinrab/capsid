@@ -1,4 +1,4 @@
-use std::{error::Error, io, num::NonZeroU64};
+use std::num::NonZeroU64;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     domain::{AgentTag, NodeId},
+    error::{Category, Error, Result},
     failure::Loss,
     host,
     node::{Capability, Ingress, Inspection},
@@ -135,91 +136,64 @@ struct Stored {
     phase: Phase,
 }
 
-fn db(e: impl Error + Send + Sync + 'static) -> io::Error {
-    io::Error::other(e)
-}
-
-fn conflict(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::AlreadyExists, message)
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
-}
-
-fn execution_pending(error: io::Error) -> io::Error {
-    if error.kind() == io::ErrorKind::AlreadyExists {
-        io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "worker execution session requires reconnection or a fresh heartbeat",
-        )
+fn execution_pending(error: Error) -> Error {
+    if error.category() == Category::Conflict {
+        Error::busy("worker execution session requires reconnection or a fresh heartbeat")
     } else {
         error
     }
 }
 
-fn load(connection: &Connection, node: NodeId) -> io::Result<Option<Stored>> {
+fn load(connection: &Connection, node: NodeId) -> Result<Option<Stored>> {
     let record: Option<String> = connection
         .query_row(
             "SELECT record FROM worker_sessions WHERE node=?1",
             [node.to_string()],
             |r| r.get(0),
         )
-        .optional()
-        .map_err(db)?;
-    record
-        .map(|v| serde_json::from_str(&v).map_err(db))
-        .transpose()
+        .optional()?;
+    Ok(record.map(|v| serde_json::from_str(&v)).transpose()?)
 }
 
-fn save(connection: &Connection, node: NodeId, stored: &Stored) -> io::Result<()> {
-    connection
-        .execute(
-            "INSERT INTO worker_sessions VALUES(?1,?2) ON CONFLICT(node) DO UPDATE
+fn save(connection: &Connection, node: NodeId, stored: &Stored) -> Result<()> {
+    connection.execute(
+        "INSERT INTO worker_sessions VALUES(?1,?2) ON CONFLICT(node) DO UPDATE
         SET record=excluded.record",
-            params![node.to_string(), serde_json::to_string(stored).map_err(db)?],
-        )
-        .map_err(db)?;
+        params![node.to_string(), serde_json::to_string(stored)?],
+    )?;
     Ok(())
 }
 
-fn check_epoch(connection: &Connection, epoch: NonZeroU64) -> io::Result<()> {
-    let current: i64 = connection
-        .query_row(
-            "SELECT generation FROM controller_epoch WHERE id=1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(db)?;
-    if current != i64::try_from(epoch.get()).map_err(db)? {
-        return Err(conflict(
+fn check_epoch(connection: &Connection, epoch: NonZeroU64) -> Result<()> {
+    let current: i64 = connection.query_row(
+        "SELECT generation FROM controller_epoch WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
+    if current != i64::try_from(epoch.get())? {
+        return Err(Error::conflict(
             "controller incarnation changed; reconnect before reporting",
         ));
     }
     Ok(())
 }
 
-fn check_session(
-    stored: &Stored,
-    session: Session,
-    epoch: NonZeroU64,
-    node: NodeId,
-) -> io::Result<()> {
+fn check_session(stored: &Stored, session: Session, epoch: NonZeroU64, node: NodeId) -> Result<()> {
     if session.node != node
         || session.agent != stored.agent
         || session.controller_epoch != epoch
         || stored.controller_epoch != epoch
     {
-        return Err(conflict(
+        return Err(Error::conflict(
             "worker session is superseded or belongs to an older controller",
         ));
     }
     Ok(())
 }
 
-fn protocol(value: u32) -> io::Result<()> {
+fn protocol(value: u32) -> Result<()> {
     if value != versions::CLUSTER {
-        return Err(invalid("unsupported worker session protocol"));
+        return Err(Error::invalid("unsupported worker session protocol"));
     }
     Ok(())
 }
@@ -230,8 +204,8 @@ impl Registry<'_> {
         peer: &str,
         session: Session,
         epoch: NonZeroU64,
-        action: impl FnOnce(&Inspection) -> io::Result<T>,
-    ) -> io::Result<T> {
+        action: impl FnOnce(&Inspection) -> Result<T>,
+    ) -> Result<T> {
         self.with_attachment_execution(peer, session, epoch, None, action)
     }
 
@@ -241,14 +215,13 @@ impl Registry<'_> {
         session: Session,
         epoch: NonZeroU64,
         proxy: Option<&super::proxy::relay::Plan>,
-        action: impl FnOnce(&Inspection) -> io::Result<T>,
-    ) -> io::Result<T> {
-        let tx = self.connection.write().map_err(db)?;
+        action: impl FnOnce(&Inspection) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self.connection.write()?;
         check_epoch(&tx, epoch).map_err(execution_pending)?;
         let member = authorize(&tx, peer, super::now()?)?;
         if session.node != member.node {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "worker execution session belongs to another node",
             ));
         }
@@ -257,16 +230,11 @@ impl Registry<'_> {
             super::proxy::relay::check(&tx, proxy)?;
         }
 
-        let stored = load(&tx, member.node)?.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "worker execution session is not connected",
-            )
-        })?;
+        let stored = load(&tx, member.node)?
+            .ok_or_else(|| Error::busy("worker execution session is not connected"))?;
         check_session(&stored, session, epoch, member.node).map_err(execution_pending)?;
         let Phase::Connected { last: Some(last) } = &stored.phase else {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
+            return Err(Error::busy(
                 "worker must publish a fresh heartbeat before execution requests",
             ));
         };
@@ -275,37 +243,33 @@ impl Registry<'_> {
             .checked_sub(last.seen_millis)
             .is_some_and(|age| age < LIVE_MILLIS);
         if !fresh {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
+            return Err(Error::busy(
                 "worker must publish a fresh heartbeat before execution requests",
             ));
         }
 
         let result = action(&last.report)?;
-        tx.commit().map_err(db)?;
+        tx.commit()?;
         Ok(result)
     }
 
-    pub(crate) fn next_controller_epoch(&mut self) -> io::Result<NonZeroU64> {
-        let tx = self.connection.write().map_err(db)?;
-        let previous: i64 = tx
-            .query_row(
-                "SELECT generation FROM controller_epoch WHERE id=1",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(db)?;
+    pub(crate) fn next_controller_epoch(&mut self) -> Result<NonZeroU64> {
+        let tx = self.connection.write()?;
+        let previous: i64 = tx.query_row(
+            "SELECT generation FROM controller_epoch WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?;
         let epoch = previous
             .checked_add(1)
             .and_then(|v| u64::try_from(v).ok())
             .and_then(NonZeroU64::new)
-            .ok_or_else(|| io::Error::other("controller incarnation counter exhausted"))?;
+            .ok_or_else(|| Error::internal("controller incarnation counter exhausted"))?;
         tx.execute(
             "UPDATE controller_epoch SET generation=?1 WHERE id=1",
-            [i64::try_from(epoch.get()).map_err(db)?],
-        )
-        .map_err(db)?;
-        tx.commit().map_err(db)?;
+            [i64::try_from(epoch.get())?],
+        )?;
+        tx.commit()?;
         Ok(epoch)
     }
 
@@ -315,23 +279,23 @@ impl Registry<'_> {
         request: &Connect,
         epoch: NonZeroU64,
         current: i64,
-    ) -> io::Result<Connected> {
+    ) -> Result<Connected> {
         protocol(request.protocol)?;
         if request.agent.generation.get() > i64::MAX as u64 {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "worker incarnation generation exceeds its supported range",
             ));
         }
 
         uuid::Uuid::parse_str(&request.boot_id)
-            .map_err(|_| invalid("invalid worker kernel boot identity"))?;
+            .map_err(|_| Error::invalid("invalid worker kernel boot identity"))?;
         if request.last_controller_epoch > epoch.get() {
-            return Err(conflict(
+            return Err(Error::conflict(
                 "controller incarnation is older than the worker's retained history",
             ));
         }
 
-        let tx = self.connection.write().map_err(db)?;
+        let tx = self.connection.write()?;
         check_epoch(&tx, epoch)?;
         let member = authorize(&tx, peer, current)?;
         let existing = load(&tx, member.node)?;
@@ -340,13 +304,13 @@ impl Registry<'_> {
                 || (request.agent.generation == stored.agent.generation
                     && (request.agent.id != stored.agent.id || request.boot_id != stored.boot_id))
             {
-                return Err(conflict(
+                return Err(Error::conflict(
                     "worker incarnation is stale or conflicts with its accepted generation",
                 ));
             }
             if request.agent == stored.agent && stored.controller_epoch == epoch {
                 if matches!(stored.phase, Phase::Disconnected { .. }) {
-                    return Err(conflict(
+                    return Err(Error::conflict(
                         "worker incarnation was closed; start a new agent generation",
                     ));
                 }
@@ -371,7 +335,7 @@ impl Registry<'_> {
                 phase: Phase::Connected { last: None },
             },
         )?;
-        tx.commit().map_err(db)?;
+        tx.commit()?;
         Ok(Connected {
             protocol: versions::CLUSTER,
             session: Session {
@@ -389,13 +353,13 @@ impl Registry<'_> {
         epoch: NonZeroU64,
         current: i64,
         seen_millis: u64,
-    ) -> io::Result<Ack> {
+    ) -> Result<Ack> {
         protocol(request.protocol)?;
-        let tx = self.connection.write().map_err(db)?;
+        let tx = self.connection.write()?;
         check_epoch(&tx, epoch)?;
         let member = authorize(&tx, peer, current)?;
         let mut stored = load(&tx, member.node)?
-            .ok_or_else(|| conflict("worker must establish a session before reporting"))?;
+            .ok_or_else(|| Error::conflict("worker must establish a session before reporting"))?;
         check_session(&stored, request.session, epoch, member.node)?;
         if let Some(Ingress::Libp2p {
             peer: transport_peer,
@@ -405,14 +369,14 @@ impl Registry<'_> {
             let binding =
                 super::peers::authorize(&tx, self.identity.info.id, transport_peer, peer, current)?;
             if binding.node != member.node || binding.role != Role::Worker {
-                return Err(invalid(
+                return Err(Error::invalid(
                     "reported peer destination belongs to another worker",
                 ));
             }
         }
 
         if request.report.id != member.node || request.report.boot_id != stored.boot_id {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "capacity observation belongs to a different worker or boot",
             ));
         }
@@ -426,7 +390,7 @@ impl Registry<'_> {
                 && (self.identity.info.libp2p.is_some()
                     || matches!(request.report.ingress, Some(Ingress::Libp2p { .. })))
         {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "invalid or missing peer networking memory reservation",
             ));
         }
@@ -437,7 +401,7 @@ impl Registry<'_> {
                 || scheduling.overhead_mib > cap.memory_total_mib
                 || scheduling.public_egress_mib > cap.memory_total_mib
             {
-                return Err(invalid("invalid worker scheduling budget"));
+                return Err(Error::invalid("invalid worker scheduling budget"));
             }
         }
 
@@ -451,13 +415,15 @@ impl Registry<'_> {
             || cap.storage_total_bytes == 0
             || cap.storage_available_bytes > cap.storage_total_bytes
         {
-            return Err(invalid("invalid or unsupported worker capacity report"));
+            return Err(Error::invalid(
+                "invalid or unsupported worker capacity report",
+            ));
         }
 
         let Phase::Connected { last } = &stored.phase else {
-            return Err(conflict("worker incarnation was closed"));
+            return Err(Error::conflict("worker incarnation was closed"));
         };
-        let sha = digest(&serde_json::to_vec(request).map_err(db)?);
+        let sha = digest(&serde_json::to_vec(request)?);
         let previous = last.as_ref().map_or(0, |v| v.sequence.get());
         if request.sequence.get() == previous && last.as_ref().is_some_and(|v| v.sha == sha) {
             return Ok(Ack {
@@ -470,7 +436,7 @@ impl Registry<'_> {
         }
 
         if previous.checked_add(1) != Some(request.sequence.get()) {
-            return Err(conflict(
+            return Err(Error::conflict(
                 "worker observation sequence is stale, conflicting, or has a gap",
             ));
         }
@@ -485,7 +451,7 @@ impl Registry<'_> {
         };
         save(&tx, member.node, &stored)?;
         let controllers = controllers(&tx)?;
-        tx.commit().map_err(db)?;
+        tx.commit()?;
         Ok(Ack {
             volumes: request.report.has(Capability::RemoteVolumes),
             controllers,
@@ -501,13 +467,13 @@ impl Registry<'_> {
         request: &Disconnect,
         epoch: NonZeroU64,
         current: i64,
-    ) -> io::Result<Ack> {
+    ) -> Result<Ack> {
         protocol(request.protocol)?;
-        let tx = self.connection.write().map_err(db)?;
+        let tx = self.connection.write()?;
         check_epoch(&tx, epoch)?;
         let member = authorize(&tx, peer, current)?;
         let mut stored =
-            load(&tx, member.node)?.ok_or_else(|| conflict("worker session is unknown"))?;
+            load(&tx, member.node)?.ok_or_else(|| Error::conflict("worker session is unknown"))?;
         check_session(&stored, request.session, epoch, member.node)?;
         match &stored.phase {
             Phase::Disconnected { sequence, .. } if *sequence == request.sequence => {
@@ -520,13 +486,13 @@ impl Registry<'_> {
                 });
             }
             Phase::Disconnected { .. } => {
-                return Err(conflict("worker incarnation was already closed"));
+                return Err(Error::conflict("worker incarnation was already closed"));
             }
             Phase::Connected { last }
                 if last.as_ref().map_or(0, |v| v.sequence.get()).checked_add(1)
                     != Some(request.sequence.get()) =>
             {
-                return Err(conflict("disconnect sequence is stale or has a gap"));
+                return Err(Error::conflict("disconnect sequence is stale or has a gap"));
             }
             _ => {}
         }
@@ -539,7 +505,7 @@ impl Registry<'_> {
         }
 
         save(&tx, member.node, &stored)?;
-        tx.commit().map_err(db)?;
+        tx.commit()?;
         Ok(Ack {
             volumes: false,
             controllers: Vec::new(),
@@ -549,45 +515,41 @@ impl Registry<'_> {
         })
     }
 
-    pub(crate) fn nodes(&self, epoch: NonZeroU64, current_millis: u64) -> io::Result<Vec<Node>> {
+    pub(crate) fn nodes(&self, epoch: NonZeroU64, current_millis: u64) -> Result<Vec<Node>> {
         check_epoch(&self.connection, epoch)?;
         self.nodes_at(epoch, current_millis)
     }
 
-    pub(crate) fn listing(&self, current_millis: u64) -> io::Result<Vec<Node>> {
-        let epoch: i64 = self
-            .connection
-            .query_row(
-                "SELECT generation FROM controller_epoch WHERE id=1",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(db)?;
+    pub(crate) fn listing(&self, current_millis: u64) -> Result<Vec<Node>> {
+        let epoch: i64 = self.connection.query_row(
+            "SELECT generation FROM controller_epoch WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?;
         let epoch = u64::try_from(epoch)
             .ok()
             .and_then(NonZeroU64::new)
-            .ok_or_else(|| io::Error::other("invalid controller incarnation"))?;
+            .ok_or_else(|| Error::internal("invalid controller incarnation"))?;
         self.nodes_at(epoch, current_millis)
     }
 
-    fn nodes_at(&self, epoch: NonZeroU64, current_millis: u64) -> io::Result<Vec<Node>> {
+    fn nodes_at(&self, epoch: NonZeroU64, current_millis: u64) -> Result<Vec<Node>> {
         let mut statement = self
             .connection
-            .prepare("SELECT id,role,revoked FROM nodes WHERE role<>'controller' ORDER BY id")
-            .map_err(db)?;
-        let records = statement
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, bool>(2)?,
-                ))
-            })
-            .map_err(db)?;
+            .prepare("SELECT id,role,revoked FROM nodes WHERE role<>'controller' ORDER BY id")?;
+        let records = statement.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?;
         let mut result = Vec::new();
         for row in records {
-            let (id, role, revoked) = row.map_err(db)?;
-            let id: NodeId = id.parse().map_err(db)?;
+            let (id, role, revoked) = row?;
+            let id: NodeId = id.parse().map_err(|error| {
+                Error::internal("registry holds an invalid node id").with_source(error)
+            })?;
             let stored = load(&self.connection, id)?;
             let mut node = Node {
                 loss: None,

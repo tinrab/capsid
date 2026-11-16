@@ -1,125 +1,55 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    fs,
     net::SocketAddr,
     num::NonZeroU16,
     os::{fd::AsFd, unix::net::UnixStream},
     path::{Path, PathBuf},
-    pin::Pin,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    task::{Context, Poll},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use cell_protocol::{forwarding, read_frame, write_frame};
-use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose, SanType};
+use cell_protocol::forwarding;
 use serde::{Deserialize, Serialize};
-use tokio::{
-    net::TcpListener,
-    task::{JoinHandle, JoinSet},
-};
-use tokio_rustls::{TlsAcceptor, TlsConnector};
-use tokio_util::sync::CancellationToken;
+use tokio::{net::TcpListener, sync::watch};
+use tokio_rustls::TlsAcceptor;
 
-use super::{Endpoint, Identity, Info, now, pki, private_read, worker::load_membership};
+use super::{
+    Endpoint, Identity, Info,
+    attachments::direct,
+    backend::Backend,
+    digest, now,
+    p2p::{self, Origin},
+    pki, private_read, private_services,
+    sessions::Session,
+    worker::load_membership,
+};
 use crate::{
     client::Stream,
-    domain::{
-        AttemptId, ClusterId, DesiredState, InstanceId, NodeId, PublishedPort, RevisionId,
-        WorkloadId,
-    },
-    host::{self, IgnoreNotFound, StateLayout},
+    domain::{AttemptId, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId},
+    error::{Category, Error, Result},
+    host::{self, IgnoreNotFound, ServiceTask},
+    net::{self, SESSION_LIFETIME},
     node::{Ingress, Inspection},
-    reason,
-    runtime::Channel,
-    store::WorkerJournal,
-    supervisor::{self, SupervisorConfig},
-    versions,
+    supervisor, versions,
     workload::PublicationTarget,
 };
 
 pub(crate) const ALPN: &[u8] = b"cell-service-ingress-v1";
 const TTL: i64 = 300;
-const LIMIT: usize = 16;
-const SESSION_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
-const IDLE: Duration = Duration::from_secs(300);
+const SCOPE: &str = "ingress";
+const MAX_CONNECTIONS: usize = 16;
+const REMOTE_HANDOFF_GRACE: Duration = Duration::from_millis(100);
+const REMOTE_STOP_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) fn capable(report: &Inspection) -> bool {
     report.ingress.is_some_and(|ingress| {
         ingress.available() && ingress.version() == versions::CLUSTER && ingress.validate().is_ok()
     })
-}
-
-struct Traffic<T> {
-    inner: T,
-    last: Arc<Mutex<Instant>>,
-}
-
-async fn idle(last: Arc<Mutex<Instant>>) {
-    loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        if last.lock().map_or(true, |last| last.elapsed() >= IDLE) {
-            return;
-        }
-    }
-}
-
-impl<T> Traffic<T> {
-    fn touch(&self) -> io::Result<()> {
-        *self
-            .last
-            .lock()
-            .map_err(|_| io::Error::other("ingress activity accounting failed"))? = Instant::now();
-        Ok(())
-    }
-}
-
-impl<T: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Traffic<T> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buffer: &mut tokio::io::ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        let before = buffer.filled().len();
-        let result = Pin::new(&mut this.inner).poll_read(cx, buffer);
-        if matches!(result, Poll::Ready(Ok(())))
-            && buffer.filled().len() > before
-            && let Err(error) = this.touch()
-        {
-            return Poll::Ready(Err(error));
-        }
-        result
-    }
-}
-
-impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Traffic<T> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let this = self.get_mut();
-        let result = Pin::new(&mut this.inner).poll_write(cx, bytes);
-        if matches!(result,Poll::Ready(Ok(count)) if count>0)
-            && let Err(error) = this.touch()
-        {
-            return Poll::Ready(Err(error));
-        }
-        result
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
-    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -135,72 +65,42 @@ struct Grant {
 
 impl Grant {
     fn uri(&self) -> String {
-        format!(
-            "spiffe://cell/{}/ingress/{}/{}/{}/{}/{}/{}",
+        pki::grant_uri(
             self.cluster,
-            self.node,
-            self.workload,
-            self.revision,
-            self.instance,
-            self.attempt,
-            self.port
+            SCOPE,
+            &[
+                &self.node,
+                &self.workload,
+                &self.revision,
+                &self.instance,
+                &self.attempt,
+                &self.port,
+            ],
         )
     }
 
-    fn from_certificate(der: &[u8]) -> io::Result<(Self, i64)> {
-        let (_, certificate) =
-            x509_parser::parse_x509_certificate(der).map_err(io::Error::other)?;
-        let names = certificate
-            .subject_alternative_name()
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::other("ingress certificate has no grant"))?;
-        let [x509_parser::extensions::GeneralName::URI(uri)] = names.value.general_names.as_slice()
-        else {
-            return Err(io::Error::other(
-                "ingress certificate requires exactly one scoped URI",
-            ));
-        };
-        let url = url::Url::parse(uri).map_err(io::Error::other)?;
-        let fields: Vec<_> = url
-            .path_segments()
-            .ok_or_else(|| io::Error::other("invalid ingress URI"))?
-            .collect();
-        let [
-            cluster,
-            "ingress",
-            node,
-            workload,
-            revision,
-            instance,
-            attempt,
-            port,
-        ] = fields.as_slice()
-        else {
-            return Err(io::Error::other(
+    fn from_certificate(der: &[u8]) -> Result<(Self, i64)> {
+        let certificate = pki::Grant::read(der)?;
+        let (cluster, fields) = certificate.fields(SCOPE)?;
+        let [node, workload, revision, instance, attempt, port] = fields.as_slice() else {
+            return Err(Error::denied(
                 "certificate does not authorize service ingress",
             ));
         };
         let grant = Self {
-            cluster: cluster.parse().map_err(io::Error::other)?,
-            node: node.parse().map_err(io::Error::other)?,
-            workload: workload.parse().map_err(io::Error::other)?,
-            revision: revision.parse().map_err(io::Error::other)?,
-            instance: instance.parse().map_err(io::Error::other)?,
-            attempt: attempt.parse().map_err(io::Error::other)?,
-            port: port.parse().map_err(io::Error::other)?,
+            cluster,
+            node: pki::field(node)?,
+            workload: pki::field(workload)?,
+            revision: pki::field(revision)?,
+            instance: pki::field(instance)?,
+            attempt: pki::field(attempt)?,
+            port: pki::field(port)?,
         };
-        if grant.uri() != *uri {
-            return Err(io::Error::other("noncanonical ingress grant"));
+        if grant.uri() != certificate.uri {
+            return Err(Error::denied("noncanonical ingress grant"));
         }
-        Ok((grant, certificate.validity().not_after.timestamp()))
+        Ok((grant, certificate.expires_at))
     }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Credential {
-    certificate: String,
-    key: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -212,39 +112,39 @@ pub(crate) struct Configuration {
     pub(crate) workload: WorkloadId,
     pub(crate) target: PublicationTarget,
     pub(crate) expires: i64,
-    ports: BTreeMap<NonZeroU16, Credential>,
+    ports: BTreeMap<NonZeroU16, pki::Issued>,
 }
 
 impl Configuration {
-    pub(crate) fn install(&self, root: &Path) -> io::Result<()> {
+    pub(crate) fn install(&self, root: &Path) -> Result<()> {
         self.validate()?;
         let file = path(root, self.workload, self.target.attempt);
         host::private_directory(
             file.parent()
-                .ok_or_else(|| io::Error::other("ingress route has no parent"))?,
+                .ok_or_else(|| Error::internal("ingress route has no parent"))?,
         )?;
-        let bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
+        let bytes = serde_json::to_vec(self)?;
         if fs::read(&file).ok().as_deref() != Some(bytes.as_slice()) {
             host::atomic_json(&file, self)?;
         }
         Ok(())
     }
 
-    fn validate(&self) -> io::Result<()> {
+    fn validate(&self) -> Result<()> {
         self.ingress.validate()?;
         if self.ingress.version() != versions::CLUSTER || !self.ingress.available() {
-            return Err(io::Error::other("unsupported or unavailable ingress route"));
+            return Err(Error::invalid("unsupported or unavailable ingress route"));
         }
 
         if self.ports.is_empty() {
-            return Err(io::Error::other("ingress route has no declared ports"));
+            return Err(Error::invalid("ingress route has no declared ports"));
         }
 
         for (port, credential) in &self.ports {
             let der = pki::certificates(&credential.certificate)?;
             let leaf = der
                 .first()
-                .ok_or_else(|| io::Error::other("ingress route has no certificate"))?;
+                .ok_or_else(|| Error::internal("ingress route has no certificate"))?;
             let (grant, expires) = Grant::from_certificate(leaf.as_ref())?;
             if grant
                 != (Grant {
@@ -258,7 +158,7 @@ impl Configuration {
                 })
                 || expires != self.expires
             {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "ingress certificate does not match its route identity or port",
                 ));
             }
@@ -272,11 +172,11 @@ pub(crate) fn export(
     workload: WorkloadId,
     target: &PublicationTarget,
     ports: &[PublishedPort],
-) -> io::Result<Configuration> {
+) -> Result<Configuration> {
     let mut config: Configuration = private_read(&path(root, workload, target.attempt))?;
     config.validate()?;
     if config.workload != workload || config.target != *target || config.expires <= now()? {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "proxy ingress route is stale or belongs to another target",
         ));
     }
@@ -288,7 +188,7 @@ pub(crate) fn export(
         .iter()
         .any(|port| !config.ports.contains_key(&port.guest_port))
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "proxy binding is outside the declared ingress ports",
         ));
     }
@@ -306,7 +206,7 @@ pub(crate) fn retain(
     root: &Path,
     workload: WorkloadId,
     targets: &[PublicationTarget],
-) -> io::Result<()> {
+) -> Result<()> {
     let directory = root
         .join("publishers")
         .join(workload.to_string())
@@ -332,19 +232,18 @@ pub(crate) fn retain(
         let attempt: AttemptId = file
             .file_stem()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| io::Error::other("unrecognized ingress credential filename"))?
-            .parse()
-            .map_err(io::Error::other)?;
+            .and_then(|name| name.parse().ok())
+            .ok_or_else(|| Error::internal("unrecognized ingress credential filename"))?;
         if file.extension().is_none_or(|extension| extension != "json")
             || !entry.file_type()?.is_file()
         {
-            return Err(io::Error::other("unrecognized ingress credential entry"));
+            return Err(Error::internal("unrecognized ingress credential entry"));
         }
         if !targets.iter().any(|target| target.attempt == attempt) {
             fs::remove_file(file)?;
         }
     }
-    host::sync_directory(directory)
+    Ok(host::sync_directory(directory)?)
 }
 
 pub(crate) fn prepare(
@@ -354,7 +253,7 @@ pub(crate) fn prepare(
     node: NodeId,
     ingress: Ingress,
     ports: &[PublishedPort],
-) -> io::Result<()> {
+) -> Result<()> {
     let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
     let current = now()?;
     let path = path(root, workload, target.attempt);
@@ -372,7 +271,7 @@ pub(crate) fn prepare(
             return Ok(());
         }
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) if error.category() == Category::NotFound => {}
         Err(error) => return Err(error),
     }
 
@@ -387,34 +286,17 @@ pub(crate) fn prepare(
             attempt: target.attempt,
             port,
         };
-        let key = KeyPair::generate().map_err(io::Error::other)?;
-        let mut params = CertificateParams::default();
-        params.subject_alt_names = vec![SanType::URI(
-            grant.uri().try_into().map_err(io::Error::other)?,
-        )];
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        params.not_before =
-            time::OffsetDateTime::from_unix_timestamp(current - 30).map_err(io::Error::other)?;
-        params.not_after =
-            time::OffsetDateTime::from_unix_timestamp(current + TTL).map_err(io::Error::other)?;
-        let certificate = params
-            .signed_by(&key, &pki::issuer(&identity)?)
-            .map_err(io::Error::other)?;
         credentials.insert(
             port,
-            Credential {
-                certificate: certificate.pem(),
-                key: key.serialize_pem(),
-            },
+            pki::issue_grant(&identity, grant.uri(), current - 30, current + TTL)?,
         );
     }
 
     host::private_directory(
         path.parent()
-            .ok_or_else(|| io::Error::other("ingress credential has no parent"))?,
+            .ok_or_else(|| Error::internal("ingress credential has no parent"))?,
     )?;
-    host::atomic_json(
+    Ok(host::atomic_json(
         &path,
         &Configuration {
             cluster: identity.info,
@@ -425,111 +307,48 @@ pub(crate) fn prepare(
             expires: current + TTL,
             ports: credentials,
         },
-    )
+    )?)
 }
 
-pub(crate) fn server_capable(root: &Path) -> io::Result<bool> {
+pub(crate) fn server_capable(root: &Path) -> Result<bool> {
     let membership = load_membership(root)?;
-    let der = pki::certificates(&membership.certificate.certificate)?;
-    let leaf = der
-        .first()
-        .ok_or_else(|| io::Error::other("worker certificate is empty"))?;
-    let (_, certificate) =
-        x509_parser::parse_x509_certificate(leaf.as_ref()).map_err(io::Error::other)?;
-    Ok(certificate.extended_key_usage().map_err(io::Error::other)?.is_some_and(|usage|usage.value.server_auth)
-        && certificate.subject_alternative_name().map_err(io::Error::other)?.is_some_and(|names|
-            names.value.general_names.iter().any(|name|matches!(name,x509_parser::extensions::GeneralName::DNSName(name) if *name == pki::worker_name(membership.certificate.member.node)))))
+    Ok(pki::serves_worker_name(
+        &membership.certificate.certificate,
+        membership.certificate.member.node,
+    )?)
 }
 
-pub(crate) struct Task {
-    task: JoinHandle<io::Result<()>>,
-    stop: CancellationToken,
-}
-
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.stop.cancel();
-        self.task.abort();
-    }
-}
-
-impl Task {
-    pub async fn start(
-        root: PathBuf,
-        endpoint: Endpoint,
-        direct: Option<super::attachments::direct::worker::Context>,
-        private: Option<tokio::sync::watch::Receiver<Option<super::sessions::Session>>>,
-    ) -> io::Result<Self> {
-        if !server_capable(&root)? {
-            return Err(io::Error::other(
-                "worker certificate lacks ingress identity; upgrade the controller and renew credentials",
-            ));
-        }
-
-        let listener = TcpListener::bind(SocketAddr::from(endpoint)).await?;
-        let stop = CancellationToken::new();
-        let cancelled = stop.clone();
-        let task = tokio::spawn(async move {
-            let mut connections = JoinSet::new();
-            let permits = Arc::new(tokio::sync::Semaphore::new(LIMIT));
-            let errors = Arc::new(AtomicUsize::new(0));
-            loop {
-                tokio::select! {
-                    _=cancelled.cancelled()=>break,
-                    Some(_)=connections.join_next(),if !connections.is_empty()=>{},
-                    accepted=listener.accept()=>{
-                        let (socket,_)=accepted?;
-                        let Ok(permit)=Arc::clone(&permits).try_acquire_owned() else {continue;};
-                        let root=root.clone();
-                        let stop=cancelled.clone();
-                        let errors=Arc::clone(&errors);
-                        let direct=direct.clone();
-                        let private=private.clone();
-                        connections.spawn(async move {
-                            let _permit=permit;
-                            tokio::select! {
-                                _=stop.cancelled()=>{},
-                                result=serve(root,socket,direct,private,None)=>{
-                                    if let Err(error)=result {
-                                        let count=errors.fetch_add(1,Ordering::Relaxed);
-                                        if count<16 { eprintln!("worker ingress: {}",reason::for_log(&error)); }
-                                        if count==16 { eprintln!("worker ingress: further connection errors suppressed"); }
-                                    }
-                                }
-                            }
-                        });
-                    }
-                }
-            }
-
-            connections.abort_all();
-            while connections.join_next().await.is_some() {}
-            Ok(())
-        });
-        Ok(Self { task, stop })
+pub(crate) async fn listen(
+    root: PathBuf,
+    endpoint: Endpoint,
+    direct: Option<direct::worker::Context>,
+    private: Option<watch::Receiver<Option<Session>>>,
+) -> Result<ServiceTask> {
+    if !server_capable(&root)? {
+        return Err(Error::unsupported(
+            "worker certificate lacks ingress identity; upgrade the controller and renew credentials",
+        ));
     }
 
-    pub fn check(&self) -> io::Result<()> {
-        if self.task.is_finished() {
-            Err(io::Error::other("worker ingress listener stopped"))
-        } else {
-            Ok(())
-        }
-    }
-
-    pub async fn shutdown(mut self) {
-        self.stop.cancel();
-        let _ = (&mut self.task).await;
-    }
+    let listener = TcpListener::bind(SocketAddr::from(endpoint)).await?;
+    Ok(ServiceTask::spawn("worker ingress listener", move |stop| {
+        net::serve_connections(
+            listener,
+            MAX_CONNECTIONS,
+            stop,
+            "worker ingress",
+            move |socket| serve(root.clone(), socket, direct.clone(), private.clone(), None),
+        )
+    }))
 }
 
 pub(crate) async fn serve<T>(
     root: PathBuf,
     socket: T,
-    direct: Option<super::attachments::direct::worker::Context>,
-    private: Option<tokio::sync::watch::Receiver<Option<super::sessions::Session>>>,
-    origin: Option<super::p2p::Origin>,
-) -> io::Result<()>
+    direct: Option<direct::worker::Context>,
+    private: Option<watch::Receiver<Option<Session>>>,
+    origin: Option<Origin>,
+) -> Result<()>
 where
     T: Stream + AsFd + 'static,
 {
@@ -541,15 +360,11 @@ where
         vec![ALPN.to_vec()],
     )?;
     if private.is_some() {
-        config
-            .alpn_protocols
-            .push(super::private_services::ALPN.to_vec());
+        config.alpn_protocols.push(private_services::ALPN.to_vec());
     }
 
     if direct.is_some() {
-        config
-            .alpn_protocols
-            .push(super::attachments::direct::ALPN.to_vec());
+        config.alpn_protocols.push(direct::ALPN.to_vec());
     }
 
     let stream = host::with_deadline(
@@ -558,36 +373,29 @@ where
         TlsAcceptor::from(Arc::new(config)).accept(socket),
     )
     .await??;
-    if stream.get_ref().1.alpn_protocol() == Some(super::private_services::ALPN) {
+    if stream.get_ref().1.alpn_protocol() == Some(private_services::ALPN) {
         if let Some(origin) = &origin {
             let certificate = stream
                 .get_ref()
                 .1
                 .peer_certificates()
                 .and_then(|c| c.first())
-                .ok_or_else(|| io::Error::other("private source certificate missing"))?;
-            origin.worker(&super::digest(certificate.as_ref()))?;
+                .ok_or_else(|| Error::denied("private source certificate missing"))?;
+            origin.worker(&digest(certificate.as_ref()))?;
         }
-        return super::private_services::incoming(
-            root,
-            stream,
-            private.ok_or_else(|| io::Error::other("private services unavailable"))?,
-        )
-        .await;
+
+        let private = private.ok_or_else(|| Error::unsupported("private services unavailable"))?;
+        // Each protocol's handler is large; boxing keeps this dispatcher small.
+        return Box::pin(private_services::incoming(root, stream, private)).await;
     }
 
-    if stream.get_ref().1.alpn_protocol() == Some(super::attachments::direct::ALPN) {
-        return super::attachments::direct::worker::serve(
-            root,
-            stream,
-            direct.ok_or_else(|| io::Error::other("direct attachments unavailable"))?,
-            origin,
-        )
-        .await;
+    if stream.get_ref().1.alpn_protocol() == Some(direct::ALPN) {
+        let direct = direct.ok_or_else(|| Error::unsupported("direct attachments unavailable"))?;
+        return Box::pin(direct::worker::serve(root, stream, direct, origin)).await;
     }
 
     if stream.get_ref().1.alpn_protocol() != Some(ALPN) {
-        return Err(io::Error::other("ingress ALPN required"));
+        return Err(Error::denied("ingress ALPN required"));
     }
 
     if let Some(origin) = &origin {
@@ -599,99 +407,56 @@ where
         .1
         .peer_certificates()
         .and_then(|certificates| certificates.first())
-        .ok_or_else(|| io::Error::other("ingress client certificate required"))?;
+        .ok_or_else(|| Error::denied("ingress client certificate required"))?;
     let (grant, expires) = Grant::from_certificate(certificate.as_ref())?;
     if grant.cluster != membership.cluster.id || grant.node != membership.certificate.member.node {
-        return Err(io::Error::other(
+        return Err(Error::denied(
             "ingress grant belongs to another worker or cluster",
         ));
     }
 
-    let remaining = u64::try_from(expires - now()?).map_err(io::Error::other)?;
-    if remaining == 0 || remaining > TTL as u64 + 30 {
-        return Err(io::Error::other("ingress grant lifetime is invalid"));
+    let remaining = expires - now()?;
+    if remaining <= 0 || remaining > TTL + 30 {
+        return Err(Error::denied("ingress grant lifetime is invalid"));
     }
 
-    let guest = tokio::task::spawn_blocking(move || guest(&root, &grant))
-        .await
-        .map_err(io::Error::other)??;
+    let guest = tokio::task::spawn_blocking(move || guest(&root, &grant)).await??;
     let mut guest = tokio::net::UnixStream::from_std(guest)?;
     let mut stream = stream;
-    relay(&mut stream, &mut guest).await
-}
-
-pub(crate) async fn relay<A, B>(stream: &mut A, guest: &mut B) -> io::Result<()>
-where
-    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    let last = Arc::new(Mutex::new(Instant::now()));
-    let mut stream = Traffic {
-        inner: stream,
-        last: Arc::clone(&last),
-    };
     // Certificate expiry bounds new admissions. Established TCP sessions survive refresh.
-    tokio::select! {
-        result=tokio::time::timeout(SESSION_LIFETIME,tokio::io::copy_bidirectional_with_sizes(&mut stream,guest,8192,8192))=>{result.map_err(io::Error::other)??;},
-        _=idle(last)=>return Err(io::Error::new(io::ErrorKind::TimedOut,"ingress stream idle deadline reached")),
-    }
-    Ok(())
+    Ok(net::relay(&mut stream, &mut guest).await?)
 }
 
-fn guest(root: &Path, grant: &Grant) -> io::Result<UnixStream> {
-    let journal = WorkerJournal::open(&root.worker_db())?;
-    let instance = journal.find_execution_instance(grant.instance)?;
-    if journal.node_id()? != grant.node
-        || instance.attempt != grant.attempt
-        || instance.publisher != Some(grant.workload)
-        || instance.desired != DesiredState::Running
-        || !instance
-            .spec
-            .published_ports
-            .iter()
-            .any(|port| port.guest_port == grant.port)
-    {
-        return Err(io::Error::other(
-            "ingress grant differs from accepted execution ownership",
-        ));
-    }
-
-    let config: SupervisorConfig = host::read_json(&root.attempt(grant.attempt).supervisor())?;
-    let status: supervisor::Snapshot = host::read_json(&root.attempt(grant.attempt).status())?;
-    if config.instance != grant.instance
-        || config.attempt != grant.attempt
-        || config.publisher != Some(grant.workload)
-        || !matches!(config.purpose, supervisor::Purpose::Application)
-        || !status
-            .observed
-            .serves_traffic(instance.spec.process.readiness.is_some())
-    {
-        return Err(io::Error::other(
-            "ingress requires the current ready application VM",
-        ));
-    }
-
-    // Reuse the guest's existing declared-port handshake. Payload starts only after acceptance.
-    let mut guest = Channel::of(root, &config).connect(
-        cell_protocol::ports::FORWARDING,
-        forwarding::CONNECT_TIMEOUT,
-    )?;
-    write_frame(
-        &mut guest,
-        &forwarding::Request::new(grant.attempt.to_string(), grant.port),
-    )?;
-    let response: forwarding::Response = read_frame(&mut guest)?;
-    response.verify(&grant.attempt.to_string())?;
-
-    let socket: UnixStream = guest.into_socket().into();
-    socket.set_nonblocking(true)?;
-    Ok(socket)
+fn guest(root: &Path, grant: &Grant) -> Result<UnixStream> {
+    let backend = Backend {
+        node: grant.node,
+        instance: grant.instance,
+        attempt: grant.attempt,
+        port: grant.port,
+    };
+    backend.open(root, |running| {
+        if running.instance.publisher != Some(grant.workload)
+            || !running
+                .instance
+                .spec
+                .published_ports
+                .iter()
+                .any(|port| port.guest_port == grant.port)
+            || running.config.publisher != Some(grant.workload)
+            || !matches!(running.config.purpose, supervisor::Purpose::Application)
+        {
+            return Err(Error::denied(
+                "ingress grant differs from accepted execution ownership",
+            ));
+        }
+        Ok(())
+    })
 }
 
 pub(crate) struct Client(tokio::runtime::Runtime);
 
 impl Client {
-    pub fn create() -> io::Result<Arc<Self>> {
+    pub fn create() -> Result<Arc<Self>> {
         Ok(Arc::new(Self(
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -706,7 +471,7 @@ impl Client {
         workload: WorkloadId,
         target: &PublicationTarget,
         node: NodeId,
-    ) -> io::Result<Remote> {
+    ) -> Result<Remote> {
         let path = path(root, workload, target.attempt);
         let config: Configuration = private_read(&path)?;
         config.validate()?;
@@ -715,7 +480,7 @@ impl Client {
             || config.node != node
             || config.expires <= now()?
         {
-            return Err(io::Error::other(
+            return Err(Error::denied(
                 "remote route capability is missing, expired, or belongs to another attempt",
             ));
         }
@@ -741,7 +506,7 @@ pub(crate) struct Remote {
 }
 
 impl Remote {
-    pub fn connect(&self, port: NonZeroU16, stop: Arc<AtomicBool>) -> io::Result<UnixStream> {
+    pub fn connect(&self, port: NonZeroU16, stop: Arc<AtomicBool>) -> Result<UnixStream> {
         let config: Configuration = private_read(&self.path)?;
         config.validate()?;
         if config.workload != self.workload
@@ -749,7 +514,7 @@ impl Remote {
             || config.node != self.node
             || config.expires <= now()?
         {
-            return Err(io::Error::other(
+            return Err(Error::denied(
                 "remote route capability expired or changed identity",
             ));
         }
@@ -757,42 +522,70 @@ impl Remote {
         let credential = config
             .ports
             .get(&port)
-            .ok_or_else(|| io::Error::other("port not authorized by remote route"))?;
-        let mut tls = pki::client(
-            &config.cluster,
-            Some((&credential.certificate, &credential.key)),
-        )?;
-        tls.alpn_protocols = vec![ALPN.to_vec()];
-        let name = rustls::pki_types::ServerName::try_from(pki::worker_name(config.node))
-            .map_err(io::Error::other)?;
+            .ok_or_else(|| Error::denied("port not authorized by remote route"))?;
         let (socket, bridge) = UnixStream::pair()?;
         bridge.set_nonblocking(true)?;
         socket.set_read_timeout(Some(forwarding::CONNECT_TIMEOUT))?;
         socket.set_write_timeout(Some(forwarding::CONNECT_TIMEOUT))?;
         let (send, receive) = mpsc::sync_channel(1);
         let root = self.root.clone();
+        let credential = credential.clone();
         self.client.0.spawn(async move {
-            let result=async {
-                let transport=super::p2p::connect_data(&root,config.ingress).await?;
-                let stream=TlsConnector::from(Arc::new(tls)).connect(name,transport).await?;
-                if stream.get_ref().1.alpn_protocol()!=Some(ALPN) {return Err(io::Error::other("worker ingress ALPN mismatch"));}
-                Ok::<_,io::Error>(stream)
+            let connecting = async {
+                let transport = p2p::connect_data(&root, config.ingress).await?;
+                pki::connect_worker(
+                    &config.cluster,
+                    credential.credentials(),
+                    config.node,
+                    ALPN,
+                    transport,
+                )
+                .await
             };
-            let result=host::with_deadline(forwarding::CONNECT_TIMEOUT, "worker ingress connection", result).await.and_then(|result|result);
-            match result {
-                Ok(mut stream)=>{
-                    let Ok(mut bridge)=tokio::net::UnixStream::from_std(bridge) else {return;};
-                    if send.send(Ok(())).is_err() {return;}
-                    let cancelled=async {while !stop.load(Ordering::Acquire) {tokio::time::sleep(Duration::from_millis(50)).await;}};
-                    tokio::select! { _=cancelled=>{}, _=tokio::time::sleep(SESSION_LIFETIME)=>{}, _=tokio::io::copy_bidirectional(&mut stream,&mut bridge)=>{} }
+            let connected = host::with_deadline(
+                forwarding::CONNECT_TIMEOUT,
+                "worker ingress connection",
+                connecting,
+            )
+            .await
+            .map_err(Error::from)
+            .flatten();
+            match connected {
+                Ok(stream) => forward_remote(stream, bridge, send, stop).await,
+                Err(error) => {
+                    let _ = send.send(Err(error));
                 }
-                Err(error)=>{let _=send.send(Err(error));}
             }
         });
         receive
-            .recv_timeout(forwarding::CONNECT_TIMEOUT + Duration::from_millis(100))
-            .map_err(io::Error::other)??;
+            .recv_timeout(forwarding::CONNECT_TIMEOUT + REMOTE_HANDOFF_GRACE)
+            .map_err(|_| Error::timed_out("worker ingress connection timed out"))??;
         Ok(socket)
+    }
+}
+
+async fn forward_remote(
+    mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    bridge: UnixStream,
+    send: mpsc::SyncSender<Result<()>>,
+    stop: Arc<AtomicBool>,
+) {
+    let Ok(mut bridge) = tokio::net::UnixStream::from_std(bridge) else {
+        return;
+    };
+    if send.send(Ok(())).is_err() {
+        return;
+    }
+
+    let stopped = async {
+        while !stop.load(Ordering::Acquire) {
+            tokio::time::sleep(REMOTE_STOP_INTERVAL).await;
+        }
+    };
+    tokio::select! {
+        () = stopped => {}
+        () = tokio::time::sleep(SESSION_LIFETIME) => {}
+        _ = tokio::io::copy_bidirectional(&mut stream, &mut bridge) => {}
     }
 }
 

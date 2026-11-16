@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    io,
     num::NonZeroU64,
     path::Path,
     sync::{
@@ -10,7 +9,6 @@ use std::{
     time::Duration,
 };
 
-use axum::http::Method;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -18,8 +16,9 @@ use super::{
     routes::{Close, Observation, Poll, Snapshot},
 };
 use crate::{
-    cluster::{p2p::Network, peers},
+    cluster::{p2p::Network, peers, transport::Route},
     domain::{AgentTag, AttemptId, NodeId, ProcessIdentity, PublishedPort, WorkloadId},
+    error::{Category, Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
     network::{Backends, Destination, Endpoint, Publications, Routing},
     reason,
@@ -59,11 +58,11 @@ pub struct Status {
     pub error: Option<String>,
 }
 
-pub fn status(root: &Path) -> io::Result<Status> {
+pub fn status(root: &Path) -> Result<Status> {
     let member = worker::load_membership_as(root, Role::Proxy)?;
     let mut status: Status = private_read(&root.join("proxy-status.json"))?;
     if status.node != member.certificate.member.node {
-        return Err(io::Error::other("proxy status belongs to another node"));
+        return Err(Error::internal("proxy status belongs to another node"));
     }
 
     if status.host_boot_id != host::boot_id()? || !host::process_is_live(&status.process)? {
@@ -74,14 +73,14 @@ pub fn status(root: &Path) -> io::Result<Status> {
     Ok(status)
 }
 
-pub async fn release(root: &Path) -> io::Result<()> {
+pub async fn release(root: &Path) -> Result<()> {
     let _lock = worker::lock(root)?;
     let member = worker::load_membership_as(root, Role::Proxy)?;
     let mut status: Status = private_read(&root.join("proxy-status.json"))?;
     if status.node != member.certificate.member.node
         || status.host_boot_id == host::boot_id()? && host::process_is_live(&status.process)?
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "stop this proxy process before confirming listener release",
         ));
     }
@@ -92,11 +91,10 @@ pub async fn release(root: &Path) -> io::Result<()> {
         workload: status.workload,
     };
     let network = Network::client(root, &member.cluster).await?;
-    let closed: io::Result<serde_json::Value> = transport::request(
+    let closed: Result<serde_json::Value> = transport::request(
         &member.cluster,
-        Some((&member.certificate.certificate, &member.key)),
-        Method::POST,
-        "/proxy/v1/close",
+        Some(member.credentials()),
+        Route::ProxyClose,
         &close,
     )
     .await;
@@ -105,7 +103,7 @@ pub async fn release(root: &Path) -> io::Result<()> {
     status.connected = false;
     status.connections.clear();
     status.error = None;
-    host::atomic_json(&root.join("proxy-status.json"), &status)
+    Ok(host::atomic_json(&root.join("proxy-status.json"), &status)?)
 }
 
 fn validate(
@@ -113,7 +111,7 @@ fn validate(
     member: &worker::Membership,
     previous: Option<&Snapshot>,
     ports: &[PublishedPort],
-) -> io::Result<()> {
+) -> Result<()> {
     if snapshot.version != versions::CLUSTER
         || snapshot.cluster != member.cluster.id
         || snapshot.node != member.certificate.member.node
@@ -128,7 +126,7 @@ fn validate(
                     && !snapshot.route.follows(Some(&old.route))
         })
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "proxy route changed identity or moved backwards",
         ));
     }
@@ -138,36 +136,36 @@ fn validate(
             .ingress
             .iter()
             .find(|c| c.target == *target)
-            .ok_or_else(|| io::Error::other("proxy route is missing an ingress capability"))?;
+            .ok_or_else(|| Error::internal("proxy route is missing an ingress capability"))?;
         if config.cluster.id != member.cluster.id
             || config.cluster.ca_certificate != member.cluster.ca_certificate
             || config.workload != snapshot.workload
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "proxy ingress capability belongs to another authority",
             ));
         }
     }
-    Ok(PublishedPort::validate_all(ports)?)
+    PublishedPort::validate_all(ports)
 }
 
-pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Result<()> {
+pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> Result<()> {
     PublishedPort::validate_all(&ports)?;
     if ports.is_empty() || service.is_empty() || service.len() > 128 {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "proxy requires a service and explicit publications",
         ));
     }
 
     let _lock = worker::lock(root)?;
     if super::super::present(&root.recovery_pending())? {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "finish pending proxy credential recovery before serving",
         ));
     }
 
     if root.join("relay-definition.json").try_exists()? {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "attachment relay state cannot become a service proxy; enroll a separate identity",
         ));
     }
@@ -202,13 +200,13 @@ fn serve_running(
     ports: Vec<PublishedPort>,
     control: &tokio::runtime::Runtime,
     member: &mut worker::Membership,
-) -> io::Result<()> {
+) -> Result<()> {
     let definition = Definition { service, ports };
     let file = root.join("proxy-definition.json");
     if file.exists() {
         let old: Definition = private_read(&file)?;
         if old.service != definition.service || old.ports != definition.ports {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "proxy definition is immutable; enroll another proxy identity for different bindings",
             ));
         }
@@ -241,7 +239,7 @@ fn serve_running(
     if let Some(cached) = &previous {
         validate(cached, member, None, &definition.ports)?;
         if cached.epoch.get() > epoch {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "proxy cache is newer than its accepted controller history",
             ));
         }
@@ -266,13 +264,13 @@ fn serve_running(
     let mut failure = None;
     // Publish the actor before any request can acquire remote ownership, including a lost reply.
     host::atomic_json(&root.join("proxy-status.json"), &status)?;
-    let run = (|| -> io::Result<()> {
+    let run = (|| -> Result<()> {
         while !stopping.load(Ordering::Acquire) {
             if member.certificate.member.expires_at <= now()? + 3600 {
                 match control.block_on(worker::renew_as_locked(root, Role::Proxy)) {
                     Ok(_) => *member = worker::load_membership_as(root, Role::Proxy)?,
                     Err(error)
-                        if error.kind() == io::ErrorKind::PermissionDenied
+                        if error.category() == Category::PermissionDenied
                             || member.certificate.member.expires_at <= now()? =>
                     {
                         return Err(error);
@@ -293,11 +291,10 @@ fn serve_running(
                 ports: definition.ports.clone(),
                 observation: observation.clone(),
             });
-            let result: io::Result<Snapshot> = control.block_on(transport::request(
+            let result: Result<Snapshot> = control.block_on(transport::request(
                 &member.cluster,
-                Some((&member.certificate.certificate, &member.key)),
-                Method::POST,
-                "/proxy/v1/routes",
+                Some(member.credentials()),
+                Route::ProxyRoutes,
                 request,
             ));
             match result {
@@ -312,7 +309,7 @@ fn serve_running(
                         .get()
                         .checked_add(1)
                         .and_then(NonZeroU64::new)
-                        .ok_or_else(|| io::Error::other("proxy sequence exhausted"))?;
+                        .ok_or_else(|| Error::internal("proxy sequence exhausted"))?;
                     pending = None;
                     host::atomic_json(&root.join("proxy-route.json"), &snapshot)?;
                     if !snapshot.controllers.is_empty() {
@@ -328,10 +325,8 @@ fn serve_running(
                 }
                 Err(error)
                     if matches!(
-                        error.kind(),
-                        io::ErrorKind::PermissionDenied
-                            | io::ErrorKind::InvalidInput
-                            | io::ErrorKind::AlreadyExists
+                        error.category(),
+                        Category::PermissionDenied | Category::InvalidInput | Category::Conflict
                     ) =>
                 {
                     return Err(error);
@@ -348,7 +343,7 @@ fn serve_running(
             }
 
             if let Some(snapshot) = accepted.as_ref() {
-                let installed = (|| -> io::Result<()> {
+                let installed = (|| -> Result<()> {
                     for config in &snapshot.ingress {
                         config.install(root)?;
                     }
@@ -368,7 +363,7 @@ fn serve_running(
                                 ports: definition.ports.clone(),
                             })
                         })
-                        .collect::<io::Result<Vec<_>>>()?;
+                        .collect::<Result<Vec<_>>>()?;
                     if publications.is_none() {
                         let mut ports = Publications::bind(&definition.ports)?;
                         ports.start_routed(Arc::clone(&routing))?;
@@ -377,7 +372,7 @@ fn serve_running(
 
                     *routing
                         .write()
-                        .map_err(|_| io::Error::other("proxy routing lock failed"))? =
+                        .map_err(|_| Error::internal("proxy routing lock failed"))? =
                         Backends::create(endpoints)?;
                     super::super::ingress::retain(
                         root,
@@ -386,7 +381,7 @@ fn serve_running(
                     )?;
                     let ports = publications
                         .as_mut()
-                        .ok_or_else(|| io::Error::other("proxy listeners are missing"))?;
+                        .ok_or_else(|| Error::internal("proxy listeners are missing"))?;
                     status.connections = ports.connections()?;
                     status.generation = Some(snapshot.route.generation);
                     status.bound = true;
@@ -403,7 +398,7 @@ fn serve_running(
                 if let Err(error) = installed {
                     *routing
                         .write()
-                        .map_err(|_| io::Error::other("proxy routing lock failed"))? =
+                        .map_err(|_| Error::internal("proxy routing lock failed"))? =
                         Backends::default();
                     observation = Observation::Pending;
                     status.generation = None;
@@ -432,15 +427,14 @@ fn serve_running(
             agent,
             workload: Some(snapshot.workload),
         };
-        let closed: io::Result<serde_json::Value> = control.block_on(transport::request(
+        let closed: Result<serde_json::Value> = control.block_on(transport::request(
             &member.cluster,
-            Some((&member.certificate.certificate, &member.key)),
-            Method::POST,
-            "/proxy/v1/close",
+            Some(member.credentials()),
+            Route::ProxyClose,
             &close,
         ));
         if let Err(error) = closed {
-            return Err(io::Error::other(format!(
+            return Err(Error::internal(format!(
                 "proxy listeners stopped; controller release remains pending: {error}"
             )));
         }

@@ -1,5 +1,4 @@
 use std::{
-    error::Error,
     net::SocketAddr,
     thread,
     time::{Duration, Instant},
@@ -14,13 +13,11 @@ use crate::{
     host::StateLayout,
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
     store::{ControllerStore, NewInstance, StoreError},
-    testing::free_address,
+    testing::{Result, free_address},
 };
 
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
-
-fn address() -> io::Result<SocketAddr> {
-    free_address()
+fn address() -> Result<SocketAddr> {
+    Ok(free_address()?)
 }
 
 struct Controller {

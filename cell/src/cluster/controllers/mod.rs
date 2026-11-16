@@ -3,13 +3,11 @@ mod connections;
 
 use std::{
     collections::BTreeMap,
-    io,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
-use axum::http::Method;
 use cell_raft::{Request, Response};
 use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
@@ -20,15 +18,12 @@ use super::{
     transport,
 };
 use crate::{
+    cluster::transport::Route,
     domain::NodeId,
-    error::Error,
+    error::{Error, Result},
     host::{self, StateLayout},
     store::{ControllerStore, Replicated, WorkerJournal, has_local_instances, prepare_join},
 };
-
-pub(crate) const RAFT_PATH: &str = "/controller/v1/raft";
-
-pub(crate) const JOIN_PATH: &str = "/cluster/v1/join-controller";
 
 pub(crate) const BODY_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -48,22 +43,28 @@ pub(crate) struct JoinReply {
     identity: Identity,
 }
 
-type Credentials = (i64, String, String);
+#[derive(Clone)]
+struct Cached {
+    expires_at: i64,
+    issued: pki::Issued,
+}
 
-static CREDENTIALS: Mutex<BTreeMap<PathBuf, Credentials>> = Mutex::new(BTreeMap::new());
+// Controller client certificates outlive many Raft messages; reissue one shortly
+// before it expires.
+const CREDENTIAL_REFRESH_SECONDS: i64 = 60;
 
-fn credentials(root: &Path, identity: &Identity) -> io::Result<(String, String)> {
+static CREDENTIALS: Mutex<BTreeMap<PathBuf, Cached>> = Mutex::new(BTreeMap::new());
+
+fn credentials(root: &Path, identity: &Identity) -> Result<pki::Issued> {
     let current = now()?;
-    let mut cache = CREDENTIALS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((expires, certificate, key)) = cache.get(root)
-        && *expires > current + 60
+    let mut cache = host::lock(&CREDENTIALS);
+    if let Some(cached) = cache.get(root)
+        && cached.expires_at > current + CREDENTIAL_REFRESH_SECONDS
     {
-        return Ok((certificate.clone(), key.clone()));
+        return Ok(cached.issued.clone());
     }
 
-    let key = KeyPair::generate().map_err(io::Error::other)?;
+    let key = KeyPair::generate().map_err(pki::Error::from)?;
     let certificate = pki::sign(
         identity,
         identity.node,
@@ -71,38 +72,39 @@ fn credentials(root: &Path, identity: &Identity) -> io::Result<(String, String)>
         &pki::csr(&key)?,
         current,
     )?;
-    let value = (
-        certificate.member.expires_at,
-        certificate.certificate,
-        key.serialize_pem(),
-    );
-    cache.insert(root.to_owned(), value.clone());
-    Ok((value.1, value.2))
+    let cached = Cached {
+        expires_at: certificate.member.expires_at,
+        issued: pki::Issued {
+            certificate: certificate.certificate,
+            key: key.serialize_pem(),
+        },
+    };
+    cache.insert(root.to_owned(), cached.clone());
+    Ok(cached.issued)
 }
 
-fn peer_info(identity: &Identity, address: SocketAddr) -> io::Result<super::Info> {
+fn controller_address(address: &str) -> Result<SocketAddr> {
+    address
+        .parse()
+        .map_err(|_| Error::busy("controller address is unset"))
+}
+
+fn peer_info(identity: &Identity, address: SocketAddr) -> Result<super::Info> {
     let mut info = identity.info.clone();
     info.controllers = vec![Endpoint::try_from(address)?];
     info.control_transport = ControlTransport::Tcp;
     Ok(info)
 }
 
-pub(crate) async fn raft(root: &Path, address: &str, request: Request) -> io::Result<Response> {
-    let address: SocketAddr = address
-        .parse()
-        .map_err(|_| io::Error::new(io::ErrorKind::NotConnected, "controller address is unset"))?;
+pub(crate) async fn raft(root: &Path, address: &str, request: Request) -> Result<Response> {
+    let address = controller_address(address)?;
     let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
-    let bytes = connections::request(root, &identity, address, RAFT_PATH, &request).await?;
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
+    let bytes = connections::request(root, &identity, address, Route::Raft, &request).await?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
-pub(crate) fn authorize(identity: &Identity, der: &[u8]) -> io::Result<NodeId> {
-    let denied = || {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "not a controller of this cluster",
-        )
-    };
+pub(crate) fn authorize(identity: &Identity, der: &[u8]) -> Result<NodeId> {
+    let denied = || Error::denied("not a controller of this cluster");
     let (_, certificate) = x509_parser::parse_x509_certificate(der).map_err(|_| denied())?;
     let names = certificate
         .subject_alternative_name()
@@ -121,45 +123,41 @@ pub(crate) fn authorize(identity: &Identity, der: &[u8]) -> io::Result<NodeId> {
         .ok_or_else(denied)
 }
 
-pub(crate) fn check_removed(root: &Path, identity: &Identity, node: NodeId) -> io::Result<()> {
+pub(crate) fn check_removed(root: &Path, identity: &Identity, node: NodeId) -> Result<()> {
     let Ok(registry) = Registry::open(&root.join("cluster"), identity) else {
         return Ok(());
     };
     if registry.controller_revoked(node)? {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "controller was removed from the group",
-        ));
+        return Err(Error::denied("controller was removed from the group"));
     }
     Ok(())
 }
 
-pub(crate) fn remove(root: &Path, store: &ControllerStore, member: u64) -> io::Result<()> {
+pub(crate) fn remove(root: &Path, store: &ControllerStore, member: u64) -> Result<()> {
     store.remove_controller(member)?;
     let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
     Registry::open(&root.join("cluster"), &identity)?.remove_controller(member)
 }
 
-pub(crate) async fn serve(root: &Path, body: &[u8]) -> io::Result<Vec<u8>> {
-    let request: Request = serde_json::from_slice(body)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid raft request"))?;
+pub(crate) async fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
+    let request: Request =
+        serde_json::from_slice(body).map_err(|_| Error::invalid("invalid raft request"))?;
     let response = crate::store::serve_raft(&root.controller_db(), request).await?;
-    serde_json::to_vec(&response).map_err(io::Error::other)
+    Ok(serde_json::to_vec(&response)?)
 }
 
-pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> io::Result<Vec<u8>> {
-    let request: JoinRequest = serde_json::from_slice(body)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid join request"))?;
+pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> Result<Vec<u8>> {
+    let request: JoinRequest =
+        serde_json::from_slice(body).map_err(|_| Error::invalid("invalid join request"))?;
     Endpoint::try_from(request.address)?;
     let controller = Replicated::open_registry(&root.controller_db())?;
     if !controller.leader() {
-        return Err(Error::not_leader(None).into());
+        return Err(Error::not_leader(None));
     }
 
     // Controllers reach each other over TCP, which libp2p control disables.
     if identity.info.control_transport != ControlTransport::Tcp {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
+        return Err(Error::unsupported(
             "controllers can join only a cluster that uses the TCP control transport",
         ));
     }
@@ -167,8 +165,7 @@ pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> io::Result<
     // Another leader could not reach instances on this controller's host.
     let state = Replicated::open_controller(&root.controller_db())?;
     if has_local_instances(&state)? {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::invalid(
             "remove local instances before adding a controller; run them on enrolled workers",
         ));
     }
@@ -181,19 +178,18 @@ pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> io::Result<
     let mut joined = identity.clone();
     joined.node = request.node;
     joined.endpoint = Endpoint::try_from(request.address)?;
-    serde_json::to_vec(&JoinReply {
+    Ok(serde_json::to_vec(&JoinReply {
         member,
         epoch: registry.connection.epoch()?.to_string(),
         identity: joined,
-    })
-    .map_err(io::Error::other)
+    })?)
 }
 
 pub async fn join_controller(
     root: &Path,
     enrollment_file: &Path,
     address: SocketAddr,
-) -> io::Result<u64> {
+) -> Result<u64> {
     let grant: super::Grant = private_read(enrollment_file)?;
     grant.cluster.validate()?;
     let node = WorkerJournal::open(&root.worker_db()).and_then(|journal| journal.node_id())?;
@@ -205,21 +201,20 @@ async fn join_cluster(
     grant: &super::Grant,
     node: NodeId,
     address: SocketAddr,
-) -> io::Result<u64> {
+) -> Result<u64> {
     if grant.role != Role::Controller {
-        return Err(io::Error::other("joining requires a controller credential"));
+        return Err(Error::internal("joining requires a controller credential"));
     }
 
     let directory = root.join("cluster");
     if super::present(&directory.join("identity.json"))? {
-        return Err(io::Error::other("this node already belongs to a cluster"));
+        return Err(Error::internal("this node already belongs to a cluster"));
     }
 
     let bytes = transport::request_bytes(
         &grant.cluster,
         None,
-        Method::POST,
-        JOIN_PATH,
+        Route::JoinController,
         &JoinRequest {
             token: grant.token.clone(),
             node,
@@ -227,11 +222,11 @@ async fn join_cluster(
         },
     )
     .await?;
-    let reply: JoinReply = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    let reply: JoinReply = serde_json::from_slice(&bytes)?;
     if reply.identity.info.id != grant.cluster.id
         || reply.identity.info.ca_certificate != grant.cluster.ca_certificate
     {
-        return Err(io::Error::other("join reply belongs to another cluster"));
+        return Err(Error::internal("join reply belongs to another cluster"));
     }
 
     host::private_directory(&directory)?;

@@ -1,35 +1,47 @@
-use std::future;
+use std::{
+    future,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, DuplexStream};
+use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
-use super::{super::peers::Binding, *};
-use crate::client::Stream;
+use super::{Context, REQUEST_TIMEOUT, listener::serve_connection};
+use crate::{
+    client::Stream,
+    cluster::{now, peers::Binding, registry::Registry},
+    error::{Error, Result},
+    host,
+};
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
+const BRIDGE_BUFFER_BYTES: usize = 16 * 1024;
+
 #[derive(Clone)]
 pub(crate) struct Peer {
-    pub id: cell_p2p::PeerId,
+    pub(crate) id: cell_p2p::PeerId,
     binding: Arc<OnceLock<Binding>>,
 }
 
 impl Peer {
-    pub fn new(id: cell_p2p::PeerId) -> Self {
+    pub(crate) fn new(id: cell_p2p::PeerId) -> Self {
         Self {
             id,
             binding: Arc::new(OnceLock::new()),
         }
     }
 
-    pub fn arm(&self, binding: Binding) {
+    pub(crate) fn arm(&self, binding: Binding) {
         // Keep the first accepted authority for this connection. Enrollment and
         // binding bootstrap do not arm a lease that could interrupt their own reply.
         self.binding.get_or_init(|| binding);
     }
 
-    async fn monitor(&self, context: &Context) -> io::Result<()> {
+    async fn monitor(&self, context: &Context) -> Result<()> {
         loop {
             tokio::time::sleep(AUTHORITY_INTERVAL).await;
             let Some(binding) = self.binding.get() else {
@@ -38,8 +50,9 @@ impl Peer {
             let (root, identity) = (Arc::clone(&context.root), Arc::clone(&context.identity));
             let peer = self.id;
             let certificate = binding.certificate_sha256.clone();
-            let current = tokio::time::timeout(
+            let current = host::with_deadline(
                 AUTHORITY_INTERVAL,
+                "management peer authority check",
                 context.operations.run(move || {
                     Registry::open(&root.join("cluster"), &identity)?.authorize_transport_peer(
                         peer,
@@ -48,13 +61,9 @@ impl Peer {
                     )
                 }),
             )
-            .await
-            .map_err(io::Error::other)??;
+            .await??;
             if current.generation != binding.generation {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "management peer authority changed",
-                ));
+                return Err(Error::denied("management peer authority changed"));
             }
         }
     }
@@ -64,7 +73,7 @@ pub(crate) async fn serve<T: Stream + 'static>(
     stream: T,
     acceptor: TlsAcceptor,
     context: Context,
-) -> io::Result<()> {
+) -> Result<()> {
     let transport = context.transport_peer.clone();
     let monitoring = async {
         match transport {
@@ -80,12 +89,12 @@ pub(crate) async fn serve<T: Stream + 'static>(
     tokio::select! { result = serving => result, result = monitoring => result }
 }
 
-async fn bridge<T, F>(mut stream: T, serve: impl FnOnce(DuplexStream) -> F) -> io::Result<()>
+async fn bridge<T, F>(mut stream: T, serve: impl FnOnce(DuplexStream) -> F) -> Result<()>
 where
     T: AsyncRead + AsyncWrite + Unpin,
-    F: Future<Output = io::Result<bool>>,
+    F: Future<Output = Result<bool>>,
 {
-    let (socket, mut bridge) = tokio::io::duplex(16 * 1024);
+    let (socket, mut bridge) = tokio::io::duplex(BRIDGE_BUFFER_BYTES);
     let finished = CancellationToken::new();
     let stop_input = finished.clone();
     let transfer = async {
@@ -104,20 +113,20 @@ where
         };
         tokio::try_join!(incoming, outgoing).map(|_| ())
     };
-    let serving = tokio::time::timeout(REQUEST_TIMEOUT, serve(socket));
+    let serving = host::with_deadline(REQUEST_TIMEOUT, "management request", serve(socket));
     tokio::pin!(transfer, serving);
     tokio::select! {
-        result = &mut serving => {
-            match result.map_err(io::Error::other)? {
-                Ok(true) => transfer.await,
-                result => {
-                    finished.cancel();
-                    let drained = host::with_deadline(DRAIN_TIMEOUT, "management response drain", transfer).await?;
-                    result.map(|_| ()).and(drained)
-                }
+        result = &mut serving => match result? {
+            Ok(true) => Ok(transfer.await?),
+            result => {
+                finished.cancel();
+                let drained =
+                    host::with_deadline(DRAIN_TIMEOUT, "management response drain", transfer)
+                        .await?;
+                result.map(|_| ()).and(drained.map_err(Error::from))
             }
         },
-        result = &mut transfer => result,
+        result = &mut transfer => Ok(result?),
     }
 }
 

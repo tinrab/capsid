@@ -1,11 +1,9 @@
-#[cfg(feature = "fault-injection")]
-use crate::fault;
 use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,
-    fs, io,
+    fs,
     num::NonZeroU64,
-    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    os::unix::fs::MetadataExt as _,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -13,33 +11,56 @@ use std::{
 
 use axum::{
     body::Bytes,
-    http::{Request as HttpRequest, Response, StatusCode},
+    http::{HeaderValue, Method, Request as HttpRequest, Response, StatusCode},
 };
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{body::Incoming, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
-    net::UnixListener,
-    sync::{Semaphore, mpsc, oneshot},
+    net::UnixStream,
+    sync::{mpsc, oneshot},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::{Action, Request, Termination};
+#[cfg(feature = "fault-injection")]
+use crate::fault;
 use crate::{
-    cluster::{sessions::Session, transport},
+    cluster::{
+        sessions::Session,
+        transport::{self, Route},
+        worker::load_membership,
+    },
     domain::{AttemptId, Instance, InstanceId, PendingReason},
     egress::{
         gateway,
         grants::{Handle, Scope},
     },
-    error::{Category, Error},
-    versions,
+    error::{Category, Error, Result},
+    host::ServiceTask,
+    net, versions,
     worker::{CleanupState, WorkerRecord},
 };
 
 pub(crate) const MEMORY_MIB: u64 = 64;
+
+const SOCKET: &str = "egress.sock";
+
+const MAX_JOBS: usize = 16;
+
+const MAX_CONNECTIONS: usize = 8;
+
+const MAX_HEADERS: usize = 16;
+
+const MAX_BUFFER_BYTES: usize = 16 * 1024;
+
+const JOB_TIMEOUT: Duration = Duration::from_secs(2);
+
+const HEADER_TIMEOUT: Duration = Duration::from_secs(1);
+
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
@@ -83,7 +104,7 @@ impl Work {
 
 struct Pending {
     deadline: Instant,
-    reply: oneshot::Receiver<io::Result<Vec<u8>>>,
+    reply: oneshot::Receiver<Result<Vec<u8>>>,
     stop: CancellationToken,
 }
 
@@ -103,7 +124,7 @@ struct State {
 struct Job {
     work: Work,
     session: Session,
-    reply: oneshot::Sender<io::Result<Vec<u8>>>,
+    reply: oneshot::Sender<Result<Vec<u8>>>,
     stop: CancellationToken,
 }
 
@@ -114,13 +135,13 @@ pub(crate) struct Source {
     sender: mpsc::Sender<Job>,
 }
 
-fn unavailable() -> io::Error {
-    PendingReason::AuthorityUnavailable.into_io()
+fn unavailable() -> Error {
+    PendingReason::AuthorityUnavailable.into_io().into()
 }
 
 impl Source {
     pub fn socket(&self) -> PathBuf {
-        self.root.join("egress.sock")
+        self.root.join(SOCKET)
     }
 
     pub fn update(&self, session: Option<Session>) {
@@ -135,7 +156,7 @@ impl Source {
         }
     }
 
-    pub fn launch(&self, instance: &Instance, command: NonZeroU64) -> io::Result<Handle> {
+    pub fn launch(&self, instance: &Instance, command: NonZeroU64) -> Result<Handle> {
         let bytes = self.poll(Work::Launch {
             instance: instance.id,
             attempt: instance.attempt,
@@ -151,7 +172,7 @@ impl Source {
         Ok(handle)
     }
 
-    pub fn finish(&self, owner: Scope, proof: WorkerRecord) -> io::Result<()> {
+    pub fn finish(&self, owner: Scope, proof: WorkerRecord) -> Result<()> {
         if proof.instance != owner.instance
             || proof.attempt != owner.attempt
             || proof.cleanup != CleanupState::TerminationConfirmed
@@ -184,7 +205,7 @@ impl Source {
         .map(|_| ())
     }
 
-    fn poll(&self, work: Work) -> io::Result<Vec<u8>> {
+    fn poll(&self, work: Work) -> Result<Vec<u8>> {
         let mut state = self.shared.lock().map_err(|_| unavailable())?;
         let session = state.session.ok_or_else(unavailable)?;
         let key = work.key();
@@ -221,8 +242,7 @@ impl Source {
                         return Err(Error::new(
                             code,
                             format!("restricted network authority rejected launch ({code:?})"),
-                        )
-                        .into());
+                        ));
                     }
                 }
                 Err(oneshot::error::TryRecvError::Closed) => {}
@@ -261,8 +281,8 @@ impl Source {
         Err(unavailable())
     }
 
-    async fn forward(&self, session: Session, mut action: Action) -> io::Result<Vec<u8>> {
-        let membership = crate::cluster::worker::load_membership(&self.root)?;
+    async fn forward(&self, session: Session, mut action: Action) -> Result<Vec<u8>> {
+        let membership = load_membership(&self.root)?;
         if self.shared.lock().map_err(|_| unavailable())?.session != Some(session) {
             return Err(unavailable());
         }
@@ -280,24 +300,22 @@ impl Source {
         if scope.is_some_and(|scope| {
             scope.cluster != Some(membership.cluster.id) || scope.node != session.node
         }) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "network grant belongs to another enrolled owner",
             ));
         }
 
-        let path = if matches!(&action, Action::Credential { .. }) {
-            super::CREDENTIAL_PATH
+        let route = if matches!(&action, Action::Credential { .. }) {
+            Route::EgressCredential
         } else {
-            super::PATH
+            Route::Egress
         };
         let bytes = tokio::time::timeout(
             Duration::from_secs(2),
             transport::request_bytes(
                 &membership.cluster,
-                Some((&membership.certificate.certificate, &membership.key)),
-                axum::http::Method::POST,
-                path,
+                Some(membership.credentials()),
+                route,
                 &Request {
                     version: versions::CLUSTER,
                     session,
@@ -307,7 +325,7 @@ impl Source {
         )
         .await
         .map_err(|_| unavailable())?
-        .map_err(gateway::authority_error)?;
+        .map_err(|error| Error::from(gateway::authority_error(error.into())))?;
         if self.shared.lock().map_err(|_| unavailable())?.session != Some(session) {
             let _erased = Zeroizing::new(bytes);
             return Err(unavailable());
@@ -315,7 +333,7 @@ impl Source {
         Ok(bytes)
     }
 
-    async fn execute(&self, session: Session, work: Work) -> io::Result<Vec<u8>> {
+    async fn execute(&self, session: Session, work: Work) -> Result<Vec<u8>> {
         match work {
             Work::Launch {
                 instance,
@@ -348,15 +366,9 @@ impl AsRef<[u8]> for Payload {
     }
 }
 
-async fn request(
-    source: Source,
-    request: HttpRequest<Incoming>,
-) -> io::Result<Response<Full<Bytes>>> {
-    if request.method() != axum::http::Method::POST {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "network authority requires POST",
-        ));
+async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Response<Full<Bytes>>> {
+    if request.method() != Method::POST {
+        return Err(Error::invalid("network authority requires POST"));
     }
 
     let path = request.uri().path().to_owned();
@@ -368,26 +380,15 @@ async fn request(
     let credential = path == "/v1/egress/credential";
     let action = match path.as_str() {
         "/v1/egress/local" => Action::Account {
-            request: serde_json::from_slice(&bytes).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid network authority frame",
-                )
-            })?,
+            request: serde_json::from_slice(&bytes)
+                .map_err(|_| Error::invalid("invalid network authority frame"))?,
         },
         "/v1/egress/credential" => Action::Credential {
-            request: serde_json::from_slice(&bytes).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid credential authority frame",
-                )
-            })?,
+            request: serde_json::from_slice(&bytes)
+                .map_err(|_| Error::invalid("invalid credential authority frame"))?,
         },
         _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "unknown network authority operation",
-            ));
+            return Err(Error::not_found("unknown network authority operation"));
         }
     };
     let session = source
@@ -419,54 +420,43 @@ async fn request(
     let mut response = Response::new(Full::new(Bytes::from_owner(Payload(Zeroizing::new(bytes)))));
     response.headers_mut().insert(
         "content-type",
-        axum::http::HeaderValue::from_static(if credential {
+        HeaderValue::from_static(if credential {
             "application/octet-stream"
         } else {
             "application/json"
         }),
     );
     if credential {
-        response.headers_mut().insert(
-            "x-cell-credential-version",
-            axum::http::HeaderValue::from_static("1"),
-        );
-        response.headers_mut().insert(
-            "cache-control",
-            axum::http::HeaderValue::from_static("no-store"),
-        );
+        response
+            .headers_mut()
+            .insert("x-cell-credential-version", HeaderValue::from_static("1"));
+        response
+            .headers_mut()
+            .insert("cache-control", HeaderValue::from_static("no-store"));
     }
     Ok(response)
 }
 
-pub(crate) struct Task {
-    source: Source,
-    stop: CancellationToken,
-    task: tokio::task::JoinHandle<io::Result<()>>,
+pub(crate) struct Authority {
+    task: ServiceTask,
+    source: Detached,
 }
 
-impl Task {
-    pub async fn start(root: PathBuf) -> io::Result<Self> {
-        let path = root.join("egress.sock");
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) => {
-                if !metadata.file_type().is_socket()
-                    || metadata.uid() != rustix::process::geteuid().as_raw()
-                {
-                    return Err(io::Error::other(
-                        "network authority socket has another owner",
-                    ));
-                }
+// Dropping the authority ends the session so no launch waits on a stopped task.
+struct Detached(Source);
 
-                fs::remove_file(&path)?;
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+impl Drop for Detached {
+    fn drop(&mut self) {
+        self.0.update(None);
+    }
+}
 
-        let listener = UnixListener::bind(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+impl Authority {
+    pub(crate) fn start(root: PathBuf) -> Result<Self> {
+        let path = root.join(SOCKET);
+        let listener = net::bind_owned_socket(&path)?;
         let inode = fs::metadata(&path)?.ino();
-        let (sender, mut jobs) = mpsc::channel::<Job>(16);
+        let (sender, jobs) = mpsc::channel::<Job>(MAX_JOBS);
         let source = Source {
             root,
             shared: Arc::new(Mutex::new(State {
@@ -477,90 +467,102 @@ impl Task {
             })),
             sender,
         };
-        let stop = CancellationToken::new();
-        let ending = stop.clone();
-        let selected = source.clone();
-        let task = tokio::spawn(async move {
-            let slots = Arc::new(Semaphore::new(8));
-            let mut tasks = JoinSet::new();
-            let result = async {
-                loop {
-                    tokio::select! {
-                        _ = ending.cancelled() => break,
-                        Some(result) = tasks.join_next(), if !tasks.is_empty() => { result.map_err(io::Error::other)?; },
-                        Some(job) = jobs.recv(), if tasks.len() < 16 => {
-                            let selected = selected.clone();
-                            tasks.spawn(async move {
-                                let result = tokio::select! {
-                                    _ = job.stop.cancelled() => Err(unavailable()),
-                                    result = tokio::time::timeout(Duration::from_secs(2), selected.execute(job.session, job.work)) => result.unwrap_or_else(|_| Err(unavailable())),
-                                };
-                                let _ = job.reply.send(result);
-                            });
-                        }
-                        accepted = listener.accept() => {
-                            while let Some(result) = tasks.try_join_next() { result.map_err(io::Error::other)?; }
-                            let (stream, _) = accepted?;
-                            let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else { continue };
-                            let selected = selected.clone();
-                            tasks.spawn(async move {
-                                let _permit = permit;
-                                let service = service_fn(move |input| {
-                                    let selected = selected.clone();
-                                    async move {
-                                        let response = request(selected, input).await.unwrap_or_else(|error| {
-                                            let mut response = Response::new(Full::new(Bytes::from_static(b"network authority denied or unavailable")));
-                                            *response.status_mut() = StatusCode::from_u16(Category::from_io(&error).status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-                                            response
-                                        });
-                                        Ok::<_, Infallible>(response)
-                                    }
-                                });
-                                let connection = hyper::server::conn::http1::Builder::new().keep_alive(false).max_headers(16).max_buf_size(16 * 1024)
-                                    .timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(1)).serve_connection(TokioIo::new(stream), service);
-                                let _ = tokio::time::timeout(Duration::from_secs(3), connection).await;
-                            });
-                        }
-                    }
-                }
-                Ok::<_, io::Error>(())
-            }.await;
-            tasks.abort_all();
-            while tasks.join_next().await.is_some() {}
-            drop(listener);
+        let serving = source.clone();
+        let task = ServiceTask::spawn("worker network authority", move |stop| async move {
+            let connections = net::serve_connections(
+                listener,
+                MAX_CONNECTIONS,
+                stop.clone(),
+                "worker network authority connection",
+                {
+                    let serving = serving.clone();
+                    move |stream| connection(serving.clone(), stream)
+                },
+            );
+            let result = tokio::try_join!(connections, run_jobs(serving, jobs, stop)).map(|_| ());
             if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.ino() == inode) {
                 fs::remove_file(path)?;
             }
             result
         });
-        Ok(Self { source, stop, task })
+        Ok(Self {
+            task,
+            source: Detached(source),
+        })
     }
 
-    pub fn source(&self) -> Source {
-        self.source.clone()
+    pub(crate) fn source(&self) -> Source {
+        self.source.0.clone()
     }
 
-    pub fn check(&self) -> io::Result<()> {
-        if self.task.is_finished() {
-            Err(io::Error::other("worker network authority stopped"))
-        } else {
-            Ok(())
-        }
+    pub(crate) fn check(&self) -> Result<()> {
+        self.task.check()
     }
 
-    pub async fn shutdown(mut self) -> io::Result<()> {
-        self.source.update(None);
-        self.stop.cancel();
-        (&mut self.task).await.map_err(io::Error::other)?
+    pub(crate) async fn shutdown(self) -> Result<()> {
+        self.source.0.update(None);
+        self.task.shutdown().await
     }
 }
 
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.source.update(None);
-        self.stop.cancel();
-        self.task.abort();
+async fn run_jobs(
+    source: Source,
+    mut jobs: mpsc::Receiver<Job>,
+    stop: CancellationToken,
+) -> Result<()> {
+    let mut running = JoinSet::new();
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => break,
+            Some(result) = running.join_next(), if !running.is_empty() => result?,
+            Some(job) = jobs.recv(), if running.len() < MAX_JOBS => {
+                running.spawn(run_job(source.clone(), job));
+            }
+        }
     }
+
+    running.shutdown().await;
+    Ok(())
+}
+
+async fn run_job(source: Source, job: Job) {
+    let result = tokio::select! {
+        () = job.stop.cancelled() => Err(unavailable()),
+        result = tokio::time::timeout(JOB_TIMEOUT, source.execute(job.session, job.work)) => {
+            result.unwrap_or_else(|_| Err(unavailable()))
+        }
+    };
+    let _ = job.reply.send(result);
+}
+
+async fn connection(source: Source, stream: UnixStream) -> Result<()> {
+    let service = service_fn(move |input| {
+        let source = source.clone();
+        async move {
+            let response = request(source, input)
+                .await
+                .unwrap_or_else(|error| rejection(&error));
+            Ok::<_, Infallible>(response)
+        }
+    });
+    let connection = hyper::server::conn::http1::Builder::new()
+        .keep_alive(false)
+        .max_headers(MAX_HEADERS)
+        .max_buf_size(MAX_BUFFER_BYTES)
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .serve_connection(TokioIo::new(stream), service);
+    let _ = tokio::time::timeout(CONNECTION_TIMEOUT, connection).await;
+    Ok(())
+}
+
+fn rejection(error: &Error) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from_static(
+        b"network authority denied or unavailable",
+    )));
+    *response.status_mut() =
+        StatusCode::from_u16(error.category().status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    response
 }
 
 #[cfg(test)]

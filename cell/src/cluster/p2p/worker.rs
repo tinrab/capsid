@@ -1,36 +1,40 @@
-use std::{io, path::PathBuf};
+use std::path::PathBuf;
 
-use cell_p2p::PeerId;
+use cell_p2p::{Incoming, PeerId};
 use tokio::{
     sync::watch,
-    task::{JoinHandle, JoinSet},
+    task::{JoinError, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
 
 use super::Network;
 use crate::{
-    cluster::{self, peers, sessions::Session},
+    cluster::{self, attachments::direct, peers, sessions::Session},
+    error::{Error, Result},
+    host::ServiceTask,
+    net::ErrorLog,
     node::Ingress,
-    reason, versions,
+    versions,
 };
 
-pub(crate) struct Task {
+static STREAM_ERRORS: ErrorLog = ErrorLog::new("worker peer stream");
+
+pub(crate) struct PeerIngress {
     peer: PeerId,
-    stop: CancellationToken,
-    task: JoinHandle<io::Result<()>>,
+    task: ServiceTask,
 }
 
-impl Task {
-    pub fn start(
+impl PeerIngress {
+    pub(crate) fn start(
         root: PathBuf,
         mut network: Network,
-        direct: Option<cluster::attachments::direct::worker::Context>,
+        direct: Option<direct::worker::Context>,
         private: Option<watch::Receiver<Option<Session>>>,
-    ) -> io::Result<Self> {
+    ) -> Result<Self> {
         let handle = network
             .runtime
             .as_ref()
-            .ok_or_else(|| io::Error::other("worker peer runtime is missing"))?
+            .ok_or_else(|| Error::internal("worker peer runtime is missing"))?
             .handle();
         let status = handle.status();
         if direct.is_some() {
@@ -42,45 +46,24 @@ impl Task {
             .limits
             .management_streams
             .saturating_sub(status.limits.management_reserved);
-        let peer = status.peer;
-        let stop = CancellationToken::new();
-        let cancelled = stop.clone();
-        let task = tokio::spawn(async move {
-            let mut streams = JoinSet::new();
-            let mut failures = 0usize;
-            let result = loop {
-                tokio::select! {
-                    _ = cancelled.cancelled() => break Ok(()),
-                    Some(result) = network.api.join_next() => {
-                        break result.map_err(io::Error::other).and_then(|value|value).and_then(|()|Err(io::Error::other("worker peer API stopped")));
-                    }
-                    Some(result) = streams.join_next(), if !streams.is_empty() => {
-                        report_stream(result, &mut failures);
-                    }
-                    incoming = network.incoming.recv() => {
-                        let Some(incoming) = incoming else { break Err(io::Error::other("worker peer runtime stopped")); };
-                        while let Some(result) = streams.try_join_next() {
-                            report_stream(result, &mut failures);
-                        }
-                        if !incoming.management || incoming.protocol != peers::DATA_PROTOCOL || direct.is_none() || streams.len() >= data_streams { continue; }
-                        let root = root.clone();
-                        let direct = direct.clone();
-                        let private = private.clone();
-                        streams.spawn(async move {
-                            super::with_authority(&root,cluster::Role::Worker,incoming.peer, |origin| {
-                                cluster::connectivity::forward(incoming.stream, |socket| cluster::ingress::serve(root.clone(),socket,direct,private,Some(origin)))
-                            }).await
-                        });
-                    }
-                }
-            };
-            streams.shutdown().await;
+        let streams = Streams {
+            root,
+            direct,
+            private,
+            data_streams,
+            running: JoinSet::new(),
+        };
+        let task = ServiceTask::spawn("worker peer task", move |stop| async move {
+            let result = streams.run(&mut network, stop).await;
             Network::finish(Some(network), result).await
         });
-        Ok(Self { peer, stop, task })
+        Ok(Self {
+            peer: status.peer,
+            task,
+        })
     }
 
-    pub fn ingress(&self) -> io::Result<Ingress> {
+    pub(crate) fn ingress(&self) -> Result<Ingress> {
         self.check()?;
         Ok(Ingress::Libp2p {
             version: versions::CLUSTER,
@@ -89,33 +72,76 @@ impl Task {
         })
     }
 
-    pub fn check(&self) -> io::Result<()> {
-        if self.task.is_finished() {
-            Err(io::Error::other("worker peer task stopped"))
-        } else {
-            Ok(())
-        }
+    pub(crate) fn check(&self) -> Result<()> {
+        self.task.check()
     }
 
-    pub async fn shutdown(mut self) -> io::Result<()> {
-        self.stop.cancel();
-        (&mut self.task).await.map_err(io::Error::other)?
+    pub(crate) async fn shutdown(self) -> Result<()> {
+        self.task.shutdown().await
     }
 }
 
-fn report_stream(result: Result<io::Result<()>, tokio::task::JoinError>, failures: &mut usize) {
-    if let Err(error) = result.map_err(io::Error::other).and_then(|value| value) {
-        if *failures < 16 {
-            eprintln!("worker peer stream: {}", reason::for_log(&error));
+struct Streams {
+    root: PathBuf,
+    direct: Option<direct::worker::Context>,
+    private: Option<watch::Receiver<Option<Session>>>,
+    data_streams: usize,
+    running: JoinSet<Result<()>>,
+}
+
+impl Streams {
+    async fn run(mut self, network: &mut Network, stop: CancellationToken) -> Result<()> {
+        let result = loop {
+            tokio::select! {
+                () = stop.cancelled() => break Ok(()),
+                Some(result) = network.api.join_next() => {
+                    break result
+                        .map_err(Error::from)
+                        .flatten()
+                        .and(Err(Error::internal("worker peer API stopped")));
+                }
+                Some(result) = self.running.join_next(), if !self.running.is_empty() => {
+                    report_stream(result);
+                }
+                incoming = network.incoming.recv() => match incoming {
+                    Some(incoming) => self.serve(incoming),
+                    None => break Err(Error::internal("worker peer runtime stopped")),
+                },
+            }
+        };
+        self.running.shutdown().await;
+        result
+    }
+
+    fn serve(&mut self, incoming: Incoming) {
+        while let Some(result) = self.running.try_join_next() {
+            report_stream(result);
         }
 
-        *failures = failures.saturating_add(1);
+        if !incoming.management
+            || incoming.protocol != peers::DATA_PROTOCOL
+            || self.direct.is_none()
+            || self.running.len() >= self.data_streams
+        {
+            return;
+        }
+
+        let (root, direct, private) =
+            (self.root.clone(), self.direct.clone(), self.private.clone());
+        self.running.spawn(async move {
+            super::with_authority(&root, cluster::Role::Worker, incoming.peer, |origin| {
+                let serving = |socket| {
+                    cluster::ingress::serve(root.clone(), socket, direct, private, Some(origin))
+                };
+                cluster::connectivity::forward(incoming.stream, serving)
+            })
+            .await
+        });
     }
 }
 
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.stop.cancel();
-        self.task.abort();
+fn report_stream(result: std::result::Result<Result<()>, JoinError>) {
+    if let Err(error) = result.map_err(Error::from).flatten() {
+        STREAM_ERRORS.report(&error);
     }
 }

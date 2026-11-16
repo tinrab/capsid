@@ -1,19 +1,21 @@
 use std::{
-    error::Error,
     net::IpAddr,
     num::NonZeroU64,
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use rcgen::KeyPair;
+
 use super::*;
 use crate::{
     cluster::{Enrollment, Role, attachments::reporting, registry::Registry},
     domain::{AgentId, AgentTag, AttemptId, InstanceId},
+    error::{self, Category},
+    net::{read_frame, write_frame},
     node::{Capability, Destination},
+    testing::Result,
     versions,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[tokio::test]
 async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result {
@@ -21,11 +23,8 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
     let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let delegation = fixture.delegate(&broker, Box::new(()))?;
-    let server = pki::server(&fixture.identity)?;
-    let client = pki::client(
-        &fixture.identity.info,
-        Some((&delegation.certificate, &delegation.key)),
-    )?;
+    let server = pki::server(&fixture.identity, cluster::now()?)?;
+    let client = pki::client(&fixture.identity.info, Some(delegation.credentials()))?;
     let (client_socket, server_socket) = tokio::io::duplex(32 * 1024);
     let serving = async {
         let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(server))
@@ -36,7 +35,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
             .1
             .peer_certificates()
             .and_then(|chain| chain.first())
-            .ok_or_else(|| io::Error::other("TLS client certificate missing"))?;
+            .ok_or_else(|| Error::internal("TLS client certificate missing"))?;
         for (node, role, allowed) in [
             (fixture.plan.proxy, Role::Proxy, true),
             (NodeId::new(), Role::Proxy, false),
@@ -58,28 +57,23 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
                 result?;
             } else {
                 assert_eq!(
-                    result.err().map(|error| error.kind()),
-                    Some(io::ErrorKind::PermissionDenied)
+                    result.err().map(|error| error.category()),
+                    Some(Category::PermissionDenied)
                 );
             }
         }
         stream.write_u8(1).await?;
-        Ok::<_, io::Error>(())
+        Ok::<_, Error>(())
     };
     let connecting = async {
         let mut stream = tokio_rustls::TlsConnector::from(Arc::new(client))
             .connect(
-                rustls::pki_types::ServerName::IpAddress(
-                    "127.0.0.1"
-                        .parse::<IpAddr>()
-                        .map_err(io::Error::other)?
-                        .into(),
-                ),
+                rustls::pki_types::ServerName::IpAddress(IpAddr::from([127, 0, 0, 1]).into()),
                 client_socket,
             )
             .await?;
         assert_eq!(stream.read_u8().await?, 1);
-        Ok::<_, io::Error>(())
+        Ok::<_, Error>(())
     };
     let (served, connected) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(serving, connecting)
@@ -97,7 +91,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn create() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let identity = cluster::initialize(
             root.path(),
@@ -136,7 +130,7 @@ impl Fixture {
         })
     }
 
-    fn delegate(&self, broker: &Arc<Broker>, scope: Box<dyn Send>) -> io::Result<Delegation> {
+    fn delegate(&self, broker: &Arc<Broker>, scope: Box<dyn Send>) -> error::Result<Delegation> {
         broker.delegate(
             &self.identity,
             self.plan.clone(),
@@ -153,7 +147,7 @@ impl Fixture {
         )
     }
 
-    fn request(&self, value: &Delegation) -> io::Result<Request> {
+    fn request(&self, value: &Delegation) -> Result<Request> {
         let leaf = pki::certificates(&value.certificate)?.remove(0);
         Ok(Request {
             session: Session {
@@ -168,10 +162,10 @@ impl Fixture {
     }
 }
 
-fn tag(generation: u64) -> io::Result<AgentTag> {
+fn tag(generation: u64) -> Result<AgentTag> {
     Ok(AgentTag {
         id: AgentId::new(),
-        generation: NonZeroU64::new(generation).ok_or_else(|| io::Error::other("zero"))?,
+        generation: NonZeroU64::new(generation).ok_or_else(|| Error::internal("zero"))?,
     })
 }
 
@@ -360,8 +354,8 @@ async fn test_direct_and_controller_channels_share_one_global_and_per_worker_cap
             .delegate(&broker, Box::new(()))
             .err()
             .ok_or("missing capacity error")?
-            .kind(),
-        io::ErrorKind::WouldBlock
+            .category(),
+        Category::Busy
     );
     assert_eq!(
         broker
@@ -379,8 +373,8 @@ async fn test_direct_and_controller_channels_share_one_global_and_per_worker_cap
             .await
             .err()
             .ok_or("legacy channel exceeded shared capacity")?
-            .kind(),
-        io::ErrorKind::WouldBlock
+            .category(),
+        Category::Busy
     );
     broker.shutdown().await;
     Ok(())
@@ -414,9 +408,9 @@ async fn test_frame_write_flushes_buffered_transport_before_waiting_for_reply() 
     let (client, mut server) = tokio::io::duplex(1024);
     let mut client = tokio::io::BufWriter::new(client);
     let expected = serde_json::json!({"operation": "private-service"});
-    write(&mut client, &expected).await?;
+    write_frame(&mut client, &expected).await?;
     let received: serde_json::Value =
-        tokio::time::timeout(Duration::from_millis(100), read(&mut server)).await??;
+        tokio::time::timeout(Duration::from_millis(100), read_frame(&mut server)).await??;
     assert_eq!(received, expected);
     Ok(())
 }

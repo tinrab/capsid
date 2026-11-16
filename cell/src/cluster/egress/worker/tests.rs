@@ -1,13 +1,16 @@
-use std::error::Error;
+use std::io;
 
 use super::*;
 use crate::{
     domain::{AgentId, AgentTag, NodeId, ObservedState, PendingReason},
     error,
+    testing::Result,
     worker::CleanupState,
 };
 
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+fn pending_reason(error: &Error) -> Option<PendingReason> {
+    error::find::<PendingReason>(error).copied()
+}
 
 struct Fixture {
     source: Source,
@@ -68,7 +71,7 @@ impl Fixture {
         }
     }
 
-    fn inject(&self, launch: bool, result: io::Result<Vec<u8>>) -> Result {
+    fn inject(&self, launch: bool, result: error::Result<Vec<u8>>) -> Result {
         let (sender, reply) = oneshot::channel();
         sender.send(result).map_err(|_| "response channel closed")?;
         self.source
@@ -98,11 +101,11 @@ fn test_explicit_launch_rejections_preserve_categories_without_remote_diagnostic
         Category::QuotaExceeded,
     ] {
         let fixture = Fixture::new();
-        let error = error::Error::response(
+        let error = Error::response(
             code.status(),
-            &serde_json::to_vec(&error::Error::new(code, "sensitive upstream diagnostic"))?,
+            &serde_json::to_vec(&Error::new(code, "sensitive upstream diagnostic"))?,
         );
-        fixture.inject(true, Err(io::Error::other(error)))?;
+        fixture.inject(true, Err(error))?;
         let rejected = fixture
             .source
             .poll(fixture.work(true))
@@ -125,7 +128,7 @@ fn test_temporary_launch_errors_recover_the_same_request_after_backoff() -> Resu
         Category::Internal,
     ] {
         let mut fixture = Fixture::new();
-        fixture.inject(true, Err(error::Error::new(code, "temporary").into()))?;
+        fixture.inject(true, Err(Error::new(code, "temporary")))?;
         let key = fixture.work(true).key();
         let pending = fixture
             .source
@@ -133,7 +136,7 @@ fn test_temporary_launch_errors_recover_the_same_request_after_backoff() -> Resu
             .err()
             .ok_or("unexpected admission")?;
         assert_eq!(
-            PendingReason::from_io(&pending),
+            pending_reason(&pending),
             Some(PendingReason::AuthorityUnavailable)
         );
         assert!(fixture.source.poll(fixture.work(true)).is_err());
@@ -163,7 +166,7 @@ fn test_cleanup_rejection_retains_work_until_positive_acknowledgement() -> Resul
     let key = fixture.work(false).key();
     fixture.inject(
         false,
-        Err(error::Error::new(Category::PermissionDenied, "stale session").into()),
+        Err(Error::new(Category::PermissionDenied, "stale session")),
     )?;
     assert!(fixture.source.poll(fixture.work(false)).is_err());
     {
@@ -280,10 +283,7 @@ fn test_unclassified_transport_errors_and_lost_responses_remain_pending() -> Res
     let fixture = Fixture::new();
     fixture.inject(
         true,
-        Err(io::Error::new(
-            io::ErrorKind::ConnectionReset,
-            "lost response",
-        )),
+        Err(io::Error::new(io::ErrorKind::ConnectionReset, "lost response").into()),
     )?;
     let error = fixture
         .source
@@ -291,7 +291,7 @@ fn test_unclassified_transport_errors_and_lost_responses_remain_pending() -> Res
         .err()
         .ok_or("transport failure admitted")?;
     assert_eq!(
-        PendingReason::from_io(&error),
+        pending_reason(&error),
         Some(PendingReason::AuthorityUnavailable)
     );
     Ok(())

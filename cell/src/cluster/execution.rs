@@ -1,21 +1,22 @@
 use std::{
-    io::{self, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use axum::http::Method;
-use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use super::{
     dispatch::{Asset, CHUNK_BYTES, Image, Poll, Polled},
+    polling::{SessionPoller, SessionWork},
     sessions::Session,
-    transport,
+    transport::{self, Route},
     worker::load_membership,
 };
 use crate::{
     domain::{AttemptId, DesiredState, InstanceId, TransferId},
+    error::{Error, Result},
     host::{self, StateLayout},
     private_network::Network,
     reason,
@@ -24,126 +25,151 @@ use crate::{
     store::WorkerJournal,
 };
 
-pub(crate) struct Task {
-    session: watch::Sender<Option<(Session, bool)>>,
-    stop: watch::Sender<bool>,
-    task: tokio::task::JoinHandle<()>,
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Assignment {
+    pub(crate) session: Session,
+    pub(crate) volumes: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageRequest {
+    Busy,
+    Application,
+    Management,
+}
+
+pub(crate) struct Delivery {
+    poller: SessionPoller<Assignment>,
     error: Arc<Mutex<Option<String>>>,
 }
 
-impl Task {
-    pub fn start(root: PathBuf) -> io::Result<Self> {
+impl Delivery {
+    pub(crate) fn start(root: PathBuf) -> Result<Self> {
         ArtifactCache::configure(&root, None)?;
-        let (session, mut current) = watch::channel(None);
-        let (stop, mut stopping) = watch::channel(false);
         let error = Arc::new(Mutex::new(None));
-        let saved = Arc::clone(&error);
-        let task = tokio::spawn(async move {
-            let mut downloads: tokio::task::JoinSet<io::Result<()>> = tokio::task::JoinSet::new();
-            let mut active = None;
-            let mut prefer_management = false;
-            let mut download_error = None;
-            loop {
-                while let Some(result) = downloads.try_join_next() {
-                    active = None;
-                    download_error = match result {
-                        Ok(Ok(())) => None,
-                        Ok(Err(e)) => Some(e.to_string()),
-                        Err(e) => Some(e.to_string()),
-                    };
-                }
+        let work = Downloads {
+            root,
+            running: JoinSet::new(),
+            active: None,
+            prefer: ImageRequest::Application,
+            download_error: None,
+            error: Arc::clone(&error),
+        };
+        let poller = SessionPoller::start("worker execution poll", POLL_INTERVAL, work);
+        Ok(Self { poller, error })
+    }
 
-                let selected = *current.borrow_and_update();
-                if let Some((session, volumes)) = selected {
-                    let result = tokio::select! {
-                        _=stopping.changed()=>break,
-                        _=current.changed()=>{cancel_downloads(&mut downloads).await;active=None;continue;},
-                        result=poll(&root,session,active.is_none(),prefer_management,volumes)=>result,
-                    };
-                    let control_error = match result {
-                        Ok(image) => {
-                            if active.is_none()
-                                && let Some(image) = image
-                            {
-                                active = Some((image.instance, image.management));
-                                prefer_management = image.management.is_none();
-                                let directory = root.clone();
-                                downloads.spawn(async move {
-                                    install(&directory, session, &image).await
-                                });
-                            }
-                            None
-                        }
-                        Err(e) => Some(e.to_string()),
-                    };
-                    if let Some((id, management)) = active {
-                        let wanted = WorkerJournal::open(&root.worker_db())
-                            .map_err(io::Error::from)
-                            .and_then(|journal| wanted(&journal, id, management));
-                        if !matches!(wanted, Ok(true)) {
-                            cancel_downloads(&mut downloads).await;
-                            active = None;
-                            download_error = None;
-                        }
-                    }
-                    if let Ok(mut slot) = saved.lock() {
-                        let error: Option<String> = control_error
-                            .or_else(|| download_error.clone())
-                            .map(|e| reason::truncate(&e));
-                        if let Some(error) = &error
-                            && *slot != Some(error.clone())
-                        {
-                            eprintln!("worker execution poll: {error}");
-                        }
+    pub(crate) fn update(&self, assignment: Option<Assignment>) {
+        self.poller.update(assignment);
+    }
 
-                        *slot = error;
-                    }
-                }
-                tokio::select! {
-                    _=stopping.changed()=>break,
-                    _=current.changed()=>{cancel_downloads(&mut downloads).await;active=None;},
-                    _=tokio::time::sleep(Duration::from_millis(200))=>{},
-                }
+    pub(crate) fn error(&self) -> Option<String> {
+        host::lock(&self.error).clone()
+    }
+
+    pub(crate) async fn shutdown(self) -> Result<()> {
+        self.poller.shutdown().await
+    }
+}
+
+struct Downloads {
+    root: PathBuf,
+    running: JoinSet<Result<()>>,
+    active: Option<(InstanceId, Option<AttemptId>)>,
+    prefer: ImageRequest,
+    download_error: Option<String>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl Downloads {
+    fn collect(&mut self) {
+        while let Some(result) = self.running.try_join_next() {
+            self.active = None;
+            self.download_error = result
+                .map_err(Error::from)
+                .flatten()
+                .err()
+                .map(|error| error.to_string());
+        }
+    }
+
+    fn start(&mut self, session: Session, image: Image) {
+        self.active = Some((image.instance, image.management));
+        self.prefer = if image.management.is_none() {
+            ImageRequest::Management
+        } else {
+            ImageRequest::Application
+        };
+        let root = self.root.clone();
+        self.running
+            .spawn(async move { install(&root, session, &image).await });
+    }
+
+    // Stops a download whose instance or management grant is no longer wanted.
+    async fn prune(&mut self) {
+        let Some((id, management)) = self.active else {
+            return;
+        };
+        let wanted = WorkerJournal::open(&self.root.worker_db())
+            .map_err(Error::from)
+            .and_then(|journal| wanted(&journal, id, management));
+        if !matches!(wanted, Ok(true)) {
+            self.reset().await;
+            self.download_error = None;
+        }
+    }
+
+    fn report(&mut self, control_error: Option<String>) {
+        let error = control_error
+            .or_else(|| self.download_error.clone())
+            .map(|error| reason::truncate(&error));
+        let mut slot = host::lock(&self.error);
+        if let Some(error) = &error
+            && slot.as_ref() != Some(error)
+        {
+            eprintln!("worker execution poll: {error}");
+        }
+
+        *slot = error;
+    }
+}
+
+impl SessionWork<Assignment> for Downloads {
+    async fn poll(&mut self, assignment: Assignment) {
+        self.collect();
+        let image = if self.active.is_some() {
+            ImageRequest::Busy
+        } else {
+            self.prefer
+        };
+        let result = poll(&self.root, assignment.session, image, assignment.volumes).await;
+        let control_error = match result {
+            Ok(Some(image)) if self.active.is_none() => {
+                self.start(assignment.session, image);
+                None
             }
-
-            cancel_downloads(&mut downloads).await;
-        });
-        Ok(Self {
-            session,
-            stop,
-            task,
-            error,
-        })
+            Ok(_) => None,
+            Err(error) => Some(error.to_string()),
+        };
+        self.prune().await;
+        self.report(control_error);
     }
 
-    pub fn update(&self, session: Option<(Session, bool)>) {
-        self.session.send_if_modified(|old| {
-            if *old == session {
-                false
-            } else {
-                *old = session;
-                true
-            }
-        });
-    }
-
-    pub fn error(&self) -> Option<String> {
-        self.error.lock().ok().and_then(|v| v.clone())
-    }
-
-    pub async fn shutdown(self) {
-        let _ = self.stop.send(true);
-        let _ = self.task.await;
+    async fn reset(&mut self) {
+        self.running.shutdown().await;
+        self.active = None;
     }
 }
 
 async fn poll(
     root: &Path,
     session: Session,
-    request_image: bool,
-    prefer_management: bool,
+    image: ImageRequest,
     volumes: bool,
-) -> io::Result<Option<Image>> {
+) -> Result<Option<Image>> {
+    let request_image = image != ImageRequest::Busy;
     let mut journal = WorkerJournal::open(&root.worker_db())?;
     let observation = journal.list_execution_observations()?.into_iter().next();
     let application = if request_image {
@@ -181,7 +207,8 @@ async fn poll(
         }
     }
 
-    let management_image = helper.filter(|_| prefer_management || application.is_none());
+    let management_image =
+        helper.filter(|_| image == ImageRequest::Management || application.is_none());
     let request = Poll {
         volumes: volumes.then(|| journal.volume_report()).transpose()?,
         management_image,
@@ -197,15 +224,13 @@ async fn poll(
     let member = load_membership(root)?;
     let reply: Polled = transport::request(
         &member.cluster,
-        Some((&member.certificate.certificate, &member.key)),
-        Method::POST,
-        "/worker/v1/execution",
+        Some(member.credentials()),
+        Route::Execution,
         &request,
     )
     .await?;
     if reply.session != session {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::invalid(
             "execution reply belongs to another worker session",
         ));
     }
@@ -227,8 +252,7 @@ async fn poll(
                 && o.instance.attempt == ack.attempt
                 && o.sequence == ack.sequence
         }) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "controller acknowledged a different execution observation",
             ));
         }
@@ -242,8 +266,7 @@ async fn poll(
             || delivery.agent != session.agent
             || delivery.controller_epoch != session.controller_epoch
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "execution command belongs to another worker session",
             ));
         }
@@ -264,8 +287,7 @@ async fn poll(
         if expected.as_deref() != Some(image.id.as_str())
             || !wanted(&journal, image.instance, image.management)?
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "artifact reply is outside accepted worker image ownership",
             ));
         }
@@ -273,15 +295,10 @@ async fn poll(
     Ok(reply.image)
 }
 
-async fn cancel_downloads(downloads: &mut tokio::task::JoinSet<io::Result<()>>) {
-    downloads.abort_all();
-    while downloads.join_next().await.is_some() {}
-}
-
-async fn install(root: &Path, session: Session, image: &Image) -> io::Result<()> {
+async fn install(root: &Path, session: Session, image: &Image) -> Result<()> {
     let id = &image.id;
     let manifest = &image.manifest;
-    let objects = crate::image::transfer_objects(id, manifest).map_err(io::Error::other)?;
+    let objects = crate::image::transfer_objects(id, manifest)?;
     let cache = ArtifactCache::open(root);
     let transfer = TransferId::new();
     // The agent uses a multi-thread executor. Keep blocking work inside this
@@ -291,7 +308,7 @@ async fn install(root: &Path, session: Session, image: &Image) -> io::Result<()>
             transfer,
             objects.clone(),
             Some(ManifestSpec {
-                digest: format!("sha256:{id}").parse().map_err(io::Error::other)?,
+                digest: format!("sha256:{id}").parse()?,
                 bytes: manifest.len() as u64,
             }),
             WriterKind::Transfer,
@@ -299,11 +316,10 @@ async fn install(root: &Path, session: Session, image: &Image) -> io::Result<()>
     })?;
     for object in &objects {
         let existing = root.join("artifacts").join(object.digest.hex());
-        let cached = tokio::task::block_in_place(|| -> io::Result<bool> {
+        let cached = tokio::task::block_in_place(|| -> Result<bool> {
             Ok(existing.is_file()
                 && existing.metadata()?.len() == object.bytes
-                && crate::image::checksum(&existing).map_err(io::Error::other)?
-                    == object.digest.hex())
+                && crate::image::checksum(&existing)? == object.digest.hex())
         })?;
         if cached {
             continue;
@@ -324,16 +340,14 @@ async fn install(root: &Path, session: Session, image: &Image) -> io::Result<()>
             };
             let bytes = transport::request_bytes(
                 &member.cluster,
-                Some((&member.certificate.certificate, &member.key)),
-                Method::POST,
-                "/worker/v1/artifact",
+                Some(member.credentials()),
+                Route::Artifact,
                 &request,
             )
             .await?;
             let expected = (object.bytes - offset).min(CHUNK_BYTES as u64) as usize;
             if bytes.len() != expected {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
+                return Err(Error::invalid(
                     "artifact chunk length differs from its manifest",
                 ));
             }
@@ -342,13 +356,13 @@ async fn install(root: &Path, session: Session, image: &Image) -> io::Result<()>
             offset += bytes.len() as u64;
         }
 
-        tokio::task::block_in_place(|| -> io::Result<()> {
+        tokio::task::block_in_place(|| -> Result<()> {
             staging.as_file().sync_all()?;
-            writer.publish(object, staging.path())
+            Ok(writer.publish(object, staging.path())?)
         })?;
     }
-    tokio::task::block_in_place(|| -> io::Result<()> {
-        crate::image::import_manifest(root, id, manifest, &writer).map_err(io::Error::other)?;
+    tokio::task::block_in_place(|| -> Result<()> {
+        crate::image::import_manifest(root, id, manifest, &writer)?;
         writer.finish()?;
         cache.lock()?.consume(transfer)?;
         Ok(())
@@ -359,7 +373,7 @@ fn wanted(
     journal: &WorkerJournal,
     instance: InstanceId,
     management: Option<AttemptId>,
-) -> io::Result<bool> {
+) -> Result<bool> {
     let Some(id) = management else {
         return Ok(journal.find_execution_instance(instance)?.desired == DesiredState::Running);
     };
@@ -383,18 +397,19 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::testing;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_cached_image_verification_allows_heartbeats_on_a_single_executor_worker()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> testing::Result {
         let root = tempfile::tempdir()?;
-        let image = tokio::task::block_in_place(|| -> io::Result<Image> {
+        let image = tokio::task::block_in_place(|| -> Result<Image> {
             ArtifactCache::configure(root.path(), None)?;
             std::fs::create_dir_all(root.path().join("artifacts"))?;
             std::fs::create_dir_all(root.path().join("images"))?;
             let temporary = tempfile::NamedTempFile::new_in(root.path())?;
             temporary.as_file().set_len(16 * 1024 * 1024)?;
-            let digest = crate::image::checksum(temporary.path()).map_err(io::Error::other)?;
+            let digest = crate::image::checksum(temporary.path())?;
             let artifact = root.path().join("artifacts").join(&digest);
             std::fs::rename(temporary.path(), &artifact)?;
             let manifest =
@@ -435,7 +450,7 @@ mod tests {
                 &image,
             )
             .await?;
-            Ok::<_, io::Error>(ticks.load(Ordering::Relaxed) - before)
+            Ok::<_, Error>(ticks.load(Ordering::Relaxed) - before)
         });
         let progressed = installation.await?;
         heartbeat.abort();
