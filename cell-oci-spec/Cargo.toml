@@ -10,7 +10,7 @@ publish = false
 
 [features]
 default = ["image", "distribution"]
-image = ["dep:fluent-uri", "dep:time"]
+image = ["dep:base64", "dep:fluent-uri", "dep:time"]
 distribution = []
 
 [dependencies]
@@ -19,7 +19,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 serde_path_to_error.workspace = true
 time = { workspace = true, features = ["parsing"], optional = true }
-base64.workspace = true
+base64 = { workspace = true, optional = true }
 fluent-uri = { workspace = true, optional = true }
 
 [dev-dependencies]
