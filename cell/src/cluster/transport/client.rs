@@ -18,8 +18,7 @@ use crate::{
         attachments::{Claim, PROTOCOL},
         dispatch::EXECUTION_BODY_LIMIT,
     },
-    error::BoundaryError,
-    store::NOT_LEADER,
+    error::{self, Error},
 };
 
 pub(crate) async fn attachment_connect(
@@ -146,17 +145,15 @@ pub(crate) async fn request_bytes(
 }
 
 fn not_executed(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::ConnectionRefused || error.to_string().contains(NOT_LEADER)
+    error.kind() == io::ErrorKind::ConnectionRefused || error::leader(error).is_some()
 }
 
 fn leader_hint(error: &io::Error) -> Option<Endpoint> {
-    let text = error.to_string();
-    let (_, address) = text.split_once(LEADER_HINT)?;
-    let address: SocketAddr = address.split_whitespace().next()?.parse().ok()?;
+    let address: SocketAddr = error::leader(error)??.parse().ok()?;
     Endpoint::try_from(address).ok()
 }
 
-pub(crate) const LEADER_HINT: &str = "; leader ";
+pub(crate) const LEADER_HEADER: &str = "x-cell-leader";
 
 async fn request_once(
     info: &Info,
@@ -216,6 +213,11 @@ async fn request_once(
                 .map_err(io::Error::other)?;
             drop(sender);
             let status = response.status();
+            let leader = response
+                .headers()
+                .get(LEADER_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             if path == super::super::egress::CREDENTIAL_PATH
                 && status == StatusCode::OK
                 && (response
@@ -246,8 +248,12 @@ async fn request_once(
                 .await
                 .map_err(io::Error::other)?
                 .to_bytes();
+            if status == StatusCode::MISDIRECTED_REQUEST {
+                return Err(Error::not_leader(leader).into());
+            }
+
             if status != StatusCode::OK {
-                return Err(BoundaryError::response(status.as_u16(), &bytes));
+                return Err(Error::response(status.as_u16(), &bytes).into());
             }
             Ok(bytes.to_vec())
         };

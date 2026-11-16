@@ -1,21 +1,16 @@
-use axum::http::StatusCode;
 use serde_json::Value;
 
 use super::Owners;
-use crate::api::{Action, ApiError, encode};
+use crate::api::{Action, Error, encode};
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners {
         store, secret_key, ..
     } = owners;
     match action {
         Action::SecretPut(request) => {
-            let key = secret_key.ok_or_else(|| {
-                ApiError(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "managed secrets require daemon --secret-key-file".into(),
-                )
-            })?;
+            let key = secret_key
+                .ok_or_else(|| Error::busy("managed secrets require daemon --secret-key-file"))?;
             encode(store.put_secret(
                 request.request_id,
                 key,
@@ -28,7 +23,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
         Action::Secret(name) => encode(
             store
                 .secret(&name)?
-                .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "secret not found".into()))?,
+                .ok_or_else(|| Error::not_found("secret not found"))?,
         ),
         _ => unreachable!("action routed to the wrong resource handler"),
     }

@@ -270,7 +270,7 @@ def main():
                 "POST",
                 "/v1/workloads",
                 {"request_id": str(uuid.uuid4()), "spec": invalid},
-                expected=422,
+                expected=400,
             )
         check(
             "unsupported template jobs and disk resizing are rejected before acceptance",

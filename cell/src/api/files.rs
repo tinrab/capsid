@@ -3,8 +3,8 @@ use std::{io, path::PathBuf, time::Duration};
 use hyper_util::rt::TokioIo;
 use tokio_util::sync::CancellationToken;
 
-use super::{ApiError, ApiState, CopyRequest};
-use crate::{domain::AttemptId, error::Category, host, management, runtime::Channel};
+use super::{ApiState, CopyRequest};
+use crate::{domain::AttemptId, host, management, runtime::Channel};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -12,7 +12,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) async fn abandon(state: &ApiState, id: AttemptId) {
     if let Err(error) = state.management_close(id, true).await {
-        eprintln!("management copy cleanup: {}", error.1);
+        eprintln!("management copy cleanup: {error}");
     }
 }
 
@@ -88,7 +88,7 @@ async fn close_and_wait(state: &ApiState, id: AttemptId) -> io::Result<()> {
     state
         .management_close(id, false)
         .await
-        .map_err(api_io_error)?;
+        .map_err(io::Error::from)?;
     host::poll_until_async(STOP_TIMEOUT, POLL_INTERVAL, || async move {
         match management_state(state, id).await? {
             management::State::Terminated { error: None } => Ok(Some(())),
@@ -103,9 +103,5 @@ async fn close_and_wait(state: &ApiState, id: AttemptId) -> io::Result<()> {
 }
 
 async fn management_state(state: &ApiState, id: AttemptId) -> io::Result<management::State> {
-    state.management_state(id).await.map_err(api_io_error)
-}
-
-fn api_io_error(error: ApiError) -> io::Error {
-    io::Error::new(Category::from_status(error.0.as_u16()).io_kind(), error.1)
+    state.management_state(id).await.map_err(io::Error::from)
 }

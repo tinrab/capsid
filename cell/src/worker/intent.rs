@@ -11,7 +11,6 @@ use crate::{
         Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, WorkerRecord,
     },
     egress::grants::{Handle, Scope},
-    error::BoundaryError,
     host,
     logs::RetainedLog,
     secrets::{HostKey, LaunchEnvironment},
@@ -131,9 +130,7 @@ impl IntentStore for ControllerStore {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?;
         let now = i64::try_from(now.as_millis()).map_err(io::Error::other)?;
-        let grant = self
-            .ensure_egress_grant(scope, now)
-            .map_err(|error| BoundaryError::from(error).into_io())?;
+        let grant = self.ensure_egress_grant(scope, now)?;
         Ok(Handle {
             grant: grant.id,
             scope: grant.scope,

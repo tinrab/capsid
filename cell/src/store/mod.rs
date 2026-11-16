@@ -57,6 +57,7 @@ use crate::{
         NodeId, ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId,
         RunIntent, RunSpec, RunState, StartupStage, VolumeId,
     },
+    error::Category,
     host::StateLayout,
     ledger::Commits,
     logs::{COMPLETION_RETENTION, RetainedLog},
@@ -95,6 +96,9 @@ pub enum StoreError {
 
     #[error("{0}")]
     Conflict(String),
+
+    #[error("{NOT_LEADER}")]
+    NotLeader,
 }
 
 impl From<cell_protocol::Error> for StoreError {
@@ -108,6 +112,25 @@ impl StoreError {
         Self::NotFound {
             resource,
             name: name.into(),
+        }
+    }
+
+    pub(crate) fn category(&self) -> Category {
+        match self {
+            Self::NotFound { .. } => Category::NotFound,
+            Self::Busy(_) | Self::NotLeader => Category::Busy,
+            Self::QuotaExceeded(_) => Category::QuotaExceeded,
+            Self::Conflict(_) => Category::Conflict,
+            Self::Io(error) => Category::from_io(error),
+            Self::Sqlite(error)
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
+            {
+                Category::StorageFull
+            }
+            Self::Raft(cell_raft::Error::NotLeader { .. }) => Category::Busy,
+            Self::Authority(_) | Self::Sqlite(_) | Self::Raft(_) | Self::Json(_) => {
+                Category::Internal
+            }
         }
     }
 }

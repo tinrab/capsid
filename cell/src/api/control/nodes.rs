@@ -2,12 +2,12 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, ApiError, encode},
+    api::{Action, Error, encode},
     cluster::controllers,
     host,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners {
         root,
         worker,

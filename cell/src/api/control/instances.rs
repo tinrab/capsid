@@ -1,9 +1,8 @@
-use axum::http::StatusCode;
 use serde_json::Value;
 
 use super::{Owners, remote_attachment_guard, remote_run_options, remote_spec_options};
 use crate::{
-    api::{Action, ApiError, CopyTarget, GuestEndpoint, StartReply, attachments, encode, tcp},
+    api::{Action, CopyTarget, Error, GuestEndpoint, StartReply, attachments, encode, tcp},
     cluster::{
         self,
         attachments::{Access, Target},
@@ -20,7 +19,7 @@ use crate::{
     supervisor::SupervisorConfig,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners {
         root,
         worker,
@@ -45,9 +44,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     if application_ready || instance.spec.process.readiness.is_none()
             ) || instance.desired != DesiredState::Running
             {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "TCP attachment requires a running, ready instance".into(),
+                return Err(Error::conflict(
+                    "TCP attachment requires a running, ready instance",
                 ));
             }
 
@@ -57,7 +55,9 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 .iter()
                 .any(|declared| declared.guest_port == port)
             {
-                return Err(ApiError(StatusCode::FORBIDDEN, "guest port is not declared for this instance; declare a TCP publication when creating it".into()));
+                return Err(Error::denied(
+                    "guest port is not declared for this instance; declare a TCP publication when creating it",
+                ));
             }
 
             let directory = root.attempt(instance.attempt);
@@ -118,10 +118,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
         Action::Create(request, transfer) => {
             if let Some(creation) = store.creation_for_request(request.request_id, &request.spec)? {
                 if creation.instance.worker != request.worker {
-                    return Err(ApiError(
-                        StatusCode::CONFLICT,
-                        "request ID belongs to another worker".into(),
-                    ));
+                    return Err(Error::conflict("request ID belongs to another worker"));
                 }
                 return encode(creation);
             }
@@ -182,23 +179,21 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     ObservedState::Stopped { .. } | ObservedState::Failed { .. }
                 )
             {
-                return Err(ApiError(StatusCode::CONFLICT, "start requires a stopped or failed instance; stop and confirm termination first".into()));
+                return Err(Error::conflict(
+                    "start requires a stopped or failed instance; stop and confirm termination first",
+                ));
             }
 
             if request
                 .expected_attempt
                 .is_some_and(|id| id != instance.attempt)
             {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "instance attempt changed".into(),
-                ));
+                return Err(Error::conflict("instance attempt changed"));
             }
 
             if management.busy(instance.id) {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "instance is in use by a file-management operation".into(),
+                return Err(Error::conflict(
+                    "instance is in use by a file-management operation",
                 ));
             }
 
@@ -246,16 +241,12 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 .expected_attempt
                 .is_some_and(|id| id != instance.attempt)
             {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "instance attempt changed".into(),
-                ));
+                return Err(Error::conflict("instance attempt changed"));
             }
 
             if action == OperationKind::Remove && management.busy(instance.id) {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "instance is in use by a file-management operation".into(),
+                return Err(Error::conflict(
+                    "instance is in use by a file-management operation",
                 ));
             }
             encode(store.request(instance.id, request.request_id, action)?)
@@ -265,10 +256,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             attachments::check_expected(&instance, request.expected_attempt)?;
             if let Some(node) = instance.worker {
                 if request.expected_attempt.is_none() {
-                    return Err(ApiError(
-                        StatusCode::CONFLICT,
-                        "remote copy requires expected_attempt, so a retry never targets a new VM"
-                            .into(),
+                    return Err(Error::conflict(
+                        "remote copy requires expected_attempt, so a retry never targets a new VM",
                     ));
                 }
 
@@ -290,15 +279,14 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                             ObservedState::Stopped { .. } | ObservedState::Failed { .. }
                         )
                     {
-                        return Err(ApiError(
-                            StatusCode::CONFLICT,
-                            "copy requires a running or confirmed stopped instance".into(),
+                        return Err(Error::conflict(
+                            "copy requires a running or confirmed stopped instance",
                         ));
                     }
 
                     let report=cluster::placement_candidates(root,&Default::default())?.into_iter()
                     .find(|candidate|candidate.node==node && candidate.report.has(Capability::Management))
-                    .ok_or_else(||ApiError(StatusCode::CONFLICT,"stopped remote copy requires an online worker with management support".into()))?.report;
+                    .ok_or_else(||Error::conflict("stopped remote copy requires an online worker with management support"))?.report;
                     if !store.remote_restart_ready(&instance)? {
                         return encode(CopyTarget::Waiting {
                             instance: instance.id,
@@ -356,9 +344,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                         ObservedState::Stopped { .. } | ObservedState::Failed { .. }
                     )
                 {
-                    return Err(ApiError(
-                        StatusCode::CONFLICT,
-                        "copy requires a running or confirmed stopped instance".into(),
+                    return Err(Error::conflict(
+                        "copy requires a running or confirmed stopped instance",
                     ));
                 }
 
@@ -393,7 +380,9 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 || lease.state.terminated()
                 || host::unix_millis()? >= lease.intent.expires_ms
             {
-                return Err(ApiError(StatusCode::CONFLICT,"management request closed before copy; retry the original copy identity to inspect its outcome".into()));
+                return Err(Error::conflict(
+                    "management request closed before copy; retry the original copy identity to inspect its outcome",
+                ));
             }
             encode(store.management_accepted(id)?)
         }

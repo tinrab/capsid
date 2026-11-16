@@ -3,12 +3,12 @@ use std::{io, path::Path};
 use super::{Replica, UpdatePhase, UpdateStrategy, Workload};
 use crate::{
     domain::{DesiredState, Instance, ObservedState, OperationKind, RequestId, RunState},
+    error::Error,
     fault, host,
     host::StateLayout,
     logs::RetainedLog,
     management::Jobs,
     reason,
-    runs::RunError,
     store::{ControllerStore, StoreError},
     worker::Worker,
 };
@@ -20,7 +20,7 @@ pub(crate) fn remove_launch(
     request: RequestId,
     stop: RequestId,
     remove: RequestId,
-) -> Result<bool, RunError> {
+) -> Result<bool, Error> {
     if let Some(creation) = store.creation(request)? {
         let instance = creation.instance;
         match instance.observed {
@@ -92,25 +92,25 @@ pub(crate) fn poll(
     management: &Jobs,
     workload: &Workload,
     replica: &Replica,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     let Some(rollout) = &replica.rollout else {
         return Ok(());
     };
     let next =
         advance(root, worker, store, management, workload, replica).map_err(|error| match error {
-            RunError::Store(StoreError::Busy(reason)) => {
-                RunError::Io(io::Error::new(io::ErrorKind::WouldBlock, reason))
+            Error::Store(StoreError::Busy(reason)) => {
+                Error::Io(io::Error::new(io::ErrorKind::WouldBlock, reason))
             }
             other => other,
         });
     match next {
-        Err(RunError::Store(
+        Err(Error::Store(
             error @ (StoreError::Sqlite(_)
             | StoreError::Json(_)
             | StoreError::Io(_)
             | StoreError::Authority(_)),
         )) => Err(error.into()),
-        Err(RunError::Io(error))
+        Err(Error::Io(error))
             if error.kind() == io::ErrorKind::WouldBlock
                 && matches!(rollout.phase, UpdatePhase::Preparing { .. }) =>
         {
@@ -156,7 +156,7 @@ fn advance(
     management: &Jobs,
     workload: &Workload,
     replica: &Replica,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     let Some(rollout) = &replica.rollout else {
         return Ok(());
     };

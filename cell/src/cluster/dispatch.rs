@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use super::{Identity, registry::Registry, sessions::Session};
 use crate::{
     domain::{AttemptId, DesiredState, InstanceId, NodeId},
-    error::BoundaryError,
     execution::{Delivery, Observation, Receipt},
     guest, host,
     node::Capability,
@@ -20,7 +19,6 @@ use crate::{
     private_network::Network,
     remote_management::Desired,
     remote_volumes::{self, Report, Snapshot},
-    runs::RunError,
     secrets::{self, HostKey},
     store::{ControllerStore, ManagementLease, StoreError},
     workspace::data::{self, Source},
@@ -161,14 +159,14 @@ fn management_grant(
                 "management artifact has no accepted grant",
             )
         } else {
-            controller_error(error)
+            error.into()
         }
     })?;
     if lease.node != node
         || lease.intent.desired != Desired::Open
         || host::unix_millis()? >= lease.intent.expires_ms
         || lease.state.terminated()
-        || !store.management_accepted(id).map_err(controller_error)?
+        || !store.management_accepted(id)?
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -336,11 +334,7 @@ pub(crate) fn execute(
                     Some(request.session.node),
                     &request.call,
                     host::unix_millis()?,
-                )
-                .map_err(|error| match error {
-                    RunError::Store(error) => controller_error(error),
-                    RunError::Io(error) => error,
-                })?;
+                )?;
                 serde_json::to_vec(&reply).map_err(io::Error::other)
             })
         }
@@ -360,23 +354,19 @@ pub(crate) fn execute(
                     ));
                 }
 
-                let instance = store
-                    .secret_execution_instance(
-                        request.session.node,
-                        request.instance,
-                        request.attempt,
-                        request.command,
-                    )
-                    .map_err(controller_error)?;
-                let environment = store
-                    .resolve_secret_environment(
-                        secret_key,
-                        &instance.spec.secret_environment,
-                        &instance.spec.env,
-                        &instance.spec.argv,
-                        &instance.spec.process,
-                    )
-                    .map_err(controller_error)?;
+                let instance = store.secret_execution_instance(
+                    request.session.node,
+                    request.instance,
+                    request.attempt,
+                    request.command,
+                )?;
+                let environment = store.resolve_secret_environment(
+                    secret_key,
+                    &instance.spec.secret_environment,
+                    &instance.spec.env,
+                    &instance.spec.argv,
+                    &instance.spec.process,
+                )?;
                 secrets::encode_launch_environment(instance.id, instance.attempt, &environment)
             })
         }
@@ -445,27 +435,18 @@ pub(crate) fn execute(
                         ));
                     }
 
-                    let snapshot = store
-                        .volume_snapshot(identity.info.id, request.session.node)
-                        .map_err(controller_error)?;
-                    store
-                        .observe_volumes(&snapshot, facts)
-                        .map_err(controller_error)?;
-                    let snapshot = store
-                        .volume_snapshot(identity.info.id, request.session.node)
-                        .map_err(controller_error)?;
+                    let snapshot = store.volume_snapshot(identity.info.id, request.session.node)?;
+                    store.observe_volumes(&snapshot, facts)?;
+                    let snapshot = store.volume_snapshot(identity.info.id, request.session.node)?;
                     (facts.digest.as_deref() != Some(remote_volumes::digest(&snapshot)?.as_str()))
                         .then_some(snapshot)
                 } else {
                     None
                 };
-                let delivery = store
-                    .worker_command(request.session.node, request.receipt.as_ref())
-                    .map_err(controller_error)?;
+                let delivery =
+                    store.worker_command(request.session.node, request.receipt.as_ref())?;
                 let acknowledged = if let Some(observation) = request.observation {
-                    store
-                        .worker_observation(request.session.node, &observation)
-                        .map_err(controller_error)?;
+                    store.worker_observation(request.session.node, &observation)?;
                     Some(ObservationAck {
                         instance: observation.instance.id,
                         attempt: observation.instance.attempt,
@@ -511,7 +492,7 @@ pub(crate) fn execute(
                         id: image,
                     })
                 } else if let Some(id) = image_id {
-                    let instance = store.get(&id.to_string()).map_err(controller_error)?;
+                    let instance = store.get(&id.to_string())?;
                     if instance.worker != Some(request.session.node) {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
@@ -544,7 +525,7 @@ pub(crate) fn execute(
                 });
                 serde_json::to_vec(&Polled {
                     private_networks: (report.has(Capability::PrivateNetworks))
-                        .then(|| store.private_networks().map_err(controller_error))
+                        .then(|| store.private_networks().map_err(io::Error::from))
                         .transpose()?,
                     volumes,
                     session: request.session,
@@ -577,17 +558,9 @@ pub(crate) fn execute(
                     }
                     lease.intent.runtime_image
                 } else {
-                    Some(
-                        store
-                            .get(&request.instance.to_string())
-                            .map_err(controller_error)?
-                            .spec
-                            .image,
-                    )
+                    Some(store.get(&request.instance.to_string())?.spec.image)
                 };
-                let instance = store
-                    .get(&request.instance.to_string())
-                    .map_err(controller_error)?;
+                let instance = store.get(&request.instance.to_string())?;
                 if instance.worker != Some(request.session.node)
                     || allowed_image.as_deref() != Some(request.image.as_str())
                     || !crate::image::valid_content_id(&request.digest)
@@ -639,8 +612,4 @@ pub(crate) fn execute(
             })
         }
     }
-}
-
-fn controller_error(error: StoreError) -> io::Error {
-    BoundaryError::from(error).into_io()
 }

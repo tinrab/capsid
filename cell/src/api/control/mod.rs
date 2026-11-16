@@ -16,10 +16,9 @@ mod workspaces;
 
 use std::{io, path::Path};
 
-use axum::http::StatusCode;
 use serde_json::Value;
 
-use super::{Action, ApiError};
+use super::{Action, Error};
 use crate::{
     admission::Reservations,
     domain::{Instance, InstanceSpec, RequestId, RunSpec},
@@ -107,7 +106,7 @@ pub(crate) fn dispatch(
     pulls: &mut PullJobs,
     management: &mut Jobs,
     secret_key: Option<&HostKey>,
-) -> Result<Value, ApiError> {
+) -> Result<Value, Error> {
     worker.reserve_acquisitions(pulls.reservations());
     let request = match &action {
         Action::PoolCreate(value) => Some(value.request_id),
@@ -155,9 +154,8 @@ pub(crate) fn dispatch(
         _ => None,
     };
     if request.is_some_and(RequestId::is_internal) {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "request ID belongs to an automatic restart operation".into(),
+        return Err(Error::conflict(
+            "request ID belongs to an automatic restart operation",
         ));
     }
 
@@ -177,9 +175,8 @@ pub(crate) fn dispatch(
         );
         store.pool_access(instance.id, lifecycle)?;
         if store.checkpoint_busy(instance.id)? || store.template_busy(instance.id)? {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "instance is owned by an active checkpoint or template capture".into(),
+            return Err(Error::conflict(
+                "instance is owned by an active checkpoint or template capture",
             ));
         }
     }

@@ -9,11 +9,10 @@ use crate::{
         EgressPolicy,
         grants::{self, Handle, Scope},
     },
-    error::BoundaryError,
     host,
     node::Capability,
     secrets::HostKey,
-    store::{ControllerStore, StoreError},
+    store::ControllerStore,
     versions,
 };
 
@@ -93,10 +92,6 @@ fn denied() -> io::Error {
     )
 }
 
-fn store_error(error: StoreError) -> io::Error {
-    BoundaryError::from(error).into_io()
-}
-
 pub(crate) fn execute(
     store: &mut ControllerStore,
     registry: &mut Registry<'_>,
@@ -138,20 +133,16 @@ pub(crate) fn execute(
                 attempt,
                 command,
             } => {
-                store
-                    .accepted_execution_instance(session.node, instance, attempt, command)
-                    .map_err(store_error)?;
-                let grant = store
-                    .ensure_egress_grant(
-                        Scope {
-                            cluster: Some(cluster),
-                            node: session.node,
-                            instance,
-                            attempt,
-                        },
-                        now,
-                    )
-                    .map_err(store_error)?;
+                store.accepted_execution_instance(session.node, instance, attempt, command)?;
+                let grant = store.ensure_egress_grant(
+                    Scope {
+                        cluster: Some(cluster),
+                        node: session.node,
+                        instance,
+                        attempt,
+                    },
+                    now,
+                )?;
                 serde_json::to_vec(&Handle {
                     grant: grant.id,
                     scope: grant.scope,
@@ -160,12 +151,8 @@ pub(crate) fn execute(
             }
             Action::Account { request } => {
                 owner(&request.handle.scope)?;
-                serde_json::to_vec(
-                    &store
-                        .egress_request(&request.handle, request.action, now)
-                        .map_err(store_error)?,
-                )
-                .map_err(io::Error::other)
+                serde_json::to_vec(&store.egress_request(&request.handle, request.action, now)?)
+                    .map_err(io::Error::other)
             }
             Action::Credential { request } => {
                 owner(&request.handle.scope)?;
@@ -179,9 +166,8 @@ pub(crate) fn execute(
                         "broker credential authority unavailable",
                     )
                 })?;
-                let value = store
-                    .egress_credential(&request.handle, request.operation, key, now)
-                    .map_err(store_error)?;
+                let value =
+                    store.egress_credential(&request.handle, request.operation, key, now)?;
                 // This endpoint returns only bounded raw bytes, never JSON values.
                 Ok(value.expose().to_vec())
             }
@@ -197,23 +183,17 @@ pub(crate) fn execute(
                     return Err(denied());
                 }
 
-                if let Some(grant) = store
-                    .egress_grant_for_attempt(scope.attempt)
-                    .map_err(store_error)?
-                {
+                if let Some(grant) = store.egress_grant_for_attempt(scope.attempt)? {
                     // Historical cleanup follows the accepted grant owner even
                     // when a newer attempt has moved to another worker.
                     if grant.scope != scope {
                         return Err(denied());
                     }
                 } else {
-                    let instance = store
-                        .get(&scope.instance.to_string())
-                        .map_err(store_error)?;
+                    let instance = store.get(&scope.instance.to_string())?;
                     if instance.attempt != scope.attempt {
                         if store
-                            .execution_attempts(instance.id)
-                            .map_err(store_error)?
+                            .execution_attempts(instance.id)?
                             .iter()
                             .any(|attempt| attempt.id == scope.attempt)
                         {
@@ -226,9 +206,7 @@ pub(crate) fn execute(
                     }
                 }
 
-                store
-                    .confirm_egress_termination(&scope, now)
-                    .map_err(store_error)?;
+                store.confirm_egress_termination(&scope, now)?;
                 Ok(b"null".to_vec())
             }
         }

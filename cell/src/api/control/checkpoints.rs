@@ -1,11 +1,10 @@
 use std::io;
 
-use axum::http::StatusCode;
 use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, ApiError, encode},
+    api::{Action, Error, encode},
     checkpoint::{State, quota},
     domain::{DesiredState, OperationKind},
     host::{self, StateLayout},
@@ -13,7 +12,7 @@ use crate::{
     worker::IntentStore,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners {
         root,
         worker,
@@ -30,9 +29,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             let instance = store.get(&request.instance)?;
             store.pool_access(instance.id, true)?;
             if management.busy(instance.id) || store.management_busy(instance.id)? {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "instance is owned by a file-management operation".into(),
+                return Err(Error::conflict(
+                    "instance is owned by a file-management operation",
                 ));
             }
             encode(store.create_checkpoint(&request)?)
@@ -61,25 +59,21 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 || store.management_busy(instance.id)?
                 || store.checkpoint_busy(instance.id)?
             {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "instance is owned by another lifecycle operation".into(),
+                return Err(Error::conflict(
+                    "instance is owned by another lifecycle operation",
                 ));
             }
 
             if instance.desired != DesiredState::Stopped || !worker.restart_ready(&instance)? {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "restore requires a stopped instance with confirmed VMM termination".into(),
+                return Err(Error::conflict(
+                    "restore requires a stopped instance with confirmed VMM termination",
                 ));
             }
 
-            let manifest = checkpoint.manifest.as_ref().ok_or_else(|| {
-                ApiError(
-                    StatusCode::CONFLICT,
-                    "checkpoint has no complete manifest".into(),
-                )
-            })?;
+            let manifest = checkpoint
+                .manifest
+                .as_ref()
+                .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
             let config: SupervisorConfig =
                 host::read_json(&root.attempt(checkpoint.source_attempt).supervisor())?;
             manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
@@ -101,10 +95,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 if record.restores.contains(&instance.attempt)
                     && !worker.instance_terminated(&instance)?
                 {
-                    return Err(ApiError(
-                        StatusCode::CONFLICT,
-                        "restored VM still owns checkpoint inputs".into(),
-                    ));
+                    return Err(Error::conflict("restored VM still owns checkpoint inputs"));
                 }
             }
             encode(store.remove_checkpoint(&target, request.request_id)?)

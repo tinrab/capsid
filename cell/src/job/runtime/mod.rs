@@ -4,10 +4,10 @@ use super::{Outcome, RetryPlan, Run, Settings, State};
 use crate::{
     cluster,
     domain::{DesiredState, Instance, ObservedState, RequestId, StartupStage},
+    error::Error,
     failure::Uncertainty,
     fault, host, management, reason,
     restart::BootTime,
-    runs::RunError,
     store::{ControllerStore, StoreError},
     worker::Worker,
     workload::{Lifecycle, State as WorkloadState, Workload},
@@ -74,7 +74,7 @@ fn terminated(
     worker: &Worker,
     store: &ControllerStore,
     instance: &Instance,
-) -> Result<bool, RunError> {
+) -> Result<bool, Error> {
     if instance.worker.is_some() {
         Ok(store.remote_completion_ready(instance)?)
     } else {
@@ -87,7 +87,7 @@ pub(crate) fn poll_all(
     worker: &mut Worker,
     store: &mut ControllerStore,
     management: &management::Jobs,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     for workload in store.dispatch_workloads()? {
         if workload.job.is_some()
             && !matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
@@ -104,7 +104,7 @@ fn poll(
     store: &mut ControllerStore,
     management: &management::Jobs,
     workload: &Workload,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     poll_at(
         root,
         worker,
@@ -122,7 +122,7 @@ fn poll_at(
     management: &management::Jobs,
     workload: &Workload,
     now: &BootTime,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     let Some(id) = workload.job else {
         return Ok(());
     };
@@ -453,7 +453,7 @@ fn poll_at(
             ) {
                 store.stop_job(&run, instance.id, plan.stop)?;
                 return blocked(store, &run, plan, "previous execution is being stopped")
-                    .map_err(RunError::from);
+                    .map_err(Error::from);
             }
 
             if !terminated(worker, store, &instance)? || management.busy(instance.id) {
@@ -463,12 +463,12 @@ fn poll_at(
                     plan,
                     "previous VM or management work still owns storage",
                 )
-                .map_err(RunError::from);
+                .map_err(Error::from);
             }
 
             if !store.history_has_capacity(instance.id)? {
                 return blocked(store, &run, plan, "attempt history collection is pending")
-                    .map_err(RunError::from);
+                    .map_err(Error::from);
             }
 
             if !store.group_launch_admitted(workload.id)? {
@@ -478,7 +478,7 @@ fn poll_at(
                     plan,
                     "waiting for job-group admission or cancellation",
                 )
-                .map_err(RunError::from);
+                .map_err(Error::from);
             }
 
             let restart = if let Some(node) = instance.worker {
@@ -490,22 +490,22 @@ fn poll_at(
                 Ok(true) => {}
                 Ok(false) => {
                     return blocked(store, &run, plan, "retained storage is not ready")
-                        .map_err(RunError::from);
+                        .map_err(Error::from);
                 }
                 Err(error) => {
-                    return blocked(store, &run, plan, &error.to_string()).map_err(RunError::from);
+                    return blocked(store, &run, plan, &error.to_string()).map_err(Error::from);
                 }
             }
 
             if fault::run_blocked(root, "job_capacity", plan.start)? {
                 return blocked(store, &run, plan, "replacement capacity is busy (injected)")
-                    .map_err(RunError::from);
+                    .map_err(Error::from);
             }
 
             if instance.worker.is_none()
                 && let Err(error) = worker.admit_restart(&instance, &store.list()?)
             {
-                return blocked(store, &run, plan, &error.to_string()).map_err(RunError::from);
+                return blocked(store, &run, plan, &error.to_string()).map_err(Error::from);
             }
 
             if fault::run_blocked(root, "job_retry_ready", plan.start)? {
@@ -516,8 +516,7 @@ fn poll_at(
                 match cluster::placement_candidates(root, &BTreeMap::new()) {
                     Ok(candidates) => candidates,
                     Err(error) => {
-                        return blocked(store, &run, plan, &error.to_string())
-                            .map_err(RunError::from);
+                        return blocked(store, &run, plan, &error.to_string()).map_err(Error::from);
                     }
                 }
             } else {
@@ -530,7 +529,7 @@ fn poll_at(
                     }
                 }
                 Err(error @ StoreError::Busy(_)) => {
-                    return blocked(store, &run, plan, &error.to_string()).map_err(RunError::from);
+                    return blocked(store, &run, plan, &error.to_string()).map_err(Error::from);
                 }
                 Err(error) => return Err(error.into()),
             }

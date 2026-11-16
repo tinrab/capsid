@@ -451,7 +451,7 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
             false,
             &Default::default(),
         ) {
-            Err(crate::runs::RunError::Io(error)) => {
+            Err(crate::error::Error::Io(error)) => {
                 assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}")
             }
             Err(error) => return Err(error.into()),

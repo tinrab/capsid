@@ -1,9 +1,9 @@
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{Json, extract::State};
 use cell_registry::RegistryReference;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Action, ApiError, ApiState};
+use super::{Action, ApiState, Error};
 use crate::{secrets, store::RegistryLogin};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -12,8 +12,8 @@ pub struct RemoveRequest {
     pub registry: String,
 }
 
-fn normalize(registry: &str) -> Result<String, ApiError> {
-    let invalid = || ApiError(StatusCode::BAD_REQUEST, "invalid registry host".into());
+fn normalize(registry: &str) -> Result<String, Error> {
+    let invalid = || Error::invalid("invalid registry host");
     if registry.is_empty() || registry.contains(['/', '@']) {
         return Err(invalid());
     }
@@ -24,14 +24,14 @@ fn normalize(registry: &str) -> Result<String, ApiError> {
     Ok(reference.registry().to_owned())
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
     state.call(Action::RegistryLogins).await
 }
 
 pub(crate) async fn put(
     State(state): State<ApiState>,
     Json(mut login): Json<RegistryLogin>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     login.registry = normalize(&login.registry)?;
     secrets::validate_name(&login.secret)?;
     state.call(Action::RegistryLoginPut(login)).await
@@ -40,7 +40,7 @@ pub(crate) async fn put(
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Json(request): Json<RemoveRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state
         .call(Action::RegistryLoginRemove(normalize(&request.registry)?))
         .await

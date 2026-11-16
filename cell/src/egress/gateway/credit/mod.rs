@@ -16,7 +16,7 @@ use super::{Authority, Authorized};
 use crate::{
     domain::{EgressGrantId, RequestId},
     egress::grants::{Action, OperationState, Reply, Reservation},
-    error::{BoundaryError, Category},
+    error::{Category, Error},
 };
 
 const CREDIT_CHUNK: u64 = 4096;
@@ -122,11 +122,11 @@ impl<S, A: Authority> Metered<S, A> {
         }
 
         if reservation.bytes == self.reserved {
-            return Poll::Ready(Err(BoundaryError::new(
+            return Poll::Ready(Err(Error::new(
                 Category::QuotaExceeded,
                 "gateway byte allowance exhausted",
             )
-            .into_io()));
+            .into()));
         }
 
         self.reserved = reservation.bytes;

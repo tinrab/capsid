@@ -11,7 +11,7 @@ use crate::{
         peers::DATA_PROTOCOL,
     },
     domain::{InstanceId, NodeId},
-    error::BoundaryError,
+    error::Error,
     host,
     node::Destination,
 };
@@ -205,7 +205,7 @@ async fn peer_data(
                     .await
                     .map_err(io::Error::other)?
                     .to_bytes();
-                return Err(BoundaryError::response(status.as_u16(), &bytes));
+                return Err(Error::response(status.as_u16(), &bytes).into());
             }
 
             if response

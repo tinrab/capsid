@@ -40,7 +40,7 @@ use crate::{
         grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
         resolver::Resolver,
     },
-    error::BoundaryError,
+    error::Error,
     host,
 };
 
@@ -506,9 +506,7 @@ impl<A: Authority> Owner<A> {
         let request = request.map(|incoming| body(incoming, None));
         let upstream = sender.send_request(request).await.map_err(|error| {
             match crate::error::Category::retained(&error) {
-                Some(category) => {
-                    BoundaryError::new(category, "upstream request outcome uncertain").into_io()
-                }
+                Some(category) => Error::new(category, "upstream request outcome uncertain").into(),
                 None => io::Error::other("upstream request outcome uncertain"),
             }
         })?;

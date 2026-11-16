@@ -3,10 +3,10 @@ use std::{error::Error, io::ErrorKind, path::Path};
 use super::*;
 use crate::{
     domain::{AttemptId, Instance, InstanceSpec, NodeId, OperationKind, RequestId, Runtime},
+    error,
     guest::{GuestCall, GuestOperation, GuestReply},
     host::StateLayout,
     ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, RemoveRequest, SnapshotRequest},
-    runs::RunError,
     store::{ControllerStore, StoreError},
 };
 
@@ -242,8 +242,8 @@ fn execute(
     match crate::guest::execute(Path::new("/nonexistent"), store, node, call, now) {
         Ok(GuestReply::Ledger(reply)) => Ok(reply),
         Ok(_) => Err(StoreError::Conflict("unexpected reply".into())),
-        Err(RunError::Store(error)) => Err(error),
-        Err(RunError::Io(error)) => Err(StoreError::Io(error)),
+        Err(error::Error::Store(error)) => Err(error),
+        Err(error) => Err(StoreError::Io(error.into())),
     }
 }
 

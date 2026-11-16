@@ -18,7 +18,7 @@ use crate::{
         AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId,
         WorkspaceGrantId,
     },
-    error::BoundaryError,
+    error::Error,
     node::Capability,
     runtime::Channel,
     store::ControllerStore,
@@ -279,7 +279,7 @@ where
             .await
             .map_err(io::Error::other)?
             .to_bytes();
-        return Err(BoundaryError::response(status.as_u16(), &body));
+        return Err(Error::response(status.as_u16(), &body).into());
     }
     Ok(Box::new(TokioIo::new(
         hyper::upgrade::on(&mut response)

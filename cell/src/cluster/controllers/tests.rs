@@ -13,7 +13,7 @@ use crate::{
     domain::{InstanceSpec, RequestId},
     host::StateLayout,
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
-    store::{ControllerStore, NOT_LEADER, StoreError},
+    store::{ControllerStore, StoreError},
     testing::free_address,
 };
 
@@ -217,10 +217,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
         json!("stale"),
         Some(lease.token),
     );
-    assert!(
-        matches!(refused, Err(StoreError::Busy(NOT_LEADER))),
-        "{refused:?}"
-    );
+    assert!(matches!(refused, Err(StoreError::NotLeader)), "{refused:?}");
     wait(|| Ok(entries(a.store()?).is_ok_and(|e| e == expected))).await?;
     assert!(!a.store()?.is_leader());
     for controller in [&mut a, &mut b, &mut c] {

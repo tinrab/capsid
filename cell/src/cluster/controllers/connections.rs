@@ -20,7 +20,7 @@ use tokio_rustls::TlsConnector;
 use super::{BODY_LIMIT, credentials, peer_info};
 use crate::{
     cluster::{Identity, pki, transport},
-    error::BoundaryError,
+    error::Error,
     host,
 };
 
@@ -71,7 +71,7 @@ fn finish(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(key, sender);
     if status != StatusCode::OK {
-        return Err(BoundaryError::response(status.as_u16(), &bytes));
+        return Err(Error::response(status.as_u16(), &bytes).into());
     }
     Ok(bytes.to_vec())
 }

@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     api::control::dispatch,
     domain::{NamedCreation, ObservedState, ResourceLimits, Runtime},
+    error::Category,
     host::StateLayout,
     preparation::ImageJobs,
     pruning::Pruner,
@@ -100,7 +101,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         &mut management,
         None,
     )
-    .map_err(|error| io::Error::other(error.1))?;
+    .map_err(io::Error::from)?;
     let retry: Creation = serde_json::from_value(result)?;
     assert_eq!(retry.instance.id, original.instance.id);
     assert_eq!(retry.operation.id, original.operation.id);
@@ -215,7 +216,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         &mut management,
         None,
     )
-    .map_err(|error| io::Error::other(error.1))?;
+    .map_err(io::Error::from)?;
     let retry: Creation = serde_json::from_value(value)?;
     assert_eq!(retry.instance.id, original.instance.id);
     assert_eq!(retry.operation.id, original.operation.id);
@@ -235,10 +236,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         &mut management,
         None,
     );
-    assert!(matches!(
-        busy,
-        Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, _))
-    ));
+    assert!(busy.is_err_and(|error| error.category() == Category::Busy));
     let changed = RunSpec {
         template: None,
         restart: Default::default(),
@@ -262,7 +260,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         &mut management,
         None,
     );
-    assert!(matches!(conflict, Err(ApiError(StatusCode::CONFLICT, _))));
+    assert!(conflict.is_err_and(|error| error.category() == Category::Conflict));
     assert!(store.list()?.is_empty());
     Ok(())
 }

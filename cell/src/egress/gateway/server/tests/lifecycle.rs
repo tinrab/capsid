@@ -12,7 +12,6 @@ use crate::{
         gateway::Authorized,
         grants::{Handle, Issue, Scope, State, Usage},
     },
-    error::BoundaryError,
     store::ControllerStore,
 };
 
@@ -29,9 +28,7 @@ impl Authority for AuthorityStore {
         if matches!(action, Action::Check | Action::Renew { .. }) {
             self.checks.fetch_add(1, Ordering::Relaxed);
         }
-        let response = lock(&self.store)?
-            .egress_request(&self.handle, action, 1000)
-            .map_err(|error| BoundaryError::from(error).into_io())?;
+        let response = lock(&self.store)?.egress_request(&self.handle, action, 1000)?;
         Ok(Authorized {
             sent_at: Instant::now(),
             response,

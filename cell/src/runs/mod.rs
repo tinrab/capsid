@@ -1,7 +1,6 @@
 use std::{io, path::Path};
 
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use crate::{
     cluster::{self, private_services},
@@ -9,6 +8,7 @@ use crate::{
         NamedCreation, NodeId, PullPolicy, RequestId, RunIntent, RunSource, RunSpec, RunStage,
         RunState,
     },
+    error::{Category, Error},
     fault,
     host::IgnoreNotFound,
     image,
@@ -29,15 +29,7 @@ pub enum RunResponse {
     Pending(Box<RunIntent>),
 }
 
-#[derive(Debug, Error)]
-pub(crate) enum RunError {
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error(transparent)]
-    Io(#[from] io::Error),
-}
-
-pub(crate) fn status(store: &ControllerStore, request: RequestId) -> Result<RunResponse, RunError> {
+pub(crate) fn status(store: &ControllerStore, request: RequestId) -> Result<RunResponse, Error> {
     if let Some(creation) = store.creation(request)? {
         return Ok(RunResponse::Created(Box::new(creation)));
     }
@@ -48,10 +40,7 @@ pub(crate) fn status(store: &ControllerStore, request: RequestId) -> Result<RunR
     Ok(RunResponse::Pending(Box::new(intent)))
 }
 
-pub(crate) fn cancel(
-    store: &mut ControllerStore,
-    request: RequestId,
-) -> Result<RunIntent, RunError> {
+pub(crate) fn cancel(store: &mut ControllerStore, request: RequestId) -> Result<RunIntent, Error> {
     if let Some(creation) = store.creation(request)? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -71,7 +60,7 @@ fn local_capacity(
     store: &ControllerStore,
     request: RequestId,
     spec: &crate::domain::InstanceSpec,
-) -> Result<bool, RunError> {
+) -> Result<bool, Error> {
     if fault::run_blocked(root, "run_capacity", request)? {
         return Ok(false);
     }
@@ -97,7 +86,7 @@ fn try_create(
     input: NamedCreation,
     spec: crate::domain::InstanceSpec,
     target: Option<NodeId>,
-) -> Result<Option<Creation>, RunError> {
+) -> Result<Option<Creation>, Error> {
     if let Some(node) = target {
         worker.validate_image(&spec)?;
         let candidates = match cluster::placement_candidates(root, &Default::default()) {
@@ -130,7 +119,7 @@ pub(crate) fn start(
     request: RequestId,
     run: RunSpec,
     target: Option<NodeId>,
-) -> Result<RunResponse, RunError> {
+) -> Result<RunResponse, Error> {
     if let Some(creation) = store.creation_for_run(request, &run)? {
         if creation.instance.worker != target {
             return Err(
@@ -285,7 +274,7 @@ pub(crate) fn poll(
     store: &mut ControllerStore,
     images: &ImageJobs,
     pulls: &mut PullJobs,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     for intent in store.pending_runs()? {
         if store.workload_launch(intent.request_id)? {
             continue;
@@ -295,11 +284,12 @@ pub(crate) fn poll(
                 store.advance_run(intent.request_id, RunState::Pending { stage })?;
             }
             Ok(None) => {}
-            Err(RunError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(RunError::Store(error @ StoreError::Sqlite(_)))
-            | Err(RunError::Store(error @ StoreError::Json(_)))
-            | Err(RunError::Store(error @ StoreError::Io(_)))
-            | Err(RunError::Store(error @ StoreError::Authority(_))) => return Err(error.into()),
+            Err(error)
+                if !matches!(error, Error::Store(_)) && error.category() == Category::Busy => {}
+            Err(Error::Store(error @ StoreError::Sqlite(_)))
+            | Err(Error::Store(error @ StoreError::Json(_)))
+            | Err(Error::Store(error @ StoreError::Io(_)))
+            | Err(Error::Store(error @ StoreError::Authority(_))) => return Err(error.into()),
             Err(error) => {
                 store.advance_run(
                     intent.request_id,
@@ -320,7 +310,7 @@ fn advance(
     images: &ImageJobs,
     pulls: &mut PullJobs,
     intent: &RunIntent,
-) -> Result<Option<RunStage>, RunError> {
+) -> Result<Option<RunStage>, Error> {
     if fault::run_blocked(root, "run_accepted", intent.request_id)? {
         return Ok(Some(RunStage::Queued));
     }

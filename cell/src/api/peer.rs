@@ -7,14 +7,14 @@ use axum::{
     response::Response,
 };
 
-use super::{ApiError, ApiState};
+use super::{ApiState, Error};
 use crate::{client::PEER_DATA_UPGRADE, domain::NodeId};
 
 pub(crate) async fn data(
     State(state): State<ApiState>,
     Path((node, peer)): Path<(NodeId, cell_p2p::PeerId)>,
     mut request: axum::extract::Request,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Error> {
     if request
         .headers()
         .get("upgrade")
@@ -29,20 +29,14 @@ pub(crate) async fn data(
                     .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
             })
     {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "peer data requires its versioned HTTP upgrade".into(),
+        return Err(Error::invalid(
+            "peer data requires its versioned HTTP upgrade",
         ));
     }
 
     let permit = Arc::clone(&state.sessions)
         .try_acquire_owned()
-        .map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "streaming attachment limit reached".into(),
-            )
-        })?;
+        .map_err(|_| Error::busy("streaming attachment limit reached"))?;
     let upgrade = hyper::upgrade::on(&mut request);
     state
         .cluster

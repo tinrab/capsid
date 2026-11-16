@@ -1,13 +1,13 @@
 use crate::{
     domain::ObservedState,
+    error::Error,
     host,
-    runs::RunError,
     store::{ControllerStore, StoreError, job_groups::Observation},
     worker::Worker,
     workload::Lifecycle,
 };
 
-pub(crate) fn poll(worker: &Worker, store: &mut ControllerStore) -> Result<(), RunError> {
+pub(crate) fn poll(worker: &Worker, store: &mut ControllerStore) -> Result<(), Error> {
     let mut observations = Vec::new();
     for member in store.group_memberships()? {
         let mut workload = store.workload(&member.workload.to_string())?;

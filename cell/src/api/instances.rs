@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Action, ApiError, ApiState, CopyRequest, CopyTarget, CreateRequest, ExecRequest,
+    Action, ApiState, CopyRequest, CopyTarget, CreateRequest, Error, ExecRequest,
     ExecSessionRequest, GuestEndpoint, MutationRequest, PeerSocket, RunRequest, StartReply,
     VERSION, attachments, client_disconnected, encode, files, transfer,
 };
@@ -48,18 +48,18 @@ pub(crate) async fn health(State(state): State<ApiState>) -> Json<Value> {
 pub(crate) async fn volume_create(
     State(s): State<ApiState>,
     Json(request): Json<crate::volume::CreateRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::VolumeCreate(request)).await
 }
 
-pub(crate) async fn volume_list(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn volume_list(State(s): State<ApiState>) -> Result<Json<Value>, Error> {
     s.call(Action::Volumes).await
 }
 
 pub(crate) async fn volume_inspect(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::Volume(target)).await
 }
 
@@ -67,7 +67,7 @@ pub(crate) async fn volume_remove(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<crate::volume::RemoveRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::VolumeRemove(target, request.request_id))
         .await
 }
@@ -76,50 +76,50 @@ pub(crate) async fn create(
     State(s): State<ApiState>,
     headers: HeaderMap,
     Json(v): Json<CreateRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::Create(v, transfer(&headers)?)).await
 }
 
 pub(crate) async fn run_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::RunStatus(id)).await
 }
 
 pub(crate) async fn cancel_run(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::CancelRun(id)).await
 }
 
 pub(crate) async fn run(
     State(state): State<ApiState>,
     Json(request): Json<RunRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::Run(request)).await
 }
 
-pub(crate) async fn list(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn list(State(s): State<ApiState>) -> Result<Json<Value>, Error> {
     s.call(Action::List).await
 }
 
 pub(crate) async fn deploy_workload(
     State(s): State<ApiState>,
     Json(request): Json<DeployRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::Deploy(request)).await
 }
 
-pub(crate) async fn workload_list(State(s): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn workload_list(State(s): State<ApiState>) -> Result<Json<Value>, Error> {
     s.call(Action::Workloads).await
 }
 
 pub(crate) async fn workload_inspect(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::Workload(target)).await
 }
 
@@ -127,28 +127,28 @@ pub(crate) async fn workload_remove(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<crate::workload::RemoveRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::WorkloadRemove(target, request)).await
 }
 
 pub(crate) async fn workload_revisions(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::WorkloadRevisions(target)).await
 }
 
 pub(crate) async fn job_runs(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::JobRuns(target)).await
 }
 
 pub(crate) async fn job_run(
     State(s): State<ApiState>,
     Path((target, run)): Path<(String, JobRunId)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::JobRun(target, run)).await
 }
 
@@ -156,7 +156,7 @@ pub(crate) async fn job_retry(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<RetryRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::JobRetry(target, request)).await
 }
 
@@ -164,7 +164,7 @@ pub(crate) async fn workload_rollback(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<RollbackRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::WorkloadRollback(target, request)).await
 }
 
@@ -172,7 +172,7 @@ pub(crate) async fn workload_scale(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<ScaleRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::WorkloadScale(target, request)).await
 }
 
@@ -180,14 +180,14 @@ pub(crate) async fn workload_autoscale(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<crate::autoscale::Mutation>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::Autoscale(target, request)).await
 }
 
 pub(crate) async fn autoscale_queue(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::AutoscaleQueue(target)).await
 }
 
@@ -195,7 +195,7 @@ pub(crate) async fn autoscale_queue_mutation(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<crate::autoscale::queue::Mutation>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::AutoscaleQueueMutation(target, request))
         .await
 }
@@ -204,21 +204,21 @@ pub(crate) async fn autoscale_queue_report(
     State(s): State<ApiState>,
     Path(target): Path<String>,
     Json(report): Json<Report>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::AutoscaleQueueReport(target, report)).await
 }
 
 pub(crate) async fn inspect(
     State(s): State<ApiState>,
     Path(v): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::Get(v)).await
 }
 
 pub(crate) async fn operation(
     State(s): State<ApiState>,
     Path(v): Path<OperationId>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::Operation(v)).await
 }
 
@@ -226,7 +226,7 @@ pub(crate) async fn stop(
     State(s): State<ApiState>,
     Path(v): Path<String>,
     Json(r): Json<MutationRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::Mutation(v, r, OperationKind::Stop)).await
 }
 
@@ -234,21 +234,20 @@ pub(crate) async fn start(
     State(s): State<ApiState>,
     Path(mut target): Path<String>,
     Json(request): Json<MutationRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let reply: StartReply =
             serde_json::from_value(s.call(Action::Start(target, request.clone())).await?.0)
-                .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+                .map_err(|error| Error::internal("invalid start reply").with_source(error))?;
         match reply {
             StartReply::Accepted { operation } => return encode(operation).map(Json),
             StartReply::Waiting { instance } => target = instance.to_string(),
         }
 
         if tokio::time::Instant::now() >= deadline {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "previous attempt cleanup is pending; retry the original start request".into(),
+            return Err(Error::conflict(
+                "previous attempt cleanup is pending; retry the original start request",
             ));
         }
 
@@ -259,14 +258,14 @@ pub(crate) async fn start(
 pub(crate) async fn attempts(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::Attempts(target, None)).await
 }
 
 pub(crate) async fn attempt(
     State(s): State<ApiState>,
     Path((target, attempt)): Path<(String, AttemptId)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::Attempts(target, Some(attempt))).await
 }
 
@@ -274,7 +273,7 @@ pub(crate) async fn remove(
     State(s): State<ApiState>,
     Path(v): Path<String>,
     Json(r): Json<MutationRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     s.call(Action::Mutation(v, r, OperationKind::Remove)).await
 }
 
@@ -283,7 +282,7 @@ pub(crate) async fn exec(
     Path(v): Path<String>,
     headers: HeaderMap,
     Json(r): Json<ExecRequest>,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Error> {
     reject_internal(r.request_id)?;
     let selection = s
         .attachment_target(v, r.expected_attempt, Purpose::Command)
@@ -305,7 +304,7 @@ pub(crate) async fn exec_session(
     Path(target): Path<String>,
     headers: HeaderMap,
     Json(request): Json<ExecSessionRequest>,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Error> {
     reject_internal(request.request_id)?;
     let selection = state
         .attachment_target(target, request.expected_attempt, Purpose::Command)
@@ -325,11 +324,10 @@ pub(crate) async fn exec_session(
         .await
 }
 
-fn reject_internal(request: RequestId) -> Result<(), ApiError> {
+fn reject_internal(request: RequestId) -> Result<(), Error> {
     if request.is_internal() {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "request ID belongs to an automatic restart operation".into(),
+        return Err(Error::conflict(
+            "request ID belongs to an automatic restart operation",
         ));
     }
     Ok(())
@@ -349,13 +347,8 @@ pub(crate) async fn session_attach(
     Path((target, id)): Path<(String, RequestId)>,
     Query(query): Query<SessionQuery>,
     mut request: axum::extract::Request,
-) -> Result<Response, ApiError> {
-    let peer = peer.ok_or_else(|| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "cannot retain streaming client socket identity".into(),
-        )
-    })?;
+) -> Result<Response, Error> {
+    let peer = peer.ok_or_else(|| Error::busy("cannot retain streaming client socket identity"))?;
     let upgrade = request
         .headers()
         .get("upgrade")
@@ -371,20 +364,14 @@ pub(crate) async fn session_attach(
                 .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
         })
     {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "streaming exec requires a cell-exec-v1 HTTP upgrade".into(),
+        return Err(Error::invalid(
+            "streaming exec requires a cell-exec-v1 HTTP upgrade",
         ));
     }
 
     let permit = Arc::clone(&state.sessions)
         .try_acquire_owned()
-        .map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "streaming attachment limit reached".into(),
-            )
-        })?;
+        .map_err(|_| Error::busy("streaming attachment limit reached"))?;
     let selection = state
         .attachment_target(target.clone(), query.attempt, Purpose::Command)
         .await?;
@@ -431,10 +418,7 @@ pub(crate) async fn session_attach(
             running: true,
         } = selection
         else {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "attachment requires a running instance".into(),
-            ));
+            return Err(Error::conflict("attachment requires a running instance"));
         };
         let endpoint = GuestEndpoint {
             channel,
@@ -510,15 +494,10 @@ pub(crate) async fn copy_files(
     axum::extract::ConnectInfo(PeerSocket(peer)): axum::extract::ConnectInfo<PeerSocket>,
     Path(target): Path<String>,
     mut request: axum::extract::Request,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Error> {
     use cell_protocol::copy::{self, Ack, Response as CopyResponse};
     let proxy = attachments::accepts_proxy(request.headers());
-    let peer = peer.ok_or_else(|| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "cannot retain file-copy client socket identity".into(),
-        )
-    })?;
+    let peer = peer.ok_or_else(|| Error::busy("cannot retain file-copy client socket identity"))?;
     let upgrade = request
         .headers()
         .get("upgrade")
@@ -534,37 +513,28 @@ pub(crate) async fn copy_files(
                 .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
         })
     {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "file copy requires a cell-files-v1 HTTP upgrade".into(),
+        return Err(Error::invalid(
+            "file copy requires a cell-files-v1 HTTP upgrade",
         ));
     }
 
-    let permit = Arc::clone(&state.copies).try_acquire_owned().map_err(|_| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "file-copy concurrency limit reached".into(),
-        )
-    })?;
+    let permit = Arc::clone(&state.copies)
+        .try_acquire_owned()
+        .map_err(|_| Error::busy("file-copy concurrency limit reached"))?;
     let upgrade = hyper::upgrade::on(&mut request);
     let bytes = tokio::time::timeout(
         Duration::from_secs(2),
         axum::body::to_bytes(request.into_body(), cell_protocol::MAX_FRAME_BYTES),
     )
     .await
-    .map_err(|_| {
-        ApiError(
-            StatusCode::REQUEST_TIMEOUT,
-            "copy request body timed out".into(),
-        )
-    })?
-    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+    .map_err(|_| Error::timed_out("copy request body timed out"))?
+    .map_err(|error| Error::invalid("invalid copy request body").with_source(error))?;
     let request: CopyRequest = serde_json::from_slice(&bytes)
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+        .map_err(|error| Error::invalid("invalid copy request").with_source(error))?;
     request
         .action
         .validate()
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+        .map_err(|error| Error::invalid("invalid copy request").with_source(error))?;
     let mut selected = target;
     let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let endpoint = loop {
@@ -633,9 +603,8 @@ pub(crate) async fn copy_files(
             CopyTarget::Running { endpoint } => break endpoint,
             CopyTarget::Waiting { instance } => {
                 if tokio::time::Instant::now() >= wait_deadline {
-                    return Err(ApiError(
-                        StatusCode::CONFLICT,
-                        "application VM termination is still pending; copy has not started".into(),
+                    return Err(Error::conflict(
+                        "application VM termination is still pending; copy has not started",
                     ));
                 }
 
@@ -758,7 +727,7 @@ pub(crate) async fn exec_status(
     Path((v, id)): Path<(String, RequestId)>,
     headers: HeaderMap,
     Query(query): Query<SessionQuery>,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Error> {
     let action = cell_protocol::GuestAction::ExecStatus {
         exec_id: id.to_string(),
     };
@@ -815,7 +784,7 @@ pub(crate) async fn logs(
     Path(v): Path<String>,
     headers: HeaderMap,
     Query(q): Query<LogQuery>,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Error> {
     match s
         .attachment_target(
             v.clone(),
@@ -889,17 +858,14 @@ pub(crate) async fn import(
     Path(v): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     let transfer = transfer(&headers)?.unwrap_or_default();
     let response_id = v.clone();
     let root = Arc::clone(&s.root);
     let cache = s.cache.clone();
-    let permit = Arc::clone(&s.uploads).try_acquire_owned().map_err(|_| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "cache transfer concurrency limit reached".to_owned(),
-        )
-    })?;
+    let permit = Arc::clone(&s.uploads)
+        .try_acquire_owned()
+        .map_err(|_| Error::busy("cache transfer concurrency limit reached"))?;
     tokio::task::spawn_blocking(move || -> io::Result<()> {
         let _permit = permit;
         let (objects, manifest) =

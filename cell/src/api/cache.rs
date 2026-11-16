@@ -6,10 +6,10 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{Action, ApiError, ApiState};
+use super::{Action, ApiState, Error};
 use crate::domain::{PreparationId, TransferId};
 
-pub(crate) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
     let cache = state.cache;
     let usage = tokio::task::spawn_blocking(move || cache.lock()?.usage())
         .await
@@ -20,28 +20,28 @@ pub(crate) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<Va
 pub(crate) async fn release_transfer(
     State(state): State<ApiState>,
     Path(id): Path<TransferId>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     tokio::task::spawn_blocking(move || state.cache.lock()?.consume(id))
         .await
         .map_err(io::Error::other)??;
     Ok(Json(serde_json::json!({"released":id})))
 }
 
-pub(crate) async fn image_list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn image_list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
     state.call(Action::Images).await
 }
 
 pub(crate) async fn image_inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::Image(name)).await
 }
 
 pub(crate) async fn preparation(
     State(state): State<ApiState>,
     Path(id): Path<PreparationId>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::Preparation(id)).await
 }
 

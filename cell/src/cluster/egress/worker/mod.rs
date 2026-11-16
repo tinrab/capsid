@@ -34,7 +34,7 @@ use crate::{
         gateway,
         grants::{Handle, Scope},
     },
-    error::{BoundaryError, Category},
+    error::{Category, Error},
     versions,
 };
 
@@ -217,11 +217,11 @@ impl Source {
                         && let Some(code) = Category::retained(&error)
                         && code.is_terminal_startup_rejection()
                     {
-                        return Err(BoundaryError::new(
+                        return Err(Error::new(
                             code,
                             format!("restricted network authority rejected launch ({code:?})"),
                         )
-                        .into_io());
+                        .into());
                     }
                 }
                 Err(oneshot::error::TryRecvError::Closed) => {}

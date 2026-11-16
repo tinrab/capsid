@@ -11,7 +11,7 @@ use cell::{
         Attempt, AttemptId, Instance, InstanceSpec, Isolation, ObservedState, Operation,
         OperationKind, OperationState, RequestId, ResourceLimits, RunSpec, RunState, StartupStage,
     },
-    error::{BoundaryError, Category},
+    error::{Category, Error},
     store::Creation,
 };
 use cell_protocol::{ExecState, ExitOutcome, GuestResult};
@@ -707,16 +707,13 @@ pub(crate) async fn wait_operation(
                     {
                         return Err(startup_error(stage, &reason, observed_code.or(code)));
                     }
-                    return Err(BoundaryError::new(
+                    return Err(Error::new(
                         code.unwrap_or(Category::Internal),
                         format!("instance launch failed: {reason}"),
                     )
-                    .into_io());
+                    .into());
                 }
-                return Err(
-                    BoundaryError::new(code.unwrap_or(Category::Internal), reason.clone())
-                        .into_io(),
-                );
+                return Err(Error::new(code.unwrap_or(Category::Internal), reason.clone()).into());
             }
             OperationState::Pending => {}
         }
@@ -850,11 +847,11 @@ pub(crate) fn startup_failure(stage: StartupStage, reason: &str) -> String {
 }
 
 fn startup_error(stage: StartupStage, reason: &str, code: Option<Category>) -> io::Error {
-    BoundaryError::new(
+    Error::new(
         code.unwrap_or(Category::Internal),
         startup_failure(stage, reason),
     )
-    .into_io()
+    .into()
 }
 
 pub(crate) fn exit_code(outcome: ExitOutcome) -> ExitCode {

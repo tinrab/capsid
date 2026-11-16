@@ -143,9 +143,7 @@ impl Authority for Fixture {
             .lock()
             .map_err(|_| io::Error::other("fixture authority poisoned"))?;
         let now_millis = now()?;
-        let response = store
-            .egress_request(&self.handle, action, now_millis)
-            .map_err(|error| cell::error::BoundaryError::from(error).into_io())?;
+        let response = store.egress_request(&self.handle, action, now_millis)?;
         let mut loss = self
             .loss
             .lock()

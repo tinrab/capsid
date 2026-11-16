@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, io, path::Path};
 use crate::{
     cluster,
     domain::{NamedCreation, PullPolicy, RequestId, RevisionId, RunSource, RunStage},
+    error::Error,
     fault,
     host::IgnoreNotFound,
     image,
@@ -10,7 +11,6 @@ use crate::{
     pruning::Roots,
     pull::{PullJobs, PullRequest, PullState},
     reason,
-    runs::RunError,
     storage::ArtifactCache,
     store::{ControllerStore, Creation, StoreError},
     template::files,
@@ -25,7 +25,7 @@ pub(crate) fn select_template(
     worker: &Worker,
     store: &ControllerStore,
     definition: &super::Spec,
-) -> Result<Option<RunSource>, RunError> {
+) -> Result<Option<RunSource>, Error> {
     definition.validate()?;
     let super::Source::Template(target) = &definition.source else {
         return Ok(None);
@@ -49,7 +49,7 @@ pub(crate) fn poll(
     store: &mut ControllerStore,
     images: &ImageJobs,
     pulls: &mut PullJobs,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     for source in store.revision_sources()? {
         if !matches!(
             source.state,
@@ -68,9 +68,9 @@ pub(crate) fn poll(
         }
         match advance(root, store, images, pulls, &revision, &source) {
             Ok(()) => {}
-            Err(RunError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(
-                error @ RunError::Store(
+                error @ Error::Store(
                     StoreError::Sqlite(_)
                     | StoreError::Json(_)
                     | StoreError::Io(_)
@@ -95,7 +95,7 @@ fn pin(
     revision: &Revision,
     source: &Acquisition,
     image: PreparedRecord,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     let mut resolved =
         image::resolve_run(&revision.spec.run(revision.id), &image.id, &image.defaults)
             .map_err(io::Error::other)?;
@@ -119,7 +119,7 @@ fn advance(
     pulls: &mut PullJobs,
     revision: &Revision,
     source: &Acquisition,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     let selected = match &source.state {
         AcquisitionState::Queued => {
             let _guard = ArtifactCache::open(root).try_lock()?;
@@ -271,7 +271,7 @@ pub(crate) fn launch(
     request: RequestId,
     replacement: bool,
     identity: &BTreeMap<String, String>,
-) -> Result<Option<Creation>, RunError> {
+) -> Result<Option<Creation>, Error> {
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{request}");
     run.environment.extend(identity.clone());

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     cluster::dispatch::EXECUTION_BODY_LIMIT,
-    error::Category,
+    error::{self, Category},
     guest::{GuestReply, attach, decide_waiting},
     host,
     store::NOT_LEADER,
@@ -16,7 +16,7 @@ use std::{convert::Infallible, io, sync::Arc, time::Duration};
 
 use axum::{
     body::Bytes,
-    http::{Method, Request, Response, StatusCode},
+    http::{HeaderValue, Method, Request, Response, StatusCode},
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -63,12 +63,15 @@ pub(crate) async fn handle(
 
     if !context.leading {
         // Only the leading controller serves nodes; followers replicate.
-        let body = match &context.leader {
-            Some(leader) => format!("{}{}{leader}", NOT_LEADER, client::LEADER_HINT),
-            None => NOT_LEADER.to_owned(),
-        };
-        let mut response = Response::new(Full::new(Bytes::from(body)));
-        *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+        let mut response = Response::new(Full::new(Bytes::from_static(NOT_LEADER.as_bytes())));
+        *response.status_mut() = StatusCode::MISDIRECTED_REQUEST;
+        if let Some(leader) = context
+            .leader
+            .as_deref()
+            .and_then(|leader| HeaderValue::from_str(leader).ok())
+        {
+            response.headers_mut().insert(client::LEADER_HEADER, leader);
+        }
         return Ok(response);
     }
 
@@ -77,10 +80,9 @@ pub(crate) async fn handle(
         let (status, bytes) = outcome(result);
         let mut response = Response::new(Full::new(Bytes::from(bytes)));
         *response.status_mut() = status;
-        response.headers_mut().insert(
-            "content-type",
-            axum::http::HeaderValue::from_static("application/json"),
-        );
+        response
+            .headers_mut()
+            .insert("content-type", HeaderValue::from_static("application/json"));
         return Ok(response);
     }
 
@@ -431,7 +433,7 @@ pub(crate) async fn handle(
     *response.status_mut() = status;
     response.headers_mut().insert(
         "content-type",
-        axum::http::HeaderValue::from_static(
+        HeaderValue::from_static(
             if (artifact || credential_response) && status == StatusCode::OK {
                 "application/octet-stream"
             } else {
@@ -440,14 +442,12 @@ pub(crate) async fn handle(
         ),
     );
     if credential_response {
-        response.headers_mut().insert(
-            "x-cell-credential-version",
-            axum::http::HeaderValue::from_static("1"),
-        );
-        response.headers_mut().insert(
-            "cache-control",
-            axum::http::HeaderValue::from_static("no-store"),
-        );
+        response
+            .headers_mut()
+            .insert("x-cell-credential-version", HeaderValue::from_static("1"));
+        response
+            .headers_mut()
+            .insert("cache-control", HeaderValue::from_static("no-store"));
     }
     Ok(response)
 }
@@ -725,6 +725,10 @@ fn require_peer(peer: Option<String>) -> io::Result<String> {
 fn outcome(result: io::Result<Vec<u8>>) -> (StatusCode, Vec<u8>) {
     match result {
         Ok(bytes) => (StatusCode::OK, bytes),
+        Err(error) if error::leader(&error).is_some() => (
+            StatusCode::MISDIRECTED_REQUEST,
+            error.to_string().into_bytes(),
+        ),
         Err(error) => (
             StatusCode::from_u16(Category::from_io(&error).status())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),

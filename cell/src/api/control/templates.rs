@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, ApiError, encode},
+    api::{Action, Error, encode},
     domain::{DesiredState, ObservedState},
     storage::ArtifactCache,
     store::StoreError,
@@ -12,7 +12,7 @@ use crate::{
     worker::IntentStore,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners {
         root,
         worker,

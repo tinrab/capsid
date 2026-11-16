@@ -1,7 +1,10 @@
 use std::error::Error;
 
 use super::*;
-use crate::domain::{AgentId, AgentTag, CleanupState, NodeId, ObservedState, PendingReason};
+use crate::{
+    domain::{AgentId, AgentTag, CleanupState, NodeId, ObservedState, PendingReason},
+    error,
+};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -94,9 +97,9 @@ fn test_explicit_launch_rejections_preserve_categories_without_remote_diagnostic
         Category::QuotaExceeded,
     ] {
         let fixture = Fixture::new();
-        let error = BoundaryError::response(
+        let error = error::Error::response(
             code.status(),
-            &serde_json::to_vec(&BoundaryError::new(code, "sensitive upstream diagnostic"))?,
+            &serde_json::to_vec(&error::Error::new(code, "sensitive upstream diagnostic"))?,
         );
         fixture.inject(true, Err(io::Error::other(error)))?;
         let rejected = fixture
@@ -121,7 +124,7 @@ fn test_temporary_launch_errors_recover_the_same_request_after_backoff() -> Resu
         Category::Internal,
     ] {
         let mut fixture = Fixture::new();
-        fixture.inject(true, Err(BoundaryError::new(code, "temporary").into_io()))?;
+        fixture.inject(true, Err(error::Error::new(code, "temporary").into()))?;
         let key = fixture.work(true).key();
         let pending = fixture
             .source
@@ -159,7 +162,7 @@ fn test_cleanup_rejection_retains_work_until_positive_acknowledgement() -> Resul
     let key = fixture.work(false).key();
     fixture.inject(
         false,
-        Err(BoundaryError::new(Category::PermissionDenied, "stale session").into_io()),
+        Err(error::Error::new(Category::PermissionDenied, "stale session").into()),
     )?;
     assert!(fixture.source.poll(fixture.work(false)).is_err());
     {

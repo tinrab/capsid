@@ -18,8 +18,8 @@ use rusqlite::{
 };
 
 use super::{
-    AuthorityEpoch, CONTROLLER, HISTORY_TABLE, Leadership, NOT_LEADER, REGISTRY, Shared,
-    StoreError, invalid, shared,
+    AuthorityEpoch, CONTROLLER, HISTORY_TABLE, Leadership, REGISTRY, Shared, StoreError, invalid,
+    shared,
 };
 use crate::{
     controllers::Status,
@@ -351,7 +351,7 @@ impl Transaction<'_> {
             Ok(Proposal::Applied) => Ok(()),
             // Only the leader accepts changes; nothing changed, so the
             // caller may retry against the leader.
-            Ok(Proposal::NotLeader) => return Err(StoreError::Busy(NOT_LEADER)),
+            Ok(Proposal::NotLeader) => return Err(StoreError::NotLeader),
             Ok(Proposal::Rejected) => {
                 return Err(StoreError::Busy(
                     "controller state changed during the transaction; retry",

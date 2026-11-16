@@ -32,7 +32,7 @@ use cell_image::MAX_SOURCE_BYTES;
 
 use crate::{
     domain::{InstanceId, RequestId, TransferId},
-    error::BoundaryError,
+    error::Error,
     host,
     image::{self, PreparedImage},
 };
@@ -234,7 +234,7 @@ impl Client {
                             tokio::time::sleep(Duration::from_millis(50)).await;
                             continue;
                         }
-                        return Err(BoundaryError::response(status.as_u16(), &body));
+                        return Err(Error::response(status.as_u16(), &body).into());
                     }
 
                     if response
@@ -400,7 +400,7 @@ impl Client {
                         .map_err(io::Error::other)?
                         .to_bytes();
                     if !status.is_success() {
-                        return Err(BoundaryError::response(status.as_u16(), &bytes));
+                        return Err(Error::response(status.as_u16(), &bytes).into());
                     }
 
                     if delegated {

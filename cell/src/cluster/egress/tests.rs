@@ -584,7 +584,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
 #[test]
 fn test_enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another_request() -> Result
 {
-    use crate::error::{BoundaryError, Category};
+    use crate::error::{self, Category};
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let handle: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
@@ -606,11 +606,11 @@ fn test_enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another
         } else {
             let error = result.err().ok_or("over-capacity request was admitted")?;
             assert_eq!(Category::from_io(&error), Category::QuotaExceeded);
-            let forwarded = BoundaryError::response(
+            let forwarded = error::Error::response(
                 Category::from_io(&error).status(),
                 b"authority denied or unavailable",
             );
-            assert_eq!(Category::from_io(&forwarded), Category::QuotaExceeded);
+            assert_eq!(forwarded.category(), Category::QuotaExceeded);
         }
     }
     let grant = fixture.store.egress_grant(handle.grant)?;

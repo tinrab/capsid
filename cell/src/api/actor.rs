@@ -6,10 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::http::StatusCode;
 use serde_json::Value;
 
-use super::{Action, ApiError, Message, egress, pools};
+use super::{Action, Error, Message, egress, pools};
 use crate::{
     admission::Reservations,
     api::{
@@ -95,13 +94,13 @@ impl Actor {
                 reply,
             } => {
                 let selection = select(&self.store, &self.root, &target, attempt, purpose);
-                let _ = reply.send(selection.map_err(ApiError::from));
+                let _ = reply.send(selection);
             }
             Message::ManagementState { id, reply } => {
-                let _ = reply.send(self.management.state(id).map_err(ApiError::from));
+                let _ = reply.send(self.management.state(id).map_err(Error::from));
             }
             Message::ManagementClose { id, release, reply } => {
-                let _ = reply.send(self.management.close(id, release).map_err(ApiError::from));
+                let _ = reply.send(self.management.close(id, release).map_err(Error::from));
             }
             Message::Api { action, reply } => self.api(*action, reply),
             Message::Worker { request, reply } => {
@@ -129,11 +128,7 @@ impl Actor {
         }
     }
 
-    fn api(
-        &mut self,
-        action: Action,
-        reply: tokio::sync::oneshot::Sender<Result<Value, ApiError>>,
-    ) {
+    fn api(&mut self, action: Action, reply: tokio::sync::oneshot::Sender<Result<Value, Error>>) {
         let claim = match &action {
             Action::PoolClaim(_, request) => Some(request.request_id),
             _ => None,
@@ -144,10 +139,7 @@ impl Actor {
         }
 
         if claim.is_some() && self.pool_claims.full() {
-            let _ = reply.send(Err(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "pool reply queue is full".into(),
-            )));
+            let _ = reply.send(Err(Error::busy("pool reply queue is full")));
             return;
         }
 

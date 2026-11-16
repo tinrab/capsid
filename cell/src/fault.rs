@@ -9,7 +9,7 @@ use std::{
 use serde_json::{Value, json};
 
 #[cfg(feature = "fault-injection")]
-use crate::error::{BoundaryError, Category};
+use crate::error::{Category, Error};
 use crate::{
     domain::{AttemptId, RequestId, TransferId, WorkloadId},
     host,
@@ -228,11 +228,11 @@ pub(crate) async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> io:
             }
         };
         fault.reach(record(&attempt))?;
-        Err(BoundaryError::new(
+        Err(Error::new(
             code,
             "REJECTION_CANARY: raw controller diagnostic must not be persisted",
         )
-        .into_io())
+        .into())
     })
     .await
     .map_err(io::Error::other)?

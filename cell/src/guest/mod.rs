@@ -10,8 +10,8 @@ use tokio::time::Instant;
 use crate::{
     domain::{AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId},
     egress::gateway::proxy_address,
+    error::Error,
     ledger::{Commits, LedgerOperation, LedgerReply},
-    runs::RunError,
     store::{ControllerStore, StoreError},
     workload::{Spec, mib},
 };
@@ -155,7 +155,7 @@ pub(crate) fn execute(
     node: Option<NodeId>,
     call: &GuestCall,
     now_millis: u64,
-) -> Result<GuestReply, RunError> {
+) -> Result<GuestReply, Error> {
     let instance = store.get(&call.instance.to_string())?;
     if instance.worker != node
         || instance.attempt != call.attempt
@@ -217,11 +217,7 @@ pub(crate) async fn attach(
     }
 }
 
-fn brokers(
-    store: &ControllerStore,
-    instance: &Instance,
-    now_millis: u64,
-) -> Result<Value, RunError> {
+fn brokers(store: &ControllerStore, instance: &Instance, now_millis: u64) -> Result<Value, Error> {
     if instance.spec.egress.policy().is_none() {
         return Ok(json!([]));
     }

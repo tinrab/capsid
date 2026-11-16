@@ -70,7 +70,7 @@ use crate::{
         access::{PutRequest, Reference},
         grants::{CredentialRequest, OperationFilter, Request, RevokeRequest},
     },
-    error::{BoundaryError, Category},
+    error::Error,
     guest::GuestCall,
     job::RetryRequest,
     job_group::SubmitRequest,
@@ -80,9 +80,7 @@ use crate::{
     private_network::ConnectRequest,
     pruning::PruneRequest,
     pull::PullRequest,
-    runs::RunError,
     storage::ArtifactCache,
-    store::StoreError,
     supervisor::RuntimeMode,
     workload::{DeployRequest, RollbackRequest, ScaleRequest},
     workspace::{AttachRequest, DetachRequest, data::Source},
@@ -348,26 +346,26 @@ enum Action {
 enum Message {
     EgressCredential {
         request: CredentialRequest,
-        reply: oneshot::Sender<Result<crate::secrets::Value, ApiError>>,
+        reply: oneshot::Sender<Result<crate::secrets::Value, Error>>,
     },
     Attachment {
         target: String,
         attempt: Option<AttemptId>,
         purpose: Purpose,
-        reply: oneshot::Sender<Result<Selection, ApiError>>,
+        reply: oneshot::Sender<Result<Selection, Error>>,
     },
     ManagementState {
         id: AttemptId,
-        reply: oneshot::Sender<Result<crate::management::State, ApiError>>,
+        reply: oneshot::Sender<Result<crate::management::State, Error>>,
     },
     ManagementClose {
         id: AttemptId,
         release: bool,
-        reply: oneshot::Sender<Result<(), ApiError>>,
+        reply: oneshot::Sender<Result<(), Error>>,
     },
     Api {
         action: Box<Action>,
-        reply: oneshot::Sender<Result<Value, ApiError>>,
+        reply: oneshot::Sender<Result<Value, Error>>,
     },
     Worker {
         request: ControlRequest,
@@ -417,76 +415,34 @@ impl ExecutionHandle {
     }
 }
 
-fn encode(value: impl Serialize) -> Result<Value, ApiError> {
+fn encode(value: impl Serialize) -> Result<Value, Error> {
     serde_json::to_value(value)
-        .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+        .map_err(|error| Error::internal("API response encoding failed").with_source(error))
 }
 
-struct ApiError(StatusCode, String);
-
-impl IntoResponse for ApiError {
+impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        (
-            self.0,
-            Json(BoundaryError::new(
-                Category::from_status(self.0.as_u16()),
-                self.1,
-            )),
-        )
-            .into_response()
-    }
-}
-
-impl From<io::Error> for ApiError {
-    fn from(error: io::Error) -> Self {
-        let category = Category::from_io(&error);
-        Self(
-            StatusCode::from_u16(category.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            error.to_string(),
-        )
-    }
-}
-
-impl From<StoreError> for ApiError {
-    fn from(error: StoreError) -> Self {
-        let error = BoundaryError::from(error);
-        Self(
-            StatusCode::from_u16(error.code.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            error.error,
-        )
-    }
-}
-
-impl From<RunError> for ApiError {
-    fn from(error: RunError) -> Self {
-        match error {
-            RunError::Store(error) => error.into(),
-            RunError::Io(error) => error.into(),
-        }
+        let status = StatusCode::from_u16(self.category().status())
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        (status, Json(self)).into_response()
     }
 }
 
 impl ApiState {
     async fn control<R>(
         &self,
-        message: impl FnOnce(oneshot::Sender<Result<R, ApiError>>) -> Message,
-    ) -> Result<R, ApiError> {
+        message: impl FnOnce(oneshot::Sender<Result<R, Error>>) -> Message,
+    ) -> Result<R, Error> {
         let (reply, response) = oneshot::channel();
-        self.sender.try_send(message(reply)).map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "control queue is full or worker is unavailable".into(),
-            )
-        })?;
+        self.sender
+            .try_send(message(reply))
+            .map_err(|_| Error::busy("control queue is full or worker is unavailable"))?;
         response.await.map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "worker stopped before responding; mutation outcome may be uncertain".into(),
-            )
+            Error::busy("worker stopped before responding; mutation outcome may be uncertain")
         })?
     }
 
-    async fn call(&self, action: Action) -> Result<Json<Value>, ApiError> {
+    async fn call(&self, action: Action) -> Result<Json<Value>, Error> {
         self.control(|reply| Message::Api {
             action: Box::new(action),
             reply,
@@ -495,12 +451,12 @@ impl ApiState {
         .map(Json)
     }
 
-    async fn management_state(&self, id: AttemptId) -> Result<crate::management::State, ApiError> {
+    async fn management_state(&self, id: AttemptId) -> Result<crate::management::State, Error> {
         self.control(|reply| Message::ManagementState { id, reply })
             .await
     }
 
-    async fn management_close(&self, id: AttemptId, release: bool) -> Result<(), ApiError> {
+    async fn management_close(&self, id: AttemptId, release: bool) -> Result<(), Error> {
         self.control(|reply| Message::ManagementClose { id, release, reply })
             .await
     }

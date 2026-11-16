@@ -39,10 +39,11 @@ use crate::{
     client::{Attachment, Stream},
     domain::NodeId,
     egress::protection,
+    error,
     host::{self, StateLayout},
     node::Destination,
     reason,
-    store::{NOT_LEADER, Replicated},
+    store::Replicated,
 };
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -543,7 +544,7 @@ async fn start(
             }
             match take_leadership(&epoch_root, &epoch_identity) {
                 // A restarted controller can briefly believe it still leads.
-                Err(error) if error.to_string().contains(NOT_LEADER) => Ok(NonZeroU64::MIN),
+                Err(error) if error::leader(&error).is_some() => Ok(NonZeroU64::MIN),
                 result => result,
             }
         })
@@ -585,7 +586,7 @@ async fn start(
                     let (root,identity)=(Arc::clone(&context.root),Arc::clone(&context.identity));
                     match context.operations.run(move || take_leadership(&root,&identity)).await {
                         Ok(epoch)=>{ current.store(epoch.get(),Ordering::Release); leading=true; }
-                        Err(error) if error.to_string().contains(NOT_LEADER)=>{}
+                        Err(error) if error::leader(&error).is_some()=>{}
                         Err(error)=>eprintln!("controller leadership: {error}"),
                     }
                 }

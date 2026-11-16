@@ -1,16 +1,15 @@
-use axum::http::StatusCode;
 use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, ApiError, encode},
+    api::{Action, Error, encode},
     host::{self, StateLayout},
     private_network::Route,
     runtime::Channel,
     supervisor::SupervisorConfig,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners {
         root,
         worker,
@@ -28,10 +27,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             let config: SupervisorConfig =
                 host::read_json(&root.attempt(target.attempt).supervisor())?;
             if config.instance != target.id || config.attempt != target.attempt {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "private backend attempt changed".into(),
-                ));
+                return Err(Error::conflict("private backend attempt changed"));
             }
             encode(Route {
                 service,

@@ -286,7 +286,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
             conflicting,
             None
         ),
-        Err(RunError::Store(StoreError::Conflict(_)))
+        Err(Error::Store(StoreError::Conflict(_)))
     ));
     Ok(())
 }

@@ -21,10 +21,9 @@ use super::{
 };
 use crate::{
     domain::NodeId,
+    error::Error,
     host::{self, StateLayout},
-    store::{
-        ControllerStore, NOT_LEADER, Replicated, WorkerJournal, has_local_instances, prepare_join,
-    },
+    store::{ControllerStore, Replicated, WorkerJournal, has_local_instances, prepare_join},
 };
 
 pub(crate) const RAFT_PATH: &str = "/controller/v1/raft";
@@ -154,7 +153,7 @@ pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> io::Result<
     Endpoint::try_from(request.address)?;
     let controller = Replicated::open_registry(&root.controller_db()).map_err(io::Error::other)?;
     if !controller.leader() {
-        return Err(io::Error::new(io::ErrorKind::WouldBlock, NOT_LEADER));
+        return Err(Error::not_leader(None).into());
     }
 
     // Controllers reach each other over TCP, which libp2p control disables.

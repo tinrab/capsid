@@ -3,9 +3,9 @@ use std::{io, path::Path};
 use super::{ClaimState, Deadline, End, MemberState, State};
 use crate::{
     domain::{DesiredState, Instance, ObservedState, RunState},
+    error::Error,
     fault, host,
     host::StateLayout,
-    runs::RunError,
     store::ControllerStore,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
@@ -67,7 +67,7 @@ pub(crate) fn commit_claim(
     root: &Path,
     store: &mut ControllerStore,
     claim: super::Claim,
-) -> Result<super::Claim, RunError> {
+) -> Result<super::Claim, Error> {
     if let ClaimState::Reserved { ref selection } = claim.state {
         let now = host::boot_time()?;
         if selection.deadline.boot_id != now.boot_id || selection.deadline.reached_by(&now) {
@@ -89,11 +89,7 @@ pub(crate) fn commit_claim(
     Ok(claim)
 }
 
-pub(crate) fn poll(
-    root: &Path,
-    worker: &Worker,
-    store: &mut ControllerStore,
-) -> Result<(), RunError> {
+pub(crate) fn poll(root: &Path, worker: &Worker, store: &mut ControllerStore) -> Result<(), Error> {
     for record in store
         .pools()?
         .into_iter()
@@ -268,7 +264,7 @@ fn fail_member(
     store: &mut ControllerStore,
     target: &str,
     member: &super::Member,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     store.observe_pool_member(member, MemberState::Retiring)?;
     let current = store.pool(target)?;
     let mut next = current.clone();

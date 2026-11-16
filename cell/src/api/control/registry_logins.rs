@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
 
 use super::Owners;
-use crate::api::{Action, ApiError, encode};
+use crate::api::{Action, Error, encode};
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners { store, .. } = owners;
     match action {
         Action::RegistryLoginPut(login) => {

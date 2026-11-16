@@ -9,7 +9,7 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{Action, ApiError, ApiState};
+use super::{Action, ApiState, Error};
 use crate::{
     domain::WorkspaceAttachmentId,
     workspace::{AttachRequest, CreateRequest, DetachRequest, RemoveRequest, data::Source},
@@ -18,18 +18,18 @@ use crate::{
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(input): Json<CreateRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::WorkspaceCreate(input)).await
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
     state.call(Action::Workspaces).await
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::Workspace(target)).await
 }
 
@@ -37,14 +37,14 @@ pub(crate) async fn attach(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(input): Json<AttachRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::WorkspaceAttach(target, input)).await
 }
 
 pub(crate) async fn attachment(
     State(state): State<ApiState>,
     Path(id): Path<WorkspaceAttachmentId>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::WorkspaceAttachment(id)).await
 }
 
@@ -52,7 +52,7 @@ pub(crate) async fn detach(
     State(state): State<ApiState>,
     Path(id): Path<WorkspaceAttachmentId>,
     Json(input): Json<DetachRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::WorkspaceDetach(id, input)).await
 }
 
@@ -60,7 +60,7 @@ pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(input): Json<RemoveRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state
         .call(Action::WorkspaceRemove(target, input.request_id))
         .await
@@ -69,7 +69,7 @@ pub(crate) async fn remove(
 pub(crate) async fn data(
     State(state): State<ApiState>,
     mut request: axum::extract::Request,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Error> {
     use crate::workspace::data;
     data::require_upgrade(request.headers())?;
     let upgrade = hyper::upgrade::on(&mut request);
@@ -92,7 +92,7 @@ pub(crate) async fn data(
         let monitor = async {
             loop {
                 if let Err(error) = state.call(Action::WorkspaceDataCheck(source)).await {
-                    break Err::<(), ApiError>(error);
+                    break Err::<(), Error>(error);
                 }
 
                 tokio::time::sleep(Duration::from_secs(1)).await;

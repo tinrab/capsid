@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::{Action, ApiError, ApiState};
+use super::{Action, ApiState, Error};
 use crate::{
     domain::{AttemptId, RequestId},
     pool::{ClaimRequest, ClaimState, CreateRequest, End, MutationRequest},
@@ -18,18 +18,18 @@ use crate::{
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::PoolCreate(request)).await
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
     state.call(Action::Pools).await
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::Pool(target)).await
 }
 
@@ -37,7 +37,7 @@ pub(crate) async fn mutate(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<MutationRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::PoolMutate(target, request)).await
 }
 
@@ -45,11 +45,11 @@ pub(crate) async fn claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<ClaimRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::PoolClaim(target, request)).await
 }
 
-type Reply = oneshot::Sender<Result<Value, ApiError>>;
+type Reply = oneshot::Sender<Result<Value, Error>>;
 
 const MAX_PENDING_REPLIES: usize = 128;
 
@@ -116,14 +116,14 @@ impl Pending {
 pub(crate) async fn inspect_claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::PoolClaimLookup(target)).await
 }
 
 pub(crate) async fn cancel_claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::PoolClaimCancel(target)).await
 }
 
@@ -137,7 +137,7 @@ pub(crate) async fn release(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<Release>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state
         .call(Action::PoolRelease(target, request.expected_attempt))
         .await

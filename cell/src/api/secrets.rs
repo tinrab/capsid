@@ -2,11 +2,11 @@ use axum::{
     Json,
     body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::HeaderMap,
 };
 use serde_json::Value;
 
-use super::{Action, ApiError, ApiState};
+use super::{Action, ApiState, Error};
 use crate::{
     domain::RequestId,
     secrets::{self, EXPECTED_HEADER, REQUEST_HEADER, Reference},
@@ -24,12 +24,11 @@ pub(crate) async fn put(
     Path(name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     secrets::validate_name(&name)?;
     if !state.secret_key_configured {
-        return Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "managed secrets require daemon --secret-key-file".into(),
+        return Err(Error::busy(
+            "managed secrets require daemon --secret-key-file",
         ));
     }
 
@@ -38,30 +37,19 @@ pub(crate) async fn put(
         .and_then(|v| v.to_str().ok())
         != Some("application/octet-stream")
     {
-        return Err(ApiError(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "secret input requires application/octet-stream".into(),
+        return Err(Error::invalid(
+            "secret input requires application/octet-stream",
         ));
     }
 
     let request_id = header(&headers, REQUEST_HEADER)?
-        .ok_or_else(|| {
-            ApiError(
-                StatusCode::BAD_REQUEST,
-                "secret request ID is required".into(),
-            )
-        })?
+        .ok_or_else(|| Error::invalid("secret request ID is required"))?
         .parse::<RequestId>()
-        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid secret request ID".into()))?;
+        .map_err(|_| Error::invalid("invalid secret request ID"))?;
     let expected = header(&headers, EXPECTED_HEADER)?
         .map(str::parse)
         .transpose()
-        .map_err(|_| {
-            ApiError(
-                StatusCode::BAD_REQUEST,
-                "invalid expected secret reference".into(),
-            )
-        })?;
+        .map_err(|_| Error::invalid("invalid expected secret reference"))?;
     let value = secrets::Value::read_from(body.as_ref())?;
     state
         .call(Action::SecretPut(Put {
@@ -73,35 +61,28 @@ pub(crate) async fn put(
         .await
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a str>, ApiError> {
+fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a str>, Error> {
     let mut values = headers.get_all(name).iter();
     let value = values.next();
     if values.next().is_some() {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "duplicate secret request header".into(),
-        ));
+        return Err(Error::invalid("duplicate secret request header"));
     }
     value
         .map(|v| {
-            v.to_str().map_err(|_| {
-                ApiError(
-                    StatusCode::BAD_REQUEST,
-                    "invalid secret request header".into(),
-                )
-            })
+            v.to_str()
+                .map_err(|_| Error::invalid("invalid secret request header"))
         })
         .transpose()
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
     state.call(Action::Secrets).await
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     secrets::validate_name(&name)?;
     state.call(Action::Secret(name)).await
 }

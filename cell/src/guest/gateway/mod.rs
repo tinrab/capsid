@@ -29,7 +29,7 @@ use crate::{
     client::Client,
     cluster::{guest, sessions::Session},
     domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime},
-    error::{BoundaryError, Category},
+    error::{Category, Error},
     host,
     ledger::MAX_ENTRY_BYTES,
     supervisor::RuntimeMode,
@@ -296,7 +296,7 @@ fn respond(result: io::Result<Value>) -> Response<Full<Bytes>> {
             let category = Category::from_io(&error);
             let status = StatusCode::from_u16(category.status())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let body = serde_json::to_value(BoundaryError::new(category, error.to_string()))
+            let body = serde_json::to_value(Error::new(category, error.to_string()))
                 .unwrap_or(Value::Null);
             (status, body)
         }

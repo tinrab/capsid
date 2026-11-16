@@ -17,7 +17,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Action, ApiError, ApiState, GuestEndpoint, attachments};
+use super::{Action, ApiState, Error, GuestEndpoint, attachments};
 use crate::cluster::attachments::{Operation, Target};
 
 struct Cancel(Arc<AtomicBool>);
@@ -39,7 +39,7 @@ pub(crate) async fn attach(
     State(state): State<ApiState>,
     Path((target, port)): Path<(String, NonZeroU16)>,
     mut request: axum::extract::Request,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Error> {
     let headers = request.headers();
     if headers
         .get("upgrade")
@@ -53,20 +53,14 @@ pub(crate) async fn attach(
                     .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
             })
     {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "TCP attachment requires a cell-tcp-v1 HTTP upgrade".into(),
+        return Err(Error::invalid(
+            "TCP attachment requires a cell-tcp-v1 HTTP upgrade",
         ));
     }
 
     let permit = Arc::clone(&state.sessions)
         .try_acquire_owned()
-        .map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "streaming attachment limit reached".into(),
-            )
-        })?;
+        .map_err(|_| Error::busy("streaming attachment limit reached"))?;
     let selection: Selection =
         serde_json::from_value(state.call(Action::TcpAttach(target, port)).await?.0)
             .map_err(io::Error::other)?;
@@ -74,9 +68,8 @@ pub(crate) async fn attach(
         Selection::Local { endpoint } => endpoint,
         Selection::Remote { target } => {
             if !attachments::accepts_proxy(request.headers()) {
-                return Err(ApiError(
-                    StatusCode::BAD_REQUEST,
-                    "remote TCP requires a client supporting delegated attachments".into(),
+                return Err(Error::invalid(
+                    "remote TCP requires a client supporting delegated attachments",
                 ));
             }
 

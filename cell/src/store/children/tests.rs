@@ -361,8 +361,8 @@ fn test_children_never_reach_policies_or_brokers_their_parent_lacks() {
 #[test]
 fn test_commands_reach_only_a_parents_own_running_children_in_their_current_attempt() -> Result {
     use crate::{
+        error,
         guest::{ChildOperation, GuestCall, GuestOperation, execute},
-        runs::RunError,
     };
 
     let root = tempfile::tempdir()?;
@@ -395,8 +395,8 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         call,
         1000,
     ) {
-        Err(RunError::Store(StoreError::Conflict(_))) => "conflict",
-        Err(RunError::Store(StoreError::NotFound { .. })) => "not_found",
+        Err(error::Error::Store(StoreError::Conflict(_))) => "conflict",
+        Err(error::Error::Store(StoreError::NotFound { .. })) => "not_found",
         Err(_) => "other error",
         Ok(_) => "accepted",
     };

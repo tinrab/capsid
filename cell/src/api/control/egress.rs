@@ -3,16 +3,15 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use axum::http::StatusCode;
 use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, ApiError, egress::local_owner, encode},
+    api::{Action, Error, egress::local_owner, encode},
     domain, host,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners { worker, store, .. } = owners;
     match action {
         Action::EgressPut(request) => encode(store.put_egress(
@@ -25,12 +24,11 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             encode(store.remove_egress(request.request_id, request.reference)?)
         }
         Action::EgressList(after) => encode(store.egress_entries(after.as_deref())?),
-        Action::EgressNamed(name) => encode(store.egress_named(&name)?.ok_or_else(|| {
-            ApiError(
-                StatusCode::NOT_FOUND,
-                "network configuration not found".into(),
-            )
-        })?),
+        Action::EgressNamed(name) => encode(
+            store
+                .egress_named(&name)?
+                .ok_or_else(|| Error::not_found("network configuration not found"))?,
+        ),
         Action::EgressRevision(reference) => encode(store.egress_revision(reference)?),
         Action::EgressGrant(id) => encode(store.egress_grant(id)?),
         Action::EgressInspection(id) => {

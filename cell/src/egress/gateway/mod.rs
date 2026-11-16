@@ -14,7 +14,7 @@ use crate::{
     client::Client,
     domain::{RequestId, Runtime},
     egress::EgressPolicy,
-    error::{BoundaryError, Category},
+    error::{Category, Error},
     secrets::Value,
     versions,
 };
@@ -52,10 +52,7 @@ pub fn proxied(runtime: Runtime, egress: EgressPolicy) -> Proxied {
 }
 
 pub(crate) fn authority_error(error: io::Error) -> io::Error {
-    if error
-        .get_ref()
-        .is_some_and(|inner| inner.is::<BoundaryError>())
-    {
+    if error.get_ref().is_some_and(|inner| inner.is::<Error>()) {
         return error;
     }
 
@@ -69,8 +66,7 @@ pub(crate) fn authority_error(error: io::Error) -> io::Error {
             | io::ErrorKind::BrokenPipe
             | io::ErrorKind::UnexpectedEof
     ) {
-        return BoundaryError::new(Category::Busy, "gateway accounting authority unavailable")
-            .into_io();
+        return Error::new(Category::Busy, "gateway accounting authority unavailable").into();
     }
     error
 }

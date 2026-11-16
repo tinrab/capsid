@@ -3,11 +3,10 @@ use std::{io, time::Duration};
 use axum::{
     Json,
     extract::{Path, State},
-    http::StatusCode,
 };
 use serde_json::Value;
 
-use super::{Action, ApiError, ApiState};
+use super::{Action, ApiState, Error};
 use crate::{
     cluster::{
         Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, Role, TokenRequest,
@@ -21,20 +20,20 @@ use crate::{
 
 pub(crate) async fn cluster_controllers(
     State(state): State<ApiState>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::Controllers).await
 }
 
 pub(crate) async fn cluster_controller_remove(
     State(state): State<ApiState>,
     Path(member): Path<u64>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.call(Action::ControllerRemove(member)).await
 }
 
 pub(crate) async fn cluster_networking(
     State(state): State<ApiState>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     let info = state.cluster.info((*state.root).clone()).await?;
     let bindings = state.cluster.peer_bindings((*state.root).clone()).await?;
     let query = async {
@@ -68,7 +67,7 @@ pub(crate) async fn cluster_networking(
 
 pub(crate) async fn cluster_peers(
     State(state): State<ApiState>,
-) -> Result<Json<Vec<Binding>>, ApiError> {
+) -> Result<Json<Vec<Binding>>, Error> {
     Ok(Json(
         state.cluster.peer_bindings((*state.root).clone()).await?,
     ))
@@ -77,7 +76,7 @@ pub(crate) async fn cluster_peers(
 pub(crate) async fn cluster_replace_peer(
     State(state): State<ApiState>,
     Json(request): Json<ReplaceRequest>,
-) -> Result<Json<Binding>, ApiError> {
+) -> Result<Json<Binding>, Error> {
     Ok(Json(
         state
             .cluster
@@ -86,17 +85,15 @@ pub(crate) async fn cluster_replace_peer(
     ))
 }
 
-pub(crate) async fn node_inspect(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn node_inspect(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
     state.call(Action::Node).await
 }
 
-pub(crate) async fn cluster_info(State(state): State<ApiState>) -> Result<Json<Info>, ApiError> {
+pub(crate) async fn cluster_info(State(state): State<ApiState>) -> Result<Json<Info>, Error> {
     Ok(Json(state.cluster.info((*state.root).clone()).await?))
 }
 
-pub(crate) async fn cluster_nodes(
-    State(state): State<ApiState>,
-) -> Result<Json<Vec<Node>>, ApiError> {
+pub(crate) async fn cluster_nodes(State(state): State<ApiState>) -> Result<Json<Vec<Node>>, Error> {
     let mut nodes = state.cluster.nodes((*state.root).clone()).await?;
     let losses: Vec<Loss> = serde_json::from_value(state.call(Action::NodeLosses).await?.0)
         .map_err(io::Error::other)?;
@@ -111,7 +108,7 @@ pub(crate) async fn cluster_nodes(
     Ok(Json(nodes))
 }
 
-pub(crate) async fn require_drain_node(state: &ApiState, node: NodeId) -> Result<(), ApiError> {
+pub(crate) async fn require_drain_node(state: &ApiState, node: NodeId) -> Result<(), Error> {
     if !state
         .cluster
         .nodes((*state.root).clone())
@@ -119,9 +116,8 @@ pub(crate) async fn require_drain_node(state: &ApiState, node: NodeId) -> Result
         .iter()
         .any(|n| n.id == node && n.role == Role::Worker)
     {
-        return Err(ApiError(
-            StatusCode::NOT_FOUND,
-            "drain requires an enrolled worker identity".into(),
+        return Err(Error::not_found(
+            "drain requires an enrolled worker identity",
         ));
     }
     Ok(())
@@ -130,7 +126,7 @@ pub(crate) async fn require_drain_node(state: &ApiState, node: NodeId) -> Result
 pub(crate) async fn cluster_drain_status(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     require_drain_node(&state, node).await?;
     state.call(Action::NodeDrain(node, None)).await
 }
@@ -139,7 +135,7 @@ pub(crate) async fn cluster_drain(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
     Json(request): Json<DrainRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     require_drain_node(&state, node).await?;
     state.call(Action::NodeDrain(node, Some(request))).await
 }
@@ -148,7 +144,7 @@ pub(crate) async fn cluster_resume_node(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
     Json(request): Json<ResumeRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     require_drain_node(&state, node).await?;
     state.call(Action::NodeResume(node, request)).await
 }
@@ -156,7 +152,7 @@ pub(crate) async fn cluster_resume_node(
 pub(crate) async fn cluster_initialize(
     State(state): State<ApiState>,
     Json(request): Json<InitRequest>,
-) -> Result<Json<Info>, ApiError> {
+) -> Result<Json<Info>, Error> {
     let node: crate::node::Inspection =
         serde_json::from_value(state.call(Action::Node).await?.0).map_err(io::Error::other)?;
     if let Some(config) = request.libp2p {
@@ -181,7 +177,7 @@ pub(crate) async fn cluster_initialize(
 pub(crate) async fn cluster_token(
     State(state): State<ApiState>,
     Json(request): Json<TokenRequest>,
-) -> Result<Json<Grant>, ApiError> {
+) -> Result<Json<Grant>, Error> {
     Ok(Json(
         state
             .cluster
@@ -193,7 +189,7 @@ pub(crate) async fn cluster_token(
 pub(crate) async fn cluster_proxy_ownership(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
-) -> Result<Json<Ownership>, ApiError> {
+) -> Result<Json<Ownership>, Error> {
     Ok(Json(
         state
             .cluster
@@ -206,7 +202,7 @@ pub(crate) async fn cluster_fence_proxy(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
     Json(request): Json<FenceRequest>,
-) -> Result<Json<FenceReceipt>, ApiError> {
+) -> Result<Json<FenceReceipt>, Error> {
     Ok(Json(
         state
             .cluster
@@ -217,14 +213,14 @@ pub(crate) async fn cluster_fence_proxy(
 
 pub(crate) async fn cluster_relays(
     State(state): State<ApiState>,
-) -> Result<Json<Vec<crate::cluster::proxy::relay::Inspection>>, ApiError> {
+) -> Result<Json<Vec<crate::cluster::proxy::relay::Inspection>>, Error> {
     Ok(Json(state.cluster.relays((*state.root).clone()).await?))
 }
 
 pub(crate) async fn cluster_revoke(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Error> {
     state.cluster.revoke((*state.root).clone(), node).await?;
     Ok(Json(serde_json::json!({"revoked":node})))
 }
@@ -232,7 +228,7 @@ pub(crate) async fn cluster_revoke(
 pub(crate) async fn cluster_recover(
     State(state): State<ApiState>,
     Json(request): Json<RecoveryRequest>,
-) -> Result<Json<RecoveryCertificate>, ApiError> {
+) -> Result<Json<RecoveryCertificate>, Error> {
     Ok(Json(
         state
             .cluster

@@ -459,7 +459,7 @@ def main():
             "POST",
             "/v1/workloads",
             {"request_id": str(uuid.uuid4()), "spec": {**spec, "name": "rejected"}},
-            expected=(409, 422),
+            expected=(400, 409),
         )
         _, replay = deploy(spec, accepted)
         check(

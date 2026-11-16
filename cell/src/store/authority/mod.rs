@@ -174,7 +174,7 @@ impl Shared {
 
     fn settle(&self) -> Result<(), StoreError> {
         match self.group.claimed_term(self.member) {
-            Some(term) if !self.group.confirm(term) => Err(StoreError::Busy(NOT_LEADER)),
+            Some(term) if !self.group.confirm(term) => Err(StoreError::NotLeader),
             _ => Ok(()),
         }
     }

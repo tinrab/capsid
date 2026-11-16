@@ -10,7 +10,7 @@ use crate::{domain::EgressGrantId, store::StoreError};
 #[test]
 fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transport_hops()
 -> Result<(), Box<dyn Error>> {
-    use crate::error::{BoundaryError, Category};
+    use crate::error::{self, Category};
     for (error, category, code) in [
         (
             StoreError::QuotaExceeded("restricted budget exhausted"),
@@ -23,16 +23,18 @@ fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transpor
             "authority_unavailable",
         ),
     ] {
-        let boundary = BoundaryError::from(error);
+        let boundary = error::Error::from(error);
         // Controller -> worker -> local helper, including plain-text adapter errors.
-        let remote = BoundaryError::response(category.status(), &serde_json::to_vec(&boundary)?);
+        let remote: io::Error =
+            error::Error::response(category.status(), &serde_json::to_vec(&boundary)?).into();
         assert_eq!(Category::from_io(&remote), category);
         let remote = io::Error::other(io::Error::other(remote));
         assert_eq!(Category::from_io(&remote), category);
-        let local = BoundaryError::response(
+        let local: io::Error = error::Error::response(
             Category::from_io(&remote).status(),
             b"authority denied or unavailable",
-        );
+        )
+        .into();
         let response = rejection(&local);
         assert_eq!(response.status().as_u16(), category.status());
         assert_eq!(response.headers()["x-cell-egress-error"], code);
@@ -42,14 +44,14 @@ fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transpor
 
 #[test]
 fn test_missing_authority_socket_is_unavailable_while_a_missing_grant_keeps_its_category() {
-    use crate::error::{BoundaryError, Category};
+    use crate::error::{self, Category};
     let missing_socket = super::super::authority_error(io::Error::from(io::ErrorKind::NotFound));
     assert_eq!(
         rejection(&missing_socket).status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
     let missing_grant = super::super::authority_error(
-        BoundaryError::new(Category::NotFound, "grant not found").into_io(),
+        error::Error::new(Category::NotFound, "grant not found").into(),
     );
     assert_eq!(Category::from_io(&missing_grant), Category::NotFound);
 }
@@ -80,10 +82,11 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
                     });
                     // Admission committed but its response was lost on the way
                     // through the enrolled worker's local authority adapter.
-                    Err(
-                        BoundaryError::new(crate::error::Category::Busy, "authority unavailable")
-                            .into_io(),
+                    Err(crate::error::Error::new(
+                        crate::error::Category::Busy,
+                        "authority unavailable",
                     )
+                    .into())
                 }
                 Action::Cancel { id, target } => {
                     let operation = stored

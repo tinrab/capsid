@@ -9,8 +9,8 @@ use crate::{
     api::{Purpose, Selection, select},
     cluster::attachments::{Broker, Operation, Target, result},
     domain::{AttemptId, Instance, RequestId},
+    error::Error,
     logs::local,
-    runs::RunError,
     store::{ControllerStore, StoreError},
     workload::{Workload, runtime::inspect},
 };
@@ -38,7 +38,7 @@ pub(crate) fn execute(
     store: &mut ControllerStore,
     parent: &Instance,
     operation: &ChildOperation,
-) -> Result<GuestReply, RunError> {
+) -> Result<GuestReply, Error> {
     let value = match operation {
         ChildOperation::Spawn { request, spec } => {
             let (name, workload) = store.spawn_child(parent, *request, (**spec).clone())?;
@@ -270,7 +270,7 @@ fn replica_instance(
     parent: &Instance,
     name: &str,
     replica: u16,
-) -> Result<Instance, RunError> {
+) -> Result<Instance, Error> {
     let workload = store.child(parent.id, name)?;
     let run = workload
         .replicas
@@ -289,13 +289,13 @@ fn describe(
     store: &ControllerStore,
     name: &str,
     workload: Workload,
-) -> Result<Value, RunError> {
+) -> Result<Value, Error> {
     let mut value = json!(inspect(root, store, workload)?);
     value["name"] = json!(name);
     Ok(value)
 }
 
-pub(crate) fn reap(store: &mut ControllerStore) -> Result<(), RunError> {
+pub(crate) fn reap(store: &mut ControllerStore) -> Result<(), Error> {
     for workload in store.orphaned_children()? {
         store.remove_workload(&workload.to_string(), RequestId::new())?;
     }

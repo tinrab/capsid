@@ -2,10 +2,11 @@ use std::{io, path::Path};
 
 use crate::{
     autoscale::{ExecutionLifecycle, Source},
-    cluster, fault, host,
+    cluster,
+    error::Error,
+    fault, host,
     management::Jobs,
     reason,
-    runs::RunError,
     store::{ControllerStore, StoreError},
     worker::Worker,
 };
@@ -16,7 +17,7 @@ pub(crate) fn inspect(
     root: &Path,
     store: &ControllerStore,
     workload: Workload,
-) -> Result<Inspection, RunError> {
+) -> Result<Inspection, Error> {
     let revision = store.workload_revision(workload.revision)?;
     let replicas = workload
         .replicas
@@ -108,7 +109,7 @@ pub(crate) fn inspect(
             let mut inspection =
                 crate::autoscale::Inspection::new(control, queue, &host::boot_time()?, lifecycle);
             inspection.http_lifecycle = http_lifecycle;
-            Ok::<_, RunError>(inspection)
+            Ok::<_, Error>(inspection)
         })
         .transpose()?;
     Ok(Inspection {
@@ -135,7 +136,7 @@ pub(crate) fn poll(
     worker: &mut Worker,
     store: &mut ControllerStore,
     management: &Jobs,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     if let Some((epoch, nodes)) = cluster::worker_inventory(root)? {
         store.observe_worker_availability(epoch, &host::boot_time()?, &nodes)?;
     }
@@ -174,7 +175,7 @@ fn poll_replica(
     management: &Jobs,
     workload: &Workload,
     replica: &super::Replica,
-) -> Result<(), RunError> {
+) -> Result<(), Error> {
     if workload.state == super::Lifecycle::Active
         && matches!(replica.state, State::Bound { .. })
         && let Some(rollout) = &replica.rollout
@@ -249,16 +250,16 @@ fn poll_replica(
                     store.block_replica(workload.id, replica.id, None)?;
                     return Ok(());
                 }
-                Err(RunError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
+                Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
                     store.block_replica(workload.id, replica.id, Some(error.to_string()))?;
                     return Ok(());
                 }
-                Err(RunError::Store(StoreError::Busy(reason))) => {
+                Err(Error::Store(StoreError::Busy(reason))) => {
                     store.block_replica(workload.id, replica.id, Some(reason.into()))?;
                     return Ok(());
                 }
                 Err(
-                    error @ RunError::Store(
+                    error @ Error::Store(
                         StoreError::Sqlite(_)
                         | StoreError::Json(_)
                         | StoreError::Io(_)

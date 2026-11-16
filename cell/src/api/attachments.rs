@@ -9,13 +9,12 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use super::{Action, ApiError, ApiState, CopyRequest, Message, client_disconnected, proxy_session};
+use super::{Action, ApiState, CopyRequest, Error, Message, client_disconnected, proxy_session};
 use crate::{
     cluster::attachments::{self as transport, Operation, Target},
     domain::{AttemptId, Instance, ObservedState},
     host::{self, StateLayout},
     reason,
-    runs::RunError,
     runtime::Channel,
     store::{ControllerStore, StoreError},
     supervisor::SupervisorConfig,
@@ -43,11 +42,10 @@ pub(crate) enum Selection {
 pub(crate) fn check_expected(
     instance: &Instance,
     expected: Option<AttemptId>,
-) -> Result<(), ApiError> {
+) -> Result<(), Error> {
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "selected VM attempt changed; command was not rerun".into(),
+        return Err(Error::conflict(
+            "selected VM attempt changed; command was not rerun",
         ));
     }
     Ok(())
@@ -66,7 +64,7 @@ pub(crate) fn select(
     target: &str,
     attempt: Option<AttemptId>,
     purpose: Purpose,
-) -> Result<Selection, RunError> {
+) -> Result<Selection, Error> {
     let instance = store.get(target)?;
     store.pool_access(instance.id, false)?;
     match purpose {
@@ -84,7 +82,7 @@ fn select_logs(
     attempt: Option<AttemptId>,
     offset: u64,
     serial: bool,
-) -> Result<Selection, RunError> {
+) -> Result<Selection, Error> {
     let attempt = attempt.unwrap_or(instance.attempt);
     if instance.worker.is_some()
         && let Some(log) = store.remote_completion_log(instance.id, attempt, serial)?
@@ -128,7 +126,7 @@ fn select_command(
     root: &Path,
     instance: &Instance,
     expected: Option<AttemptId>,
-) -> Result<Selection, RunError> {
+) -> Result<Selection, Error> {
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
         return Err(StoreError::Conflict(
             "selected VM attempt changed; command was not rerun".into(),
@@ -180,7 +178,7 @@ impl ApiState {
         target: String,
         attempt: Option<AttemptId>,
         purpose: Purpose,
-    ) -> Result<Selection, ApiError> {
+    ) -> Result<Selection, Error> {
         self.control(|reply| Message::Attachment {
             target,
             attempt,
@@ -196,7 +194,7 @@ impl ApiState {
         request_id: String,
         action: cell_protocol::GuestAction,
         proxy: bool,
-    ) -> Result<Response, ApiError> {
+    ) -> Result<Response, Error> {
         if proxy
             && let Some(plan) = self
                 .cluster
@@ -238,7 +236,7 @@ impl ApiState {
         request_id: String,
         action: cell_protocol::GuestAction,
         proxy: bool,
-    ) -> Result<Response, ApiError> {
+    ) -> Result<Response, Error> {
         match selection {
             Selection::Remote { target } => {
                 self.remote_control(target, request_id, action, proxy).await
@@ -255,10 +253,9 @@ impl ApiState {
                 .map_err(io::Error::other)??;
                 Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
             }
-            Selection::Local { .. } | Selection::Complete { .. } => Err(ApiError(
-                StatusCode::CONFLICT,
-                "guest commands require a running instance".into(),
-            )),
+            Selection::Local { .. } | Selection::Complete { .. } => {
+                Err(Error::conflict("guest commands require a running instance"))
+            }
         }
     }
 }
@@ -323,7 +320,7 @@ pub(crate) async fn copy(
     upgrade: hyper::upgrade::OnUpgrade,
     peer: Arc<OwnedFd>,
     permit: tokio::sync::OwnedSemaphorePermit,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Error> {
     use cell_protocol::copy::{Ack, Response as CopyResponse};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut channel = state
@@ -422,17 +419,16 @@ impl Drop for ManagementScope {
     }
 }
 
-pub(crate) fn management_scope(
-    state: ApiState,
-    id: AttemptId,
-) -> Result<ManagementScope, ApiError> {
+pub(crate) fn management_scope(state: ApiState, id: AttemptId) -> Result<ManagementScope, Error> {
     if !state
         .management_attachments
         .lock()
         .map_err(|_| io::Error::other("management attachment ownership is unavailable"))?
         .insert(id)
     {
-        return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE,"copy request already has an active attachment; retry its original identity after it ends".into()));
+        return Err(Error::busy(
+            "copy request already has an active attachment; retry its original identity after it ends",
+        ));
     }
     Ok(ManagementScope {
         state: state.clone(),
@@ -448,7 +444,7 @@ pub(crate) fn managed_copy(
     peer: Arc<OwnedFd>,
     permit: tokio::sync::OwnedSemaphorePermit,
     scope: ManagementScope,
-) -> Result<Response, ApiError> {
+) -> Result<Response, Error> {
     tokio::spawn(async move {
         let _permit = permit;
         let _scope = scope;
@@ -467,7 +463,7 @@ pub(crate) fn managed_copy(
                             state
                                 .call(Action::RemoteManagementAccepted(target.attempt))
                                 .await
-                                .map_err(|error| io::Error::other(error.1))?
+                                .map_err(io::Error::from)?
                                 .0,
                         )
                         .map_err(io::Error::other)?;
