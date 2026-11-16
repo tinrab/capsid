@@ -46,6 +46,9 @@ const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
+// One ledger entry plus room for the request line and headers around it.
+const MAX_BUFFER_BYTES: usize = MAX_ENTRY_BYTES + 16 * 1024;
+
 const GLOBAL_CONNECTIONS: usize = 256;
 
 const MAX_LISTENERS: usize = 256;
@@ -273,7 +276,7 @@ async fn serve(context: Arc<Context>, stream: UnixStream) -> Result<()> {
         .keep_alive(false)
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT)
-        .max_buf_size(MAX_ENTRY_BYTES + 16 * 1024)
+        .max_buf_size(MAX_BUFFER_BYTES)
         .serve_connection(
             TokioIo::new(stream),
             TowerToHyperService::new(routes::router(context)),

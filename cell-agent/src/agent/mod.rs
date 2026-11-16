@@ -2,6 +2,7 @@ mod actions;
 
 use std::{
     collections::BTreeMap,
+    io,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -166,12 +167,13 @@ impl Agent {
             return Ok(self.boot.file_owner().map(|record| record.owner));
         }
         match &self.main {
-            MainProcess::Started { context, .. } if self.forwarding_active() => {
-                Ok(Some(cell_files::Owner::create(
+            MainProcess::Started { context, .. } if self.forwarding_active() => Ok(Some(
+                cell_files::Owner::create(
                     context.identity.uid.as_raw(),
                     context.identity.gid.as_raw(),
-                )?))
-            }
+                )
+                .map_err(io::Error::from)?,
+            )),
             _ => Ok(None),
         }
     }

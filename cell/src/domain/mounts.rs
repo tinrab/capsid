@@ -1,7 +1,10 @@
 use std::{collections::BTreeSet, slice, str::FromStr};
 
 pub use cell_protocol::workspace::Access;
-use cell_protocol::workspace::{MAX_MOUNTS, targets_overlap, validate_target};
+use cell_protocol::{
+    path,
+    workspace::{MAX_MOUNTS, validate_target},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -96,8 +99,7 @@ fn validate_workspace_targets<'a>(targets: impl IntoIterator<Item = &'a str>) ->
     let mut accepted = Vec::<&str>::new();
     for target in targets {
         validate_target(target)?;
-        if accepted.len() >= MAX_MOUNTS
-            || accepted.iter().any(|other| targets_overlap(other, target))
+        if accepted.len() >= MAX_MOUNTS || accepted.iter().any(|other| path::overlap(other, target))
         {
             return Err(Error::invalid(
                 "workspace targets overlap or exceed the guest mount limit",
@@ -117,7 +119,7 @@ pub(crate) fn validate_disjoint<'a>(
         if volumes
             .clone()
             .into_iter()
-            .any(|volume| targets_overlap(workspace, volume))
+            .any(|volume| path::overlap(workspace, volume))
         {
             return Err(Error::invalid("workspace target overlaps a block volume"));
         }

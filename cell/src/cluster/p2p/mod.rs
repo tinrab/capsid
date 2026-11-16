@@ -162,7 +162,7 @@ pub(crate) fn prepare_profile(
 ) -> Result<PreparedProfile> {
     let config = normalize_profile(config)?;
     let mut resolved = config.clone();
-    validate_profile(&mut resolved, cluster, peer, traffic)?;
+    normalize_peer_profile(&mut resolved, cluster, peer, traffic)?;
     let memory = resolved.memory_reservation()?;
     require_memory(memory)?;
     Ok(PreparedProfile { config, memory })
@@ -226,7 +226,7 @@ pub(crate) fn configure(root: &Path, config: &Config) -> Result<()> {
         }
 
         let mut resolved = config.clone();
-        validate_profile(
+        normalize_peer_profile(
             &mut resolved,
             &cluster,
             identity.peer_id(),
@@ -423,7 +423,8 @@ impl Network {
         let mut config: Config = private_read(&directory.join("config.json"))?;
         let identity = Identity::load(&directory)?;
         super::peers::check_activation(root, cluster.id, identity.peer_id())?;
-        let data_streams = validate_profile(&mut config, cluster, identity.peer_id(), traffic)?;
+        let data_streams =
+            normalize_peer_profile(&mut config, cluster, identity.peer_id(), traffic)?;
         let memory = config.memory_reservation()?;
         let available = admission::host_memory()?.available_mib;
         if !Reservations::default().fits_memory(available, memory.memory_mib) {
@@ -483,7 +484,7 @@ pub(crate) async fn incoming(network: &mut Option<Network>) -> Option<Incoming> 
     }
 }
 
-pub(crate) fn validate_profile(
+pub(crate) fn normalize_peer_profile(
     config: &mut Config,
     cluster: &Info,
     peer: PeerId,

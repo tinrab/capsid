@@ -189,7 +189,7 @@ fn check_target(
     if protected.len() >= cell_protocol::workspace::MAX_MOUNTS
         || protected
             .iter()
-            .any(|value| cell_protocol::workspace::targets_overlap(&value.target, target))
+            .any(|value| cell_protocol::path::overlap(&value.target, target))
     {
         return Err(StoreError::Conflict(
             "workspace target overlaps an existing attachment or the guest mount limit is reached"
@@ -201,7 +201,7 @@ fn check_target(
         .spec
         .mounts
         .iter()
-        .any(|mount| cell_protocol::workspace::targets_overlap(&mount.target, target))
+        .any(|mount| cell_protocol::path::overlap(&mount.target, target))
     {
         return Err(StoreError::Conflict(
             "workspace target overlaps a boot-time block volume".into(),

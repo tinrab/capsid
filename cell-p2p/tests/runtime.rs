@@ -121,8 +121,8 @@ fn test_configuration_rejects_unbounded_or_unsupported_transport() {
 fn test_memory_reservation_tracks_buffers_and_queues_without_reserving_transfer_bytes() -> Result {
     let original = config("memory", vec![]);
     let reserved = original.memory_reservation()?;
-    assert!(reserved.validate(reserved.memory_mib));
-    assert!(!reserved.validate(reserved.memory_mib - 1));
+    assert!(reserved.fits(reserved.memory_mib));
+    assert!(!reserved.fits(reserved.memory_mib - 1));
     let mut larger = original.clone();
     larger.limits.connections += 1;
     assert!(larger.memory_reservation()?.memory_mib > reserved.memory_mib);

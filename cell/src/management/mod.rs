@@ -82,7 +82,7 @@ struct Job {
 }
 
 impl Job {
-    fn validate(&self, attempt: AttemptId) -> bool {
+    fn belongs_to(&self, attempt: AttemptId) -> bool {
         self.version == versions::STATE_RECORD
             && self.config.attempt == attempt
             && self.instance == self.config.instance
@@ -184,7 +184,7 @@ impl Controller {
                 }
                 Err(error) => return Err(error.into()),
             };
-            if !job.validate(attempt) || jobs.len() >= MAX_JOBS {
+            if !job.belongs_to(attempt) || jobs.len() >= MAX_JOBS {
                 return Err(Error::internal(
                     "invalid management job identity, role, or count",
                 ));
@@ -706,7 +706,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
         }
 
         let job: Job = host::read_json(&path)?;
-        if !job.validate(attempt) {
+        if !job.belongs_to(attempt) {
             return Err(Error::internal("invalid management recovery receipt"));
         }
         if !job.terminated() || job.disposal != Disposal::Release {

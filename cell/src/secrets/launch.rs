@@ -200,7 +200,7 @@ pub(crate) fn receive_launch_environment(
     {
         return Err(Error::invalid("private secret handoff has trailing bytes"));
     }
-    validate_incoming(incoming, instance, attempt, spec)
+    launch_environment(incoming, instance, attempt, spec)
 }
 
 pub(crate) fn encode_launch_environment(
@@ -233,10 +233,10 @@ pub(crate) fn decode_launch_environment(
 
     let incoming =
         serde_json::from_slice(bytes).map_err(|_| Error::invalid("invalid secret delivery"))?;
-    validate_incoming(incoming, instance, attempt, spec)
+    launch_environment(incoming, instance, attempt, spec)
 }
 
-fn validate_incoming(
+fn launch_environment(
     mut incoming: Incoming,
     instance: InstanceId,
     attempt: AttemptId,

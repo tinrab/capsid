@@ -5,7 +5,7 @@ use std::{
 
 use cell_guest::{Error, Result};
 use cell_protocol::{
-    ExecOverrides, ExecState, GuestResult, GuestState, VERSION,
+    ExecOverrides, ExecState, GuestResult, GuestState, VERSION, path,
     session::{self, Options, Size},
     volume,
     workspace::{self, Mount},
@@ -110,7 +110,7 @@ impl Agent {
         if self.workspaces.is_some()
             && mounts
                 .iter()
-                .any(|mount| workspace::targets_overlap(&mount.target, workspace::GUEST_ROOT))
+                .any(|mount| path::overlap(&mount.target, workspace::GUEST_ROOT))
         {
             return Err(Error::Rejected(
                 "block volume target overlaps the reserved workspace tree",

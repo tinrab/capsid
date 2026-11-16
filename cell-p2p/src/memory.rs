@@ -17,7 +17,7 @@ pub struct MemoryReservation {
 }
 
 impl MemoryReservation {
-    pub fn validate(self, total_mib: u64) -> bool {
+    pub fn fits(self, total_mib: u64) -> bool {
         self.version == crate::MEMORY_RESERVATION_VERSION
             && (RUNTIME_MIB..=total_mib).contains(&self.memory_mib)
     }

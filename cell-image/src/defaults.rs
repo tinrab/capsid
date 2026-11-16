@@ -37,8 +37,7 @@ pub fn image_defaults(configuration: &ImageConfiguration) -> Result<ImageDefault
             .iter()
             .chain(&defaults.command)
             .any(|value| value.len() > MAX_ARGUMENT_BYTES || value.contains('\0'))
-        || !defaults.working_directory.starts_with('/')
-        || defaults.working_directory.contains('\0')
+        || !cell_protocol::path::is_absolute(defaults.working_directory.as_bytes())
         || defaults.user.contains('\0')
         || defaults.user.len() > MAX_USER_BYTES
         || defaults.stop_signal.contains('\0')

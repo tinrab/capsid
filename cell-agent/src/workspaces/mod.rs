@@ -13,7 +13,7 @@ use std::{
 
 use cell_guest::{Error, Result, is_canonical_id};
 use cell_protocol::{
-    ExitOutcome,
+    ExitOutcome, path,
     workspace::{self, Mount, MountState, MountStatus},
 };
 use clap::ValueEnum;
@@ -172,7 +172,7 @@ impl Mounts {
             if !is_canonical_id(&value.attachment)
                 || required[..index].iter().any(|other| {
                     other.attachment == value.attachment
-                        || workspace::targets_overlap(&other.target, &value.target)
+                        || path::overlap(&other.target, &value.target)
                 })
             {
                 return Err(Error::Rejected("invalid required workspace mount set"));
@@ -238,7 +238,7 @@ impl Mounts {
                     "logical attachment still has an owned mount",
                 ));
             }
-            if workspace::targets_overlap(&entry.status.binding.target, &binding.target) {
+            if path::overlap(&entry.status.binding.target, &binding.target) {
                 return Err(Error::Rejected(
                     "workspace target overlaps a retained mount",
                 ));

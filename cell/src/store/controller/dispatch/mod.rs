@@ -292,7 +292,7 @@ impl ControllerStore {
 
         let proof = check_ownership(observation, &current)?;
         let collected = collected_attempts(&self.connection, observation, &current, &assigned)?;
-        let management = super::management::validate_observations(
+        let management = super::management::observed_leases(
             &self.connection,
             node,
             id,

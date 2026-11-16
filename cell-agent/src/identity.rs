@@ -83,10 +83,10 @@ pub(crate) fn management_owner(user: &str) -> Result<cell_files::Owner> {
             // Runtimes predating retained identity can still be managed. Read
             // immutable image accounts, never the host or management accounts.
             let identity = ApplicationRoot::open(Path::new("/run/lower"))?.resolve(user)?;
-            return Ok(cell_files::Owner::create(
-                identity.uid.as_raw(),
-                identity.gid.as_raw(),
-            )?);
+            return Ok(
+                cell_files::Owner::create(identity.uid.as_raw(), identity.gid.as_raw())
+                    .map_err(io::Error::from)?,
+            );
         }
         Err(error) => return Err(error.into()),
     };
@@ -104,7 +104,7 @@ pub(crate) fn management_owner(user: &str) -> Result<cell_files::Owner> {
             "retained identity differs from the original application user",
         ));
     }
-    Ok(cell_files::Owner::create(saved.uid, saved.gid)?)
+    Ok(cell_files::Owner::create(saved.uid, saved.gid).map_err(io::Error::from)?)
 }
 
 pub(crate) struct ApplicationRoot(OwnedFd);

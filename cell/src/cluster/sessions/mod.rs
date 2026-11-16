@@ -386,7 +386,7 @@ impl Registry<'_> {
         if request
             .report
             .peer_network
-            .is_some_and(|reservation| !reservation.validate(cap.memory_total_mib))
+            .is_some_and(|reservation| !reservation.fits(cap.memory_total_mib))
             || request.report.peer_network.is_none()
                 && (self.identity.info.libp2p.is_some()
                     || matches!(request.report.ingress, Some(Ingress::Libp2p { .. })))

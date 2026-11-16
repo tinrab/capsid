@@ -193,7 +193,7 @@ pub(crate) struct Handshake {
     pub failure: Option<super::Failure>,
 }
 
-fn validate_entry<'a>(entry: &'a Entry, request: &Request) -> Result<&'a EntryState> {
+fn entry_state<'a>(entry: &'a Entry, request: &Request) -> Result<&'a EntryState> {
     let state = entry
         .direct
         .as_ref()
@@ -333,7 +333,7 @@ impl Broker {
         let entry = entries
             .get(&request.ticket)
             .ok_or_else(|| Error::denied("unknown or expired attachment grant"))?;
-        let state = validate_entry(entry, request)?;
+        let state = entry_state(entry, request)?;
         Ok((
             entry.ticket.target.clone(),
             entry.ticket.operation.access(),
@@ -346,7 +346,7 @@ impl Broker {
         let entry = entries
             .get_mut(&request.ticket)
             .ok_or_else(|| Error::denied("attachment grant expired"))?;
-        validate_entry(entry, request)?;
+        entry_state(entry, request)?;
         let state = entry
             .direct
             .as_mut()

@@ -117,14 +117,14 @@ pub fn atomic_write(
 
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     atomic_write(path, |file| {
-        serde_json::to_writer(&mut *file, value).map_err(io::Error::other)?;
+        serde_json::to_writer(&mut *file, value)?;
         file.write_all(b"\n")
     })
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
     let bytes = read_bounded(File::open(path)?, MAX_STATE_FILE_BYTES)?;
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {

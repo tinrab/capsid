@@ -10,7 +10,7 @@ pub const DEADLINE: Duration = Duration::from_secs(300);
 
 pub const MAX_HISTORY: usize = 256;
 
-pub const MAX_PATH: usize = 4096;
+pub const MAX_PATH: usize = crate::path::MAX_BYTES;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,9 +47,7 @@ impl Action {
 
     pub fn validate(&self) -> Result<()> {
         let path = self.path();
-        if !path.starts_with(b"/")
-            || path.len() > MAX_PATH
-            || path.contains(&0)
+        if !crate::path::is_absolute(path)
             || path.split(|byte| *byte == b'/').any(|part| part == b"..")
         {
             return Err(Error::Invalid(

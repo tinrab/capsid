@@ -4,8 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
-const MAX_PATH_BYTES: usize = 4096;
-
 const MAX_HTTP_PATH_BYTES: usize = 2048;
 
 const MAX_USER_BYTES: usize = 256;
@@ -249,7 +247,7 @@ impl ExecOverrides {
 }
 
 fn validate_path(path: &str) -> Result<()> {
-    if !path.starts_with('/') || path.len() > MAX_PATH_BYTES || path.contains('\0') {
+    if !crate::path::is_absolute(path.as_bytes()) {
         return Err(Error::Invalid(
             "process paths must be absolute guest paths of at most 4096 bytes",
         ));

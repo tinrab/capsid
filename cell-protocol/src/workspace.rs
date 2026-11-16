@@ -303,16 +303,6 @@ pub fn target_path(target: &str) -> Option<&str> {
         .and_then(|tail| tail.strip_prefix('/'))
 }
 
-pub fn targets_overlap(left: &str, right: &str) -> bool {
-    left == right
-        || left
-            .strip_prefix(right)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-        || right
-            .strip_prefix(left)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,7 +328,10 @@ mod tests {
         ] {
             assert!(validate_target(target).is_err(), "{target:?}");
         }
-        assert!(targets_overlap("/workspaces/a", "/workspaces/a/result"));
-        assert!(!targets_overlap("/workspaces/a", "/workspaces/ab"));
+        assert!(crate::path::overlap(
+            "/workspaces/a",
+            "/workspaces/a/result"
+        ));
+        assert!(!crate::path::overlap("/workspaces/a", "/workspaces/ab"));
     }
 }

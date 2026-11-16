@@ -53,7 +53,7 @@ pub(crate) fn strip_hop(headers: &mut HeaderMap) -> Result<()> {
     Ok(())
 }
 
-fn validate<'a>(uri: &Uri, headers: &'a HeaderMap) -> Result<&'a str> {
+fn checked_host<'a>(uri: &Uri, headers: &'a HeaderMap) -> Result<&'a str> {
     let length = headers.iter().try_fold(0usize, |sum, (name, value)| {
         sum.checked_add(name.as_str().len() + value.len() + 4)
             .ok_or_else(ambiguous)
@@ -92,7 +92,7 @@ fn validate<'a>(uri: &Uri, headers: &'a HeaderMap) -> Result<&'a str> {
 }
 
 pub(crate) fn prepare(method: &Method, uri: &Uri, headers: &HeaderMap) -> Result<Prepared> {
-    let host = validate(uri, headers)?;
+    let host = checked_host(uri, headers)?;
     let tunnel = method == Method::CONNECT;
     let destination = if tunnel {
         if headers.contains_key(header::CONTENT_LENGTH)
@@ -150,7 +150,7 @@ pub(crate) fn prepare_broker(
     routes: &BTreeMap<String, BrokerRoute>,
     proxy: &str,
 ) -> Result<Prepared> {
-    let host = validate(uri, headers)?;
+    let host = checked_host(uri, headers)?;
     if host != proxy
         || uri.scheme().is_some()
         || uri.authority().is_some()

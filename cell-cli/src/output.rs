@@ -103,8 +103,7 @@ pub(crate) fn json(
         serde_json::to_vec_pretty(value)
     } else {
         serde_json::to_vec(value)
-    }
-    .map_err(io::Error::other)?;
+    }?;
     writer.write_all(&bytes)?;
     writeln!(writer)
 }

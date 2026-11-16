@@ -32,12 +32,12 @@ async fn test_protected_answers_reject_the_entire_set_before_any_connection() ->
     ] {
         let denied: IpAddr = denied.parse()?;
         let error = resolver
-            .validate(&destination, [public, denied])
+            .screen(&destination, [public, denied])
             .err()
             .ok_or("mixed set accepted")?;
         assert_eq!(error.category(), Category::PermissionDenied);
     }
-    let resolved = resolver.validate(&destination, [public])?;
+    let resolved = resolver.screen(&destination, [public])?;
     assert_eq!(resolved.destination(), &destination);
     assert_eq!(
         resolved.addresses,
@@ -185,7 +185,7 @@ async fn test_newly_protected_address_invalidates_mixed_and_already_resolved_tar
         Resolver::create(&NetworkOptions::default(), &[])?.with_node_protection(root.path())?;
     let public = IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4));
     let destination = destination()?;
-    let resolved = resolver.validate(&destination, [public])?;
+    let resolved = resolver.screen(&destination, [public])?;
     protection::publish(root.path(), [Ipv4Addr::new(1, 2, 3, 4)], None)?;
     let error = resolved
         .connect()
@@ -193,7 +193,7 @@ async fn test_newly_protected_address_invalidates_mixed_and_already_resolved_tar
         .err()
         .ok_or("connected to newly protected endpoint")?;
     assert_eq!(error.category(), Category::PermissionDenied);
-    let mixed = resolver.validate(
+    let mixed = resolver.screen(
         &destination,
         [IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)), public],
     );
@@ -203,6 +203,6 @@ async fn test_newly_protected_address_invalidates_mixed_and_already_resolved_tar
     );
     fs::remove_file(root.path().join("network-protected.json"))?;
     assert!(resolved.connect().await.is_err());
-    assert!(resolver.validate(&destination, [public]).is_err());
+    assert!(resolver.screen(&destination, [public]).is_err());
     Ok(())
 }

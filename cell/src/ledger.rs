@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    io,
     sync::{Mutex, PoisonError},
     time::Duration,
 };
@@ -206,7 +205,7 @@ pub struct AppendRequest {
 
 impl AppendRequest {
     pub fn encoded(&self) -> Result<Vec<u8>> {
-        let bytes = serde_json::to_vec(&self.data).map_err(io::Error::other)?;
+        let bytes = serde_json::to_vec(&self.data)?;
         if bytes.len() > MAX_ENTRY_BYTES {
             return Err(Error::invalid("ledger entry exceeds 64 KiB"));
         }
@@ -279,7 +278,7 @@ pub struct SnapshotRequest {
 
 impl SnapshotRequest {
     pub fn encoded(&self) -> Result<Vec<u8>> {
-        let bytes = serde_json::to_vec(&self.data).map_err(io::Error::other)?;
+        let bytes = serde_json::to_vec(&self.data)?;
         if bytes.len() > MAX_SNAPSHOT_BYTES {
             return Err(Error::invalid("ledger snapshot exceeds 1 MiB"));
         }

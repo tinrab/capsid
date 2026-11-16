@@ -293,7 +293,7 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
 
         let mut bytes = vec![0; count];
         guest.read_exact(&mut bytes).await?;
-        let request: ClientRequest = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let request: ClientRequest = serde_json::from_slice(&bytes)?;
         if request.version != cell_protocol::VERSION {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,

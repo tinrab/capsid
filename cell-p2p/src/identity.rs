@@ -70,7 +70,7 @@ impl IdentityStore {
         };
         let encoded = serde_json::to_vec(&record);
         zeroize::Zeroize::zeroize(&mut record.secret);
-        let encoded = Zeroizing::new(encoded.map_err(io::Error::other)?);
+        let encoded = Zeroizing::new(encoded?);
         let temporary = self
             .directory
             .join(format!(".identity-{}.tmp", uuid::Uuid::new_v4()));
@@ -136,7 +136,7 @@ impl Identity {
         };
         let encoded = serde_json::to_vec(&record);
         zeroize::Zeroize::zeroize(&mut record.secret);
-        let encoded = Zeroizing::new(encoded.map_err(io::Error::other)?);
+        let encoded = Zeroizing::new(encoded?);
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)

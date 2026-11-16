@@ -141,7 +141,7 @@ impl Resolver {
         })
     }
 
-    fn validate(
+    fn screen(
         &self,
         destination: &Destination,
         addresses: impl IntoIterator<Item = IpAddr>,
@@ -202,7 +202,7 @@ impl Resolver {
             NetError::Busy => Error::busy("restricted DNS capacity exhausted"),
             error => Error::internal("restricted DNS lookup failed").with_source(error),
         })?;
-        self.validate(destination, answers.iter())
+        self.screen(destination, answers.iter())
     }
 }
 

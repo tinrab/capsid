@@ -217,7 +217,7 @@ fn evaluate(
 
 fn peer_memory(report: &Inspection) -> Result<u64, Rejection> {
     match report.peer_network {
-        Some(reservation) if reservation.validate(report.capacity.memory_total_mib) => {
+        Some(reservation) if reservation.fits(report.capacity.memory_total_mib) => {
             Ok(reservation.memory_mib)
         }
         Some(_) => Err(Rejection::Execution),

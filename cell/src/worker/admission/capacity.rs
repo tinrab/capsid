@@ -48,7 +48,7 @@ impl Worker {
                 total_mib: total,
                 available_mib: available,
             } = admission::host_memory()?;
-            if !reservation.validate(total) {
+            if !reservation.fits(total) {
                 return Err(Error::invalid("invalid peer networking memory reservation"));
             }
 

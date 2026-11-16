@@ -57,7 +57,7 @@ pub(crate) fn validate(
         }
         if blocks
             .iter()
-            .any(|block| cell_protocol::workspace::targets_overlap(&block.target, &mount.target))
+            .any(|block| cell_protocol::path::overlap(&block.target, &mount.target))
         {
             return Err(StoreError::Conflict(
                 "workspace target overlaps a block volume".into(),

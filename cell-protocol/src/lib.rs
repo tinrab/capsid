@@ -9,6 +9,7 @@ pub mod forwarding;
 mod frame;
 pub mod guest;
 pub mod image;
+pub mod path;
 pub mod ports;
 mod process;
 pub mod readiness;

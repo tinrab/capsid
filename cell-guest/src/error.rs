@@ -20,9 +20,6 @@ pub enum Error {
     #[error(transparent)]
     Protocol(#[from] cell_protocol::Error),
 
-    #[error(transparent)]
-    Files(#[from] cell_files::Error),
-
     #[error("invalid guest JSON: {0}")]
     Json(#[from] serde_json::Error),
 }

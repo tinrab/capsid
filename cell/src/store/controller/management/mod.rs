@@ -109,7 +109,7 @@ fn save(
     Ok(())
 }
 
-pub(crate) fn validate_observations(
+pub(crate) fn observed_leases(
     connection: &Connection,
     node: NodeId,
     instance: InstanceId,

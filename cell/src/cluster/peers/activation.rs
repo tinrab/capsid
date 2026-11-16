@@ -89,7 +89,12 @@ pub fn activate(
     }
 
     let mut config: Config = private_read(&directory.join("config.json"))?;
-    cluster::p2p::validate_profile(&mut config, &membership.cluster, peer, PeerTraffic::Control)?;
+    cluster::p2p::normalize_peer_profile(
+        &mut config,
+        &membership.cluster,
+        peer,
+        PeerTraffic::Control,
+    )?;
     config.memory_reservation()?;
     let desired = Activation {
         version: versions::STATE_RECORD,

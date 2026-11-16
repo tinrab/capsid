@@ -2,11 +2,9 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{Error, Result, path};
 
 pub const MAX_MOUNTS: usize = 8;
-
-const MAX_TARGET_BYTES: usize = 4096;
 
 const MAX_COMPONENT_BYTES: usize = 255;
 
@@ -23,12 +21,12 @@ pub struct Mount {
 pub fn validate_targets<'a>(targets: impl IntoIterator<Item = &'a str>) -> Result<()> {
     let mut selected = BTreeSet::<&str>::new();
     for target in targets {
-        let path = target
+        let relative = target
             .strip_prefix('/')
             .ok_or(Error::Invalid("volume target must be absolute"))?;
-        if target.len() > MAX_TARGET_BYTES
-            || path.is_empty()
-            || path.split('/').any(|part| {
+        if !path::is_absolute(target.as_bytes())
+            || relative.is_empty()
+            || relative.split('/').any(|part| {
                 part.is_empty() || part == "." || part == ".." || part.len() > MAX_COMPONENT_BYTES
             })
             || target.chars().any(char::is_control)
@@ -39,13 +37,7 @@ pub fn validate_targets<'a>(targets: impl IntoIterator<Item = &'a str>) -> Resul
             return Err(Error::Invalid("invalid or reserved guest volume target"));
         }
 
-        if selected.len() == MAX_MOUNTS
-            || selected.iter().any(|old| {
-                target == *old
-                    || target.starts_with(&format!("{old}/"))
-                    || old.starts_with(&format!("{target}/"))
-            })
-        {
+        if selected.len() == MAX_MOUNTS || selected.iter().any(|old| path::overlap(old, target)) {
             return Err(Error::Invalid(
                 "local block volumes require at most eight distinct, non-overlapping targets",
             ));

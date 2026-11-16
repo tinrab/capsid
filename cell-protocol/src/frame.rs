@@ -22,7 +22,7 @@ pub fn decode_frame<T: DeserializeOwned>(body: &[u8]) -> io::Result<T> {
 }
 
 pub fn encode_frame<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
-    let body = serde_json::to_vec(value).map_err(io::Error::other)?;
+    let body = serde_json::to_vec(value)?;
     if body.is_empty() || body.len() > MAX_FRAME_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

@@ -55,7 +55,7 @@ struct Disk {
 
 impl Disk {
     fn open() -> Result<Self> {
-        let data = Root::open(platform::data_root())?;
+        let data = Root::open(platform::data_root()).map_err(io::Error::from)?;
         let private = private_directory(&data, c".cell-copy")?;
         let journal = private_directory(&private, c"journal")?;
         let scratch = private_directory(&private, c"scratch")?;
@@ -81,7 +81,8 @@ impl Disk {
                 "/proc/self/fd/{}/{}",
                 scratch.as_raw_fd(),
                 name.to_string_lossy()
-            )))?;
+            )))
+            .map_err(io::Error::from)?;
             let mut files = Vec::new();
             for child in fs::Dir::read_from(&directory)? {
                 let child = child?;
@@ -195,7 +196,8 @@ fn private_directory(parent: &Root, name: &CStr) -> Result<Root> {
         "/proc/self/fd/{}/{}",
         parent.as_raw_fd(),
         name.to_string_lossy()
-    )))?;
+    )))
+    .map_err(io::Error::from)?;
     let stat = fs::fstat(&directory)?;
     if stat.st_uid != 0 || stat.st_mode & 0o077 != 0 {
         return Err(Error::Rejected(
@@ -370,7 +372,7 @@ fn transfer(
         deadline: Instant::now() + copy::DEADLINE,
         stop,
     };
-    let root = Root::open(platform::application_root())?;
+    let root = Root::open(platform::application_root()).map_err(io::Error::from)?;
     let scratch = PathBuf::from(format!("/proc/self/fd/{}", disk.scratch.as_raw_fd()));
     match &request.action {
         Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
@@ -403,7 +405,7 @@ fn download(
     };
     let receipt = Receipt {
         request_id,
-        identity: snapshot.tree().identity()?,
+        identity: snapshot.tree().identity().map_err(io::Error::from)?,
         entries: snapshot.tree().entries.len(),
         bytes: snapshot.size_bytes(),
     };
@@ -490,7 +492,7 @@ impl Upload<'_> {
             Ok(snapshot) => snapshot,
             Err(error) => return reject(wire, &rejected(&cell_guest::diagnostic(&error))),
         };
-        if snapshot.tree().identity()? != *self.identity {
+        if snapshot.tree().identity().map_err(io::Error::from)? != *self.identity {
             return reject(
                 wire,
                 &rejected("received copy differs from the original upload identity"),
