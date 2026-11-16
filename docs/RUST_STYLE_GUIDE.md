@@ -22,7 +22,7 @@ These choices apply across the workspace. Where older code differs, change it to
 - **Time.** Use `Duration` and `Instant` inside a process. Records and wire messages store milliseconds in fields ending in `_ms`. Pass the current time into code that needs it instead of reading the clock inside store methods.
 - **Constants.** Name durations as `Duration` constants and limits as `MAX_*` constants next to the code that owns them. Do not repeat a literal limit or timeout in function bodies.
 - **Serde.** Enums use `snake_case`. Strict control messages use `deny_unknown_fields`. Byte fields in JSON are base64 strings.
-- **Tests.** Small modules keep `#[cfg(test)] mod tests` at the end of the file; large ones declare `#[cfg(test)] mod tests;` last and put the tests in `name/tests.rs`. Do not use `#[path]` for tests. Shared fixtures live in the crate's `testing` module.
+- **Tests.** Small modules keep `#[cfg(test)] mod tests` at the end of the file; large ones declare `#[cfg(test)] mod tests;` last and put the tests in `name/tests.rs`. Tests split across several topic files use `name/tests/mod.rs` with the topics as its children. Do not use `#[path]` for tests. Shared fixtures and the test `Result` alias live in the crate's `testing` module.
 - **Visibility.** `lib.rs` makes a module `pub` only when another crate uses it. Everything else is private or `pub(crate)`.
 - **Paths.** Put imports at the top of the file. Do not write `super::super::` or long inline paths in function bodies.
 - **Concurrency.** Network servers are Tokio tasks with `select!` accept loops and `CancellationToken` shutdown. The control actor and SQLite work stay synchronous. A process builds its Tokio runtime once, in its entry point.
