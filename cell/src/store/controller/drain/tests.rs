@@ -3,8 +3,8 @@ use std::{error::Error, fs};
 use super::*;
 use crate::{
     domain::{DesiredState, Instance, InstanceSpec, NamedCreation, OperationKind, RunSpec},
-    host::StateLayout,
-    job::Outcome,
+    host::{StateLayout, boot_time, unix_millis},
+    job::{Outcome, RetryRequest},
     runs::RunSource,
     store::NewInstance,
     volume::{VolumeSpec, VolumeState},
@@ -227,7 +227,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
     let (workload, instance) = bound_workload(&mut store, node, "job")?;
-    let now = crate::host::unix_millis()?;
+    let now = unix_millis()?;
     store.drain_node(
         node,
         drain::DrainRequest {
@@ -274,9 +274,11 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
     assert!(matches!(
         store.retry_job(
             &workload.id.to_string(),
-            RequestId::new(),
-            false,
-            &crate::host::boot_time()?
+            &RetryRequest {
+                request_id: RequestId::new(),
+                allow_unknown: false,
+            },
+            &boot_time()?
         ),
         Err(StoreError::Busy(_))
     ));
@@ -291,13 +293,13 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
     let (workload, instance) = bound_workload(&mut store, node, "service")?;
-    let now = crate::host::unix_millis()?;
+    let now = unix_millis()?;
     let request = drain::DrainRequest {
         request_id: RequestId::new(),
         timeout_seconds: 60,
     };
     store.drain_node(node, request.clone(), now)?;
-    store.reconcile_workload(workload.id)?;
+    store.reconcile_workload(workload.id, unix_millis()?)?;
     let current = store.find_workload("service")?;
     let rollout = current.replicas[0].rollout.clone().ok_or("no migration")?;
     assert_eq!(rollout.previous_instance, instance.id);
@@ -306,7 +308,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
         rollout.migration.as_ref().map(|m| m.request_id),
         Some(request.request_id)
     );
-    store.reconcile_workload(workload.id)?;
+    store.reconcile_workload(workload.id, unix_millis()?)?;
     assert_eq!(
         store.find_workload("service")?.replicas[0]
             .rollout
@@ -323,7 +325,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
         },
         None,
     )?;
-    store.reconcile_workload(workload.id)?;
+    store.reconcile_workload(workload.id, unix_millis()?)?;
     assert_eq!(store.node_drain(node, now)?.phase, Phase::Blocked);
     assert_eq!(
         store.find_workload("service")?.replicas[0]
@@ -340,7 +342,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
         },
         now,
     )?;
-    store.reconcile_workload(workload.id)?;
+    store.reconcile_workload(workload.id, unix_millis()?)?;
     assert_ne!(
         store.find_workload("service")?.replicas[0]
             .rollout

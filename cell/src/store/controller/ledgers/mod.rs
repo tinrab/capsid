@@ -42,7 +42,7 @@ const BINDINGS: &str = "
     SELECT
         (SELECT COUNT(*) FROM instances, json_each(instances.record, '$.spec.ledgers')
             WHERE json_extract(json_each.value, '$.ledger') = ?1
-                AND json_extract(instances.record, '$.observed.kind') <> 'removed')
+                AND instances.state <> 'removed')
         + (SELECT COUNT(*) FROM run_intents, json_each(run_intents.record, '$.run.ledgers')
             WHERE json_extract(json_each.value, '$.name') = ?2
                 AND json_extract(run_intents.record, '$.state.kind') = 'pending')

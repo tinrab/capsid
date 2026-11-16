@@ -4,7 +4,7 @@ use std::{
 };
 
 use cell::{
-    checkpoint::{CreateRequest, Record, State},
+    checkpoint::{Checkpoint, CreateRequest, State},
     client::Client,
     domain::{IdempotentRequest, Operation, OperationState, RequestId},
     error::{Category, Error},
@@ -63,7 +63,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
                 name,
             };
             eprintln!("Checkpoint request {}", request.request_id);
-            let mut record: Record = client.post("/v1/checkpoints", &request).await?;
+            let mut record: Checkpoint = client.post("/v1/checkpoints", &request).await?;
             let deadline = Instant::now() + Duration::from_secs(300);
             while !detach && matches!(record.state, State::Creating | State::Captured) {
                 pending(deadline, request.request_id)?;
@@ -80,7 +80,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             Ok(())
         }
         Commands::Ls { json } => {
-            let records: Vec<Record> = client.get("/v1/checkpoints").await?;
+            let records: Vec<Checkpoint> = client.get("/v1/checkpoints").await?;
             if json {
                 return crate::print_json(&records);
             }
@@ -91,7 +91,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             Ok(())
         }
         Commands::Inspect { target, json } => {
-            let record: Record = client.get(&path(&target)?).await?;
+            let record: Checkpoint = client.get(&path(&target)?).await?;
             show(&record, json)
         }
         Commands::Rm {
@@ -102,7 +102,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             let request = IdempotentRequest {
                 request_id: request_id.unwrap_or_else(RequestId::new),
             };
-            let mut record: Record = client
+            let mut record: Checkpoint = client
                 .post(&format!("{}/remove", path(&target)?), &request)
                 .await?;
             let deadline = Instant::now() + Duration::from_secs(30);
@@ -120,7 +120,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
 
 #[derive(serde::Deserialize)]
 struct Restored {
-    checkpoint: Record,
+    checkpoint: Checkpoint,
     operation: Operation,
 }
 
@@ -201,7 +201,7 @@ fn path(target: &str) -> io::Result<String> {
     Ok(format!("/v1/checkpoints/{target}"))
 }
 
-fn show(record: &Record, json: bool) -> io::Result<()> {
+fn show(record: &Checkpoint, json: bool) -> io::Result<()> {
     if json {
         return crate::print_json(record);
     }

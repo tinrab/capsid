@@ -37,7 +37,7 @@ use crate::{
     node::{Capability, Ingress, Inspection},
     private_network::ConnectRequest,
     runtime::Channel,
-    store::{ControllerStore, WorkerJournal},
+    store::{Backends, ControllerStore, WorkerJournal},
 };
 
 pub(crate) const ALPN: &[u8] = b"cell-private-service-v1";
@@ -115,7 +115,10 @@ pub(crate) fn execute(
     match request {
         Request::Connect { session, source } => {
             authenticate(registry, peer, session)?;
-            let (service, targets) = store.private_destinations(&source, Some(session.node))?;
+            let Backends {
+                service,
+                instances: targets,
+            } = store.private_destinations(&source, Some(session.node))?;
             let (_, nodes) =
                 super::worker_inventory(root)?.ok_or_else(|| denied("cluster is unavailable"))?;
             let (target, target_node) = targets

@@ -1,18 +1,15 @@
 use std::cmp::Reverse;
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, Transaction};
 
 use super::{
-    StoreError, begin_rollout, created, find_intent, insert_launch, manual_stop, revision,
-    save_intent,
+    StoreError, created, manual_stop, revision,
+    rollout::{begin_rollout, insert_launch},
 };
 use crate::{
     domain::{DesiredState, ObservedState, OperationKind, ReplicaId, RequestId, restart::Phase},
     runs::RunState,
-    store::{
-        controller::{failure, find_instance},
-        records,
-    },
+    store::controller::{failure, find_instance, find_intent, put_instance, save_intent},
     workload::{
         DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_OWNED_REPLICAS, MAX_REPLICAS,
         Placement, Replica, RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
@@ -208,10 +205,7 @@ pub(crate) fn retire(
         if let Some(mut instance) = created(tx, request)? {
             if !instance.spec.restart.is_never() {
                 instance.restart.phase = Phase::Suspended;
-                tx.execute(
-                    "UPDATE instances SET record = ?1 WHERE id = ?2",
-                    params![records::encode(&instance)?, instance.id],
-                )?;
+                put_instance(tx, &instance)?;
             }
             if instance.desired != DesiredState::Absent
                 && !matches!(instance.observed, ObservedState::Running { .. })
@@ -229,30 +223,14 @@ pub(crate) fn retire(
     Ok(())
 }
 
-pub(crate) fn reconcile_slots(
-    tx: &Transaction<'_>,
-    workload: &mut Workload,
-) -> Result<(), StoreError> {
-    if workload.job.is_none() {
-        workload
-            .replicas
-            .retain(|replica| replica.state != State::Removed);
-    }
+fn active(replica: &Replica) -> bool {
+    !matches!(
+        replica.state,
+        State::Retiring { .. } | State::Deleting { .. } | State::Removed
+    )
+}
 
-    for replica in &mut workload.replicas {
-        if matches!(replica.state, State::Pending | State::Failed { .. })
-            && replica.generation != workload.template_generation
-        {
-            retire(tx, replica, workload.update.drain_timeout_ms)?;
-        }
-    }
-
-    let active = |replica: &Replica| {
-        !matches!(
-            replica.state,
-            State::Retiring { .. } | State::Deleting { .. } | State::Removed
-        )
-    };
+fn retire_excess(tx: &Transaction<'_>, workload: &mut Workload) -> Result<(), StoreError> {
     let mut candidates = Vec::new();
     for (index, replica) in workload
         .replicas
@@ -280,7 +258,71 @@ pub(crate) fn reconcile_slots(
             workload.update.drain_timeout_ms,
         )?;
     }
+    Ok(())
+}
 
+fn free_ordinal(workload: &Workload) -> Result<u16, StoreError> {
+    (0..=MAX_OWNED_REPLICAS as u16)
+        .find(|ordinal| {
+            // A replacement takes over the ordinal of a retiring replica,
+            // so the application sees a stable identity such as `db-0`.
+            workload
+                .replicas
+                .iter()
+                .filter(|replica| {
+                    !matches!(
+                        replica.state,
+                        State::Retiring { .. } | State::Deleting { .. }
+                    )
+                })
+                .all(|replica| replica.ordinal != *ordinal)
+        })
+        .ok_or(StoreError::Busy("replica ordinal capacity is full"))
+}
+
+fn add_replica(tx: &Transaction<'_>, workload: &mut Workload) -> Result<(), StoreError> {
+    let replica = Replica {
+        failure: None,
+        id: ReplicaId::new(),
+        generation: workload.template_generation,
+        ordinal: free_ordinal(workload)?,
+        revision: workload.revision,
+        run_request: RequestId::new(),
+        state: State::Pending,
+        blocked: None,
+        rollout: None,
+    };
+    insert_launch(
+        tx,
+        workload.id,
+        &Selection {
+            revision: replica.revision,
+            run_request: replica.run_request,
+        },
+    )?;
+    workload.replicas.push(replica);
+    Ok(())
+}
+
+pub(crate) fn reconcile_slots(
+    tx: &Transaction<'_>,
+    workload: &mut Workload,
+) -> Result<(), StoreError> {
+    if workload.job.is_none() {
+        workload
+            .replicas
+            .retain(|replica| replica.state != State::Removed);
+    }
+
+    for replica in &mut workload.replicas {
+        if matches!(replica.state, State::Pending | State::Failed { .. })
+            && replica.generation != workload.template_generation
+        {
+            retire(tx, replica, workload.update.drain_timeout_ms)?;
+        }
+    }
+
+    retire_excess(tx, workload)?;
     let count = workload
         .replicas
         .iter()
@@ -294,42 +336,7 @@ pub(crate) fn reconcile_slots(
     }
 
     for _ in 0..add {
-        let ordinal = (0..=MAX_OWNED_REPLICAS as u16)
-            .find(|ordinal| {
-                // A replacement takes over the ordinal of a retiring replica,
-                // so the application sees a stable identity such as `db-0`.
-                workload
-                    .replicas
-                    .iter()
-                    .filter(|replica| {
-                        !matches!(
-                            replica.state,
-                            State::Retiring { .. } | State::Deleting { .. }
-                        )
-                    })
-                    .all(|replica| replica.ordinal != *ordinal)
-            })
-            .ok_or(StoreError::Busy("replica ordinal capacity is full"))?;
-        let replica = Replica {
-            failure: None,
-            id: ReplicaId::new(),
-            generation: workload.template_generation,
-            ordinal,
-            revision: workload.revision,
-            run_request: RequestId::new(),
-            state: State::Pending,
-            blocked: None,
-            rollout: None,
-        };
-        insert_launch(
-            tx,
-            workload.id,
-            &Selection {
-                revision: replica.revision,
-                run_request: replica.run_request,
-            },
-        )?;
-        workload.replicas.push(replica);
+        add_replica(tx, workload)?;
     }
     Ok(())
 }

@@ -1,6 +1,4 @@
-use rusqlite::params;
-
-use super::{ControllerStore, StoreError, records, request_in_transaction};
+use super::{ControllerStore, StoreError, put_instance, request_in_transaction};
 use crate::{
     domain::{
         AttemptId, DesiredState, InstanceId, OperationKind,
@@ -29,10 +27,7 @@ impl ControllerStore {
 
         if instance.restart != control {
             instance.restart = control;
-            tx.execute(
-                "UPDATE instances SET record = ?1 WHERE id = ?2",
-                params![records::encode(&instance)?, id],
-            )?;
+            put_instance(&tx, &instance)?;
         }
 
         tx.commit()?;

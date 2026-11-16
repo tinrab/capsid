@@ -197,6 +197,10 @@ pub(crate) fn check_enrollment_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{
+        ControllerStore, check_controller_binding,
+        worker::agent::{self, AgentState},
+    };
 
     type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -204,7 +208,7 @@ mod tests {
     fn test_worker_identity_survives_reopen_and_controller_rebuild() -> Result {
         let root = tempfile::tempdir()?;
         let path = root.path().worker_db();
-        let mut controller = crate::store::ControllerStore::open(&root.path().controller_db())?;
+        let mut controller = ControllerStore::open(&root.path().controller_db())?;
         let mut journal = WorkerJournal::open(&path)?;
         let id = journal.node_id()?;
         journal.bind_authority(&controller.authority_epoch()?)?;
@@ -212,7 +216,7 @@ mod tests {
         let expected_epoch = controller.authority_epoch()?;
         drop(controller);
         fs::remove_file(root.path().controller_db())?;
-        controller = crate::store::ControllerStore::open(&root.path().controller_db())?;
+        controller = ControllerStore::open(&root.path().controller_db())?;
         assert_eq!(controller.authority_epoch()?, expected_epoch);
         assert_eq!(WorkerJournal::open(&path)?.node_id()?, id);
         assert_ne!(
@@ -235,10 +239,7 @@ mod tests {
             journal.connection.execute_batch(damage)?;
             drop(journal);
             let before = fs::read(&path)?;
-            assert!(
-                crate::store::check_controller_binding(root.path()).is_err(),
-                "{damage}"
-            );
+            assert!(check_controller_binding(root.path()).is_err(), "{damage}");
             assert!(!root.path().controller_db().exists());
             assert_eq!(fs::read(&path)?, before);
             assert!(WorkerJournal::open(&path).is_err(), "{damage}");
@@ -257,8 +258,11 @@ mod tests {
         let node = journal.node_id()?;
         assert!(journal.begin_agent().is_err());
         assert_eq!(
-            crate::store::worker::agent::read(&journal.connection)?,
-            (None, 0)
+            agent::read(&journal.connection)?,
+            AgentState {
+                agent: None,
+                controller_epoch: 0,
+            }
         );
         assert!(journal.join_cluster(cluster, &ca, Role::Worker).is_err());
         drop(journal);
@@ -279,7 +283,7 @@ mod tests {
             journal.connection.execute_batch(damage)?;
             drop(journal);
             assert!(WorkerJournal::open(&path).is_err());
-            assert!(crate::store::check_controller_binding(root.path()).is_err());
+            assert!(check_controller_binding(root.path()).is_err());
         }
         Ok(())
     }

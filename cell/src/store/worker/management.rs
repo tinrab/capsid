@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{StoreError, Transactions, WorkerJournal};
 use crate::{
-    domain::{AttemptId, DesiredState, InstanceId, ObservedState},
+    domain::{AttemptId, DesiredState, Instance, InstanceId, ObservedState},
     execution::Command,
     remote_management::{self as protocol, Intent, Observation, State},
     store::{Resource, records},
@@ -102,61 +102,105 @@ pub(crate) fn worker_observations(
 
 pub(crate) fn accept(connection: &Connection, command: &Command) -> Result<(), StoreError> {
     let parent = &command.instance;
-    let fail = |message: &'static str| StoreError::invalid(message);
     let previous = locals(connection, Some(parent.id))?;
-    let mut ids = HashSet::new();
     if command.management.len() > protocol::CAPACITY {
-        return Err(fail("too many management intents"));
+        return Err(StoreError::invalid("too many management intents"));
     }
 
+    let mut ids = HashSet::new();
     for incoming in &command.management {
         incoming.validate()?;
         if incoming.instance != parent.id || !ids.insert(incoming.id) {
-            return Err(fail("management grant has duplicate or foreign ownership"));
+            return Err(StoreError::invalid(
+                "management grant has duplicate or foreign ownership",
+            ));
         }
-        if let Some(old) = previous.iter().find(|old| old.intent.id == incoming.id) {
-            if !old.intent.accepts(incoming) {
-                return Err(fail(
-                    "management grant changed immutable identity or reopened",
-                ));
-            }
-            if !old.state.terminated()
-                && (parent.desired != DesiredState::Stopped
-                    || parent.attempt != incoming.source_attempt)
-            {
-                return Err(fail(
-                    "application command conflicts with an active management owner",
-                ));
-            }
-        } else {
-            let collision = records::exists(connection, ATTEMPT_COLLISION, [incoming.id])?;
-            let proof: Option<WorkerRecord> = records::get(
-                connection,
-                "SELECT record FROM attempts WHERE id = ?1",
-                [incoming.source_attempt],
-            )?;
-            if collision
-                || command
-                    .attempts
-                    .iter()
-                    .any(|attempt| attempt.id == incoming.id)
-                || parent.desired != DesiredState::Stopped
-                || parent.attempt != incoming.source_attempt
-                || !matches!(
-                    parent.observed,
-                    ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-                )
-                || proof.is_none_or(|proof| {
-                    proof.instance != parent.id || proof.cleanup == CleanupState::Pending
-                })
-            {
-                return Err(fail(
-                    "management grant lacks exclusive stopped application ownership",
-                ));
-            }
+        match previous.iter().find(|old| old.intent.id == incoming.id) {
+            Some(old) => check_continued(old, incoming, parent)?,
+            None => check_granted(connection, command, incoming)?,
         }
     }
 
+    check_capacity(connection, command, &previous, &ids)?;
+    for old in previous.iter().filter(|old| !ids.contains(&old.intent.id)) {
+        retire(connection, old, parent.id)?;
+    }
+
+    for incoming in &command.management {
+        let mut local = previous
+            .iter()
+            .find(|old| old.intent.id == incoming.id)
+            .cloned()
+            .unwrap_or_else(|| Local {
+                intent: incoming.clone(),
+                state: State::Reserved,
+                receipt: None,
+                confirmed: false,
+                started: false,
+            });
+        local.intent = incoming.clone();
+        save_local(connection, &local)?;
+    }
+    Ok(())
+}
+
+fn check_continued(old: &Local, incoming: &Intent, parent: &Instance) -> Result<(), StoreError> {
+    if !old.intent.accepts(incoming) {
+        return Err(StoreError::invalid(
+            "management grant changed immutable identity or reopened",
+        ));
+    }
+
+    if !old.state.terminated()
+        && (parent.desired != DesiredState::Stopped || parent.attempt != incoming.source_attempt)
+    {
+        return Err(StoreError::invalid(
+            "application command conflicts with an active management owner",
+        ));
+    }
+    Ok(())
+}
+
+fn check_granted(
+    connection: &Connection,
+    command: &Command,
+    incoming: &Intent,
+) -> Result<(), StoreError> {
+    let parent = &command.instance;
+    let collision = records::exists(connection, ATTEMPT_COLLISION, [incoming.id])?;
+    let proof: Option<WorkerRecord> = records::get(
+        connection,
+        "SELECT record FROM attempts WHERE id = ?1",
+        [incoming.source_attempt],
+    )?;
+    if collision
+        || command
+            .attempts
+            .iter()
+            .any(|attempt| attempt.id == incoming.id)
+        || parent.desired != DesiredState::Stopped
+        || parent.attempt != incoming.source_attempt
+        || !matches!(
+            parent.observed,
+            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+        )
+        || proof.is_none_or(|proof| {
+            proof.instance != parent.id || proof.cleanup == CleanupState::Pending
+        })
+    {
+        return Err(StoreError::invalid(
+            "management grant lacks exclusive stopped application ownership",
+        ));
+    }
+    Ok(())
+}
+
+fn check_capacity(
+    connection: &Connection,
+    command: &Command,
+    previous: &[Local],
+    ids: &HashSet<AttemptId>,
+) -> Result<(), StoreError> {
     let dropped = previous
         .iter()
         .filter(|old| !ids.contains(&old.intent.id))
@@ -186,43 +230,28 @@ pub(crate) fn accept(connection: &Connection, command: &Command) -> Result<(), S
         })
         .count();
     if live > 1 {
-        return Err(fail("instance has more than one active management owner"));
+        return Err(StoreError::invalid(
+            "instance has more than one active management owner",
+        ));
+    }
+    Ok(())
+}
+
+fn retire(connection: &Connection, old: &Local, parent: InstanceId) -> Result<(), StoreError> {
+    if !old.state.released() || !old.confirmed {
+        return Err(StoreError::invalid(
+            "command drops management ownership before acknowledged scratch release",
+        ));
     }
 
-    for old in &previous {
-        if !ids.contains(&old.intent.id) {
-            if !old.state.released() || !old.confirmed {
-                return Err(fail(
-                    "command drops management ownership before acknowledged scratch release",
-                ));
-            }
-
-            connection.execute(
-                "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)",
-                params![old.intent.id, parent.id],
-            )?;
-            connection.execute(
-                "DELETE FROM execution_management WHERE id = ?1",
-                [old.intent.id],
-            )?;
-        }
-    }
-
-    for incoming in &command.management {
-        let mut local = previous
-            .iter()
-            .find(|old| old.intent.id == incoming.id)
-            .cloned()
-            .unwrap_or_else(|| Local {
-                intent: incoming.clone(),
-                state: State::Reserved,
-                receipt: None,
-                confirmed: false,
-                started: false,
-            });
-        local.intent = incoming.clone();
-        save_local(connection, &local)?;
-    }
+    connection.execute(
+        "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)",
+        params![old.intent.id, parent],
+    )?;
+    connection.execute(
+        "DELETE FROM execution_management WHERE id = ?1",
+        [old.intent.id],
+    )?;
     Ok(())
 }
 

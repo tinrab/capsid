@@ -294,6 +294,18 @@ pub enum State {
 }
 
 impl State {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Creating => "creating",
+            Self::Captured => "captured",
+            Self::Ready => "ready",
+            Self::Restoring { .. } => "restoring",
+            Self::Failed { .. } => "failed",
+            Self::Deleting => "deleting",
+            Self::Deleted => "deleted",
+        }
+    }
+
     pub(crate) fn busy(&self) -> bool {
         matches!(
             self,
@@ -304,7 +316,7 @@ impl State {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Record {
+pub struct Checkpoint {
     pub last_error: Option<String>,
 
     pub id: Uuid,

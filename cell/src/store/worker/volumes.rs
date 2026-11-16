@@ -48,7 +48,7 @@ pub(crate) fn check(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub(crate) fn validate_mounts(
+pub(crate) fn check_worker_mounts(
     connection: &Connection,
     instance: &Instance,
     node: NodeId,
@@ -122,12 +122,12 @@ impl WorkerJournal {
         protocol::digest(snapshot)?;
         let tx = self.connection.write()?;
         let cluster = node::read_cluster(&tx)?;
-        let (agent, epoch) = agent::read(&tx)?;
+        let state = agent::read(&tx)?;
         if cluster.map(|c| c.0) != Some(snapshot.cluster)
             || snapshot.node != session.node
             || node::read_identity(&tx)? != session.node
-            || agent != Some(session.agent)
-            || epoch != session.controller_epoch.get()
+            || state.agent != Some(session.agent)
+            || state.controller_epoch != session.controller_epoch.get()
         {
             return Err(StoreError::invalid(
                 "volume catalogue belongs to another worker session",

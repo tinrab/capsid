@@ -3,7 +3,10 @@ use std::{error::Error, fs, path::Path};
 use super::*;
 use crate::{
     domain::{EgressPolicy, InstanceSpec, NodeId},
-    egress::access::{Destination, Operation, Permission},
+    egress::{
+        access::{Destination, Operation, Permission},
+        grants::{Issue, OperationState, Outcome},
+    },
     host::StateLayout,
     store::NewInstance,
 };

@@ -6,12 +6,17 @@ use super::{
     records,
 };
 use crate::{
-    domain::{DesiredState, NodeId, ObservedState, RequestId, WorkloadId},
+    domain::{DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId},
     drain::{self, Blocker, Mode, Phase, Policy},
     job::State,
     reason,
-    workload::{Lifecycle, Placement, UpdatePhase},
+    workload::{Lifecycle, Placement, UpdatePhase, Workload},
 };
+
+struct Drain {
+    node: NodeId,
+    request: RequestId,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -141,143 +146,163 @@ impl ControllerStore {
     pub(crate) fn node_drain(
         &self,
         node: NodeId,
-        now: u64,
+        now_ms: u64,
     ) -> Result<drain::Inspection, StoreError> {
         let policy = policy(&self.connection, node)?;
-        let mut result = drain::Inspection {
+        let Some(Policy {
+            mode: Mode::Draining { deadline_ms },
+            request_id,
+            ..
+        }) = &policy
+        else {
+            return Ok(drain::Inspection {
+                node,
+                policy,
+                submission: None,
+                phase: Phase::Enabled,
+                blockers: Vec::new(),
+            });
+        };
+        let drain = Drain {
+            node,
+            request: *request_id,
+        };
+        let blockers = self.drain_blockers(&drain)?;
+        let phase = if blockers.is_empty() {
+            Phase::Drained
+        } else if now_ms >= *deadline_ms {
+            Phase::DeadlineExceeded
+        } else if blockers.iter().any(Blocker::requires_operator) {
+            Phase::Blocked
+        } else {
+            Phase::Draining
+        };
+        Ok(drain::Inspection {
             node,
             policy,
             submission: None,
-            phase: Phase::Enabled,
-            blockers: Vec::new(),
-        };
-        let Some(Policy {
-            mode: Mode::Draining { deadline_ms },
-            ..
-        }) = &result.policy
-        else {
-            return Ok(result);
-        };
+            phase,
+            blockers,
+        })
+    }
+
+    fn drain_blockers(&self, drain: &Drain) -> Result<Vec<Blocker>, StoreError> {
+        let mut blockers = Vec::new();
         for instance in self
             .list_instances()?
             .into_iter()
-            .filter(|i| i.worker == Some(node) && i.observed != ObservedState::Removed)
+            .filter(|i| i.worker == Some(drain.node) && i.observed != ObservedState::Removed)
         {
-            if instance.desired == DesiredState::Absent {
-                result.blockers.push(Blocker::RemovingInstance {
-                    instance: instance.id,
-                });
-                continue;
-            }
-
-            let owner: Option<(WorkloadId, RequestId)> = self
-                .connection
-                .query_row(LAUNCH_OWNER, [instance.id], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })
-                .optional()?;
-            let blocker = if let Some((id, launch)) = owner {
-                let workload = self.find_workload(id)?;
-                if let Some(job) = workload.job {
-                    let run = self.find_job_run(&workload.id.to_string(), job)?;
-                    Blocker::Job {
-                        instance: instance.id,
-                        active: !matches!(
-                            run.state,
-                            State::Unknown { .. } | State::Finished { .. }
-                        ),
-                    }
-                } else {
-                    let revision = self.find_workload_revision(workload.revision)?;
-                    let mut progressing = workload.state == Lifecycle::Active
-                        && matches!(revision.spec.placement, Placement::Cluster { .. })
-                        && !revision.spec.launch.has_exclusive_storage()
-                        && (workload.managed_publications()
-                            || revision.spec.launch.published_ports.is_empty())
-                        && !instance.spec.has_exclusive_storage()
-                        && instance.desired == DesiredState::Running;
-                    let mut reason = if progressing {
-                        "waiting for service replacement".to_owned()
-                    } else {
-                        "retained service requires operator action".to_owned()
-                    };
-                    for replica in &workload.replicas {
-                        if replica
-                            .retirement_launches()
-                            .iter()
-                            .any(|(request, ..)| *request == launch)
-                        {
-                            progressing = true;
-                            reason = "waiting for service retirement".into();
-                        }
-                        if let Some(rollout) = &replica.rollout
-                            && (rollout.previous_instance == instance.id
-                                || rollout.selection.run_request == launch)
-                        {
-                            if !rollout.phase.terminal() {
-                                progressing = true;
-                                reason = format!("service replacement: {:?}", rollout.phase);
-                            } else if let UpdatePhase::Failed { reason: failure } = &rollout.phase {
-                                let same_drain = rollout.migration.as_ref().is_some_and(|m| {
-                                    m.node == node
-                                        && result
-                                            .policy
-                                            .as_ref()
-                                            .is_some_and(|p| p.request_id == m.request_id)
-                                });
-                                if same_drain
-                                    || rollout.migration.is_none()
-                                        && replica.revision != workload.revision
-                                {
-                                    progressing = false;
-                                    reason = format!("service replacement failed: {failure}");
-                                }
-                            }
-                        }
-                    }
-                    Blocker::Service {
-                        workload: id,
-                        instance: instance.id,
-                        progressing,
-                        reason: reason::truncate(&reason),
-                    }
-                }
-            } else {
-                Blocker::DirectInstance {
-                    instance: instance.id,
-                }
-            };
-            result.blockers.push(blocker);
+            blockers.push(self.instance_blocker(drain, &instance)?);
         }
 
         for volume in self
             .list_volumes()?
             .into_iter()
-            .filter(|v| v.worker == Some(node))
+            .filter(|v| v.worker == Some(drain.node))
         {
-            result.blockers.push(Blocker::Volume { volume: volume.id });
+            blockers.push(Blocker::Volume { volume: volume.id });
         }
 
         for run in self
             .list_pending_runs()?
             .into_iter()
-            .filter(|r| r.worker == Some(node))
+            .filter(|r| r.worker == Some(drain.node))
         {
-            result.blockers.push(Blocker::PendingRun {
+            blockers.push(Blocker::PendingRun {
                 request: run.request_id,
             });
         }
+        Ok(blockers)
+    }
 
-        result.phase = if result.blockers.is_empty() {
-            Phase::Drained
-        } else if now >= *deadline_ms {
-            Phase::DeadlineExceeded
-        } else if result.blockers.iter().any(Blocker::requires_operator) {
-            Phase::Blocked
-        } else {
-            Phase::Draining
+    fn instance_blocker(&self, drain: &Drain, instance: &Instance) -> Result<Blocker, StoreError> {
+        if instance.desired == DesiredState::Absent {
+            return Ok(Blocker::RemovingInstance {
+                instance: instance.id,
+            });
+        }
+
+        let owner: Option<(WorkloadId, RequestId)> = self
+            .connection
+            .query_row(LAUNCH_OWNER, [instance.id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        let Some((id, launch)) = owner else {
+            return Ok(Blocker::DirectInstance {
+                instance: instance.id,
+            });
         };
-        Ok(result)
+        let workload = self.find_workload(id)?;
+        if let Some(job) = workload.job {
+            let run = self.find_job_run(&workload.id.to_string(), job)?;
+            return Ok(Blocker::Job {
+                instance: instance.id,
+                active: !matches!(run.state, State::Unknown { .. } | State::Finished { .. }),
+            });
+        }
+        self.service_blocker(drain, instance, &workload, launch)
+    }
+
+    fn service_blocker(
+        &self,
+        drain: &Drain,
+        instance: &Instance,
+        workload: &Workload,
+        launch: RequestId,
+    ) -> Result<Blocker, StoreError> {
+        let revision = self.find_workload_revision(workload.revision)?;
+        let mut progressing = workload.state == Lifecycle::Active
+            && matches!(revision.spec.placement, Placement::Cluster { .. })
+            && !revision.spec.launch.has_exclusive_storage()
+            && (workload.managed_publications() || revision.spec.launch.published_ports.is_empty())
+            && !instance.spec.has_exclusive_storage()
+            && instance.desired == DesiredState::Running;
+        let mut reason = if progressing {
+            "waiting for service replacement".to_owned()
+        } else {
+            "retained service requires operator action".to_owned()
+        };
+        for replica in &workload.replicas {
+            if replica
+                .retirement_launches()
+                .iter()
+                .any(|(request, ..)| *request == launch)
+            {
+                progressing = true;
+                reason = "waiting for service retirement".into();
+            }
+
+            let Some(rollout) = &replica.rollout else {
+                continue;
+            };
+            if rollout.previous_instance != instance.id && rollout.selection.run_request != launch {
+                continue;
+            }
+
+            if !rollout.phase.terminal() {
+                progressing = true;
+                reason = format!("service replacement: {:?}", rollout.phase);
+            } else if let UpdatePhase::Failed { reason: failure } = &rollout.phase {
+                let same_drain = rollout
+                    .migration
+                    .as_ref()
+                    .is_some_and(|m| m.node == drain.node && m.request_id == drain.request);
+                if same_drain
+                    || rollout.migration.is_none() && replica.revision != workload.revision
+                {
+                    progressing = false;
+                    reason = format!("service replacement failed: {failure}");
+                }
+            }
+        }
+        Ok(Blocker::Service {
+            workload: workload.id,
+            instance: instance.id,
+            progressing,
+            reason: reason::truncate(&reason),
+        })
     }
 }
 

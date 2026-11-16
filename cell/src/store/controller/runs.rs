@@ -2,9 +2,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     ControllerStore, Creation, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST,
-    Resource, StoreError, drain, egress, failure, find_creation, find_intent, job_groups, ledgers,
-    pools, private_network, records, resolve_mounts, save_intent, templates, validate_mounts,
-    workloads, workspaces,
+    Resource, StoreError, drain, egress, failure, find_creation, find_intent, insert_instance,
+    insert_operation, job_groups, ledgers, pools, private_network, put_instance, records,
+    resolve_mounts, save_intent, templates, validate_placed_mounts, workloads, workspaces,
 };
 use crate::{
     domain::{
@@ -79,7 +79,7 @@ impl Placement<'_> {
         worker.map_or(Self::Local, Self::Worker)
     }
 
-    fn target(self) -> Option<NodeId> {
+    pub(crate) fn target(self) -> Option<NodeId> {
         match self {
             Self::Worker(worker) | Self::Targeted { worker, .. } => Some(worker),
             Self::Local | Self::Scheduled(_) => None,
@@ -102,14 +102,12 @@ const NAME_IN_USE: &str = "
 
 const ACTIVE_ON_WORKER: &str = "
     SELECT COUNT(*) FROM instances
-    WHERE json_extract(record, '$.worker') = ?1
-        AND json_extract(record, '$.observed.kind') <> 'removed'";
+    WHERE worker = ?1 AND state <> 'removed'";
 
 const LOCAL_INSTANCES: &str = "
     SELECT EXISTS(
         SELECT 1 FROM instances
-        WHERE json_extract(record, '$.worker') IS NULL
-            AND json_extract(record, '$.observed.kind') <> 'removed'
+        WHERE worker IS NULL AND state <> 'removed'
     )";
 
 impl ControllerStore {
@@ -156,8 +154,8 @@ impl ControllerStore {
         }
 
         egress::validate_selection(&tx, run.launch.egress)?;
-        if let Some((accepted_run, accepted_source)) = pools::launch_source(&tx, request)? {
-            if run != accepted_run || source != accepted_source {
+        if let Some(accepted) = pools::launch_source(&tx, request)? {
+            if run != accepted.run || source != accepted.source {
                 return Err(StoreError::Conflict(
                     "pool launch does not match its pinned environment".into(),
                 ));
@@ -280,8 +278,6 @@ impl ControllerStore {
             run: input,
             placement,
         } = new;
-        let target = placement.target();
-        let candidates = placement.candidates();
         let status = self.connection.status();
         let several = status.voters.len() + status.learners.len() > 1;
         let tx = self.connection.write()?;
@@ -291,7 +287,10 @@ impl ControllerStore {
             None => CreationLookup::Resolved(&spec),
         };
         if let Some(creation) = find_creation(&tx, request, lookup)? {
-            if (candidates.is_none() || target.is_some()) && creation.instance.worker != target {
+            let target = placement.target();
+            if (placement.candidates().is_none() || target.is_some())
+                && creation.instance.worker != target
+            {
                 return Err(StoreError::Conflict(
                     "request ID was already used for another worker".into(),
                 ));
@@ -309,109 +308,8 @@ impl ControllerStore {
         }
 
         egress::validate_selection(&tx, spec.egress)?;
-        if target.is_some() {
-            validate_mounts(&tx, &spec.mounts, target)?;
-        }
-
-        let worker = match candidates {
-            Some(candidates) => Some(placement::select(
-                &tx,
-                request,
-                &spec,
-                candidates
-                    .iter()
-                    .filter(|candidate| target.is_none_or(|node| candidate.node == node)),
-            )?),
-            None => target,
-        };
-        // Local execution belongs to one controller's host, which a new
-        // leader cannot reach; it would launch the instance a second time.
-        if worker.is_none() && several {
-            return Err(StoreError::Conflict(
-                "local execution needs a single controller; place the workload on an enrolled worker"
-                    .into(),
-            ));
-        }
-
-        if let Some(node) = worker {
-            drain::admit(&tx, node)?;
-            failure::admit(&tx, node)?;
-            records::ensure_capacity(
-                &tx,
-                ACTIVE_ON_WORKER,
-                [node],
-                ACTIVE_CAPACITY as u64,
-                StoreError::Busy(
-                    "worker accepted-instance capacity reached; remove stopped instances before adding work",
-                ),
-            )?;
-        }
-
-        if !workloads::launch_allowed(&tx, request)? {
-            return Err(StoreError::Conflict(
-                "replica launch was cancelled or superseded".into(),
-            ));
-        }
-
-        private_network::validate_attachment(&tx, spec.private_network.as_ref())?;
-        if target.is_none() {
-            validate_mounts(&tx, &spec.mounts, worker)?;
-        }
-
-        workspaces::declarations::validate(&tx, &spec.workspaces, &spec.mounts)?;
-        let intent = find_intent(&tx, request)?;
-        if intent.as_ref().is_some_and(|intent| {
-            intent.run.launch.egress != spec.egress
-                || intent.mounts != spec.mounts
-                || intent.workspaces != spec.workspaces
-                || intent.worker != worker
-        }) {
-            return Err(StoreError::Conflict(
-                "instance storage differs from its pinned run request".into(),
-            ));
-        }
-
-        if intent
-            .as_ref()
-            .is_some_and(|intent| !matches!(intent.state, RunState::Pending { .. }))
-        {
-            return Err(StoreError::Conflict(
-                "run request is already terminal".to_owned(),
-            ));
-        }
-
-        if tx
-            .query_row(
-                "SELECT request FROM run_intents WHERE name = ?1",
-                [&spec.name],
-                |row| row.get::<_, RequestId>(0),
-            )
-            .optional()?
-            .is_some_and(|owner| owner != request)
-        {
-            return Err(StoreError::Conflict(format!(
-                "instance name is already in use: {}",
-                spec.name
-            )));
-        }
-
-        if records::exists(
-            &tx,
-            "SELECT EXISTS(SELECT 1 FROM instances WHERE name = ?1)",
-            [&spec.name],
-        )? {
-            return Err(StoreError::Conflict(format!(
-                "instance name is already in use: {}",
-                spec.name
-            )));
-        }
-
-        if records::exists(&tx, OPERATION_EXISTS, [request])? {
-            return Err(StoreError::Conflict(
-                "request ID was already used for another action".to_owned(),
-            ));
-        }
-
+        let worker = place(&tx, request, &spec, placement, several)?;
+        let intent = admit_creation(&tx, request, &spec, placement.target(), worker)?;
         let mut instance = Instance {
             startup_workspaces: Vec::new(),
             job_group: job_groups::group_for_launch(&tx, request)?,
@@ -441,24 +339,10 @@ impl ControllerStore {
             action: OperationKind::Create,
             state: OperationState::Pending,
         };
-        tx.execute(
-            "INSERT INTO instances (id, name, creation_request, record) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                instance.id,
-                instance.spec.name,
-                request,
-                records::encode(&instance)?
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO operations (id, request, record) VALUES (?1, ?2, ?3)",
-            params![operation.id, request, records::encode(&operation)?],
-        )?;
+        insert_instance(&tx, request, &instance)?;
+        insert_operation(&tx, &operation)?;
         workspaces::declarations::create(&tx, &mut instance)?;
-        tx.execute(
-            "UPDATE instances SET record = ?1 WHERE id = ?2",
-            params![records::encode(&instance)?, instance.id],
-        )?;
+        put_instance(&tx, &instance)?;
         if let Some(mut intent) = intent {
             intent.state = RunState::Created {
                 instance: instance.id,
@@ -472,6 +356,122 @@ impl ControllerStore {
             operation,
         })
     }
+}
+
+fn place(
+    tx: &Connection,
+    request: RequestId,
+    spec: &InstanceSpec,
+    placement: Placement<'_>,
+    several: bool,
+) -> Result<Option<NodeId>, StoreError> {
+    let target = placement.target();
+    if target.is_some() {
+        validate_placed_mounts(tx, &spec.mounts, target)?;
+    }
+
+    let worker = match placement.candidates() {
+        Some(candidates) => Some(placement::select(
+            tx,
+            request,
+            spec,
+            candidates
+                .iter()
+                .filter(|candidate| target.is_none_or(|node| candidate.node == node)),
+        )?),
+        None => target,
+    };
+    // Local execution belongs to one controller's host, which a new
+    // leader cannot reach; it would launch the instance a second time.
+    if worker.is_none() && several {
+        return Err(StoreError::Conflict(
+            "local execution needs a single controller; place the workload on an enrolled worker"
+                .into(),
+        ));
+    }
+
+    if let Some(node) = worker {
+        drain::admit(tx, node)?;
+        failure::admit(tx, node)?;
+        records::ensure_capacity(
+            tx,
+            ACTIVE_ON_WORKER,
+            [node],
+            ACTIVE_CAPACITY as u64,
+            StoreError::Busy(
+                "worker accepted-instance capacity reached; remove stopped instances before adding work",
+            ),
+        )?;
+    }
+    Ok(worker)
+}
+
+fn admit_creation(
+    tx: &Connection,
+    request: RequestId,
+    spec: &InstanceSpec,
+    target: Option<NodeId>,
+    worker: Option<NodeId>,
+) -> Result<Option<RunIntent>, StoreError> {
+    if !workloads::launch_allowed(tx, request)? {
+        return Err(StoreError::Conflict(
+            "replica launch was cancelled or superseded".into(),
+        ));
+    }
+
+    private_network::validate_attachment(tx, spec.private_network.as_ref())?;
+    if target.is_none() {
+        validate_placed_mounts(tx, &spec.mounts, worker)?;
+    }
+
+    workspaces::declarations::validate(tx, &spec.workspaces, &spec.mounts)?;
+    let intent = find_intent(tx, request)?;
+    if intent.as_ref().is_some_and(|intent| {
+        intent.run.launch.egress != spec.egress
+            || intent.mounts != spec.mounts
+            || intent.workspaces != spec.workspaces
+            || intent.worker != worker
+    }) {
+        return Err(StoreError::Conflict(
+            "instance storage differs from its pinned run request".into(),
+        ));
+    }
+
+    if intent
+        .as_ref()
+        .is_some_and(|intent| !matches!(intent.state, RunState::Pending { .. }))
+    {
+        return Err(StoreError::Conflict(
+            "run request is already terminal".to_owned(),
+        ));
+    }
+
+    let name_owner: Option<RequestId> = tx
+        .query_row(
+            "SELECT request FROM run_intents WHERE name = ?1",
+            [&spec.name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if name_owner.is_some_and(|owner| owner != request)
+        || records::exists(
+            tx,
+            "SELECT EXISTS(SELECT 1 FROM instances WHERE name = ?1)",
+            [&spec.name],
+        )?
+    {
+        return Err(StoreError::Conflict(format!(
+            "instance name is already in use: {}",
+            spec.name
+        )));
+    }
+
+    if records::exists(tx, OPERATION_EXISTS, [request])? {
+        return Err(StoreError::Conflict(
+            "request ID was already used for another action".to_owned(),
+        ));
+    }
+    Ok(intent)
 }
 
 pub(crate) fn has_local_instances(connection: &Connection) -> Result<bool, StoreError> {

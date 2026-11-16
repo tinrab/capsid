@@ -5,7 +5,7 @@ use crate::{
     domain::{InstanceSpec, NodeId, ObservedState, OperationKind, RequestId},
     execution::{Observation, command_receipt},
     host::StateLayout,
-    logs::COMPLETION_RETENTION,
+    logs::{COMPLETION_RETENTION, LogStream},
     store::NewInstance,
     worker::{CleanupState, WorkerRecord},
 };
@@ -64,7 +64,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     assert!(!store.remote_completion_ready(&first)?);
     assert!(
         store
-            .get_remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
             .is_none()
     );
     observed.sequence = NonZeroU64::new(2).ok_or("zero")?;
@@ -79,12 +79,12 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     )?;
     let record: serde_json::Value = serde_json::from_str(&record)?;
     assert_eq!(
-        record["observation"][2]["completion"]["application"]["bytes"],
+        record["observation"]["observation"]["completion"]["application"]["bytes"],
         serde_json::json!([])
     );
     assert_eq!(
         store
-            .get_remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
             .ok_or("no old log")?
             .bytes,
         b"old-output"
@@ -100,14 +100,14 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     store.worker_observation(node, &observed)?;
     assert_eq!(
         store
-            .get_remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
             .ok_or("old missing")?
             .bytes,
         b"old-output"
     );
     assert_eq!(
         store
-            .get_remote_completion_log(first.id, next.attempt, false)?
+            .get_remote_completion_log(first.id, next.attempt, LogStream::Application)?
             .ok_or("new missing")?
             .bytes,
         b"new-output"
@@ -128,7 +128,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     );
     assert_eq!(
         store
-            .get_remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
             .ok_or("removal lost retained output")?
             .bytes,
         b"old-output"
@@ -138,7 +138,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     let store = ControllerStore::open(&path)?;
     assert_eq!(
         store
-            .get_remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
             .ok_or("recovery lost logs")?
             .bytes,
         b"old-output"
@@ -160,7 +160,7 @@ fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> R
     store.retain_remote_completion(first.id, first.attempt, &output)?;
     assert!(
         store
-            .get_remote_completion_log(other.id, first.attempt, false)?
+            .get_remote_completion_log(other.id, first.attempt, LogStream::Application)?
             .is_none()
     );
     for _ in 0..COMPLETION_RETENTION {
@@ -168,7 +168,7 @@ fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> R
     }
     assert!(
         store
-            .get_remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
             .is_none()
     );
     let count: i64 =

@@ -22,12 +22,13 @@ use super::{Action, Error};
 use crate::{
     admission::Reservations,
     domain::{Instance, InstanceSpec, RequestId, RunSpec},
+    host,
     management::Jobs,
     preparation::ImageJobs,
     pruning::Pruner,
     pull::PullJobs,
     secrets::HostKey,
-    store::ControllerStore,
+    store::{ControllerStore, PoolAccess},
     template::files,
     volume_jobs,
     worker::Worker,
@@ -169,11 +170,16 @@ pub(crate) fn dispatch(
     };
     if let Some(target) = checkpoint_target {
         let instance = store.find_instance(target)?;
-        let lifecycle = matches!(
+        let now = host::boot_time()?;
+        let access = if matches!(
             action,
             Action::Start(..) | Action::Mutation(..) | Action::WorkspaceAttach(..)
-        );
-        store.pool_access(instance.id, lifecycle)?;
+        ) {
+            PoolAccess::Lifecycle
+        } else {
+            PoolAccess::Lease(&now)
+        };
+        store.pool_access(instance.id, access)?;
         if store.checkpoint_busy(instance.id)? || store.template_busy(instance.id)? {
             return Err(Error::conflict(
                 "instance is owned by an active checkpoint or template capture",

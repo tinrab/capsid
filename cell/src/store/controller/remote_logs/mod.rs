@@ -4,7 +4,7 @@ use super::{ControllerStore, StoreError, records};
 use crate::{
     domain::{AttemptId, InstanceId},
     execution::Completion,
-    logs::{COMPLETION_RETENTION, RetainedLog},
+    logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
 };
 
 const PUT_LOGS: &str = "
@@ -52,9 +52,12 @@ impl ControllerStore {
         &self,
         instance: InstanceId,
         attempt: AttemptId,
-        serial: bool,
+        stream: LogStream,
     ) -> Result<Option<RetainedLog>, StoreError> {
-        let query = if serial { SERIAL_LOG } else { APPLICATION_LOG };
+        let query = match stream {
+            LogStream::Application => APPLICATION_LOG,
+            LogStream::Serial => SERIAL_LOG,
+        };
         let log: Option<RetainedLog> =
             records::get(&self.connection, query, params![instance, attempt])?;
         if let Some(log) = &log {

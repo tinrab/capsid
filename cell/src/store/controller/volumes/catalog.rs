@@ -1,7 +1,7 @@
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 
 use super::{
-    ControllerStore, Selector, StoreError, drain, failure, find_volume,
+    ControllerStore, Selector, StoreError, drain, failure, find_volume, insert_volume, put_volume,
     receipts::{self, RequestKind},
     records, resolve_mounts,
 };
@@ -26,13 +26,9 @@ enum Receipt {
     },
 }
 
-const PROVISIONING: &str = "
-    SELECT COUNT(*) FROM volumes
-    WHERE json_extract(record, '$.state.kind') = 'creating'
-        AND json_extract(record, '$.worker') IS ?1";
+const PROVISIONING: &str = "SELECT COUNT(*) FROM volumes WHERE state = 'creating' AND worker IS ?1";
 
-const RETAINED_ON_WORKER: &str =
-    "SELECT COUNT(*) FROM volumes WHERE json_extract(record, '$.worker') = ?1";
+const RETAINED_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE worker = ?1";
 
 fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt>, StoreError> {
     receipts::get(connection, RequestKind::Volume, request)
@@ -56,6 +52,12 @@ fn created(
             )),
         })
         .transpose()
+}
+
+pub struct VolumeReferences {
+    pub instances: Vec<InstanceId>,
+
+    pub runs: Vec<RequestId>,
 }
 
 impl ControllerStore {
@@ -138,10 +140,7 @@ impl ControllerStore {
             spec,
             state: VolumeState::Creating,
         };
-        tx.execute(
-            "INSERT INTO volumes (id, name, record) VALUES (?1, ?2, ?3)",
-            params![volume.id, volume.spec.name, records::encode(&volume)?],
-        )?;
+        insert_volume(&tx, &volume)?;
         receipts::insert(
             &tx,
             RequestKind::Volume,
@@ -163,10 +162,7 @@ impl ControllerStore {
         resolve_mounts(&self.connection, mounts)
     }
 
-    pub fn volume_references(
-        &self,
-        volume: VolumeId,
-    ) -> Result<(Vec<InstanceId>, Vec<RequestId>), StoreError> {
+    pub fn volume_references(&self, volume: VolumeId) -> Result<VolumeReferences, StoreError> {
         let instances = self
             .list_instances()?
             .into_iter()
@@ -179,13 +175,13 @@ impl ControllerStore {
             })
             .map(|instance| instance.id)
             .collect();
-        let requests = self
+        let runs = self
             .list_pending_runs()?
             .into_iter()
             .filter(|intent| intent.mounts.iter().any(|mount| mount.volume == volume))
             .map(|intent| intent.request_id)
             .collect();
-        Ok((instances, requests))
+        Ok(VolumeReferences { instances, runs })
     }
 
     pub(crate) fn replay_remove_volume(
@@ -230,8 +226,8 @@ impl ControllerStore {
             ));
         }
 
-        let (instances, requests) = self.volume_references(volume.id)?;
-        if !instances.is_empty() || !requests.is_empty() {
+        let references = self.volume_references(volume.id)?;
+        if !references.instances.is_empty() || !references.runs.is_empty() {
             return Err(StoreError::Conflict("volume is referenced by a retained instance or pending run; remove those references first".into()));
         }
 
@@ -240,10 +236,7 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        tx.execute(
-            "UPDATE volumes SET record = ?1 WHERE id = ?2",
-            params![records::encode(&volume)?, volume.id],
-        )?;
+        put_volume(&tx, &volume)?;
         receipts::insert(
             &tx,
             RequestKind::Volume,
@@ -275,18 +268,7 @@ impl ControllerStore {
 
         volume.state = state;
         let tx = self.connection.write()?;
-        tx.execute(
-            "UPDATE volumes SET name = ?1, record = ?2 WHERE id = ?3",
-            params![
-                if volume.state == VolumeState::Removed {
-                    None
-                } else {
-                    Some(&volume.spec.name)
-                },
-                records::encode(&volume)?,
-                id
-            ],
-        )?;
+        put_volume(&tx, &volume)?;
         tx.commit()?;
         Ok(true)
     }

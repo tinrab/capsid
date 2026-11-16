@@ -14,8 +14,8 @@ use crate::{
     },
     runs::RunSource,
     template::{
-        CreateRequest, Defaults, Inspection, MAX_REQUESTS, MAX_TEMPLATES, Record, RevisionConsumer,
-        STORAGE_BUDGET, State,
+        CreateRequest, Defaults, Inspection, MAX_REQUESTS, MAX_TEMPLATES, RevisionConsumer,
+        STORAGE_BUDGET, State, Template,
     },
     workload::AcquisitionState,
 };
@@ -24,15 +24,14 @@ const OPERATION_BUSY: &str = "
     SELECT EXISTS(
         SELECT 1 FROM templates
         WHERE instance = ?1
-            AND (json_extract(record, '$.state.kind') = 'creating'
-                OR (json_extract(record, '$.state.kind') = 'deleting'
-                    AND json_extract(record, '$.manifest') IS NULL))
+            AND (state = 'creating'
+                OR (state = 'deleting' AND json_extract(record, '$.manifest') IS NULL))
     )";
 
 const RESERVED_BYTES: &str = "
     SELECT CAST(COALESCE(SUM(json_extract(record, '$.reserved_bytes')), 0) AS INTEGER)
     FROM templates
-    WHERE json_extract(record, '$.state.kind') <> 'deleted'";
+    WHERE state <> 'deleted'";
 
 const CONSUMERS: &str = "
     SELECT r.request FROM run_intents r
@@ -40,7 +39,7 @@ const CONSUMERS: &str = "
     WHERE json_extract(r.record, '$.source.kind') = 'template'
         AND json_extract(r.record, '$.source.template') = ?1
         AND (json_extract(r.record, '$.state.kind') = 'pending'
-            OR (i.id IS NOT NULL AND json_extract(i.record, '$.observed.kind') <> 'removed'))
+            OR (i.id IS NOT NULL AND i.state <> 'removed'))
     ORDER BY r.request";
 
 const REVISION_CONSUMERS: &str = "
@@ -51,25 +50,29 @@ const REVISION_CONSUMERS: &str = "
         AND (w.name IS NOT NULL OR EXISTS(
             SELECT 1 FROM workload_launches l
             JOIN instances i ON i.creation_request = l.request
-            WHERE l.revision = r.id AND json_extract(i.record, '$.observed.kind') <> 'removed'
+            WHERE l.revision = r.id AND i.state <> 'removed'
         ))
     ORDER BY r.id";
 
 const REVISION_INSTANCES: &str = "
     SELECT i.id FROM workload_launches l
     JOIN instances i ON i.creation_request = l.request
-    WHERE l.revision = ?1 AND json_extract(i.record, '$.observed.kind') <> 'removed'
+    WHERE l.revision = ?1 AND i.state <> 'removed'
     ORDER BY i.id";
 
 const OPERATIONS: &str = "
     SELECT record FROM templates
-    WHERE json_extract(record, '$.state.kind') IN ('creating', 'deleting')
+    WHERE state IN ('creating', 'deleting')
     ORDER BY rowid";
 
-const LIVE_TEMPLATES: &str =
-    "SELECT COUNT(*) FROM templates WHERE json_extract(record, '$.state.kind') <> 'deleted'";
+const NAME_IN_USE: &str = "SELECT EXISTS(SELECT 1 FROM templates WHERE name = ?1)";
 
-impl Named for Record {
+const INSERT_TEMPLATE: &str =
+    "INSERT INTO templates (id, name, instance, state, record) VALUES (?1, ?2, ?3, ?4, ?5)";
+
+const LIVE_TEMPLATES: &str = "SELECT COUNT(*) FROM templates WHERE state <> 'deleted'";
+
+impl Named for Template {
     type Id = TemplateId;
 
     const RESOURCE: Resource = Resource::Template;
@@ -93,13 +96,13 @@ enum Receipt {
     },
 }
 
-fn find_template(connection: &Connection, id: TemplateId) -> Result<Record, StoreError> {
-    records::find(connection, Record::BY_ID, [id], Resource::Template, id)
+fn find_template(connection: &Connection, id: TemplateId) -> Result<Template, StoreError> {
+    records::find(connection, Template::BY_ID, [id], Resource::Template, id)
 }
 
-fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
+fn save(connection: &Connection, record: &Template) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE templates SET name = ?1, record = ?2 WHERE id = ?3",
+        "UPDATE templates SET name = ?1, record = ?2, state = ?4 WHERE id = ?3",
         params![
             if record.state == State::Deleted {
                 None
@@ -107,7 +110,8 @@ fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
                 record.name.as_deref()
             },
             records::encode(record)?,
-            record.id
+            record.id,
+            record.state.kind()
         ],
     )?;
     Ok(())
@@ -161,8 +165,95 @@ fn revision_consumers(
         .collect()
 }
 
+fn validate_create_request(request: &CreateRequest) -> Result<(), StoreError> {
+    crate::domain::SELECTOR.validate(&request.instance)?;
+    if let Some(name) = &request.name {
+        crate::domain::NAME.validate(name)?;
+        if name.parse::<TemplateId>().is_ok() {
+            return Err(StoreError::Conflict(
+                "template names cannot be UUIDs; use a descriptive name or omit it".into(),
+            ));
+        }
+    }
+
+    if request.request_id.is_internal() {
+        return Err(StoreError::Conflict(
+            "template capture requires an operator request identity".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_source(connection: &Connection, instance: &Instance) -> Result<(), StoreError> {
+    crate::template::validate_source(&instance.spec)?;
+    if instance.worker.is_some()
+        || instance.desired != DesiredState::Stopped
+        || !matches!(instance.observed, ObservedState::Stopped { .. })
+        || instance.job_group.is_some()
+        || instance.publisher.is_some()
+        || !instance.startup_workspaces.is_empty()
+        || super::workspaces::protects_instance(connection, instance.id)?
+        || workloads::owner(connection, instance.id)?.is_some()
+    {
+        return Err(StoreError::Conflict(
+            "template source must be an explicitly stopped local standalone sandbox".into(),
+        ));
+    }
+
+    if operation_busy(connection, instance.id)?
+        || super::checkpoints::operation_busy(connection, instance.id)?
+        || super::management::busy(connection, instance.id)?
+    {
+        return Err(StoreError::Conflict(
+            "template source is owned by another lifecycle or file-management operation".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_capacity(connection: &Connection, reservation: u64) -> Result<(), StoreError> {
+    let count = records::count(connection, LIVE_TEMPLATES, [])?;
+    let requests = receipts::count(connection, RequestKind::Template)?;
+    if count >= MAX_TEMPLATES as u64 || requests >= (MAX_REQUESTS - MAX_TEMPLATES) as u64 {
+        return Err(StoreError::Busy(
+            "template catalogue or receipt capacity is full",
+        ));
+    }
+
+    if reservation == 0
+        || reservation > STORAGE_BUDGET
+        || reserved(connection)?.saturating_add(reservation) > STORAGE_BUDGET
+    {
+        return Err(StoreError::Busy("template storage budget is full"));
+    }
+    Ok(())
+}
+
+fn new_template(request: &CreateRequest, instance: Instance, reservation: u64) -> Template {
+    let mut process = instance.spec.process.clone();
+    process.readiness = None;
+    Template {
+        id: TemplateId::new(),
+        name: request.name.clone(),
+        request_id: request.request_id,
+        instance: instance.id,
+        source_attempt: instance.attempt,
+        image: instance.spec.image,
+        writable_mib: instance.spec.resources.writable_mib,
+        defaults: Defaults {
+            argv: instance.spec.argv,
+            process,
+        },
+        reserved_bytes: reservation,
+        state: State::Creating,
+        manifest: None,
+        blocked: None,
+        deletion_request: None,
+    }
+}
+
 impl ControllerStore {
-    pub fn list_templates(&self) -> Result<Vec<Record>, StoreError> {
+    pub fn list_templates(&self) -> Result<Vec<Template>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM templates ORDER BY rowid",
@@ -170,18 +261,18 @@ impl ControllerStore {
         )
     }
 
-    pub(crate) fn list_template_operations(&self) -> Result<Vec<Record>, StoreError> {
+    pub(crate) fn list_template_operations(&self) -> Result<Vec<Template>, StoreError> {
         records::list(&self.connection, OPERATIONS, [])
     }
 
-    pub fn find_template(&self, target: impl Selector) -> Result<Record, StoreError> {
+    pub fn find_template(&self, target: impl Selector) -> Result<Template, StoreError> {
         records::find_named(&self.connection, &target.selector())
     }
 
     pub fn inspect_template(&self, target: impl Selector) -> Result<Inspection, StoreError> {
-        let target = &*target.selector();
-        let record = self.find_template(target)?;
-        let revision_consumers = revision_consumers(&self.connection, record.id)?;
+        let tx = self.connection.snapshot()?;
+        let record: Template = records::find_named(&tx, &target.selector())?;
+        let revision_consumers = revision_consumers(&tx, record.id)?;
         let mut workload_consumers: Vec<_> = revision_consumers
             .iter()
             .map(|owner| owner.workload)
@@ -189,12 +280,12 @@ impl ControllerStore {
         workload_consumers.sort_unstable();
         workload_consumers.dedup();
         Ok(Inspection {
-            pool_consumers: super::pools::template_consumers(&self.connection, record.id)?,
-            consumers: consumers(&self.connection, record.id)?,
+            pool_consumers: super::pools::template_consumers(&tx, record.id)?,
+            consumers: consumers(&tx, record.id)?,
             workload_consumers,
             revision_consumers,
             record,
-            catalogue_reserved_bytes: reserved(&self.connection)?,
+            catalogue_reserved_bytes: reserved(&tx)?,
             storage_budget: STORAGE_BUDGET,
         })
     }
@@ -206,7 +297,7 @@ impl ControllerStore {
     pub(crate) fn replay_create_template(
         &self,
         request: &CreateRequest,
-    ) -> Result<Option<Record>, StoreError> {
+    ) -> Result<Option<Template>, StoreError> {
         match receipts::get::<Receipt>(&self.connection, RequestKind::Template, request.request_id)?
         {
             None => Ok(None),
@@ -227,34 +318,15 @@ impl ControllerStore {
         &mut self,
         request: &CreateRequest,
         reservation: u64,
-    ) -> Result<Record, StoreError> {
+    ) -> Result<Template, StoreError> {
         if let Some(record) = self.replay_create_template(request)? {
             return Ok(record);
         }
 
-        crate::domain::SELECTOR.validate(&request.instance)?;
-        if let Some(name) = &request.name {
-            crate::domain::NAME.validate(name)?;
-            if name.parse::<TemplateId>().is_ok() {
-                return Err(StoreError::Conflict(
-                    "template names cannot be UUIDs; use a descriptive name or omit it".into(),
-                ));
-            }
-        }
-
-        if request.request_id.is_internal() {
-            return Err(StoreError::Conflict(
-                "template capture requires an operator request identity".into(),
-            ));
-        }
-
+        validate_create_request(request)?;
         let tx = self.connection.write()?;
         if let Some(name) = &request.name
-            && records::exists(
-                &tx,
-                "SELECT EXISTS(SELECT 1 FROM templates WHERE name = ?1)",
-                [name],
-            )?
+            && records::exists(&tx, NAME_IN_USE, [name])?
         {
             return Err(StoreError::Conflict(
                 "template name is already in use".into(),
@@ -262,71 +334,16 @@ impl ControllerStore {
         }
 
         let instance: Instance = records::find_named(&tx, &request.instance)?;
-        crate::template::validate_source(&instance.spec)?;
-        if instance.worker.is_some()
-            || instance.desired != DesiredState::Stopped
-            || !matches!(instance.observed, ObservedState::Stopped { .. })
-            || instance.job_group.is_some()
-            || instance.publisher.is_some()
-            || !instance.startup_workspaces.is_empty()
-            || super::workspaces::protects_instance(&tx, instance.id)?
-            || workloads::owner(&tx, instance.id)?.is_some()
-        {
-            return Err(StoreError::Conflict(
-                "template source must be an explicitly stopped local standalone sandbox".into(),
-            ));
-        }
-
-        if operation_busy(&tx, instance.id)?
-            || super::checkpoints::operation_busy(&tx, instance.id)?
-            || super::management::busy(&tx, instance.id)?
-        {
-            return Err(StoreError::Conflict(
-                "template source is owned by another lifecycle or file-management operation".into(),
-            ));
-        }
-
-        let count = records::count(&tx, LIVE_TEMPLATES, [])?;
-        let requests = receipts::count(&tx, RequestKind::Template)?;
-        if count >= MAX_TEMPLATES as u64 || requests >= (MAX_REQUESTS - MAX_TEMPLATES) as u64 {
-            return Err(StoreError::Busy(
-                "template catalogue or receipt capacity is full",
-            ));
-        }
-
-        if reservation == 0
-            || reservation > STORAGE_BUDGET
-            || reserved(&tx)?.saturating_add(reservation) > STORAGE_BUDGET
-        {
-            return Err(StoreError::Busy("template storage budget is full"));
-        }
-
-        let mut process = instance.spec.process.clone();
-        process.readiness = None;
-        let record = Record {
-            id: TemplateId::new(),
-            name: request.name.clone(),
-            request_id: request.request_id,
-            instance: instance.id,
-            source_attempt: instance.attempt,
-            image: instance.spec.image,
-            writable_mib: instance.spec.resources.writable_mib,
-            defaults: Defaults {
-                argv: instance.spec.argv,
-                process,
-            },
-            reserved_bytes: reservation,
-            state: State::Creating,
-            manifest: None,
-            blocked: None,
-            deletion_request: None,
-        };
+        check_source(&tx, &instance)?;
+        check_capacity(&tx, reservation)?;
+        let record = new_template(request, instance, reservation);
         tx.execute(
-            "INSERT INTO templates (id, name, instance, record) VALUES (?1, ?2, ?3, ?4)",
+            INSERT_TEMPLATE,
             params![
                 record.id,
                 record.name,
                 record.instance,
+                record.state.kind(),
                 records::encode(&record)?
             ],
         )?;
@@ -348,7 +365,7 @@ impl ControllerStore {
         &mut self,
         target: &str,
         request: RequestId,
-    ) -> Result<Record, StoreError> {
+    ) -> Result<Template, StoreError> {
         let tx = self.connection.write()?;
         if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Template, request)? {
             return match old {
@@ -363,7 +380,7 @@ impl ControllerStore {
             };
         }
 
-        let mut record: Record = records::find_named(&tx, target)?;
+        let mut record: Template = records::find_named(&tx, target)?;
         if record.deletion_request.is_some() {
             return Err(StoreError::Conflict(
                 "template deletion already accepted; retry its retained deletion request ID".into(),
@@ -388,8 +405,8 @@ impl ControllerStore {
 
     pub(crate) fn observe_template(
         &mut self,
-        expected: &Record,
-        next: &Record,
+        expected: &Template,
+        next: &Template,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
         if find_template(&tx, expected.id)? != *expected {

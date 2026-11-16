@@ -41,13 +41,13 @@ pub(crate) fn execute(
 ) -> Result<GuestReply, Error> {
     let value = match operation {
         ChildOperation::Spawn { request, spec } => {
-            let (name, workload) = store.spawn_child(parent, *request, (**spec).clone())?;
-            describe(root, store, &name, workload)?
+            let child = store.spawn_child(parent, *request, (**spec).clone())?;
+            describe(root, store, &child.name, child.workload)?
         }
         ChildOperation::List => store
             .list_children(parent.id)?
             .into_iter()
-            .map(|(name, workload)| describe(root, store, &name, workload))
+            .map(|child| describe(root, store, &child.name, child.workload))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array)?,
         ChildOperation::Inspect { name } => {

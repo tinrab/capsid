@@ -3,8 +3,9 @@ use std::{error::Error, num::NonZeroU64};
 use super::*;
 use crate::{
     cluster::sessions::Session,
-    domain::RequestId,
+    domain::{ClusterId, RequestId},
     host::StateLayout,
+    remote_volumes as protocol,
     remote_volumes::Snapshot,
     store::WorkerJournal,
     volume::{VolumeSpec, VolumeState},
@@ -28,7 +29,7 @@ impl Fixture {
         let mut worker = WorkerJournal::open(&root.path().worker_db())?;
         let cluster = ClusterId::new();
         worker.join_cluster(cluster, &"b".repeat(64), crate::cluster::Role::Worker)?;
-        let (agent, _) = worker.begin_agent()?;
+        let agent = worker.begin_agent()?.tag;
         worker.accept_controller_epoch(NonZeroU64::MIN)?;
         let session = Session {
             node: worker.node_id()?,

@@ -85,12 +85,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::JobRuns(target) => encode(store.list_job_runs(&target)?),
         Action::JobRun(target, id) => encode(store.find_job_run(&target, id)?),
         Action::JobRetry(target, request) => {
-            let workload = store.retry_job(
-                &target,
-                request.request_id,
-                request.allow_unknown,
-                &host::boot_time()?,
-            )?;
+            let workload = store.retry_job(&target, &request, &host::boot_time()?)?;
             let mut inspection = runtime::inspect(root, store, workload)?;
             inspection.job_submission = store
                 .get_job_submission(request.request_id)?

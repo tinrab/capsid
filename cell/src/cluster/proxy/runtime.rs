@@ -217,7 +217,9 @@ fn serve_running(
     }
 
     let mut journal = WorkerJournal::open(&root.worker_db())?;
-    let (agent, mut epoch) = journal.begin_proxy()?;
+    let started = journal.begin_proxy()?;
+    let agent = started.tag;
+    let mut epoch = started.controller_epoch;
     let client = super::super::ingress::Client::create()?;
     let stopping = Arc::new(AtomicBool::new(false));
     let signal_stop = Arc::clone(&stopping);

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     domain::{DesiredState, NamedCreation, ObservedState, OperationKind},
-    host::StateLayout,
+    host::{StateLayout, unix_millis},
     store::{ControllerStore, NewInstance},
     workload::{Spec, UpdatePhase},
 };
@@ -150,7 +150,7 @@ fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() 
     let one = store.scale_workload("web", RequestId::new(), 1)?;
     assert!(matches!(one.replicas[2].state, State::Bound { instance } if instance == good.id));
     store.request_operation(good.id, RequestId::new(), OperationKind::Stop)?;
-    store.reconcile_workload(first.id)?;
+    store.reconcile_workload(first.id, unix_millis()?)?;
     let current = store.find_workload("web")?;
     assert_eq!(current.replicas.len(), 3);
     assert_eq!(
@@ -190,7 +190,7 @@ fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_templ
         },
         None,
     )?;
-    store.reconcile_workload(first.id)?;
+    store.reconcile_workload(first.id, unix_millis()?)?;
     let next = store.find_workload("web")?;
     assert!(next.replicas[1].rollout.is_some());
     assert!(next.replicas[2].rollout.is_none());

@@ -8,7 +8,7 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 
-use super::{DISK_HEADROOM, Manifest, Record};
+use super::{DISK_HEADROOM, Manifest, Template};
 use crate::{
     admission::Reservations,
     checkpoint::{Artifact, open_file},
@@ -26,7 +26,7 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) fn select(
     root: &Path,
-    record: &Record,
+    record: &Template,
     run: &RunSpec,
 ) -> io::Result<(cell_protocol::ContentDigest, InstanceSpec)> {
     if record.state != super::State::Ready {
@@ -162,7 +162,7 @@ pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> io::Result<R
     })
 }
 
-pub(crate) fn capture(root: &Path, record: &Record) -> io::Result<Manifest> {
+pub(crate) fn capture(root: &Path, record: &Template) -> io::Result<Manifest> {
     let _lock = Lock::acquire(root, record.id)?;
     let _cache = ArtifactCache::open(root).try_lock()?;
     let mut source =

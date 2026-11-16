@@ -139,7 +139,7 @@ pub enum State {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Record {
+pub struct Pool {
     pub id: PoolId,
 
     pub request_id: RequestId,
@@ -319,7 +319,7 @@ pub struct MemberInspection {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Inspection {
-    pub pool: Record,
+    pub pool: Pool,
 
     pub members: Vec<MemberInspection>,
 

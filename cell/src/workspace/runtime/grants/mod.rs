@@ -12,7 +12,7 @@ use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 use super::{Broker, CAPACITY, RETRY_DELAY, Route, exchange, select_route};
 use crate::{
     domain::{AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId},
-    store::ControllerStore,
+    store::{ControllerStore, GrantReport},
     worker::Worker,
     workspace::{Attachment, DetachMode, Grant, Intent, MountState},
 };
@@ -386,7 +386,7 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> io:
                 work.attachment.id,
                 work.attachment.execution.id,
                 work.issued_storage_attempt,
-                true,
+                GrantReport::Revoked,
             )?;
         }
         StorageGrantState::Revoking => {
@@ -397,7 +397,7 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> io:
                 work.attachment.id,
                 work.attachment.execution.id,
                 work.issued_storage_attempt,
-                false,
+                GrantReport::Active,
             )?;
         }
         StorageGrantState::Active if matches!(work.action, Action::Inspect) => {}

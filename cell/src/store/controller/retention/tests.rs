@@ -146,9 +146,9 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
 #[test]
 fn test_current_attempt_lookup_uses_an_index() -> Result<(), Box<dyn std::error::Error>> {
     let store = ControllerStore::open(std::path::Path::new(":memory:"))?;
-    let mut query = store.connection.prepare(
-        "EXPLAIN QUERY PLAN SELECT 1 FROM instances WHERE json_extract(record,'$.attempt')=?1",
-    )?;
+    let mut query = store
+        .connection
+        .prepare("EXPLAIN QUERY PLAN SELECT 1 FROM instances WHERE attempt = ?1")?;
     let plan = query
         .query_map([AttemptId::new().to_string()], |row| {
             row.get::<_, String>(3)

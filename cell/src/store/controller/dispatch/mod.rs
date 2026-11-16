@@ -7,11 +7,12 @@ use std::{
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, StoreError, records};
+use super::{ControllerStore, StoreError, authority::Transaction, find_instance, records};
 use crate::{
     domain::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState},
     execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
     image::valid_content_id,
+    logs::LogStream,
     remote_management::Intent,
     retention::COLLECTION_BATCH,
     versions,
@@ -28,7 +29,7 @@ const REFERENCED_IMAGES: &str = "
     WHERE json_extract(record, '$.state.kind') <> 'released'";
 
 const NODE_INSTANCES: &str = "
-    SELECT record FROM instances WHERE json_extract(record, '$.worker') = ?1 ORDER BY rowid";
+    SELECT record FROM instances WHERE worker = ?1 ORDER BY rowid";
 
 const SAVE_ASSIGNMENT: &str = "
     INSERT INTO execution_assignments VALUES (?1, ?2)
@@ -52,7 +53,26 @@ struct Assignment {
     collection: Option<Collection>,
     command: NonZeroU64,
     fingerprint: String,
-    observation: Option<(NonZeroU64, String, Observation)>,
+    observation: Option<Observed>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observed {
+    sequence: NonZeroU64,
+    digest: String,
+    observation: Observation,
+}
+
+pub(crate) struct RecoveryOwnership {
+    pub ownership: Option<WorkerRecord>,
+
+    pub collection: Vec<AttemptId>,
+}
+
+struct CollectedAttempt {
+    attempt: AttemptId,
+    history: Option<Attempt>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -119,27 +139,32 @@ pub(crate) fn referenced_images(connection: &Connection) -> Result<BTreeSet<Stri
 pub(crate) fn recovery_ownership(
     connection: &Connection,
     instance: &Instance,
-) -> Result<(Option<WorkerRecord>, Vec<AttemptId>), StoreError> {
+) -> Result<RecoveryOwnership, StoreError> {
     let Some(assignment) = assignment(connection, instance.id)? else {
-        return Ok((None, Vec::new()));
+        return Ok(RecoveryOwnership {
+            ownership: None,
+            collection: Vec::new(),
+        });
     };
-    let ownership = assignment.observation.and_then(|(_, _, observation)| {
-        if observation.instance.id != instance.id
-            || observation.instance.attempt != instance.attempt
-            || observation.instance.worker != instance.worker
-        {
-            return None;
-        }
-        observation.ownership.filter(|ownership| {
-            ownership.instance == instance.id && ownership.attempt == instance.attempt
-        })
-    });
-    Ok((
+    let ownership = assignment
+        .observation
+        .and_then(|Observed { observation, .. }| {
+            if observation.instance.id != instance.id
+                || observation.instance.attempt != instance.attempt
+                || observation.instance.worker != instance.worker
+            {
+                return None;
+            }
+            observation.ownership.filter(|ownership| {
+                ownership.instance == instance.id && ownership.attempt == instance.attempt
+            })
+        });
+    Ok(RecoveryOwnership {
         ownership,
-        assignment
+        collection: assignment
             .collection
             .map_or_else(Vec::new, |collection| collection.attempts),
-    ))
+    })
 }
 
 impl ControllerStore {
@@ -214,75 +239,10 @@ impl ControllerStore {
         if channel.pending.is_none() {
             let instances: Vec<Instance> = records::list(&tx, NODE_INSTANCES, [node])?;
             for instance in instances {
-                let old = assignment(&tx, instance.id)?;
-                let mut attempts: Vec<Attempt> = records::list(
-                    &tx,
-                    "SELECT record FROM attempt_history WHERE instance = ?1",
-                    [instance.id],
-                )?;
-                attempts.push(Attempt {
-                    id: instance.attempt,
-                    instance: instance.id,
-                    observed: instance.observed.clone(),
-                });
-                let collect = match old.as_ref().and_then(|a| a.collection.as_ref()) {
-                    Some(collection) => collection.attempts.clone(),
-                    None if instance.desired != DesiredState::Absent => {
-                        super::retention::remote_candidates(&tx, &instance)?
-                    }
-                    None => Vec::new(),
-                };
-                let management = super::management::intents(&tx, instance.id)?;
-                let hash = fingerprint(&instance, &attempts, &collect, &management)?;
-                if old.as_ref().is_some_and(|a| a.fingerprint == hash) {
-                    continue;
+                if let Some(command) = next_command(&tx, &channel, instance)? {
+                    channel.pending = Some(command);
+                    break;
                 }
-
-                let sequence = channel
-                    .accepted
-                    .as_ref()
-                    .map_or(0, |v| v.sequence.get())
-                    .checked_add(1)
-                    .filter(|v| *v <= i64::MAX as u64)
-                    .and_then(NonZeroU64::new)
-                    .ok_or_else(|| {
-                        StoreError::Conflict("worker command sequence exhausted".into())
-                    })?;
-                let collection = old
-                    .as_ref()
-                    .and_then(|a| a.collection.as_ref())
-                    .map(|g| g.command)
-                    .unwrap_or(sequence);
-                let entry = Assignment {
-                    collection: (!collect.is_empty()).then(|| Collection {
-                        command: collection,
-                        attempts: collect.clone(),
-                    }),
-                    command: sequence,
-                    fingerprint: hash,
-                    observation: old.and_then(|a| a.observation),
-                };
-                tx.execute(
-                    SAVE_ASSIGNMENT,
-                    params![instance.id, records::encode(&entry)?],
-                )?;
-                super::management::publish(&tx, instance.id, sequence)?;
-                let command = Command {
-                    management,
-                    collect,
-                    protocol: versions::CLUSTER,
-                    sequence,
-                    instance,
-                    attempts,
-                };
-                if serde_json::to_vec(&command)?.len() > MAX_COMMAND_BYTES {
-                    return Err(StoreError::Conflict(
-                        "worker command exceeds its supported size".into(),
-                    ));
-                }
-
-                channel.pending = Some(command);
-                break;
             }
         }
 
@@ -297,14 +257,7 @@ impl ControllerStore {
         observation: &Observation,
     ) -> Result<(), StoreError> {
         let id = observation.instance.id;
-        if observation.sequence.get() > i64::MAX as u64
-            || observation.command_sequence.get() > i64::MAX as u64
-        {
-            return Err(StoreError::Conflict(
-                "worker observation sequence exceeds its supported range".into(),
-            ));
-        }
-
+        check_sequences(observation)?;
         let channel =
             channel(&self.connection, node)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         if channel
@@ -317,7 +270,7 @@ impl ControllerStore {
             ));
         }
 
-        let current = self.find_instance(id)?;
+        let current = find_instance(&self.connection, id)?;
         if current.worker != Some(node) {
             return Err(StoreError::Conflict(
                 "worker observation belongs to another node".into(),
@@ -327,19 +280,9 @@ impl ControllerStore {
         let mut assigned = assignment(&self.connection, id)?.ok_or_else(|| {
             StoreError::Conflict("worker observation has no accepted assignment".into())
         })?;
-        let hash = crate::image::content_id(&serde_json::to_vec(observation)?);
-        if let Some((sequence, digest, _)) = &assigned.observation {
-            if observation.sequence < *sequence {
-                return Ok(());
-            }
-            if observation.sequence == *sequence {
-                if *digest != hash {
-                    return Err(StoreError::Conflict(
-                        "conflicting worker observation retry".into(),
-                    ));
-                }
-                return Ok(());
-            }
+        let digest = crate::image::content_id(&serde_json::to_vec(observation)?);
+        if replayed(&assigned, observation, &digest)? {
+            return Ok(());
         }
 
         if observation.command_sequence > assigned.command {
@@ -348,73 +291,8 @@ impl ControllerStore {
             ));
         }
 
-        let terminal = matches!(
-            observation.instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. } | ObservedState::Removed
-        );
-        let proof = observation.ownership.as_ref().is_some_and(|r| {
-            r.instance == id && r.attempt == current.attempt && r.cleanup != CleanupState::Pending
-        });
-        if let Some(owner) = &observation.ownership
-            && (owner.instance != id || owner.attempt != observation.instance.attempt)
-        {
-            return Err(StoreError::Conflict(
-                "worker observation ownership mismatch".into(),
-            ));
-        }
-
-        if observation.collected.len() > COLLECTION_BATCH {
-            return Err(StoreError::Conflict("too many collection receipts".into()));
-        }
-
-        let mut collected = HashSet::new();
-        let mut collection_updates = Vec::new();
-        for proof in &observation.collected {
-            if proof.instance != id
-                || proof.cleanup != CleanupState::ResourcesRemoved
-                || current.attempt == proof.attempt
-                || current.previous_attempt == Some(proof.attempt)
-                || !collected.insert(proof.attempt)
-            {
-                return Err(StoreError::Conflict(
-                    "invalid historical cleanup receipt".into(),
-                ));
-            }
-
-            let granted = assigned.collection.as_ref().is_some_and(|grant| {
-                observation.command_sequence >= grant.command
-                    && grant.attempts.contains(&proof.attempt)
-            });
-            if !granted
-                && assigned
-                    .collection
-                    .as_ref()
-                    .is_some_and(|grant| observation.command_sequence < grant.command)
-            {
-                continue;
-            }
-
-            let record: Option<Attempt> = records::get(
-                &self.connection,
-                "SELECT record FROM attempt_history WHERE id = ?1 AND instance = ?2",
-                params![proof.attempt, id],
-            )?;
-            if !granted {
-                if record.is_some()
-                    || current.attempt == proof.attempt
-                    || current.previous_attempt == Some(proof.attempt)
-                {
-                    return Err(StoreError::Conflict(
-                        "historical cleanup was not granted".into(),
-                    ));
-                }
-
-                continue;
-            }
-
-            collection_updates.push((proof.attempt, record));
-        }
-
+        let proof = check_ownership(observation, &current)?;
+        let collected = collected_attempts(&self.connection, observation, &current, &assigned)?;
         let management = super::management::validate_observations(
             &self.connection,
             node,
@@ -429,44 +307,16 @@ impl ControllerStore {
 
         if observation.command_sequence == assigned.command
             && observation.instance.attempt == current.attempt
-            && (!terminal || proof)
         {
-            if observation.instance.observed == ObservedState::Removed
-                && !observation
-                    .ownership
-                    .as_ref()
-                    .is_some_and(|r| r.cleanup == CleanupState::ResourcesRemoved)
-            {
-                return Err(StoreError::Conflict(
-                    "worker removal has no resource cleanup proof".into(),
-                ));
-            }
-
-            self.observe_instance(id, current.attempt, observation.instance.observed.clone())?;
-            if terminal && proof {
-                self.observe_workspace_termination(id, current.attempt)?;
-            }
-            if let Some(completion) = &observation.completion {
-                completion.application.validate()?;
-                completion.serial.validate()?;
-                if terminal && proof {
-                    self.retain_remote_completion(id, current.attempt, completion)?;
-                    self.begin_auto_remove(
-                        id,
-                        current.attempt,
-                        &completion.application,
-                        &completion.serial,
-                    )?;
-                }
-            }
+            self.observe_current(observation, &current, proof)?;
         }
 
-        for (attempt, record) in collection_updates {
-            if let Some(record) = record {
-                self.prune_attempt(&record)?;
+        for collected in collected {
+            if let Some(history) = &collected.history {
+                self.prune_attempt(history)?;
             }
             if let Some(grant) = &mut assigned.collection {
-                grant.attempts.retain(|id| *id != attempt);
+                grant.attempts.retain(|id| *id != collected.attempt);
             }
         }
 
@@ -478,16 +328,11 @@ impl ControllerStore {
             assigned.collection = None;
         }
 
-        // Keep the original message digest for replay; tails live in the bounded log store.
-        let mut retained = observation.clone();
-        if let Some(completion) = &mut retained.completion {
-            for log in [&mut completion.application, &mut completion.serial] {
-                log.bytes.clear();
-                log.start = log.end;
-            }
-        }
-
-        assigned.observation = Some((observation.sequence, hash, retained));
+        assigned.observation = Some(Observed {
+            sequence: observation.sequence,
+            digest,
+            observation: without_log_tails(observation),
+        });
         let tx = self.connection.write()?;
         super::management::apply_observations(&tx, &management)?;
         tx.execute(
@@ -495,6 +340,51 @@ impl ControllerStore {
             params![records::encode(&assigned)?, id],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    fn observe_current(
+        &mut self,
+        observation: &Observation,
+        current: &Instance,
+        proof: bool,
+    ) -> Result<(), StoreError> {
+        let id = current.id;
+        let terminal = matches!(
+            observation.instance.observed,
+            ObservedState::Stopped { .. } | ObservedState::Failed { .. } | ObservedState::Removed
+        );
+        if terminal && !proof {
+            return Ok(());
+        }
+
+        if observation.instance.observed == ObservedState::Removed
+            && !observation
+                .ownership
+                .as_ref()
+                .is_some_and(|r| r.cleanup == CleanupState::ResourcesRemoved)
+        {
+            return Err(StoreError::Conflict(
+                "worker removal has no resource cleanup proof".into(),
+            ));
+        }
+
+        self.observe_instance(id, current.attempt, observation.instance.observed.clone())?;
+        if terminal {
+            self.observe_workspace_termination(id, current.attempt)?;
+        }
+
+        if let Some(completion) = &observation.completion
+            && terminal
+        {
+            self.retain_remote_completion(id, current.attempt, completion)?;
+            self.begin_auto_remove(
+                id,
+                current.attempt,
+                &completion.application,
+                &completion.serial,
+            )?;
+        }
         Ok(())
     }
 
@@ -512,7 +402,7 @@ impl ControllerStore {
 
         let Some(completion) = assignment(&self.connection, instance.id)?
             .and_then(|a| a.observation)
-            .and_then(|(_, _, o)| o.completion)
+            .and_then(|observed| observed.observation.completion)
         else {
             return Ok(false);
         };
@@ -520,10 +410,10 @@ impl ControllerStore {
             instance.id,
             instance.attempt,
             &self
-                .get_remote_completion_log(instance.id, instance.attempt, false)?
+                .get_remote_completion_log(instance.id, instance.attempt, LogStream::Application)?
                 .unwrap_or(completion.application),
             &self
-                .get_remote_completion_log(instance.id, instance.attempt, true)?
+                .get_remote_completion_log(instance.id, instance.attempt, LogStream::Serial)?
                 .unwrap_or(completion.serial),
         )?;
         Ok(true)
@@ -533,14 +423,14 @@ impl ControllerStore {
         Ok(self.remote_restart_ready(instance)?
             && assignment(&self.connection, instance.id)?
                 .and_then(|a| a.observation)
-                .is_some_and(|(_, _, o)| o.completion.is_some()))
+                .is_some_and(|observed| observed.observation.completion.is_some()))
     }
 }
 
 pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
     Ok(assignment(connection, instance.id)?
         .and_then(|a| a.observation)
-        .is_some_and(|(_, _, o)| {
+        .is_some_and(|Observed { observation: o, .. }| {
             o.instance.attempt == instance.attempt
                 && o.ownership.is_some_and(|p| {
                     p.instance == instance.id
@@ -548,6 +438,202 @@ pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result
                         && p.cleanup != CleanupState::Pending
                 })
         }))
+}
+
+fn next_command(
+    tx: &Transaction<'_>,
+    channel: &Channel,
+    instance: Instance,
+) -> Result<Option<Command>, StoreError> {
+    let old = assignment(tx, instance.id)?;
+    let mut attempts: Vec<Attempt> = records::list(
+        tx,
+        "SELECT record FROM attempt_history WHERE instance = ?1",
+        [instance.id],
+    )?;
+    attempts.push(Attempt {
+        id: instance.attempt,
+        instance: instance.id,
+        observed: instance.observed.clone(),
+    });
+    let collect = match old.as_ref().and_then(|a| a.collection.as_ref()) {
+        Some(collection) => collection.attempts.clone(),
+        None if instance.desired != DesiredState::Absent => {
+            super::retention::remote_candidates(tx, &instance)?
+        }
+        None => Vec::new(),
+    };
+    let management = super::management::intents(tx, instance.id)?;
+    let hash = fingerprint(&instance, &attempts, &collect, &management)?;
+    if old.as_ref().is_some_and(|a| a.fingerprint == hash) {
+        return Ok(None);
+    }
+
+    let sequence = channel
+        .accepted
+        .as_ref()
+        .map_or(0, |v| v.sequence.get())
+        .checked_add(1)
+        .filter(|v| *v <= i64::MAX as u64)
+        .and_then(NonZeroU64::new)
+        .ok_or_else(|| StoreError::Conflict("worker command sequence exhausted".into()))?;
+    let collection = old
+        .as_ref()
+        .and_then(|a| a.collection.as_ref())
+        .map(|g| g.command)
+        .unwrap_or(sequence);
+    let entry = Assignment {
+        collection: (!collect.is_empty()).then(|| Collection {
+            command: collection,
+            attempts: collect.clone(),
+        }),
+        command: sequence,
+        fingerprint: hash,
+        observation: old.and_then(|a| a.observation),
+    };
+    tx.execute(
+        SAVE_ASSIGNMENT,
+        params![instance.id, records::encode(&entry)?],
+    )?;
+    super::management::publish(tx, instance.id, sequence)?;
+    let command = Command {
+        management,
+        collect,
+        protocol: versions::CLUSTER,
+        sequence,
+        instance,
+        attempts,
+    };
+    if serde_json::to_vec(&command)?.len() > MAX_COMMAND_BYTES {
+        return Err(StoreError::Conflict(
+            "worker command exceeds its supported size".into(),
+        ));
+    }
+    Ok(Some(command))
+}
+
+fn check_sequences(observation: &Observation) -> Result<(), StoreError> {
+    if observation.sequence.get() > i64::MAX as u64
+        || observation.command_sequence.get() > i64::MAX as u64
+    {
+        return Err(StoreError::Conflict(
+            "worker observation sequence exceeds its supported range".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn replayed(
+    assigned: &Assignment,
+    observation: &Observation,
+    digest: &str,
+) -> Result<bool, StoreError> {
+    let Some(previous) = &assigned.observation else {
+        return Ok(false);
+    };
+    if observation.sequence < previous.sequence {
+        return Ok(true);
+    }
+
+    if observation.sequence == previous.sequence {
+        if previous.digest != digest {
+            return Err(StoreError::Conflict(
+                "conflicting worker observation retry".into(),
+            ));
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn check_ownership(observation: &Observation, current: &Instance) -> Result<bool, StoreError> {
+    let id = current.id;
+    let proof = observation.ownership.as_ref().is_some_and(|r| {
+        r.instance == id && r.attempt == current.attempt && r.cleanup != CleanupState::Pending
+    });
+    if let Some(owner) = &observation.ownership
+        && (owner.instance != id || owner.attempt != observation.instance.attempt)
+    {
+        return Err(StoreError::Conflict(
+            "worker observation ownership mismatch".into(),
+        ));
+    }
+
+    if observation.collected.len() > COLLECTION_BATCH {
+        return Err(StoreError::Conflict("too many collection receipts".into()));
+    }
+    Ok(proof)
+}
+
+fn collected_attempts(
+    connection: &Connection,
+    observation: &Observation,
+    current: &Instance,
+    assigned: &Assignment,
+) -> Result<Vec<CollectedAttempt>, StoreError> {
+    let id = current.id;
+    let mut seen = HashSet::new();
+    let mut collected = Vec::new();
+    for proof in &observation.collected {
+        if proof.instance != id
+            || proof.cleanup != CleanupState::ResourcesRemoved
+            || current.attempt == proof.attempt
+            || current.previous_attempt == Some(proof.attempt)
+            || !seen.insert(proof.attempt)
+        {
+            return Err(StoreError::Conflict(
+                "invalid historical cleanup receipt".into(),
+            ));
+        }
+
+        let granted = assigned.collection.as_ref().is_some_and(|grant| {
+            observation.command_sequence >= grant.command && grant.attempts.contains(&proof.attempt)
+        });
+        if !granted
+            && assigned
+                .collection
+                .as_ref()
+                .is_some_and(|grant| observation.command_sequence < grant.command)
+        {
+            continue;
+        }
+
+        let history: Option<Attempt> = records::get(
+            connection,
+            "SELECT record FROM attempt_history WHERE id = ?1 AND instance = ?2",
+            params![proof.attempt, id],
+        )?;
+        if !granted {
+            if history.is_some()
+                || current.attempt == proof.attempt
+                || current.previous_attempt == Some(proof.attempt)
+            {
+                return Err(StoreError::Conflict(
+                    "historical cleanup was not granted".into(),
+                ));
+            }
+
+            continue;
+        }
+
+        collected.push(CollectedAttempt {
+            attempt: proof.attempt,
+            history,
+        });
+    }
+    Ok(collected)
+}
+
+// Keep the original message digest for replay; tails live in the bounded log store.
+fn without_log_tails(observation: &Observation) -> Observation {
+    let mut retained = observation.clone();
+    if let Some(completion) = &mut retained.completion {
+        for log in [&mut completion.application, &mut completion.serial] {
+            log.bytes.clear();
+            log.start = log.end;
+        }
+    }
+    retained
 }
 
 #[cfg(test)]

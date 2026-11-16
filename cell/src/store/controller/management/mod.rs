@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, Resource, StoreError, records};
 use crate::{
+    admission::Reservations,
     domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId},
     node::{Capability, Inspection},
     remote_management::{self as protocol, Desired, Intent, Observation, State},
@@ -12,22 +13,25 @@ use crate::{
 
 const LEASES: &str = "
     SELECT record FROM remote_management
-    WHERE json_extract(record, '$.state.kind') <> 'released' AND (?1 IS NULL OR instance = ?1)
+    WHERE state <> 'released' AND (?1 IS NULL OR instance = ?1)
     ORDER BY rowid";
 
 const SAVE_LEASE: &str = "
-    INSERT INTO remote_management VALUES (?1, ?2, ?3)
-    ON CONFLICT(id) DO UPDATE SET record = excluded.record";
+    INSERT INTO remote_management (id, instance, request, state, record)
+    VALUES (?1, ?2, json_extract(?3, '$.intent.request'), json_extract(?3, '$.state.kind'), ?3)
+    ON CONFLICT(id) DO UPDATE SET
+        request = excluded.request,
+        state = excluded.state,
+        record = excluded.record";
 
 const NODE_INSTANCES: &str = "
     SELECT record FROM instances
-    WHERE json_extract(record, '$.worker') = ?1
-    AND json_extract(record, '$.observed.kind') <> 'removed'";
+    WHERE worker = ?1 AND state <> 'removed'";
 
 const EXPIRED_LEASES: &str = "
     SELECT EXISTS(
         SELECT 1 FROM remote_management
-        WHERE json_extract(record, '$.state.kind') <> 'released'
+        WHERE state <> 'released'
         AND json_extract(record, '$.intent.desired') = 'open'
         AND json_extract(record, '$.intent.expires_ms') <= ?1
     )";
@@ -37,7 +41,7 @@ const ACCEPTED_SEQUENCE: &str = "
 
 const REQUEST_LEASES: &str = "
     SELECT record FROM remote_management
-    WHERE instance = ?1 AND json_extract(record, '$.intent.request') = ?2
+    WHERE instance = ?1 AND request = ?2
     ORDER BY rowid DESC";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,20 +171,23 @@ pub(crate) fn reservations(
     connection: &Connection,
     node: NodeId,
     report: &Inspection,
-) -> Result<(u64, u64), StoreError> {
-    let mut memory = 0_u64;
-    let mut disk = 0_u64;
+) -> Result<Reservations, StoreError> {
+    let mut reserved = Reservations::default();
     for lease in leases(connection, None)?
         .into_iter()
         .filter(|lease| lease.node == node)
     {
-        disk = disk.saturating_add(lease.intent.temporary_bytes);
+        reserved.disk_bytes = reserved
+            .disk_bytes
+            .saturating_add(lease.intent.temporary_bytes);
         if !lease.state.terminated() {
             let parent = super::find_instance(connection, lease.intent.instance)?;
-            memory = memory.saturating_add(memory_delta(&parent, report));
+            reserved.memory_mib = reserved
+                .memory_mib
+                .saturating_add(memory_delta(&parent, report));
         }
     }
-    Ok((memory, disk))
+    Ok(reserved)
 }
 
 fn memory_delta(parent: &Instance, report: &Inspection) -> u64 {
@@ -217,7 +224,10 @@ fn admit(
         ));
     }
 
-    let (mut memory, mut disk) = reservations(connection, node, report)?;
+    let Reservations {
+        memory_mib: mut memory,
+        disk_bytes: mut disk,
+    } = reservations(connection, node, report)?;
     let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
     let public = report
         .scheduling

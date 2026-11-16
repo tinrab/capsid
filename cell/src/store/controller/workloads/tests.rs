@@ -1,6 +1,8 @@
 use std::error::Error;
 
-use super::*;
+use serde_json::{Value, json};
+
+use super::{rollout::insert_launch, scaling::desired, *};
 use crate::{
     domain::{
         DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState, OperationKind,
@@ -9,8 +11,8 @@ use crate::{
     host::StateLayout,
     ledger::{Limits, Query, Writer},
     runs::{RunSource, RunStage, RunState},
-    store::NewInstance,
-    workload::{AcquisitionState, MAX_WORKLOADS, Placement},
+    store::{NewInstance, controller::ledgers::record_event},
+    workload::{AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase},
 };
 
 #[test]

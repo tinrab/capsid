@@ -3,9 +3,25 @@ use std::num::NonZeroU64;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{StoreError, Transactions, WorkerJournal};
-use crate::domain::{AgentId, AgentTag};
+use crate::{
+    cluster::Role,
+    domain::{AgentId, AgentTag},
+};
 
-pub(crate) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), StoreError> {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AgentState {
+    pub agent: Option<AgentTag>,
+
+    pub controller_epoch: u64,
+}
+
+pub(crate) struct StartedAgent {
+    pub tag: AgentTag,
+
+    pub controller_epoch: u64,
+}
+
+pub(crate) fn read(connection: &Connection) -> Result<AgentState, StoreError> {
     let row: Option<(i64, Option<String>, i64)> = connection
         .query_row(
             "SELECT generation, agent, controller_epoch FROM agent_state WHERE id = 1",
@@ -14,9 +30,12 @@ pub(crate) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), S
         )
         .optional()?;
     match row {
-        Some((0, None, 0)) => Ok((None, 0)),
-        Some((generation, Some(id), epoch)) if generation > 0 && epoch >= 0 => Ok((
-            Some(AgentTag {
+        Some((0, None, 0)) => Ok(AgentState {
+            agent: None,
+            controller_epoch: 0,
+        }),
+        Some((generation, Some(id), epoch)) if generation > 0 && epoch >= 0 => Ok(AgentState {
+            agent: Some(AgentTag {
                 id: id
                     .parse()
                     .map_err(|_| StoreError::Corrupt("worker agent identity"))?,
@@ -26,8 +45,9 @@ pub(crate) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), S
                 )
                 .ok_or_else(|| StoreError::Corrupt("worker agent generation"))?,
             }),
-            u64::try_from(epoch).map_err(|_| StoreError::Corrupt("controller epoch"))?,
-        )),
+            controller_epoch: u64::try_from(epoch)
+                .map_err(|_| StoreError::Corrupt("controller epoch"))?,
+        }),
         _ => Err(StoreError::Conflict(
             "worker agent history is missing or invalid".into(),
         )),
@@ -35,18 +55,15 @@ pub(crate) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), S
 }
 
 impl WorkerJournal {
-    pub(crate) fn begin_agent(&mut self) -> Result<(AgentTag, u64), StoreError> {
-        self.begin_node_agent(crate::cluster::Role::Worker)
+    pub(crate) fn begin_agent(&mut self) -> Result<StartedAgent, StoreError> {
+        self.begin_node_agent(Role::Worker)
     }
 
-    pub(crate) fn begin_proxy(&mut self) -> Result<(AgentTag, u64), StoreError> {
-        self.begin_node_agent(crate::cluster::Role::Proxy)
+    pub(crate) fn begin_proxy(&mut self) -> Result<StartedAgent, StoreError> {
+        self.begin_node_agent(Role::Proxy)
     }
 
-    fn begin_node_agent(
-        &mut self,
-        role: crate::cluster::Role,
-    ) -> Result<(AgentTag, u64), StoreError> {
+    fn begin_node_agent(&mut self, role: Role) -> Result<StartedAgent, StoreError> {
         let tx = self.connection.write()?;
         if super::node::read_role(&tx)? != role {
             return Err(StoreError::Conflict(
@@ -60,8 +77,9 @@ impl WorkerJournal {
             ));
         }
 
-        let (previous, epoch) = read(&tx)?;
-        let generation = previous
+        let state = read(&tx)?;
+        let generation = state
+            .agent
             .map_or(0, |v| v.generation.get())
             .checked_add(1)
             .filter(|v| *v <= i64::MAX as u64)
@@ -81,13 +99,19 @@ impl WorkerJournal {
             ],
         )?;
         tx.commit()?;
-        Ok((tag, epoch))
+        Ok(StartedAgent {
+            tag,
+            controller_epoch: state.controller_epoch,
+        })
     }
 
     pub(crate) fn accept_controller_epoch(&mut self, epoch: NonZeroU64) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
-        let (agent, current) = read(&tx)?;
-        if agent.is_none() || epoch.get() < current || epoch.get() > i64::MAX as u64 {
+        let state = read(&tx)?;
+        if state.agent.is_none()
+            || epoch.get() < state.controller_epoch
+            || epoch.get() > i64::MAX as u64
+        {
             return Err(StoreError::Conflict("controller epoch moved backwards or is invalid; restore accepted controller history".into()));
         }
 
@@ -103,7 +127,7 @@ impl WorkerJournal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::StateLayout;
+    use crate::{host::StateLayout, store::check_controller_binding};
 
     type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -115,10 +139,10 @@ mod tests {
         journal.join_cluster(
             crate::domain::ClusterId::new(),
             &"a".repeat(64),
-            crate::cluster::Role::Worker,
+            Role::Worker,
         )?;
-        let (first, epoch) = journal.begin_agent()?;
-        assert_eq!((first.generation.get(), epoch), (1, 0));
+        let first = journal.begin_agent()?;
+        assert_eq!((first.tag.generation.get(), first.controller_epoch), (1, 0));
         journal.accept_controller_epoch(NonZeroU64::new(4).ok_or("zero")?)?;
         assert!(
             journal
@@ -127,9 +151,12 @@ mod tests {
         );
         drop(journal);
         let mut journal = WorkerJournal::open(&path)?;
-        let (second, epoch) = journal.begin_agent()?;
-        assert_eq!((second.generation.get(), epoch), (2, 4));
-        assert_ne!(second.id, first.id);
+        let second = journal.begin_agent()?;
+        assert_eq!(
+            (second.tag.generation.get(), second.controller_epoch),
+            (2, 4)
+        );
+        assert_ne!(second.tag.id, first.tag.id);
         Ok(())
     }
 
@@ -146,10 +173,7 @@ mod tests {
             journal.connection.execute_batch(damage)?;
             drop(journal);
             let before = std::fs::read(&path)?;
-            assert!(
-                crate::store::check_controller_binding(root.path()).is_err(),
-                "{damage}"
-            );
+            assert!(check_controller_binding(root.path()).is_err(), "{damage}");
             assert!(!root.path().controller_db().exists());
             assert_eq!(std::fs::read(&path)?, before);
             assert!(WorkerJournal::open(&path).is_err(), "{damage}");

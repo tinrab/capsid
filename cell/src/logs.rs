@@ -12,6 +12,23 @@ pub const LOG_CAPACITY: usize = cell_protocol::LOG_RETENTION_BYTES;
 
 pub const COMPLETION_RETENTION: usize = 128;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogStream {
+    Application,
+
+    Serial,
+}
+
+impl LogStream {
+    pub(crate) fn selected(serial: bool) -> Self {
+        if serial {
+            Self::Serial
+        } else {
+            Self::Application
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetainedLog {
     pub start: u64,

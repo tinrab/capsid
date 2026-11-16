@@ -70,7 +70,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
         port,
     };
     assert_eq!(
-        store.private_destination(&request(&old), None)?.1.id,
+        store.private_destination(&request(&old), None)?.instance.id,
         old.id
     );
     let mut next = definition;
@@ -86,7 +86,10 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
         rollout.selection.run_request,
     )?;
     assert_eq!(
-        store.private_destination(&request(&candidate), None)?.1.id,
+        store
+            .private_destination(&request(&candidate), None)?
+            .instance
+            .id,
         old.id
     );
     store.advance_rollout(
@@ -99,7 +102,10 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
     assert_eq!(store.find_instance(old.id)?.desired, DesiredState::Running);
     assert!(store.private_destination(&request(&old), None).is_err());
     assert_eq!(
-        store.private_destination(&request(&candidate), None)?.1.id,
+        store
+            .private_destination(&request(&candidate), None)?
+            .instance
+            .id,
         candidate.id
     );
     store.remove_workload("database", RequestId::new())?;
@@ -159,7 +165,10 @@ fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt
             .private_destination(&request, Some(destination_node))
             .is_err()
     );
-    let (service, selected) = store.private_destination(&request, Some(source_node))?;
+    let Backend {
+        service,
+        instance: selected,
+    } = store.private_destination(&request, Some(source_node))?;
     assert_eq!(selected.id, target.id);
     assert!(matches!(
         store.find_instance(source.id)?.observed,
@@ -261,7 +270,10 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target()
             application_ready: true,
         },
     )?;
-    assert_eq!(store.private_destination(&connect, None)?.1.id, backend.id);
+    assert_eq!(
+        store.private_destination(&connect, None)?.instance.id,
+        backend.id
+    );
     connect.port = 5433.try_into()?;
     assert!(
         store
@@ -309,7 +321,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target()
         },
     )?;
     assert_eq!(
-        store.private_destination(&connect, None)?.1.id,
+        store.private_destination(&connect, None)?.instance.id,
         without_probe.id
     );
     let inspection = store.inspect_private_network("app")?;

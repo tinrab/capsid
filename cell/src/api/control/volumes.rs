@@ -61,7 +61,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::Volumes => encode(store.list_volumes()?),
         Action::Volume(target) => {
             let volume = store.find_volume(&target)?;
-            let (instances, runs) = store.volume_references(volume.id)?;
+            let references = store.volume_references(volume.id)?;
             encode(Inspection {
                 workspaces: store.list_volume_workspaces(volume.id)?,
                 workloads: store.list_volume_workloads(volume.id)?,
@@ -70,8 +70,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                     None => DiskLease::ownership(root, Disk::Volume(volume.id))?,
                 },
                 volume,
-                instances,
-                runs,
+                instances: references.instances,
+                runs: references.runs,
             })
         }
         Action::VolumeRemove(target, request) => {

@@ -73,7 +73,7 @@ fn child(name: &str) -> std::result::Result<Spec, serde_json::Error> {
     }))
 }
 
-fn denied(result: std::result::Result<(String, Workload), StoreError>) -> bool {
+fn denied(result: std::result::Result<Child, StoreError>) -> bool {
     matches!(result, Err(StoreError::Denied(_)))
 }
 
@@ -90,12 +90,18 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     )?;
     let parent = parent(&mut store, Some(budget()))?;
     let request = RequestId::new();
-    let (name, first) = store.spawn_child(&parent, request, child("a")?)?;
+    let Child {
+        name,
+        workload: first,
+    } = store.spawn_child(&parent, request, child("a")?)?;
     assert_eq!(name, "a");
     assert_eq!(first.name, format!("a-{}", &parent.id.to_string()[..8]));
     // A retry returns the original child without counting it again.
     assert_eq!(
-        store.spawn_child(&parent, request, child("a")?)?.1.id,
+        store
+            .spawn_child(&parent, request, child("a")?)?
+            .workload
+            .id,
         first.id
     );
     assert!(matches!(
@@ -140,7 +146,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     let names: Vec<_> = store
         .list_children(parent.id)?
         .into_iter()
-        .map(|(name, _)| name)
+        .map(|child| child.name)
         .collect();
     assert_eq!(names, ["a", "b"]);
     assert_eq!(
@@ -167,7 +173,9 @@ fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
         Runtime::Docker,
         Isolation::Gvisor,
     )?;
-    let (_, child) = store.spawn_child(&parent, RequestId::new(), child("a")?)?;
+    let Child {
+        workload: child, ..
+    } = store.spawn_child(&parent, RequestId::new(), child("a")?)?;
     let revision = store.find_workload_revision(child.revision)?;
     assert_eq!(revision.spec.launch.runtime, Runtime::Docker);
     assert_eq!(revision.spec.launch.isolation, Isolation::Gvisor);
@@ -206,7 +214,9 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
         },
     )?;
     let parent = parent(&mut store, Some(budget()))?;
-    let (_, child) = store.spawn_child(&parent, RequestId::new(), child("a")?)?;
+    let Child {
+        workload: child, ..
+    } = store.spawn_child(&parent, RequestId::new(), child("a")?)?;
     assert!(store.list_orphaned_children()?.is_empty());
     store.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
     assert_eq!(store.list_orphaned_children()?, [child.id]);
@@ -286,7 +296,9 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
         ),
         Err(StoreError::QuotaExceeded(_))
     ));
-    let (_, first) = store.spawn_child(&parent, RequestId::new(), lead("a", budget_of(1, 256))?)?;
+    let Child {
+        workload: first, ..
+    } = store.spawn_child(&parent, RequestId::new(), lead("a", budget_of(1, 256))?)?;
     store.spawn_child(&parent, RequestId::new(), lead("b", budget_of(1, 256))?)?;
     assert!(matches!(
         store.spawn_child(&parent, RequestId::new(), child("c")?),
@@ -295,7 +307,9 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
 
     // The lead spends only its own budget, and its children end with it.
     let lead = bind(&mut store, &first, Some(budget_of(1, 256)))?;
-    let (_, worker) = store.spawn_child(&lead, RequestId::new(), child("w")?)?;
+    let Child {
+        workload: worker, ..
+    } = store.spawn_child(&lead, RequestId::new(), child("w")?)?;
     assert!(matches!(
         store.spawn_child(&lead, RequestId::new(), child("x")?),
         Err(StoreError::QuotaExceeded(_))
@@ -319,7 +333,7 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
     let mut current = parent(&mut store, Some(budget_of(100, 100 * 1024)))?;
     for (level, cpu) in [50, 20, 10, 5].into_iter().enumerate() {
         let budget = budget_of(cpu, cpu as u32 * 1024);
-        let (_, next) = store.spawn_child(
+        let Child { workload: next, .. } = store.spawn_child(
             &current,
             RequestId::new(),
             lead(&format!("l{level}"), budget.clone())?,
@@ -379,7 +393,9 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         },
     )?;
     let parent = parent(&mut store, Some(budget()))?;
-    let (_, worker) = store.spawn_child(&parent, RequestId::new(), child("worker")?)?;
+    let Child {
+        workload: worker, ..
+    } = store.spawn_child(&parent, RequestId::new(), child("worker")?)?;
     let instance = bind(&mut store, &worker, None)?;
     let command = |name: &str, attempt| GuestCall {
         instance: parent.id,

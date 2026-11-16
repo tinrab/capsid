@@ -18,7 +18,7 @@ const PUT: &str = "
 const ACTIVE: &str = "
     SELECT p.record FROM autoscale_policies p
     JOIN workloads w ON w.id = p.workload
-    WHERE json_extract(w.record, '$.state.kind') = 'active'
+    WHERE w.state = 'active'
     ORDER BY p.workload";
 
 pub(crate) fn get(connection: &Connection, id: WorkloadId) -> Result<Option<Control>, StoreError> {

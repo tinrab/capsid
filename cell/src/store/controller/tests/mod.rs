@@ -11,7 +11,7 @@ use crate::{
         StartupStage, VolumeMount, VolumeMountRequest,
     },
     host::StateLayout,
-    logs::{COMPLETION_RETENTION, LOG_CAPACITY, RetainedLog},
+    logs::{COMPLETION_RETENTION, LOG_CAPACITY, LogStream, RetainedLog},
     runs::RunSource,
     store::WorkerJournal,
     volume::{VolumeSpec, VolumeState},
@@ -118,10 +118,10 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result<(), Box<
         target: "/data".into(),
         read_only: false,
     }];
-    validate_mounts(&store.connection, &mounts, Some(node))?;
+    validate_placed_mounts(&store.connection, &mounts, Some(node))?;
     for wrong in [None, Some(NodeId::new())] {
         assert!(matches!(
-            validate_mounts(&store.connection, &mounts, wrong),
+            validate_placed_mounts(&store.connection, &mounts, wrong),
             Err(StoreError::Conflict(_))
         ));
     }
@@ -279,14 +279,14 @@ fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting(
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(
         store
-            .get_completion_log(id, false)?
+            .get_completion_log(id, LogStream::Application)?
             .ok_or("missing log")?
             .bytes,
         b"once\n"
     );
     assert_eq!(
         store
-            .get_completion_log(id, true)?
+            .get_completion_log(id, LogStream::Serial)?
             .ok_or("missing serial")?
             .bytes,
         b"boot\n"
@@ -464,7 +464,7 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes()
     assert_eq!(bytes, (2 * LOG_CAPACITY * COMPLETION_RETENTION) as i64);
     let id = first.ok_or("missing first result")?;
     let evicted = store
-        .get_completion_log(id, false)?
+        .get_completion_log(id, LogStream::Application)?
         .ok_or("missing completion")?;
     assert!(evicted.bytes.is_empty());
     assert_eq!(evicted.end, (LOG_CAPACITY + 4) as u64);

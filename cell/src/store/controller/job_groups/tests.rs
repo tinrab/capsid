@@ -1,5 +1,5 @@
 use super::*;
-use crate::{host::StateLayout, store::NewInstance};
+use crate::{host::StateLayout, store::NewInstance, workload::Kind};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 

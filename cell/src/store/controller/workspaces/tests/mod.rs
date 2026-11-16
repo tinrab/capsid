@@ -4,10 +4,11 @@ use std::{error::Error, fs};
 
 use super::*;
 use crate::{
-    domain::{InstanceSpec, NodeId, Resources, Runtime, VolumeMount},
+    domain::{InstanceSpec, NodeId, Resources, Runtime, VolumeMount, WorkspaceGrantId},
     host::StateLayout,
     store::NewInstance,
-    volume::VolumeSpec,
+    volume::{Filesystem, VolumeSpec, VolumeState},
+    workspace::{Access, Grant, MountState},
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -155,7 +156,7 @@ impl Fixture {
             value.id,
             value.execution.id,
             storage,
-            false
+            GrantReport::Active
         )?);
         assert!(
             self.store
@@ -200,14 +201,14 @@ fn test_guest_unmount_cannot_release_writer_admission() -> Result {
         value.id,
         value.execution.id,
         f.storage.attempt,
-        true
+        GrantReport::Revoked
     )?);
     f.store.attach_workspace("shared", next)?;
     assert!(!f.store.observe_workspace_grant(
         value.id,
         value.execution.id,
         f.storage.attempt,
-        false
+        GrantReport::Active
     )?);
     Ok(())
 }
@@ -233,8 +234,12 @@ fn test_revocation_allows_replacement_while_busy_mount_still_protects_deletion()
         mode: workspace::DetachMode::Revoke,
     };
     f.store.detach_workspace(value.id, revoke.clone())?;
-    f.store
-        .observe_workspace_grant(value.id, value.execution.id, f.storage.attempt, true)?;
+    f.store.observe_workspace_grant(
+        value.id,
+        value.execution.id,
+        f.storage.attempt,
+        GrantReport::Revoked,
+    )?;
     assert!(matches!(
         f.store.remove_workspace("shared", RequestId::new()),
         Err(StoreError::Busy(_))
@@ -258,7 +263,7 @@ fn test_execution_recovery_replaces_grant_and_rejects_old_observations() -> Resu
     let storage = f.storage.attempt;
     f.store.begin_workspace_grant(value.id, previous, storage)?;
     f.store
-        .observe_workspace_grant(value.id, previous, storage, false)?;
+        .observe_workspace_grant(value.id, previous, storage, GrantReport::Active)?;
     f.store.begin_workspace_mount(value.id, previous)?;
     f.store.observe_workspace_mount(
         value.id,
@@ -274,7 +279,7 @@ fn test_execution_recovery_replaces_grant_and_rejects_old_observations() -> Resu
     );
     f.store.begin_workspace_revocation(value.id, previous)?;
     f.store
-        .observe_workspace_grant(value.id, previous, storage, true)?;
+        .observe_workspace_grant(value.id, previous, storage, GrantReport::Revoked)?;
     f.store.observe_workspace_mount(
         value.id,
         previous,
@@ -285,8 +290,8 @@ fn test_execution_recovery_replaces_grant_and_rejects_old_observations() -> Resu
     let mut client = f.client.clone();
     client.attempt = attempt;
     f.store.connection.execute_unreplicated(
-        "UPDATE instances SET record = ?1 WHERE id = ?2",
-        params![records::encode(&client)?, client.id],
+        "UPDATE instances SET attempt = ?1, record = ?2 WHERE id = ?3",
+        params![client.attempt, records::encode(&client)?, client.id],
     )?;
     assert!(
         f.store
@@ -297,7 +302,7 @@ fn test_execution_recovery_replaces_grant_and_rejects_old_observations() -> Resu
     assert_eq!(renewed.execution.generation, 2);
     assert!(
         !f.store
-            .observe_workspace_grant(value.id, previous, storage, true)?
+            .observe_workspace_grant(value.id, previous, storage, GrantReport::Revoked)?
     );
     assert!(!f.store.observe_workspace_mount(
         value.id,
@@ -480,8 +485,12 @@ fn test_dormant_writer_recovery_cannot_take_another_execution_reservation() -> R
     let old = f.mount()?;
     f.store
         .begin_workspace_revocation(old.id, old.execution.id)?;
-    f.store
-        .observe_workspace_grant(old.id, old.execution.id, f.storage.attempt, true)?;
+    f.store.observe_workspace_grant(
+        old.id,
+        old.execution.id,
+        f.storage.attempt,
+        GrantReport::Revoked,
+    )?;
     f.store.observe_workspace_mount(
         old.id,
         old.execution.id,

@@ -55,8 +55,8 @@ pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Ve
         let node = instance
             .worker
             .ok_or_else(|| io::Error::other("remote instance has no worker"))?;
-        let (ownership, collection) = store::recovery_ownership(&connection, &instance)?;
-        let cleanup = ownership.map(|ownership| ownership.cleanup);
+        let recovered = store::recovery_ownership(&connection, &instance)?;
+        let cleanup = recovered.ownership.map(|ownership| ownership.cleanup);
         let quiescent = match instance.desired {
             DesiredState::Running => false,
             DesiredState::Stopped => {
@@ -72,7 +72,7 @@ pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Ve
             });
         }
 
-        for attempt in collection {
+        for attempt in recovered.collection {
             blockers.push(Blocker::RemoteHistory {
                 node,
                 instance: instance.id,

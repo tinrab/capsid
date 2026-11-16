@@ -146,7 +146,7 @@ pub(crate) fn poll(
             continue;
         }
 
-        store.reconcile_workload(workload.id)?;
+        store.reconcile_workload(workload.id, host::unix_millis()?)?;
         let workload = store.find_workload(workload.id)?;
         for replica in &workload.replicas {
             poll_replica(root, worker, store, management, &workload, replica)?;

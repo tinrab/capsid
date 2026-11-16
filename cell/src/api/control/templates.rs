@@ -7,6 +7,7 @@ use crate::{
     api::{Action, Error, encode},
     domain::{DesiredState, ObservedState},
     storage::ArtifactCache,
+    store::PoolAccess,
     template::{State, files},
     worker::IntentStore,
 };
@@ -26,7 +27,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             }
 
             let instance = store.find_instance(&request.instance)?;
-            store.pool_access(instance.id, true)?;
+            store.pool_access(instance.id, PoolAccess::Lifecycle)?;
             if instance.worker.is_some()
                 || instance.desired != DesiredState::Stopped
                 || !matches!(instance.observed, ObservedState::Stopped { .. })

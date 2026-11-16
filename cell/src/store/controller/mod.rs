@@ -2,7 +2,6 @@ mod autoscale;
 mod autoscale_queue;
 mod checkpoints;
 mod children;
-mod controller_volumes;
 mod dispatch;
 pub(crate) mod drain;
 mod egress;
@@ -34,14 +33,17 @@ pub use instances::Creation;
 pub(crate) use instances::find_volume;
 use instances::{
     CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, bind_copy_in, find_creation,
-    find_instance, find_intent, request_in_transaction, resolve_mounts, save_intent,
-    validate_mounts,
+    find_instance, find_intent, insert_instance, insert_operation, put_instance, put_operation,
+    request_in_transaction, resolve_mounts, save_intent, validate_placed_mounts,
 };
 pub use management::Lease as ManagementLease;
 pub(crate) use management::reservations as management_reservations;
+pub(crate) use pools::PoolAccess;
+pub(crate) use private_network::{Backend, Backends};
 pub use registry_logins::RegistryLogin;
 pub use runs::NewInstance;
 pub(crate) use runs::{Placement, has_local_instances};
+pub(crate) use workspaces::GrantReport;
 
 use super::{
     AuthorityEpoch, Leadership, Resource, Selector, StoreError, authority, receipts, records,

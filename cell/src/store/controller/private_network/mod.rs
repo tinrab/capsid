@@ -28,7 +28,7 @@ const WORKLOAD_OWNER: &str = "
 const ATTACHED_INSTANCES: &str = "
     SELECT COUNT(*) FROM instances
     WHERE json_extract(record, '$.spec.private_network.network') = ?1
-        AND json_extract(record, '$.observed.kind') <> 'removed'";
+        AND state <> 'removed'";
 
 const PENDING_RUNS: &str = "
     SELECT COUNT(*) FROM run_intents
@@ -77,6 +77,22 @@ pub(crate) fn validate_attachment(
             .validate_attachment(attachment)?;
     }
     Ok(())
+}
+
+struct Source {
+    network: NetworkId,
+    service: ServiceId,
+    binding: ServicePort,
+}
+
+pub(crate) struct Backend {
+    pub(crate) service: ServiceId,
+    pub(crate) instance: Instance,
+}
+
+pub(crate) struct Backends {
+    pub(crate) service: ServiceId,
+    pub(crate) instances: Vec<Instance>,
 }
 
 impl ControllerStore {
@@ -206,7 +222,7 @@ impl ControllerStore {
         &self,
         request: &ConnectRequest,
         worker: Option<NodeId>,
-    ) -> Result<(NetworkId, ServiceId, ServicePort), StoreError> {
+    ) -> Result<Source, StoreError> {
         let source = self.find_instance(request.instance)?;
         // The owning worker checks its live local attempt before
         // asking. A job can connect before its first application observation
@@ -244,29 +260,37 @@ impl ControllerStore {
                 "private service access denied for this caller".into(),
             ));
         }
-        Ok((network.id, service.id, binding))
+        Ok(Source {
+            network: network.id,
+            service: service.id,
+            binding,
+        })
     }
 
     pub(crate) fn private_destination(
         &self,
         request: &ConnectRequest,
         worker: Option<NodeId>,
-    ) -> Result<(ServiceId, Instance), StoreError> {
-        let (service, targets) = self.private_destinations(request, worker)?;
-        let target = targets.into_iter().next().ok_or_else(|| {
+    ) -> Result<Backend, StoreError> {
+        let Backends { service, instances } = self.private_destinations(request, worker)?;
+        let instance = instances.into_iter().next().ok_or_else(|| {
             StoreError::Conflict(
                 "private service has no ready backend on a reachable worker".into(),
             )
         })?;
-        Ok((service, target))
+        Ok(Backend { service, instance })
     }
 
     pub(crate) fn private_destinations(
         &self,
         request: &ConnectRequest,
         worker: Option<NodeId>,
-    ) -> Result<(ServiceId, Vec<Instance>), StoreError> {
-        let (network, service, binding) = self.private_source(request, worker)?;
+    ) -> Result<Backends, StoreError> {
+        let Source {
+            network,
+            service,
+            binding,
+        } = self.private_source(request, worker)?;
         let caller = self.find_instance(request.instance)?.spec.egress;
         let mut instances = self.list_instances()?;
         instances.sort_by_key(|i| i.id);
@@ -293,7 +317,10 @@ impl ControllerStore {
         if targets.is_empty() && broader {
             return Err(broader_backend());
         }
-        Ok((service, targets))
+        Ok(Backends {
+            service,
+            instances: targets,
+        })
     }
 
     pub(crate) fn check_private_destination(
@@ -304,7 +331,11 @@ impl ControllerStore {
         target: InstanceId,
         attempt: AttemptId,
     ) -> Result<Instance, StoreError> {
-        let (network, current, binding) = self.private_source(request, Some(worker))?;
+        let Source {
+            network,
+            service: current,
+            binding,
+        } = self.private_source(request, Some(worker))?;
         let instance = self.find_instance(target)?;
         if !self
             .find_instance(request.instance)?

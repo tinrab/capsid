@@ -8,6 +8,7 @@ use crate::{
     checkpoint::{State, quota},
     domain::{DesiredState, OperationKind},
     host::{self, StateLayout},
+    store::PoolAccess,
     supervisor::SupervisorConfig,
     worker::IntentStore,
 };
@@ -27,7 +28,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             }
 
             let instance = store.find_instance(&request.instance)?;
-            store.pool_access(instance.id, true)?;
+            store.pool_access(instance.id, PoolAccess::Lifecycle)?;
             if management.busy(instance.id) || store.management_busy(instance.id)? {
                 return Err(Error::conflict(
                     "instance is owned by a file-management operation",

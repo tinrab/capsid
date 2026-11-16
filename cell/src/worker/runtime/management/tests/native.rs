@@ -285,7 +285,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let node = journal.node_id()?;
     let cluster = ClusterId::new();
     journal.join_cluster(cluster, &"c".repeat(64), Role::Worker)?;
-    let (agent, _) = journal.begin_agent()?;
+    let agent = journal.begin_agent()?.tag;
     journal.accept_controller_epoch(NonZeroU64::MIN)?;
     let spec: InstanceSpec = serde_json::from_value(
         serde_json::json!({"name":"managed","image":image,

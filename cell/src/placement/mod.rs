@@ -192,15 +192,15 @@ fn select_for<'a>(
                 0
             })
             .saturating_add(peer_memory)
-            .saturating_add(management.0)
-            .saturating_add(volumes.0);
+            .saturating_add(management.memory_mib)
+            .saturating_add(volumes.memory_mib);
         let mut disk = (if restarting.is_none() {
             u64::from(spec.resources.writable_mib) * 1024 * 1024
         } else {
             0
         })
-        .saturating_add(management.1)
-        .saturating_add(volumes.1);
+        .saturating_add(management.disk_bytes)
+        .saturating_add(volumes.disk_bytes);
         let mut active = 0;
         let mut siblings = 0;
         for instance in &instances {

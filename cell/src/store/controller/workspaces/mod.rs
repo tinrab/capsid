@@ -1,5 +1,10 @@
+mod attachments;
+mod create;
 pub(crate) mod declarations;
 mod observations;
+
+use attachments::{apply_detach, attach};
+pub(crate) use observations::GrantReport;
 
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -12,20 +17,15 @@ use super::{
 use crate::{
     domain::{
         AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, VolumeId,
-        WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+        WorkspaceAttachmentId, WorkspaceId,
     },
-    volume::{Filesystem, VolumeState},
-    workspace::{self, Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
+    workspace::{self, Attachment, Intent, State, Workspace},
 };
 
 const REFERENCES_ATTEMPT: &str = "
     SELECT EXISTS(
         SELECT 1 FROM workspace_attachments
-        WHERE (
-            json_extract(record, '$.execution.attempt') = ?1
-            AND json_extract(record, '$.execution.mount.kind') != 'detached'
-        )
-        OR json_extract(record, '$.execution.grant.storage_attempt') = ?1
+        WHERE (attempt = ?1 AND mounted) OR storage_attempt = ?1
     )";
 
 const ATTACHMENTS: &str = "
@@ -33,46 +33,55 @@ const ATTACHMENTS: &str = "
     WHERE (?1 IS NULL OR workspace = ?1) AND (?2 IS NULL OR instance = ?2)
     ORDER BY rowid";
 
-const VOLUME_WORKSPACES: &str = "
-    SELECT id FROM workspaces
-    WHERE json_extract(record, '$.volume') = ?1
-    AND json_extract(record, '$.state.kind') != 'removed'";
+const VOLUME_WORKSPACES: &str =
+    "SELECT id FROM workspaces WHERE volume = ?1 AND state <> 'removed'";
 
 const VOLUME_RESERVATIONS: &str = "
     SELECT
         COALESCE(SUM(json_extract(record, '$.quota.bytes') + ?2), 0),
         COALESCE(SUM(json_extract(record, '$.quota.inodes') + 16), 0)
     FROM workspaces
-    WHERE json_extract(record, '$.volume') = ?1
-    AND json_extract(record, '$.state.kind') != 'removed'";
+    WHERE volume = ?1 AND state <> 'removed'";
 
 const VOLUME_RETAINED: &str = "
     SELECT EXISTS(
-        SELECT 1 FROM workspaces
-        WHERE json_extract(record, '$.volume') = ?1
-        AND json_extract(record, '$.state.kind') != 'removed'
+        SELECT 1 FROM workspaces WHERE volume = ?1 AND state <> 'removed'
     )";
 
-const RECONCILING_ATTACHMENTS: &str = "
-    SELECT record FROM workspace_attachments
-    WHERE json_extract(record, '$.intent.kind') = 'attached'
-    OR json_extract(record, '$.execution.grant.kind') != 'revoked'
-    OR json_extract(record, '$.execution.mount.kind') != 'detached'
-    ORDER BY rowid";
+const RECONCILING_ATTACHMENTS: &str =
+    "SELECT record FROM workspace_attachments WHERE reconciling ORDER BY rowid";
 
 const RETAINS_STORAGE: &str = "
     SELECT EXISTS(
         SELECT 1 FROM workspaces
-        WHERE storage = ?1 AND json_extract(record, '$.state.kind') != 'removed'
+        WHERE storage = ?1 AND state <> 'removed'
     )";
 
-const RESERVE_UIDS: &str = "
-    INSERT OR IGNORE INTO workspace_storage_uids (volume, storage, next_uid)
-    VALUES (?1, ?2, 1000000)";
+const INSERT_WORKSPACE: &str = "
+    INSERT INTO workspaces (id, name, storage, volume, state, record)
+    VALUES (?1, ?2, ?3, json_extract(?4, '$.volume'), json_extract(?4, '$.state.kind'), ?4)";
+
+const UPDATE_WORKSPACE: &str = "
+    UPDATE workspaces SET name = ?1, state = json_extract(?2, '$.state.kind'), record = ?2
+    WHERE id = ?3";
+
+const UPDATE_ATTACHMENT: &str = "
+    UPDATE workspace_attachments SET
+        record = ?1,
+        attempt = json_extract(?1, '$.execution.attempt'),
+        storage_attempt = json_extract(?1, '$.execution.grant.storage_attempt'),
+        mounted = COALESCE(json_extract(?1, '$.execution.mount.kind') <> 'detached', 0),
+        reconciling = COALESCE(
+            json_extract(?1, '$.intent.kind') = 'attached'
+            OR json_extract(?1, '$.execution.grant.kind') <> 'revoked'
+            OR json_extract(?1, '$.execution.mount.kind') <> 'detached',
+            0
+        )
+    WHERE id = ?2";
 
 const INSERT_ATTACHMENT: &str = "
-    INSERT INTO workspace_attachments (id, workspace, instance, record)
-    VALUES (?1, ?2, ?3, ?4)";
+    INSERT INTO workspace_attachments (id, workspace, instance, mounted, reconciling, record)
+    VALUES (?2, ?3, ?4, 0, 0, ?1)";
 
 impl Named for Workspace {
     type Id = WorkspaceId;
@@ -195,7 +204,7 @@ fn attachments(
 
 fn save(connection: &Connection, value: &Workspace) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE workspaces SET name = ?1, record = ?2 WHERE id = ?3",
+        UPDATE_WORKSPACE,
         params![
             (!matches!(value.state, State::Removed { .. })).then_some(&value.name),
             records::encode(value)?,
@@ -207,39 +216,23 @@ fn save(connection: &Connection, value: &Workspace) -> Result<(), StoreError> {
 
 fn save_attachment(connection: &Connection, value: &Attachment) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE workspace_attachments SET record = ?1 WHERE id = ?2",
+        UPDATE_ATTACHMENT,
         params![records::encode(value)?, value.id],
     )?;
     Ok(())
 }
 
-fn apply_detach(value: &mut Attachment, input: &workspace::DetachRequest) {
-    value.intent = Intent::Detached {
-        request: input.request_id,
-        mode: input.mode,
-    };
-    if value.execution.grant == Grant::Reserved {
-        value.execution.grant = Grant::Revoked;
-        value.execution.mount = MountState::Detached;
-    } else if value.execution.mount == MountState::Pending {
-        value.execution.mount = MountState::Detached;
-    }
-
-    if input.mode == workspace::DetachMode::Revoke || value.execution.mount == MountState::Detached
-    {
-        value.execution.grant = match value.execution.grant {
-            Grant::Granting { storage_attempt } | Grant::Active { storage_attempt } => {
-                Grant::Revoking { storage_attempt }
-            }
-            other => other,
-        };
-    }
-
-    value.blocked = if value.protects_files() {
-        Some("waiting for workspace cleanup".into())
-    } else {
-        None
-    };
+fn insert_attachment(connection: &Connection, value: &Attachment) -> Result<(), StoreError> {
+    connection.execute(
+        INSERT_ATTACHMENT,
+        params![
+            records::encode(value)?,
+            value.id,
+            value.workspace,
+            value.instance
+        ],
+    )?;
+    save_attachment(connection, value)
 }
 
 impl ControllerStore {
@@ -268,7 +261,8 @@ impl ControllerStore {
     pub fn inspect_workspace(&self, target: &str) -> Result<workspace::Inspection, StoreError> {
         let tx = self.connection.snapshot()?;
         let workspace = find(&tx, target)?;
-        let (runs, workloads) = declarations::references(&tx, workspace.id)?;
+        let declarations::References { runs, workloads } =
+            declarations::references(&tx, workspace.id)?;
         Ok(workspace::Inspection {
             runs,
             workloads,
@@ -284,155 +278,6 @@ impl ControllerStore {
         declarations::resolve(&self.connection, requests)
     }
 
-    pub fn create_workspace(
-        &mut self,
-        input: workspace::CreateRequest,
-    ) -> Result<Workspace, StoreError> {
-        crate::domain::NAME.validate(&input.name)?;
-        input.quota.validate()?;
-        let tx = self.connection.write()?;
-        if let Some(old) = receipt(&tx, input.request_id)? {
-            return match old {
-                Receipt::Create {
-                    input: previous,
-                    workspace,
-                } if previous == input => find(&tx, &workspace.to_string()),
-                _ => Err(conflict()),
-            };
-        }
-
-        records::ensure_capacity(
-            &tx,
-            "SELECT COUNT(*) FROM workspaces",
-            [],
-            workspace::MAX_WORKSPACES as u64,
-            StoreError::Busy("workspace catalogue is full, including removal records"),
-        )?;
-        if records::exists(
-            &tx,
-            "SELECT EXISTS(SELECT 1 FROM workspaces WHERE name = ?1)",
-            [&input.name],
-        )? {
-            return Err(StoreError::Conflict(
-                "workspace name is already in use".into(),
-            ));
-        }
-
-        let storage: Instance = records::find_named(&tx, &input.storage)?;
-        if storage.desired == DesiredState::Absent || storage.spec.auto_remove {
-            return Err(StoreError::Conflict(
-                "storage instance must retain its files and cannot be automatically removed".into(),
-            ));
-        }
-
-        let mount = storage
-            .spec
-            .mounts
-            .iter()
-            .find(|mount| mount.target == workspace::STORAGE_TARGET && !mount.read_only)
-            .ok_or_else(|| {
-                StoreError::Conflict(
-                    "storage instance requires a writable quota volume mounted at /storage".into(),
-                )
-            })?;
-        let volume = find_volume(&tx, &mount.volume.to_string())?;
-        if volume.spec.filesystem != Filesystem::Ext4Quota
-            || volume.state != VolumeState::Ready
-            || volume.worker != storage.worker
-        {
-            return Err(StoreError::Conflict(
-                "storage requires a ready quota volume on its owning worker".into(),
-            ));
-        }
-
-        let (reserved, inodes): (i64, i64) = tx.query_row(
-            VOLUME_RESERVATIONS,
-            params![volume.id, workspace::METADATA_BYTES as i64],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        // Leave room for the journal, per-workspace server roots, ext4 metadata,
-        // and root-reserved blocks. Reserving quotas never overcommits data.
-        let reserved =
-            u64::try_from(reserved).map_err(|_| StoreError::Corrupt("workspace reservations"))?;
-        let inodes =
-            u64::try_from(inodes).map_err(|_| StoreError::Corrupt("workspace reservations"))?;
-        let capacity = volume.spec.size_mib * 1024 * 1024 * 7 / 10;
-        let inode_capacity = volume.spec.size_mib * 1024 * 1024 / 16384 * 7 / 10;
-        if reserved.saturating_add(input.quota.bytes + workspace::METADATA_BYTES) > capacity
-            || inodes.saturating_add(input.quota.inodes + 16) > inode_capacity
-        {
-            return Err(StoreError::Busy(
-                "workspace storage quota capacity is exhausted",
-            ));
-        }
-
-        tx.execute(RESERVE_UIDS, params![volume.id, storage.id])?;
-        let owner: String = tx.query_row(
-            "SELECT storage FROM workspace_storage_uids WHERE volume = ?1",
-            [volume.id],
-            |row| row.get(0),
-        )?;
-        if owner != storage.id.to_string() {
-            if records::exists(&tx, VOLUME_RETAINED, [volume.id])? {
-                return Err(StoreError::Conflict(
-                    "backing volume belongs to another workspace storage instance".into(),
-                ));
-            }
-
-            tx.execute(
-                "UPDATE workspace_storage_uids SET storage = ?1 WHERE volume = ?2",
-                params![storage.id, volume.id],
-            )?;
-        }
-
-        let uid: u32 = tx.query_row(
-            "SELECT next_uid FROM workspace_storage_uids WHERE volume = ?1",
-            [volume.id],
-            |row| row.get(0),
-        )?;
-        let next = uid
-            .checked_add(1)
-            .filter(|next| *next < u32::MAX)
-            .ok_or(StoreError::Busy(
-                "workspace storage identities are exhausted",
-            ))?;
-        tx.execute(
-            "UPDATE workspace_storage_uids SET next_uid = ?1 WHERE volume = ?2",
-            params![next, volume.id],
-        )?;
-        let value = Workspace {
-            id: WorkspaceId::new(),
-            creation_request: input.request_id,
-            name: input.name.clone(),
-            storage: storage.id,
-            volume: volume.id,
-            uid,
-            quota: input.quota,
-            state: State::Creating,
-            blocked: Some("waiting for storage materialization".into()),
-        };
-        insert_receipt(
-            &tx,
-            input.request_id,
-            &Receipt::Create {
-                input,
-                workspace: value.id,
-            },
-            workspace::MAX_NEW_REQUESTS,
-        )?;
-        tx.execute(
-            "INSERT INTO workspaces (id, name, storage, record) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                value.id,
-                value.name,
-                value.storage,
-                records::encode(&value)?
-            ],
-        )?;
-        tx.commit()?;
-        Ok(value)
-    }
-
     pub fn find_workspace_attachment(
         &self,
         id: WorkspaceAttachmentId,
@@ -444,62 +289,6 @@ impl ControllerStore {
         &self,
     ) -> Result<Vec<Attachment>, StoreError> {
         records::list(&self.connection, RECONCILING_ATTACHMENTS, [])
-    }
-
-    pub fn attach_workspace(
-        &mut self,
-        target: &str,
-        input: workspace::AttachRequest,
-    ) -> Result<Attachment, StoreError> {
-        let tx = self.connection.write()?;
-        let value = attach(&tx, target, input)?;
-        tx.commit()?;
-        Ok(value)
-    }
-
-    pub fn detach_workspace(
-        &mut self,
-        id: WorkspaceAttachmentId,
-        input: workspace::DetachRequest,
-    ) -> Result<Attachment, StoreError> {
-        let tx = self.connection.write()?;
-        if let Some(old) = receipt(&tx, input.request_id)? {
-            return match old {
-                Receipt::Detach {
-                    attachment: old,
-                    input: previous,
-                } if old == id && previous == input => attachment(&tx, id),
-                _ => Err(conflict()),
-            };
-        }
-
-        let mut value = attachment(&tx, id)?;
-        match value.intent {
-            Intent::Attached => {}
-            Intent::Detached {
-                mode: workspace::DetachMode::Graceful,
-                ..
-            } if input.mode == workspace::DetachMode::Revoke => {}
-            _ => {
-                return Err(StoreError::Conflict(
-                    "attachment cleanup was already accepted; reuse its receipt".into(),
-                ));
-            }
-        }
-
-        apply_detach(&mut value, &input);
-        insert_receipt(
-            &tx,
-            input.request_id,
-            &Receipt::Detach {
-                attachment: id,
-                input,
-            },
-            workspace::MAX_REQUESTS,
-        )?;
-        save_attachment(&tx, &value)?;
-        tx.commit()?;
-        Ok(value)
     }
 
     pub fn remove_workspace(
@@ -535,8 +324,8 @@ impl ControllerStore {
         }
 
         value.state = State::Deleting { request };
-        let (runs, workloads) = declarations::references(&tx, value.id)?;
-        if !runs.is_empty() || !workloads.is_empty() {
+        let references = declarations::references(&tx, value.id)?;
+        if !references.runs.is_empty() || !references.workloads.is_empty() {
             return Err(StoreError::Busy(
                 "workspace is pinned by pending runs or retained workload declarations",
             ));
@@ -556,120 +345,6 @@ impl ControllerStore {
         tx.commit()?;
         Ok(value)
     }
-}
-
-pub(crate) fn attach(
-    connection: &Connection,
-    target: &str,
-    input: workspace::AttachRequest,
-) -> Result<Attachment, StoreError> {
-    cell_protocol::workspace::validate_target(&input.target)?;
-    if let Some(old) = receipt(connection, input.request_id)? {
-        return match old {
-            Receipt::Attach {
-                target: previous,
-                input: old,
-                attachment: id,
-            } if previous == target && old == input => attachment(connection, id),
-            _ => Err(conflict()),
-        };
-    }
-
-    let workspace = find(connection, target)?;
-    if workspace.state != State::Ready {
-        return Err(StoreError::Conflict("workspace is not ready".into()));
-    }
-
-    let client: Instance = records::find_named(connection, &input.instance)?;
-    if !accepts_attachment(&client) || client.attempt != input.expected_attempt {
-        return Err(StoreError::Conflict(
-            "workspace attachment requires the current running execution attempt".into(),
-        ));
-    }
-
-    if client.id == workspace.storage {
-        return Err(StoreError::Conflict(
-            "storage instances cannot consume their own exported workspace".into(),
-        ));
-    }
-
-    let current = attachments(connection, None, Some(client.id))?;
-    let protected: Vec<_> = current
-        .iter()
-        .filter(|value| value.protects_files())
-        .collect();
-    if protected.len() >= cell_protocol::workspace::MAX_MOUNTS
-        || protected
-            .iter()
-            .any(|value| cell_protocol::workspace::targets_overlap(&value.target, &input.target))
-    {
-        return Err(StoreError::Conflict(
-            "workspace target overlaps an existing attachment or the guest mount limit is reached"
-                .into(),
-        ));
-    }
-
-    if client
-        .spec
-        .mounts
-        .iter()
-        .any(|mount| cell_protocol::workspace::targets_overlap(&mount.target, &input.target))
-    {
-        return Err(StoreError::Conflict(
-            "workspace target overlaps a boot-time block volume".into(),
-        ));
-    }
-
-    if input.access == Access::ReadWrite
-        && attachments(connection, Some(workspace.id), None)?
-            .iter()
-            .any(|value| {
-                value.access == Access::ReadWrite && value.execution.grant != Grant::Revoked
-            })
-    {
-        return Err(StoreError::Busy(
-            "workspace writer is still reserved or awaiting confirmed revocation",
-        ));
-    }
-
-    let value = Attachment {
-        id: WorkspaceAttachmentId::new(),
-        creation_request: input.request_id,
-        workspace: workspace.id,
-        instance: client.id,
-        creation_attempt: input.expected_attempt,
-        target: input.target.clone(),
-        access: input.access,
-        intent: Intent::Attached,
-        execution: Execution {
-            id: WorkspaceGrantId::new(),
-            generation: 1,
-            attempt: input.expected_attempt,
-            grant: Grant::Reserved,
-            mount: MountState::Pending,
-        },
-        blocked: Some("waiting for storage grant".into()),
-    };
-    insert_receipt(
-        connection,
-        input.request_id,
-        &Receipt::Attach {
-            target: target.to_owned(),
-            input,
-            attachment: value.id,
-        },
-        workspace::MAX_NEW_REQUESTS,
-    )?;
-    connection.execute(
-        INSERT_ATTACHMENT,
-        params![
-            value.id,
-            value.workspace,
-            value.instance,
-            records::encode(&value)?
-        ],
-    )?;
-    Ok(value)
 }
 
 pub(crate) fn instance_removing(

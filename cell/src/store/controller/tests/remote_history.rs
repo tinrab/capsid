@@ -47,7 +47,7 @@ impl Fixture {
         let mut journal = WorkerJournal::open(&root.path().join("worker/worker.db"))?;
         let cluster = ClusterId::new();
         journal.join_cluster(cluster, &"b".repeat(64), crate::cluster::Role::Worker)?;
-        let (agent, _) = journal.begin_agent()?;
+        let agent = journal.begin_agent()?.tag;
         journal.accept_controller_epoch(NonZeroU64::MIN)?;
         let node = journal.node_id()?;
         let mut source = ControllerStore::open(&root.path().join("source.db"))?;

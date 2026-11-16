@@ -29,7 +29,7 @@ impl Fixture {
         let node = worker.node_id()?;
         let cluster = ClusterId::new();
         worker.join_cluster(cluster, &"c".repeat(64), crate::cluster::Role::Worker)?;
-        let (agent, _) = worker.begin_agent()?;
+        let agent = worker.begin_agent()?.tag;
         worker.accept_controller_epoch(NonZeroU64::MIN)?;
         let spec = serde_json::from_value(
             serde_json::json!({"name":"managed","image":"a".repeat(64),"argv":["/bin/application"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),

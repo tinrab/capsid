@@ -305,7 +305,9 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
         },
     };
     let mut journal = WorkerJournal::open(&root.worker_db())?;
-    let (agent, mut epoch) = journal.begin_proxy()?;
+    let started = journal.begin_proxy()?;
+    let agent = started.tag;
+    let mut epoch = started.controller_epoch;
     let listener = match connectivity {
         Connectivity::Tcp { listen, .. } => Some(TcpListener::bind(listen).await?),
         Connectivity::Libp2p => None,

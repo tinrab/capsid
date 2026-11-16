@@ -111,12 +111,12 @@ struct ClientState {
 impl ClientState {
     fn open(root: &Path) -> io::Result<Self> {
         let mut journal = WorkerJournal::open(&root.worker_db())?;
-        let (tag, last_epoch) = journal.begin_agent()?;
+        let started = journal.begin_agent()?;
         Ok(Self {
             root: root.to_owned(),
             journal,
-            tag,
-            last_epoch,
+            tag: started.tag,
+            last_epoch: started.controller_epoch,
             session: None,
             sequence: 0,
             pending: None,

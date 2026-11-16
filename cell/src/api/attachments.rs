@@ -14,9 +14,10 @@ use crate::{
     cluster::attachments::{self as transport, Operation, Target},
     domain::{AttemptId, Instance, ObservedState},
     host::{self, StateLayout},
+    logs::LogStream,
     reason,
     runtime::Channel,
-    store::ControllerStore,
+    store::{ControllerStore, PoolAccess},
     supervisor::SupervisorConfig,
 };
 
@@ -66,7 +67,7 @@ pub(crate) fn select(
     purpose: Purpose,
 ) -> Result<Selection, Error> {
     let instance = store.find_instance(target)?;
-    store.pool_access(instance.id, false)?;
+    store.pool_access(instance.id, PoolAccess::Lease(&host::boot_time()?))?;
     match purpose {
         Purpose::Logs { offset, serial } => {
             select_logs(store, root, &instance, attempt, offset, serial)
@@ -85,7 +86,8 @@ fn select_logs(
 ) -> Result<Selection, Error> {
     let attempt = attempt.unwrap_or(instance.attempt);
     if instance.worker.is_some()
-        && let Some(log) = store.get_remote_completion_log(instance.id, attempt, serial)?
+        && let Some(log) =
+            store.get_remote_completion_log(instance.id, attempt, LogStream::selected(serial))?
     {
         return Ok(Selection::Complete {
             result: log.chunk(offset),
@@ -97,7 +99,7 @@ fn select_logs(
         .completion
         .as_ref()
         .is_some_and(|c| c.attempt.id == attempt)
-        && let Some(log) = store.get_completion_log(instance.id, serial)?
+        && let Some(log) = store.get_completion_log(instance.id, LogStream::selected(serial))?
     {
         return Ok(Selection::Complete {
             result: log.chunk(offset),

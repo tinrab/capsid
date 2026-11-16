@@ -5,7 +5,7 @@ use crate::{
     domain::{AttemptId, DesiredState, InstanceSpec, OperationKind, RequestId, SecretReference},
     execution::{ACTIVE_CAPACITY, Completion},
     host::StateLayout,
-    logs::RetainedLog,
+    logs::{LogStream, RetainedLog},
     store::{Database, NewInstance, schema},
     worker::WorkerRecord,
 };
@@ -121,14 +121,22 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
                     }),
                     command: command.sequence,
                     fingerprint: "test".into(),
-                    observation: Some((NonZeroU64::MIN, "test".into(), observation)),
+                    observation: Some(Observed {
+                        sequence: NonZeroU64::MIN,
+                        digest: "test".into(),
+                        observation,
+                    }),
                 })?
             ],
         )?;
         Ok(())
     };
     save(proof.clone())?;
-    assert!(recovery_ownership(&connection, &instance)?.0.is_some());
+    assert!(
+        recovery_ownership(&connection, &instance)?
+            .ownership
+            .is_some()
+    );
     for mismatch in 0..6 {
         let mut other = proof.clone();
         match mismatch {
@@ -140,9 +148,12 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
             _ => other.ownership.as_mut().ok_or("missing proof")?.attempt = AttemptId::new(),
         }
         save(other)?;
-        let (accepted, collection) = recovery_ownership(&connection, &instance)?;
-        assert!(accepted.is_none(), "mismatch {mismatch} accepted");
-        assert_eq!(collection, [old]);
+        let recovered = recovery_ownership(&connection, &instance)?;
+        assert!(
+            recovered.ownership.is_none(),
+            "mismatch {mismatch} accepted"
+        );
+        assert_eq!(recovered.collection, [old]);
     }
     Ok(())
 }
@@ -347,7 +358,7 @@ fn test_completion_logs_cause_authoritative_removal_only_after_termination_proof
     assert_eq!(remove.instance.desired, DesiredState::Absent);
     assert_eq!(
         store
-            .get_completion_log(instance.id, false)?
+            .get_completion_log(instance.id, LogStream::Application)?
             .ok_or("no logs")?
             .bytes,
         b"done"

@@ -110,7 +110,7 @@ async fn mutate(
         change,
     };
     eprintln!("Pool request: {}", request.request_id);
-    let result: pool::Record = client
+    let result: pool::Pool = client
         .post(&format!("{}/mutate", pool_path(target)?), &request)
         .await?;
     crate::print_json(&result)
@@ -146,7 +146,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             crate::print_json(&result)
         }
         Commands::Ls => {
-            let result: Vec<pool::Record> = client.get("/v1/pools").await?;
+            let result: Vec<pool::Pool> = client.get("/v1/pools").await?;
             crate::print_json(&result)
         }
         Commands::Inspect { target } => {

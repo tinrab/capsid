@@ -7,7 +7,7 @@ use crate::{
         StartupStage, WorkspaceAttachmentId,
     },
     execution::Command,
-    store::{ControllerStore, NewInstance},
+    store::{ControllerStore, NewInstance, check_controller_binding},
     versions,
     worker::WorkerRecord,
 };
@@ -99,7 +99,7 @@ impl Fixture {
         let mut journal = WorkerJournal::open(&root.path().join("worker/worker.db"))?;
         let cluster = ClusterId::new();
         journal.join_cluster(cluster, &"b".repeat(64), crate::cluster::Role::Worker)?;
-        let (agent, _) = journal.begin_agent()?;
+        let agent = journal.begin_agent()?.tag;
         journal.accept_controller_epoch(NonZeroU64::MIN)?;
         let delivery = Delivery {
             cluster,
@@ -249,7 +249,7 @@ fn test_command_identity_fences_wrong_sessions_gaps_and_conflicting_retries() ->
     changed = f.delivery.clone();
     changed.node = NodeId::new();
     assert!(f.journal.accept_execution(&changed).is_err());
-    let (agent, _) = f.journal.begin_agent()?;
+    let agent = f.journal.begin_agent()?.tag;
     assert!(f.journal.accept_execution(&f.delivery).is_err());
     let mut reconnected = f.delivery.clone();
     reconnected.agent = agent;
@@ -434,7 +434,7 @@ fn test_damaged_modern_execution_projection_is_refused_before_initialization() -
         f.journal.connection.execute_batch(mutation)?;
         drop(f.journal);
         let before = fs::read(&path)?;
-        assert!(crate::store::check_controller_binding(&f.root.path().join("worker")).is_err());
+        assert!(check_controller_binding(&f.root.path().join("worker")).is_err());
         assert_eq!(before, fs::read(&path)?);
         assert!(WorkerJournal::open(&path).is_err());
         assert!(!f.root.path().join("worker/controller.db").exists());

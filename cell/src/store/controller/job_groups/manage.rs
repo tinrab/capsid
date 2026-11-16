@@ -1,10 +1,12 @@
+use rusqlite::Connection;
+
 use super::{
-    ControllerStore, Request, StoreError, find, find_by_id, insert_receipt, members, save,
-    workloads,
+    ControllerStore, Membership, Request, StoreError, find, find_by_id, insert_receipt, members,
+    save, workloads,
 };
 use crate::{
     domain::{JobGroupId, OperationKind, RequestId},
-    job::{Outcome, State as JobState},
+    job::{Outcome, Run, State as JobState},
     job_group::{Group, Inspection, Member, Progress, State},
     restart::Origin,
     runs::RunState,
@@ -13,11 +15,118 @@ use crate::{
         controller::{find_intent, jobs, request_in_transaction, save_intent},
         receipts::{self, RequestKind},
     },
-    workload::{Lifecycle, State as ReplicaState},
+    workload::{Lifecycle, Replica, State as ReplicaState},
 };
 
 fn matches_target(target: &str, accepted: &str, group: JobGroupId) -> bool {
     target == accepted || target == group.to_string()
+}
+
+fn blocked_reason(
+    group: &Group,
+    member: &Membership,
+    run: &Run,
+    replica: &Replica,
+) -> Option<String> {
+    if matches!(run.state, JobState::Finished { .. }) && member.slot.is_none() {
+        return None;
+    }
+
+    replica.blocked.clone().or_else(|| match &run.state {
+        JobState::Retrying { blocked, .. } => blocked
+            .clone()
+            .or_else(|| Some("waiting for retry backoff or group admission".into())),
+        JobState::Unknown { reason, .. } => Some(reason.clone()),
+        JobState::Preparing { .. } => Some("waiting for worker admission or preparation".into()),
+        JobState::Pending if member.slot.is_none() => Some(
+            if group.state == State::Active {
+                "waiting for job-group admission"
+            } else {
+                "group cancellation or removal is pending"
+            }
+            .into(),
+        ),
+        JobState::Finished { .. } if member.slot.is_some() => {
+            Some("waiting for application termination proof".into())
+        }
+        _ => None,
+    })
+}
+
+fn inspect_member(
+    connection: &Connection,
+    group: &Group,
+    member: Membership,
+) -> Result<Member, StoreError> {
+    let workload = workloads::find_by_id(connection, member.workload)?;
+    let run = jobs::find(
+        connection,
+        workload
+            .job
+            .ok_or_else(|| StoreError::Conflict("group member is not a finite job".into()))?,
+    )?;
+    let replica = workload
+        .job_replica()
+        .ok_or_else(|| StoreError::Conflict("group member lost its allocation".into()))?;
+    let instance = workloads::created(connection, replica.run_request)?;
+    let blocked = blocked_reason(group, &member, &run, replica);
+    Ok(Member {
+        workload: workload.id,
+        name: workload.name,
+        submission: member.submission,
+        queue_order: member.queue_order,
+        admitted: member.slot.is_some(),
+        run,
+        instance: instance.as_ref().map(|instance| instance.id),
+        attempt: instance.as_ref().map(|instance| instance.attempt),
+        worker: instance.and_then(|instance| instance.worker),
+        removed: workload.state == Lifecycle::Removed,
+        blocked,
+    })
+}
+
+fn progress(group: &Group, members: &[Member], occupied: usize) -> Progress {
+    if group.state == State::Removed {
+        Progress::Removed
+    } else if group.state == State::Cancelled {
+        Progress::Cancelled
+    } else if members
+        .iter()
+        .any(|member| matches!(member.run.state, JobState::Unknown { .. }))
+    {
+        Progress::Unknown
+    } else if group.state != State::Active
+        || members.is_empty()
+        || occupied != 0
+        || members
+            .iter()
+            .any(|member| !matches!(member.run.state, JobState::Finished { .. }))
+    {
+        Progress::Pending
+    } else if members.iter().any(|member| {
+        matches!(
+            member.run.state,
+            JobState::Finished {
+                result: Outcome::Cancelled { .. }
+            }
+        )
+    }) {
+        Progress::Cancelled
+    } else if members.iter().any(|member| {
+        !matches!(
+            member.run.state,
+            JobState::Finished {
+                result: Outcome::Exited {
+                    outcome: cell_protocol::ExitOutcome::Code(0),
+                    ..
+                }
+            }
+        )
+    }) {
+        Progress::Failed
+    } else {
+        Progress::Succeeded
+    }
 }
 
 impl ControllerStore {
@@ -25,60 +134,10 @@ impl ControllerStore {
         let target = &*target.selector();
         let tx = self.connection.snapshot()?;
         let group = find(&tx, target)?;
-        let mut values = Vec::new();
-        for member in members(&tx, Some(group.id))? {
-            let workload = workloads::find_by_id(&tx, member.workload)?;
-            let run = jobs::find(
-                &tx,
-                workload.job.ok_or_else(|| {
-                    StoreError::Conflict("group member is not a finite job".into())
-                })?,
-            )?;
-            let replica = workload
-                .job_replica()
-                .ok_or_else(|| StoreError::Conflict("group member lost its allocation".into()))?;
-            let instance = workloads::created(&tx, replica.run_request)?;
-            let blocked = if matches!(run.state, JobState::Finished { .. }) && member.slot.is_none()
-            {
-                None
-            } else {
-                replica.blocked.clone().or_else(|| match &run.state {
-                    JobState::Retrying { blocked, .. } => blocked
-                        .clone()
-                        .or_else(|| Some("waiting for retry backoff or group admission".into())),
-                    JobState::Unknown { reason, .. } => Some(reason.clone()),
-                    JobState::Preparing { .. } => {
-                        Some("waiting for worker admission or preparation".into())
-                    }
-                    JobState::Pending if member.slot.is_none() => Some(
-                        if group.state == State::Active {
-                            "waiting for job-group admission"
-                        } else {
-                            "group cancellation or removal is pending"
-                        }
-                        .into(),
-                    ),
-                    JobState::Finished { .. } if member.slot.is_some() => {
-                        Some("waiting for application termination proof".into())
-                    }
-                    _ => None,
-                })
-            };
-            values.push(Member {
-                workload: workload.id,
-                name: workload.name,
-                submission: member.submission,
-                queue_order: member.queue_order,
-                admitted: member.slot.is_some(),
-                run,
-                instance: instance.as_ref().map(|instance| instance.id),
-                attempt: instance.as_ref().map(|instance| instance.attempt),
-                worker: instance.and_then(|instance| instance.worker),
-                removed: workload.state == Lifecycle::Removed,
-                blocked,
-            });
-        }
-
+        let values = members(&tx, Some(group.id))?
+            .into_iter()
+            .map(|member| inspect_member(&tx, &group, member))
+            .collect::<Result<Vec<_>, _>>()?;
         let occupied = values.iter().filter(|member| member.admitted).count();
         let queued = values
             .iter()
@@ -90,50 +149,9 @@ impl ControllerStore {
                     )
             })
             .count();
-        let progress = if group.state == State::Removed {
-            Progress::Removed
-        } else if group.state == State::Cancelled {
-            Progress::Cancelled
-        } else if values
-            .iter()
-            .any(|member| matches!(member.run.state, JobState::Unknown { .. }))
-        {
-            Progress::Unknown
-        } else if group.state != State::Active
-            || values.is_empty()
-            || occupied != 0
-            || values
-                .iter()
-                .any(|member| !matches!(member.run.state, JobState::Finished { .. }))
-        {
-            Progress::Pending
-        } else if values.iter().any(|member| {
-            matches!(
-                member.run.state,
-                JobState::Finished {
-                    result: Outcome::Cancelled { .. }
-                }
-            )
-        }) {
-            Progress::Cancelled
-        } else if values.iter().any(|member| {
-            !matches!(
-                member.run.state,
-                JobState::Finished {
-                    result: Outcome::Exited {
-                        outcome: cell_protocol::ExitOutcome::Code(0),
-                        ..
-                    }
-                }
-            )
-        }) {
-            Progress::Failed
-        } else {
-            Progress::Succeeded
-        };
         Ok(Inspection {
+            progress: progress(&group, &values, occupied),
             group,
-            progress,
             occupied,
             queued,
             members: values,

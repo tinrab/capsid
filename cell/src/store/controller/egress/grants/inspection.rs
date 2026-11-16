@@ -59,16 +59,10 @@ pub(crate) fn operation_query(filter: OperationFilter) -> String {
         OperationFilter::All => ("egress_operations_grant_id", "1"),
         OperationFilter::Open => (
             "egress_operations_state",
-            "json_extract(record, '$.state.kind') IN ('admitted', 'dispatched')",
+            "state IN ('admitted', 'dispatched')",
         ),
-        OperationFilter::Closed => (
-            "egress_operations_state",
-            "json_extract(record, '$.state.kind') = 'closed'",
-        ),
-        OperationFilter::Uncertain => (
-            "egress_operations_outcome",
-            "json_extract(record, '$.state.outcome') = 'uncertain'",
-        ),
+        OperationFilter::Closed => ("egress_operations_state", "state = 'closed'"),
+        OperationFilter::Uncertain => ("egress_operations_outcome", "outcome = 'uncertain'"),
     };
     // Do not let ORDER BY choose a full history scan for the sparse open set.
     // There are at most 64 outstanding operations to sort.
@@ -84,9 +78,9 @@ impl ControllerStore {
     pub fn inspect_egress_grant(
         &self,
         id: EgressGrantId,
-        now_millis: i64,
+        now_ms: i64,
     ) -> Result<Inspection, StoreError> {
-        if now_millis < 0 {
+        if now_ms < 0 {
             return Err(StoreError::Conflict(
                 "invalid network inspection time".into(),
             ));
@@ -97,9 +91,9 @@ impl ControllerStore {
         let policy = policy(&tx, &grant)?;
         let authorization = if matches!(grant.state, State::Revoked { .. }) {
             Authorization::Revoked
-        } else if now_millis < grant.observed_millis {
+        } else if now_ms < grant.observed_millis {
             Authorization::ClockInvalid
-        } else if now_millis >= grant.deadline_millis {
+        } else if now_ms >= grant.deadline_millis {
             Authorization::Expired
         } else {
             match execution(&tx, &grant.scope) {
@@ -144,7 +138,7 @@ impl ControllerStore {
 
         Ok(Inspection {
             grant,
-            inspected_millis: now_millis,
+            inspected_millis: now_ms,
             authorization,
             policy,
             remaining,

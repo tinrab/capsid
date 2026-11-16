@@ -91,14 +91,19 @@ pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result
     Ok(())
 }
 
+pub(crate) struct References {
+    pub runs: Vec<RequestId>,
+    pub workloads: Vec<WorkloadId>,
+}
+
 pub(crate) fn references(
     connection: &Connection,
     id: WorkspaceId,
-) -> Result<(Vec<RequestId>, Vec<WorkloadId>), StoreError> {
-    Ok((
-        owners(connection, RUN_REFERENCES, id)?,
-        owners(connection, WORKLOAD_REFERENCES, id)?,
-    ))
+) -> Result<References, StoreError> {
+    Ok(References {
+        runs: owners(connection, RUN_REFERENCES, id)?,
+        workloads: owners(connection, WORKLOAD_REFERENCES, id)?,
+    })
 }
 
 fn owners<T: FromStr>(

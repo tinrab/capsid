@@ -171,34 +171,9 @@ impl WorkerJournal {
 
     pub fn accept_execution(&mut self, delivery: &Delivery) -> Result<Receipt, StoreError> {
         let command = &delivery.command;
-        let bytes = serde_json::to_vec(command)?;
-        let supported = command.protocol == versions::CLUSTER;
-        if !supported
-            || bytes.len() > execution::MAX_COMMAND_BYTES
-            || command.sequence.get() > i64::MAX as u64
-        {
-            return Err(StoreError::invalid(
-                "unsupported or oversized execution command",
-            ));
-        }
-
+        let receipt = checked_receipt(command)?;
         let tx = self.connection.write()?;
-        let cluster = node::read_cluster(&tx)?;
-        let (agent, epoch) = agent::read(&tx)?;
-        if cluster.as_ref().map(|v| v.0) != Some(delivery.cluster)
-            || node::read_identity(&tx)? != delivery.node
-            || agent != Some(delivery.agent)
-            || epoch != delivery.controller_epoch.get()
-        {
-            return Err(StoreError::Conflict(
-                "execution command does not belong to the current enrolled worker session".into(),
-            ));
-        }
-
-        let receipt = Receipt {
-            sequence: command.sequence,
-            digest: format!("{:x}", Sha256::digest(&bytes)),
-        };
+        check_session(&tx, delivery)?;
         let old = read(&tx)?;
         if let Some(old) = &old {
             if old == &receipt {
@@ -217,186 +192,17 @@ impl WorkerJournal {
             ));
         }
 
+        let ownership = check_command(&tx, delivery)?;
         let incoming = &command.instance;
-        if incoming.worker.is_some_and(|node| node != delivery.node) {
-            return Err(StoreError::Conflict(
-                "execution command targets another worker".into(),
-            ));
-        }
-
-        incoming.spec.validate()?;
-        super::volumes::validate_mounts(&tx, incoming, delivery.node)?;
-        if !crate::image::valid_content_id(&incoming.spec.image)
-            || incoming.spec.argv.first().is_none_or(|v| v.is_empty())
-        {
-            return Err(StoreError::invalid("invalid worker image or executable"));
-        }
-
-        let ids: HashSet<_> = command.attempts.iter().map(|a| a.id).collect();
-        if command.attempts.len() > HISTORY_CAPACITY + 1
-            || ids.len() != command.attempts.len()
-            || !ids.contains(&incoming.attempt)
-            || command.attempts.iter().any(|a| a.instance != incoming.id)
-        {
-            return Err(StoreError::Conflict(
-                "execution command attempt ownership is incomplete or inconsistent".into(),
-            ));
-        }
-
-        let granted: HashSet<_> = command.collect.iter().copied().collect();
-        if granted.len() != command.collect.len()
-            || granted.len() > COLLECTION_BATCH
-            || granted.iter().any(|id| {
-                !ids.contains(id)
-                    || *id == incoming.attempt
-                    || Some(*id) == incoming.previous_attempt
-            })
-        {
-            return Err(StoreError::Conflict(
-                "collection grant includes a pinned or unknown attempt".into(),
-            ));
-        }
-
         let previous = get_intent(&tx, incoming.id)?;
-        if let Some(old) = &previous {
-            if old.instance.worker != incoming.worker
-                || old.instance.job_group != incoming.job_group
-                || old.instance.spec != incoming.spec
-                || old.instance.publisher != incoming.publisher
-                || old.instance.creation_input != incoming.creation_input
-                || (old.instance.attempt == incoming.attempt
-                    && old.instance.startup_workspaces != incoming.startup_workspaces)
-                || matches!(old.instance.observed, ObservedState::Removed)
-                    && (incoming.attempt != old.instance.attempt
-                        || incoming.desired != DesiredState::Absent)
-            {
-                return Err(StoreError::Conflict(
-                    "execution command changes immutable instance ownership".into(),
-                ));
-            }
-
-            let retained = attempts(&tx, incoming.id)?;
-            if old.instance.attempt != incoming.attempt {
-                let proof = proof(&tx, old.instance.attempt)?;
-                // An unknown outcome is fine once termination is confirmed:
-                // the controller retries one only under `unless_stopped`.
-                if retained.iter().any(|a| a.id == incoming.attempt)
-                    || incoming.previous_attempt != Some(old.instance.attempt)
-                    || !matches!(
-                        old.instance.observed,
-                        ObservedState::Stopped { .. }
-                            | ObservedState::Failed { .. }
-                            | ObservedState::Unknown { .. }
-                    )
-                    || proof.is_none_or(|p| {
-                        p.instance != incoming.id || p.cleanup == CleanupState::Pending
-                    })
-                {
-                    return Err(StoreError::Conflict(
-                        "new execution attempt lacks prior termination proof".into(),
-                    ));
-                }
-            } else if incoming.previous_attempt != old.instance.previous_attempt {
-                return Err(StoreError::Conflict(
-                    "execution command changed the current attempt's disk predecessor".into(),
-                ));
-            }
-            for attempt in retained {
-                if !ids.contains(&attempt.id) {
-                    if proof(&tx, attempt.id)?.is_none_or(|p| {
-                        p.instance != incoming.id || p.cleanup != CleanupState::ResourcesRemoved
-                    }) {
-                        return Err(StoreError::Conflict(
-                            "command drops an attempt before resource removal".into(),
-                        ));
-                    }
-
-                    tx.execute(
-                        "DELETE FROM execution_attempts WHERE attempt = ?1",
-                        [attempt.id],
-                    )?;
-                    tx.execute(
-                        "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)",
-                        params![attempt.id, incoming.id],
-                    )?;
-                    tx.execute(FORGET_REMOVED, [attempt.id])?;
-                }
-            }
-        } else {
-            records::ensure_capacity(
-                &tx,
-                ACTIVE_INTENTS,
-                [],
-                execution::ACTIVE_CAPACITY as u64,
-                StoreError::Busy("worker accepted instance capacity reached"),
-            )?;
-            if incoming.previous_attempt.is_some() || command.attempts.len() != 1 {
-                return Err(StoreError::Conflict(
-                    "new worker intent cannot adopt an unknown disk or attempt history".into(),
-                ));
-            }
+        match &previous {
+            Some(old) => retire_attempts(&tx, old, incoming, &ownership.attempts)?,
+            None => admit_intent(&tx, delivery)?,
         }
 
         super::management::accept(&tx, command)?;
-        for attempt in &command.attempts {
-            let owner = owner(&tx, attempt.id)?;
-            if owner.is_some_and(|id| id != incoming.id) {
-                return Err(StoreError::Conflict(
-                    "attempt already belongs to another instance".into(),
-                ));
-            }
-
-            if owner.is_none() && records::exists(&tx, PRIOR_OWNERSHIP, [attempt.id])? {
-                return Err(StoreError::Conflict(
-                    "execution attempt already has prior worker ownership".into(),
-                ));
-            }
-
-            tx.execute(
-                "INSERT OR IGNORE INTO execution_attempts VALUES (?1, ?2, ?3)",
-                params![attempt.id, incoming.id, records::encode(attempt)?],
-            )?;
-        }
-
-        let mut instance = incoming.clone();
-        let same_attempt = previous
-            .as_ref()
-            .is_some_and(|p| p.instance.attempt == incoming.attempt);
-        if let Some(previous) = &previous
-            && same_attempt
-        {
-            instance.observed = previous.instance.observed.clone();
-        }
-
-        let value = Intent {
-            collect: command.collect.clone(),
-            collected: previous
-                .as_ref()
-                .map(|p| {
-                    p.collected
-                        .iter()
-                        .filter(|r| granted.contains(&r.attempt))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default(),
-            instance,
-            command: command.sequence,
-            observation: previous
-                .as_ref()
-                .map(|p| next(p.observation))
-                .transpose()?
-                .unwrap_or(NonZeroU64::MIN),
-            ownership: previous.as_ref().and_then(|p| {
-                if same_attempt {
-                    p.ownership.clone()
-                } else {
-                    None
-                }
-            }),
-            completion: previous.and_then(|p| if same_attempt { p.completion } else { None }),
-        };
-        save(&tx, &value)?;
+        bind_attempts(&tx, delivery)?;
+        save(&tx, &next_intent(delivery, previous, &ownership.granted)?)?;
         tx.execute(
             "UPDATE execution_head SET sequence = ?1, digest = ?2 WHERE id = 1",
             params![
@@ -623,6 +429,257 @@ impl WorkerJournal {
         }
         Ok(())
     }
+}
+
+struct CommandOwnership {
+    attempts: HashSet<AttemptId>,
+    granted: HashSet<AttemptId>,
+}
+
+fn checked_receipt(command: &execution::Command) -> Result<Receipt, StoreError> {
+    let bytes = serde_json::to_vec(command)?;
+    if command.protocol != versions::CLUSTER
+        || bytes.len() > execution::MAX_COMMAND_BYTES
+        || command.sequence.get() > i64::MAX as u64
+    {
+        return Err(StoreError::invalid(
+            "unsupported or oversized execution command",
+        ));
+    }
+
+    Ok(Receipt {
+        sequence: command.sequence,
+        digest: format!("{:x}", Sha256::digest(&bytes)),
+    })
+}
+
+fn check_session(connection: &Connection, delivery: &Delivery) -> Result<(), StoreError> {
+    let cluster = node::read_cluster(connection)?;
+    let state = agent::read(connection)?;
+    if cluster.as_ref().map(|v| v.0) != Some(delivery.cluster)
+        || node::read_identity(connection)? != delivery.node
+        || state.agent != Some(delivery.agent)
+        || state.controller_epoch != delivery.controller_epoch.get()
+    {
+        return Err(StoreError::Conflict(
+            "execution command does not belong to the current enrolled worker session".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_command(
+    connection: &Connection,
+    delivery: &Delivery,
+) -> Result<CommandOwnership, StoreError> {
+    let command = &delivery.command;
+    let incoming = &command.instance;
+    if incoming.worker.is_some_and(|node| node != delivery.node) {
+        return Err(StoreError::Conflict(
+            "execution command targets another worker".into(),
+        ));
+    }
+
+    incoming.spec.validate()?;
+    super::volumes::check_worker_mounts(connection, incoming, delivery.node)?;
+    if !crate::image::valid_content_id(&incoming.spec.image)
+        || incoming.spec.argv.first().is_none_or(|v| v.is_empty())
+    {
+        return Err(StoreError::invalid("invalid worker image or executable"));
+    }
+
+    let attempts: HashSet<_> = command.attempts.iter().map(|a| a.id).collect();
+    if command.attempts.len() > HISTORY_CAPACITY + 1
+        || attempts.len() != command.attempts.len()
+        || !attempts.contains(&incoming.attempt)
+        || command.attempts.iter().any(|a| a.instance != incoming.id)
+    {
+        return Err(StoreError::Conflict(
+            "execution command attempt ownership is incomplete or inconsistent".into(),
+        ));
+    }
+
+    let granted: HashSet<_> = command.collect.iter().copied().collect();
+    if granted.len() != command.collect.len()
+        || granted.len() > COLLECTION_BATCH
+        || granted.iter().any(|id| {
+            !attempts.contains(id)
+                || *id == incoming.attempt
+                || Some(*id) == incoming.previous_attempt
+        })
+    {
+        return Err(StoreError::Conflict(
+            "collection grant includes a pinned or unknown attempt".into(),
+        ));
+    }
+    Ok(CommandOwnership { attempts, granted })
+}
+
+fn retire_attempts(
+    connection: &Connection,
+    old: &Intent,
+    incoming: &Instance,
+    commanded: &HashSet<AttemptId>,
+) -> Result<(), StoreError> {
+    if old.instance.worker != incoming.worker
+        || old.instance.job_group != incoming.job_group
+        || old.instance.spec != incoming.spec
+        || old.instance.publisher != incoming.publisher
+        || old.instance.creation_input != incoming.creation_input
+        || (old.instance.attempt == incoming.attempt
+            && old.instance.startup_workspaces != incoming.startup_workspaces)
+        || matches!(old.instance.observed, ObservedState::Removed)
+            && (incoming.attempt != old.instance.attempt
+                || incoming.desired != DesiredState::Absent)
+    {
+        return Err(StoreError::Conflict(
+            "execution command changes immutable instance ownership".into(),
+        ));
+    }
+
+    let retained = attempts(connection, incoming.id)?;
+    if old.instance.attempt != incoming.attempt {
+        let proof = proof(connection, old.instance.attempt)?;
+        // An unknown outcome is fine once termination is confirmed:
+        // the controller retries one only under `unless_stopped`.
+        if retained.iter().any(|a| a.id == incoming.attempt)
+            || incoming.previous_attempt != Some(old.instance.attempt)
+            || !matches!(
+                old.instance.observed,
+                ObservedState::Stopped { .. }
+                    | ObservedState::Failed { .. }
+                    | ObservedState::Unknown { .. }
+            )
+            || proof.is_none_or(|p| p.instance != incoming.id || p.cleanup == CleanupState::Pending)
+        {
+            return Err(StoreError::Conflict(
+                "new execution attempt lacks prior termination proof".into(),
+            ));
+        }
+    } else if incoming.previous_attempt != old.instance.previous_attempt {
+        return Err(StoreError::Conflict(
+            "execution command changed the current attempt's disk predecessor".into(),
+        ));
+    }
+
+    for attempt in retained {
+        if commanded.contains(&attempt.id) {
+            continue;
+        }
+
+        if proof(connection, attempt.id)?.is_none_or(|p| {
+            p.instance != incoming.id || p.cleanup != CleanupState::ResourcesRemoved
+        }) {
+            return Err(StoreError::Conflict(
+                "command drops an attempt before resource removal".into(),
+            ));
+        }
+
+        connection.execute(
+            "DELETE FROM execution_attempts WHERE attempt = ?1",
+            [attempt.id],
+        )?;
+        connection.execute(
+            "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)",
+            params![attempt.id, incoming.id],
+        )?;
+        connection.execute(FORGET_REMOVED, [attempt.id])?;
+    }
+    Ok(())
+}
+
+fn admit_intent(connection: &Connection, delivery: &Delivery) -> Result<(), StoreError> {
+    let command = &delivery.command;
+    records::ensure_capacity(
+        connection,
+        ACTIVE_INTENTS,
+        [],
+        execution::ACTIVE_CAPACITY as u64,
+        StoreError::Busy("worker accepted instance capacity reached"),
+    )?;
+    if command.instance.previous_attempt.is_some() || command.attempts.len() != 1 {
+        return Err(StoreError::Conflict(
+            "new worker intent cannot adopt an unknown disk or attempt history".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn bind_attempts(connection: &Connection, delivery: &Delivery) -> Result<(), StoreError> {
+    let incoming = &delivery.command.instance;
+    for attempt in &delivery.command.attempts {
+        let owner = owner(connection, attempt.id)?;
+        if owner.is_some_and(|id| id != incoming.id) {
+            return Err(StoreError::Conflict(
+                "attempt already belongs to another instance".into(),
+            ));
+        }
+
+        if owner.is_none() && records::exists(connection, PRIOR_OWNERSHIP, [attempt.id])? {
+            return Err(StoreError::Conflict(
+                "execution attempt already has prior worker ownership".into(),
+            ));
+        }
+
+        connection.execute(
+            "INSERT OR IGNORE INTO execution_attempts VALUES (?1, ?2, ?3)",
+            params![attempt.id, incoming.id, records::encode(attempt)?],
+        )?;
+    }
+    Ok(())
+}
+
+fn next_intent(
+    delivery: &Delivery,
+    previous: Option<Intent>,
+    granted: &HashSet<AttemptId>,
+) -> Result<Intent, StoreError> {
+    let command = &delivery.command;
+    let mut instance = command.instance.clone();
+    let same_attempt = previous
+        .as_ref()
+        .is_some_and(|p| p.instance.attempt == instance.attempt);
+    let observation = previous
+        .as_ref()
+        .map(|p| next(p.observation))
+        .transpose()?
+        .unwrap_or(NonZeroU64::MIN);
+    let Some(previous) = previous else {
+        return Ok(Intent {
+            collect: command.collect.clone(),
+            collected: Vec::new(),
+            instance,
+            command: command.sequence,
+            observation,
+            ownership: None,
+            completion: None,
+        });
+    };
+
+    if same_attempt {
+        instance.observed = previous.instance.observed.clone();
+    }
+    Ok(Intent {
+        collect: command.collect.clone(),
+        collected: previous
+            .collected
+            .into_iter()
+            .filter(|r| granted.contains(&r.attempt))
+            .collect(),
+        instance,
+        command: command.sequence,
+        observation,
+        ownership: if same_attempt {
+            previous.ownership
+        } else {
+            None
+        },
+        completion: if same_attempt {
+            previous.completion
+        } else {
+            None
+        },
+    })
 }
 
 pub(crate) fn ownership_changed(

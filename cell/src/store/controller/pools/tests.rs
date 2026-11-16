@@ -7,6 +7,7 @@ use crate::{
         AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
     },
     host::{self, StateLayout},
+    pool::{Change, Claim, ClaimRequest, ClaimState, End, Member, MemberState},
     runs::RunSource,
     store::{ControllerStore, NewInstance},
     template::{CreateRequest, Manifest, State},
@@ -18,7 +19,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 struct Fixture {
     _directory: tempfile::TempDir,
     store: ControllerStore,
-    pool: Record,
+    pool: Pool,
 }
 
 impl Fixture {
@@ -113,7 +114,7 @@ impl Fixture {
         )?;
         self.store
             .observe_pool_member(&member, MemberState::Ready)?;
-        let ready = super::member(&self.store.connection, member.run_request)?;
+        let ready = members::member(&self.store.connection, member.run_request)?;
         Ok((ready, self.store.find_instance(instance.id)?))
     }
 
@@ -297,13 +298,15 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
 fn test_pool_uncommitted_members_and_lifecycle_mutations_are_fenced() -> Result {
     let mut fixture = Fixture::create()?;
     let (_, instance) = fixture.ready_member()?;
-    assert!(fixture.store.pool_access(instance.id, false).is_err());
+    let now = host::boot_time()?;
+    let lease = PoolAccess::Lease(&now);
+    assert!(fixture.store.pool_access(instance.id, lease).is_err());
     let reserved = fixture.claim()?;
-    assert!(fixture.store.pool_access(instance.id, false).is_err());
+    assert!(fixture.store.pool_access(instance.id, lease).is_err());
     fixture
         .store
         .activate_pool_claim(reserved.request.request_id)?;
-    fixture.store.pool_access(instance.id, false)?;
+    fixture.store.pool_access(instance.id, lease)?;
     assert!(
         fixture
             .store
@@ -315,7 +318,7 @@ fn test_pool_uncommitted_members_and_lifecycle_mutations_are_fenced() -> Result 
         End::Released,
         Some(instance.attempt),
     )?;
-    assert!(fixture.store.pool_access(instance.id, false).is_err());
+    assert!(fixture.store.pool_access(instance.id, lease).is_err());
     Ok(())
 }
 

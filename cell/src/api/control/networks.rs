@@ -6,6 +6,7 @@ use crate::{
     host::{self, StateLayout},
     private_network::Route,
     runtime::Channel,
+    store::Backend,
     supervisor::SupervisorConfig,
 };
 
@@ -18,7 +19,10 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
     } = owners;
     match action {
         Action::PrivateConnect(request) => {
-            let (service, target) = store.private_destination(&request, None)?;
+            let Backend {
+                service,
+                instance: target,
+            } = store.private_destination(&request, None)?;
             crate::private_network::verify_source(
                 root,
                 &store.find_instance(request.instance)?,

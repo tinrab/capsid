@@ -27,7 +27,7 @@ fn stopped(store: &mut ControllerStore) -> Result<Instance> {
     Ok(store.find_instance("source")?)
 }
 
-fn capture(store: &mut ControllerStore) -> Result<(CreateRequest, Record)> {
+fn capture(store: &mut ControllerStore) -> Result<(CreateRequest, Template)> {
     stopped(store)?;
     let request = CreateRequest {
         request_id: RequestId::new(),
@@ -38,7 +38,7 @@ fn capture(store: &mut ControllerStore) -> Result<(CreateRequest, Record)> {
     Ok((request, record))
 }
 
-fn ready(store: &mut ControllerStore, record: &Record) -> Result<Record> {
+fn ready(store: &mut ControllerStore, record: &Template) -> Result<Template> {
     let artifact = crate::checkpoint::Artifact {
         size_bytes: 32 * 1024 * 1024,
         sha256: "b".repeat(64),
@@ -229,7 +229,7 @@ fn test_created_and_stopped_clones_pin_template_until_instance_removal() -> Resu
 
 fn job_source(
     store: &ControllerStore,
-    record: &Record,
+    record: &Template,
     name: &str,
 ) -> Result<(crate::workload::Spec, RunSource)> {
     let definition = serde_json::from_value(serde_json::json!({

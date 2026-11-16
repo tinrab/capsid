@@ -117,6 +117,179 @@ fn selected<'a>(
     Ok(retirement)
 }
 
+fn replayed_mutation(
+    connection: &Connection,
+    target: &str,
+    mutation: &Mutation,
+) -> Result<Option<State>, StoreError> {
+    match receipts::get::<workloads::Request>(
+        connection,
+        RequestKind::Workload,
+        mutation.request_id,
+    )? {
+        Some(workloads::Request::Queue {
+            target: original,
+            workload,
+            operation,
+            result,
+        }) if *operation == mutation.operation
+            && (target == original || target == workload.to_string()) =>
+        {
+            Ok(Some(*result))
+        }
+        Some(_) => Err(StoreError::Conflict(
+            "request ID already belongs to a different queue operation or target".into(),
+        )),
+        None => Ok(None),
+    }
+}
+
+fn apply(
+    connection: &Connection,
+    workload: &Workload,
+    state: &mut State,
+    operation: &Operation,
+    now: &BootTime,
+) -> Result<(), StoreError> {
+    match operation {
+        Operation::Register { reporter } | Operation::Replace { reporter, .. } => {
+            let control = queue_control(connection, workload)?;
+            no_barrier(state)?;
+            match operation {
+                Operation::Register { .. } if state.authority.is_some() => {
+                    return Err(StoreError::Conflict(
+                        "reporter already registered; explicitly replace its authority".into(),
+                    ));
+                }
+                Operation::Replace { expected, .. }
+                    if state.authority.as_ref() != Some(expected) =>
+                {
+                    return Err(StoreError::Conflict(
+                        "reporter replacement has stale authority".into(),
+                    ));
+                }
+                _ => {}
+            }
+
+            state.authority = Some(Authority {
+                reporter: *reporter,
+                epoch: uuid::Uuid::new_v4(),
+                policy_generation: control.generation,
+            });
+            state.observation = None;
+        }
+        Operation::Revoke { expected } => {
+            no_barrier(state)?;
+            if state.authority.as_ref() != Some(expected) {
+                return Err(StoreError::Conflict(
+                    "reporter revocation has stale authority".into(),
+                ));
+            }
+
+            state.authority = None;
+            state.observation = None;
+        }
+        Operation::AcknowledgeIdle {
+            authority,
+            retirement,
+            target,
+        } => acknowledge_idle(
+            connection,
+            workload,
+            state,
+            *retirement,
+            authority,
+            target,
+            now,
+        )?,
+        Operation::Cancel { retirement } => cancel(state, *retirement)?,
+        Operation::AcknowledgeCancellation {
+            authority,
+            retirement,
+            target,
+        } => {
+            let operation = selected(state, *retirement, authority, target)?;
+            match operation.phase {
+                Phase::Cancelling { .. } => operation.phase = Phase::Cancelled,
+                Phase::Cancelled => {}
+                _ => {
+                    return Err(StoreError::Conflict(
+                        "retirement is not awaiting cancellation acknowledgement".into(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn acknowledge_idle(
+    connection: &Connection,
+    workload: &Workload,
+    state: &mut State,
+    retirement: RequestId,
+    authority: &Authority,
+    target: &PublicationTarget,
+    now: &BootTime,
+) -> Result<(), StoreError> {
+    let control = queue_control(connection, workload)?;
+    if control.mode != Mode::Active
+        || authority.policy_generation != control.generation
+        || state.authority.as_ref() != Some(authority)
+        || !current_target(connection, workload, target)?
+    {
+        return Err(StoreError::Conflict(
+            "idle acknowledgement has stale policy or worker authority".into(),
+        ));
+    }
+
+    let operation = selected(state, retirement, authority, target)?;
+    if operation.workload_generation != workload.generation
+        || operation.policy_generation != control.generation
+    {
+        return Err(StoreError::Conflict(
+            "idle acknowledgement was superseded by workload changes".into(),
+        ));
+    }
+
+    match &operation.phase {
+        Phase::Quiescing { deadline }
+            if deadline.boot_id == now.boot_id && !deadline.reached_by(now) =>
+        {
+            operation.phase = Phase::Idle;
+        }
+        Phase::Idle => {}
+        _ => {
+            return Err(StoreError::Conflict(
+                "retirement no longer accepts an idle acknowledgement".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn cancel(state: &mut State, retirement: RequestId) -> Result<(), StoreError> {
+    let operation = state
+        .retirement
+        .as_mut()
+        .filter(|operation| operation.id == retirement)
+        .ok_or_else(|| StoreError::Conflict("retirement identity is not current".into()))?;
+    match operation.phase {
+        Phase::Quiescing { .. } | Phase::Idle => {
+            operation.phase = Phase::Cancelling {
+                reason: "operator cancellation".into(),
+            };
+        }
+        Phase::Cancelling { .. } | Phase::Cancelled => {}
+        _ => {
+            return Err(StoreError::Conflict(
+                "accepted worker termination cannot be cancelled".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl ControllerStore {
     pub(crate) fn reconcile_queue_retirements(&mut self, now: &BootTime) -> Result<(), StoreError> {
         let pending: Vec<WorkloadId> = records::values(&self.connection, PENDING, [])?;
@@ -150,144 +323,13 @@ impl ControllerStore {
         now: &BootTime,
     ) -> Result<State, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(old) =
-            receipts::get::<workloads::Request>(&tx, RequestKind::Workload, mutation.request_id)?
-        {
-            return match old {
-                workloads::Request::Queue {
-                    target: original,
-                    workload,
-                    operation,
-                    result,
-                } if *operation == mutation.operation
-                    && (target == original || target == workload.to_string()) =>
-                {
-                    Ok(*result)
-                }
-                _ => Err(StoreError::Conflict(
-                    "request ID already belongs to a different queue operation or target".into(),
-                )),
-            };
+        if let Some(state) = replayed_mutation(&tx, target, mutation)? {
+            return Ok(state);
         }
 
         let workload = workloads::find(&tx, target)?;
         let mut state = state(&tx, workload.id)?;
-        match &mutation.operation {
-            Operation::Register { reporter } | Operation::Replace { reporter, .. } => {
-                let control = queue_control(&tx, &workload)?;
-                no_barrier(&state)?;
-                match &mutation.operation {
-                    Operation::Register { .. } if state.authority.is_some() => {
-                        return Err(StoreError::Conflict(
-                            "reporter already registered; explicitly replace its authority".into(),
-                        ));
-                    }
-                    Operation::Replace { expected, .. }
-                        if state.authority.as_ref() != Some(expected) =>
-                    {
-                        return Err(StoreError::Conflict(
-                            "reporter replacement has stale authority".into(),
-                        ));
-                    }
-                    _ => {}
-                }
-
-                state.authority = Some(Authority {
-                    reporter: *reporter,
-                    epoch: uuid::Uuid::new_v4(),
-                    policy_generation: control.generation,
-                });
-                state.observation = None;
-            }
-            Operation::Revoke { expected } => {
-                no_barrier(&state)?;
-                if state.authority.as_ref() != Some(expected) {
-                    return Err(StoreError::Conflict(
-                        "reporter revocation has stale authority".into(),
-                    ));
-                }
-
-                state.authority = None;
-                state.observation = None;
-            }
-            Operation::AcknowledgeIdle {
-                authority,
-                retirement,
-                target,
-            } => {
-                let control = queue_control(&tx, &workload)?;
-                if control.mode != Mode::Active
-                    || authority.policy_generation != control.generation
-                    || state.authority.as_ref() != Some(authority)
-                    || !current_target(&tx, &workload, target)?
-                {
-                    return Err(StoreError::Conflict(
-                        "idle acknowledgement has stale policy or worker authority".into(),
-                    ));
-                }
-
-                let operation = selected(&mut state, *retirement, authority, target)?;
-                if operation.workload_generation != workload.generation
-                    || operation.policy_generation != control.generation
-                {
-                    return Err(StoreError::Conflict(
-                        "idle acknowledgement was superseded by workload changes".into(),
-                    ));
-                }
-                match &operation.phase {
-                    Phase::Quiescing { deadline }
-                        if deadline.boot_id == now.boot_id && !deadline.reached_by(now) =>
-                    {
-                        operation.phase = Phase::Idle
-                    }
-                    Phase::Idle => {}
-                    _ => {
-                        return Err(StoreError::Conflict(
-                            "retirement no longer accepts an idle acknowledgement".into(),
-                        ));
-                    }
-                }
-            }
-            Operation::Cancel { retirement } => {
-                let operation = state
-                    .retirement
-                    .as_mut()
-                    .filter(|operation| operation.id == *retirement)
-                    .ok_or_else(|| {
-                        StoreError::Conflict("retirement identity is not current".into())
-                    })?;
-                match operation.phase {
-                    Phase::Quiescing { .. } | Phase::Idle => {
-                        operation.phase = Phase::Cancelling {
-                            reason: "operator cancellation".into(),
-                        }
-                    }
-                    Phase::Cancelling { .. } | Phase::Cancelled => {}
-                    _ => {
-                        return Err(StoreError::Conflict(
-                            "accepted worker termination cannot be cancelled".into(),
-                        ));
-                    }
-                }
-            }
-            Operation::AcknowledgeCancellation {
-                authority,
-                retirement,
-                target,
-            } => {
-                let operation = selected(&mut state, *retirement, authority, target)?;
-                match operation.phase {
-                    Phase::Cancelling { .. } => operation.phase = Phase::Cancelled,
-                    Phase::Cancelled => {}
-                    _ => {
-                        return Err(StoreError::Conflict(
-                            "retirement is not awaiting cancellation acknowledgement".into(),
-                        ));
-                    }
-                }
-            }
-        }
-
+        apply(&tx, &workload, &mut state, &mutation.operation, now)?;
         put(&tx, workload.id, &state)?;
         receipts::insert(
             &tx,

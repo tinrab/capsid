@@ -12,13 +12,16 @@ use crate::{
     workspace::{Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GrantReport {
+    Active,
+    Revoked,
+}
+
 const TERMINATED_ATTACHMENTS: &str = "
     SELECT record FROM workspace_attachments
-    WHERE (instance = ?1 AND json_extract(record, '$.execution.attempt') = ?2)
-    OR (
-        workspace IN (SELECT id FROM workspaces WHERE storage = ?1)
-        AND json_extract(record, '$.execution.grant.storage_attempt') = ?2
-    )";
+    WHERE (instance = ?1 AND attempt = ?2)
+    OR (workspace IN (SELECT id FROM workspaces WHERE storage = ?1) AND storage_attempt = ?2)";
 
 fn current_execution(connection: &Connection, value: &Attachment) -> Result<bool, StoreError> {
     let client = find_instance(connection, value.instance)?;
@@ -198,12 +201,12 @@ impl ControllerStore {
         Ok(true)
     }
 
-    pub fn observe_workspace_grant(
+    pub(crate) fn observe_workspace_grant(
         &mut self,
         id: WorkspaceAttachmentId,
         grant: WorkspaceGrantId,
         attempt: AttemptId,
-        revoked: bool,
+        report: GrantReport,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
         let mut value = attachment(&tx, id)?;
@@ -211,7 +214,7 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        if revoked {
+        if report == GrantReport::Revoked {
             value.execution.grant = Grant::Revoked;
             if value.execution.mount == MountState::Pending {
                 value.execution.mount = MountState::Detached;

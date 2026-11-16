@@ -1,8 +1,8 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    ControllerStore, Resource, Selector, StoreError, checkpoints, drain, failure, jobs, management,
-    pools, records, retention, templates, workloads, workspaces,
+    ControllerStore, PoolAccess, Resource, Selector, StoreError, checkpoints, drain, failure, jobs,
+    management, pools, records, retention, templates, workloads, workspaces,
 };
 use crate::{
     domain::{
@@ -11,12 +11,12 @@ use crate::{
         RunSpec, StartupStage, VolumeMount, VolumeMountRequest,
         restart::{Phase, Policy},
     },
-    logs::{COMPLETION_RETENTION, RetainedLog},
+    logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
     restart::Origin,
     retention::HISTORY_CAPACITY,
     runs::{RunIntent, RunState},
     volume::{Volume, VolumeState},
-    workload::{Lifecycle, State, UpdateStrategy},
+    workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
 
 pub(crate) fn find_volume(connection: &Connection, target: &str) -> Result<Volume, StoreError> {
@@ -53,7 +53,7 @@ pub(crate) fn resolve_mounts(
     Ok(selected)
 }
 
-pub(crate) fn validate_mounts(
+pub(crate) fn validate_placed_mounts(
     connection: &Connection,
     mounts: &[VolumeMount],
     worker: Option<NodeId>,
@@ -84,15 +84,113 @@ pub(crate) const INSTANCE_BY_CREATION: &str =
 
 pub(crate) const OPERATION_BY_REQUEST: &str = "SELECT record FROM operations WHERE request = ?1";
 
-const PENDING_OPERATIONS: &str = "
-    SELECT record FROM operations
-    WHERE json_extract(record, '$.instance') = ?1
-        AND json_extract(record, '$.state.kind') = 'pending'";
+const INSERT_INSTANCE: &str = "
+    INSERT INTO instances (id, name, creation_request, worker, attempt, state, record)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+
+const UPDATE_INSTANCE: &str = "
+    UPDATE instances SET name = ?2, worker = ?3, attempt = ?4, state = ?5, record = ?6
+    WHERE id = ?1";
+
+const INSERT_OPERATION: &str = "
+    INSERT INTO operations (id, request, instance, state, record) VALUES (?1, ?2, ?3, ?4, ?5)";
+
+const UPDATE_OPERATION: &str = "UPDATE operations SET state = ?2, record = ?3 WHERE id = ?1";
+
+const PENDING_OPERATIONS: &str =
+    "SELECT record FROM operations WHERE instance = ?1 AND state = 'pending'";
 
 const TRIM_COMPLETION_LOGS: &str = "
     DELETE FROM completion_logs WHERE rowid NOT IN (
         SELECT rowid FROM completion_logs ORDER BY rowid DESC LIMIT ?1
     )";
+
+fn observed_kind(observed: &ObservedState) -> &'static str {
+    match observed {
+        ObservedState::Pending { .. } => "pending",
+        ObservedState::Running { .. } => "running",
+        ObservedState::Stopped { .. } => "stopped",
+        ObservedState::Failed { .. } => "failed",
+        ObservedState::Unknown { .. } => "unknown",
+        ObservedState::Deleting => "deleting",
+        ObservedState::Removed => "removed",
+    }
+}
+
+fn operation_kind(state: &OperationState) -> &'static str {
+    match state {
+        OperationState::Pending => "pending",
+        OperationState::Complete => "complete",
+        OperationState::Failed { .. } => "failed",
+    }
+}
+
+fn live_name(instance: &Instance) -> Option<&str> {
+    (instance.observed != ObservedState::Removed).then_some(instance.spec.name.as_str())
+}
+
+pub(crate) fn insert_instance(
+    connection: &Connection,
+    request: RequestId,
+    instance: &Instance,
+) -> Result<(), StoreError> {
+    connection
+        .prepare_cached(INSERT_INSTANCE)?
+        .execute(params![
+            instance.id,
+            live_name(instance),
+            request,
+            instance.worker,
+            instance.attempt,
+            observed_kind(&instance.observed),
+            records::encode(instance)?
+        ])?;
+    Ok(())
+}
+
+pub(crate) fn put_instance(connection: &Connection, instance: &Instance) -> Result<(), StoreError> {
+    connection
+        .prepare_cached(UPDATE_INSTANCE)?
+        .execute(params![
+            instance.id,
+            live_name(instance),
+            instance.worker,
+            instance.attempt,
+            observed_kind(&instance.observed),
+            records::encode(instance)?
+        ])?;
+    Ok(())
+}
+
+pub(crate) fn insert_operation(
+    connection: &Connection,
+    operation: &Operation,
+) -> Result<(), StoreError> {
+    connection
+        .prepare_cached(INSERT_OPERATION)?
+        .execute(params![
+            operation.id,
+            operation.request,
+            operation.instance,
+            operation_kind(&operation.state),
+            records::encode(operation)?
+        ])?;
+    Ok(())
+}
+
+pub(crate) fn put_operation(
+    connection: &Connection,
+    operation: &Operation,
+) -> Result<(), StoreError> {
+    connection
+        .prepare_cached(UPDATE_OPERATION)?
+        .execute(params![
+            operation.id,
+            operation_kind(&operation.state),
+            records::encode(operation)?
+        ])?;
+    Ok(())
+}
 
 fn save_completion(
     connection: &Connection,
@@ -118,11 +216,33 @@ fn save_completion(
         params![instance.id, &application.bytes, &serial.bytes],
     )?;
     connection.execute(TRIM_COMPLETION_LOGS, [COMPLETION_RETENTION as i64])?;
-    connection.execute(
-        "UPDATE instances SET record = ?1 WHERE id = ?2",
-        params![records::encode(&*instance)?, instance.id],
-    )?;
-    Ok(())
+    put_instance(connection, instance)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Capture {
+    AutoRemove,
+
+    Service,
+}
+
+impl Capture {
+    fn admits(self, instance: &Instance, attempt: AttemptId) -> bool {
+        if instance.attempt != attempt || instance.completion.is_some() {
+            return false;
+        }
+        match self {
+            Self::Service => true,
+            Self::AutoRemove => {
+                instance.spec.auto_remove
+                    && instance.desired != DesiredState::Absent
+                    && matches!(
+                        instance.observed,
+                        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+                    )
+            }
+        }
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -340,30 +460,7 @@ impl ControllerStore {
         application: &RetainedLog,
         serial: &RetainedLog,
     ) -> Result<bool, StoreError> {
-        let mut instance = self.find_instance(id)?;
-        if instance.attempt != attempt
-            || !instance.spec.auto_remove
-            || instance.desired == DesiredState::Absent
-            || instance.completion.is_some()
-            || !matches!(
-                instance.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            )
-        {
-            return Ok(false);
-        }
-
-        let tx = self.connection.write()?;
-        save_completion(&tx, &mut instance, application, serial)?;
-        request_in_transaction(
-            &tx,
-            id,
-            RequestId::new(),
-            OperationKind::Remove,
-            Origin::Operator,
-        )?;
-        tx.commit()?;
-        Ok(true)
+        self.capture_completion(id, attempt, application, serial, Capture::AutoRemove)
     }
 
     pub(crate) fn capture_service_completion(
@@ -373,35 +470,57 @@ impl ControllerStore {
         application: &RetainedLog,
         serial: &RetainedLog,
     ) -> Result<(), StoreError> {
-        let mut instance = self.find_instance(id)?;
-        if instance.attempt != attempt || instance.completion.is_some() {
-            return Ok(());
+        self.capture_completion(id, attempt, application, serial, Capture::Service)?;
+        Ok(())
+    }
+
+    fn capture_completion(
+        &mut self,
+        id: InstanceId,
+        attempt: AttemptId,
+        application: &RetainedLog,
+        serial: &RetainedLog,
+        capture: Capture,
+    ) -> Result<bool, StoreError> {
+        let mut instance = find_instance(&self.connection, id)?;
+        if !capture.admits(&instance, attempt) {
+            return Ok(false);
         }
 
         let tx = self.connection.write()?;
         save_completion(&tx, &mut instance, application, serial)?;
+        if capture == Capture::AutoRemove {
+            request_in_transaction(
+                &tx,
+                id,
+                RequestId::new(),
+                OperationKind::Remove,
+                Origin::Operator,
+            )?;
+        }
+
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn get_completion_log(
         &self,
         id: InstanceId,
-        serial: bool,
+        stream: LogStream,
     ) -> Result<Option<RetainedLog>, StoreError> {
-        let instance = self.find_instance(id)?;
+        let instance = find_instance(&self.connection, id)?;
         let Some(completion) = instance.completion else {
             return Ok(None);
         };
-        let end = if serial {
-            completion.serial_end
-        } else {
-            completion.application_end
-        };
-        let query = if serial {
-            "SELECT serial FROM completion_logs WHERE instance = ?1"
-        } else {
-            "SELECT application FROM completion_logs WHERE instance = ?1"
+        let (end, query) = match stream {
+            LogStream::Application => (
+                completion.application_end,
+                "SELECT application FROM completion_logs WHERE instance = ?1",
+            ),
+            LogStream::Serial => (
+                completion.serial_end,
+                "SELECT serial FROM completion_logs WHERE instance = ?1",
+            ),
         };
         let bytes = self
             .connection
@@ -441,65 +560,59 @@ impl ControllerStore {
             tx.execute("DELETE FROM attempt_history WHERE instance = ?1", [id])?;
         }
 
-        tx.execute(
-            "UPDATE instances SET name = ?1, record = ?2 WHERE id = ?3",
-            params![
-                if instance.observed == ObservedState::Removed {
-                    None
-                } else {
-                    Some(&instance.spec.name)
-                },
-                records::encode(&instance)?,
-                id
-            ],
-        )?;
-        let pending: Vec<Operation> = records::list(&tx, PENDING_OPERATIONS, [id])?;
-        for mut operation in pending {
-            if operation
-                .attempt
-                .is_some_and(|selected| selected != attempt)
-            {
-                continue;
-            }
-
-            let state = match (&operation.action, &observation) {
-                (
-                    OperationKind::Create | OperationKind::Start,
-                    ObservedState::Failed { reason, code, .. },
-                ) => Some(OperationState::Failed {
-                    code: *code,
-                    reason: reason.clone(),
-                }),
-                (
-                    OperationKind::Create | OperationKind::Start,
-                    ObservedState::Stopped { outcome: None },
-                ) => Some(OperationState::Failed {
-                    code: None,
-                    reason: "execution stopped before application launch could be confirmed"
-                        .to_owned(),
-                }),
-                (
-                    OperationKind::Create | OperationKind::Start,
-                    ObservedState::Running { .. } | ObservedState::Stopped { outcome: Some(_) },
-                )
-                | (
-                    OperationKind::Stop,
-                    ObservedState::Stopped { .. } | ObservedState::Failed { .. },
-                )
-                | (OperationKind::Remove, ObservedState::Removed) => Some(OperationState::Complete),
-                _ => None,
-            };
-            if let Some(state) = state {
-                operation.state = state;
-                tx.execute(
-                    "UPDATE operations SET record = ?1 WHERE id = ?2",
-                    params![records::encode(&operation)?, operation.id],
-                )?;
-            }
-        }
-
+        put_instance(&tx, &instance)?;
+        settle_operations(&tx, id, attempt, &observation)?;
         tx.commit()?;
         Ok(true)
+    }
+}
+
+fn settle_operations(
+    tx: &Connection,
+    id: InstanceId,
+    attempt: AttemptId,
+    observation: &ObservedState,
+) -> Result<(), StoreError> {
+    let pending: Vec<Operation> = records::list(tx, PENDING_OPERATIONS, [id])?;
+    for mut operation in pending {
+        if operation
+            .attempt
+            .is_some_and(|selected| selected != attempt)
+        {
+            continue;
+        }
+
+        if let Some(state) = settled_state(operation.action, observation) {
+            operation.state = state;
+            put_operation(tx, &operation)?;
+        }
+    }
+    Ok(())
+}
+
+fn settled_state(action: OperationKind, observation: &ObservedState) -> Option<OperationState> {
+    match (action, observation) {
+        (
+            OperationKind::Create | OperationKind::Start,
+            ObservedState::Failed { reason, code, .. },
+        ) => Some(OperationState::Failed {
+            code: *code,
+            reason: reason.clone(),
+        }),
+        (
+            OperationKind::Create | OperationKind::Start,
+            ObservedState::Stopped { outcome: None },
+        ) => Some(OperationState::Failed {
+            code: None,
+            reason: "execution stopped before application launch could be confirmed".to_owned(),
+        }),
+        (
+            OperationKind::Create | OperationKind::Start,
+            ObservedState::Running { .. } | ObservedState::Stopped { outcome: Some(_) },
+        )
+        | (OperationKind::Stop, ObservedState::Stopped { .. } | ObservedState::Failed { .. })
+        | (OperationKind::Remove, ObservedState::Removed) => Some(OperationState::Complete),
+        _ => None,
     }
 }
 
@@ -510,6 +623,45 @@ pub(crate) fn request_in_transaction(
     action: OperationKind,
     origin: Origin<'_>,
 ) -> Result<Operation, StoreError> {
+    check_request(tx, id, request, action, origin)?;
+    if let Some(old) = replayed_operation(tx, id, request, action, origin)? {
+        return Ok(old);
+    }
+
+    let mut instance = find_instance(tx, id)?;
+    admit_owners(tx, &instance, action, origin)?;
+    admit_execution(tx, &instance, action, origin)?;
+    let stopped = check_lifecycle(&instance, action)?;
+    if action == OperationKind::Start {
+        begin_attempt(tx, &mut instance, origin, stopped)?;
+    }
+
+    let operation = Operation {
+        source: origin.source(),
+        id: OperationId::new(),
+        request,
+        instance: id,
+        attempt: Some(instance.attempt),
+        action,
+        state: if action == OperationKind::Stop && stopped {
+            OperationState::Complete
+        } else {
+            OperationState::Pending
+        },
+    };
+    apply_operation(tx, &mut instance, &operation, origin)?;
+    put_instance(tx, &instance)?;
+    insert_operation(tx, &operation)?;
+    Ok(operation)
+}
+
+fn check_request(
+    tx: &Connection,
+    id: InstanceId,
+    request: RequestId,
+    action: OperationKind,
+    origin: Origin<'_>,
+) -> Result<(), StoreError> {
     if action == OperationKind::Create {
         return Err(StoreError::Conflict(
             "use create with an instance specification".to_owned(),
@@ -517,7 +669,7 @@ pub(crate) fn request_in_transaction(
     }
 
     if matches!(origin, Origin::Operator) {
-        pools::access(tx, id, true)?;
+        pools::access(tx, id, PoolAccess::Lifecycle)?;
     }
 
     if matches!(origin, Origin::Operator) && request.is_internal() {
@@ -531,23 +683,41 @@ pub(crate) fn request_in_transaction(
             "request ID was already used for a run request".to_owned(),
         ));
     }
+    Ok(())
+}
 
-    if let Some(old) = records::get::<Operation>(tx, OPERATION_BY_REQUEST, [request])? {
-        if old.source != origin.source() {
-            return Err(StoreError::Conflict(
-                "request ID belongs to a different lifecycle operation source".into(),
-            ));
-        }
-        return if old.instance == id && old.action == action {
-            Ok(old)
-        } else {
-            Err(StoreError::Conflict(
-                "request ID was already used for another action or instance".to_owned(),
-            ))
-        };
+fn replayed_operation(
+    tx: &Connection,
+    id: InstanceId,
+    request: RequestId,
+    action: OperationKind,
+    origin: Origin<'_>,
+) -> Result<Option<Operation>, StoreError> {
+    let Some(old) = records::get::<Operation>(tx, OPERATION_BY_REQUEST, [request])? else {
+        return Ok(None);
+    };
+    if old.source != origin.source() {
+        return Err(StoreError::Conflict(
+            "request ID belongs to a different lifecycle operation source".into(),
+        ));
     }
 
-    let mut instance = find_instance(tx, id)?;
+    if old.instance == id && old.action == action {
+        Ok(Some(old))
+    } else {
+        Err(StoreError::Conflict(
+            "request ID was already used for another action or instance".to_owned(),
+        ))
+    }
+}
+
+fn admit_owners(
+    tx: &Connection,
+    instance: &Instance,
+    action: OperationKind,
+    origin: Origin<'_>,
+) -> Result<(), StoreError> {
+    let id = instance.id;
     if checkpoints::operation_busy(tx, id)? || templates::operation_busy(tx, id)? {
         return Err(StoreError::Conflict(
             "instance is owned by an active checkpoint or template capture".into(),
@@ -570,7 +740,7 @@ pub(crate) fn request_in_transaction(
             OperationKind::Stop => {
                 instance.desired == DesiredState::Absent
                     || instance.desired == DesiredState::Stopped
-                        && !jobs::needs_operator_stop(tx, &instance)?
+                        && !jobs::needs_operator_stop(tx, instance)?
             }
             OperationKind::Remove => instance.desired == DesiredState::Absent,
             _ => false,
@@ -581,7 +751,16 @@ pub(crate) fn request_in_transaction(
                 .into(),
         ));
     }
+    Ok(())
+}
 
+fn admit_execution(
+    tx: &Connection,
+    instance: &Instance,
+    action: OperationKind,
+    origin: Origin<'_>,
+) -> Result<(), StoreError> {
+    let id = instance.id;
     if action == OperationKind::Start
         && matches!(origin, Origin::Operator)
         && let Some(node) = instance.worker
@@ -590,16 +769,17 @@ pub(crate) fn request_in_transaction(
         failure::admit(tx, node)?;
     }
 
-    if matches!(action, OperationKind::Start | OperationKind::Remove)
-        && management::busy(tx, instance.id)?
-    {
+    if matches!(action, OperationKind::Start | OperationKind::Remove) && management::busy(tx, id)? {
         return Err(StoreError::Busy(
             "instance disk is reserved by a management operation",
         ));
     }
 
-    if action == OperationKind::Start
-        && !matches!(origin, Origin::Job { .. })
+    if action != OperationKind::Start {
+        return Ok(());
+    }
+
+    if !matches!(origin, Origin::Job { .. })
         && workloads::owner(tx, id)?.is_some_and(|workload| workload.job.is_some())
     {
         return Err(StoreError::Conflict(
@@ -607,29 +787,32 @@ pub(crate) fn request_in_transaction(
         ));
     }
 
-    if action == OperationKind::Start
-        && workloads::owner(tx, id)?.is_some_and(|workload| {
-            workload.state != Lifecycle::Active
-                || !workload.replicas.iter().any(|replica| {
-                    matches!(replica.state,State::Bound { instance: current } if current==id)
-                        && !replica.rollout.as_ref().is_some_and(|rollout| {
-                            !rollout.phase.terminal()
-                                && rollout.settings.strategy == UpdateStrategy::StopBeforeStart
-                        })
-                })
-        })
-    {
+    if workloads::owner(tx, id)?.is_some_and(|workload| !workload_admits_start(&workload, id)) {
         return Err(StoreError::Conflict(
             "instance belongs to a workload being removed, a retired revision, or a managed replacement".into(),
         ));
     }
 
-    if action == OperationKind::Start && instance.spec.auto_remove {
+    if instance.spec.auto_remove {
         return Err(StoreError::Conflict(
             "automatic-removal instances cannot be started; use a new run request".into(),
         ));
     }
+    Ok(())
+}
 
+fn workload_admits_start(workload: &Workload, id: InstanceId) -> bool {
+    workload.state == Lifecycle::Active
+        && workload.replicas.iter().any(|replica| {
+            matches!(replica.state, State::Bound { instance: current } if current == id)
+                && !replica.rollout.as_ref().is_some_and(|rollout| {
+                    !rollout.phase.terminal()
+                        && rollout.settings.strategy == UpdateStrategy::StopBeforeStart
+                })
+        })
+}
+
+fn check_lifecycle(instance: &Instance, action: OperationKind) -> Result<bool, StoreError> {
     let stopped = matches!(
         instance.observed,
         ObservedState::Stopped { .. } | ObservedState::Failed { .. }
@@ -645,84 +828,87 @@ pub(crate) fn request_in_transaction(
             "stop the instance and confirm termination before removal".to_owned(),
         ));
     }
+    Ok(stopped)
+}
 
-    if action == OperationKind::Start {
-        if retention::history_count(tx, id)? >= HISTORY_CAPACITY {
-            return Err(StoreError::Busy(
-                "attempt history collection is pending; stop and removal remain available",
-            ));
-        }
-
-        let unknown_recovery = matches!(origin, Origin::Policy { .. })
-            && instance.spec.restart == Policy::UnlessStopped
-            && matches!(instance.observed, ObservedState::Unknown { .. });
-        if (!stopped && !unknown_recovery)
-            || (instance.desired != DesiredState::Stopped && !unknown_recovery)
-        {
-            return Err(StoreError::Conflict(
-                "start requires a stopped or failed instance; stop and confirm termination first"
-                    .into(),
-            ));
-        }
-
-        let mut previous = Attempt {
-            id: instance.attempt,
-            instance: id,
-            observed: instance.observed.clone(),
-        };
-        if let Origin::Policy { previous: trigger }
-        | Origin::Job {
-            previous: Some(trigger),
-        } = origin
-            && matches!(trigger, ObservedState::Unknown { .. })
-            && matches!(previous.observed, ObservedState::Stopped { outcome: None })
-        {
-            previous.observed = trigger.clone();
-        }
-
-        tx.execute(
-            "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
-            params![previous.id, id, records::encode(&previous)?],
-        )?;
-        if !crate::restart::unallocated_admission(&instance) {
-            instance.previous_attempt = Some(instance.attempt);
-        }
-
-        instance.attempt = AttemptId::new();
-        instance.startup_workspaces = workspaces::startup_mounts(tx, id)?;
-        instance.observed = ObservedState::Pending {
-            stage: StartupStage::Admission,
-            reason: None,
-        };
-        if !instance.spec.restart.is_never() {
-            match origin {
-                Origin::Operator | Origin::Rollout | Origin::Job { .. } => {
-                    instance.restart.consecutive = 0
-                }
-                Origin::Policy { .. } => {
-                    instance.restart.restarts = instance.restart.restarts.saturating_add(1)
-                }
-            }
-
-            instance.restart.phase = Phase::Watching {
-                running_since: None,
-            };
-        }
+fn begin_attempt(
+    tx: &Connection,
+    instance: &mut Instance,
+    origin: Origin<'_>,
+    stopped: bool,
+) -> Result<(), StoreError> {
+    let id = instance.id;
+    if retention::history_count(tx, id)? >= HISTORY_CAPACITY {
+        return Err(StoreError::Busy(
+            "attempt history collection is pending; stop and removal remain available",
+        ));
     }
 
-    let operation = Operation {
-        source: origin.source(),
-        id: OperationId::new(),
-        request,
+    let unknown_recovery = matches!(origin, Origin::Policy { .. })
+        && instance.spec.restart == Policy::UnlessStopped
+        && matches!(instance.observed, ObservedState::Unknown { .. });
+    if (!stopped && !unknown_recovery)
+        || (instance.desired != DesiredState::Stopped && !unknown_recovery)
+    {
+        return Err(StoreError::Conflict(
+            "start requires a stopped or failed instance; stop and confirm termination first"
+                .into(),
+        ));
+    }
+
+    let mut previous = Attempt {
+        id: instance.attempt,
         instance: id,
-        attempt: Some(instance.attempt),
-        action,
-        state: if action == OperationKind::Stop && stopped {
-            OperationState::Complete
-        } else {
-            OperationState::Pending
-        },
+        observed: instance.observed.clone(),
     };
+    if let Origin::Policy { previous: trigger }
+    | Origin::Job {
+        previous: Some(trigger),
+    } = origin
+        && matches!(trigger, ObservedState::Unknown { .. })
+        && matches!(previous.observed, ObservedState::Stopped { outcome: None })
+    {
+        previous.observed = trigger.clone();
+    }
+
+    tx.execute(
+        "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
+        params![previous.id, id, records::encode(&previous)?],
+    )?;
+    if !crate::restart::unallocated_admission(instance) {
+        instance.previous_attempt = Some(instance.attempt);
+    }
+
+    instance.attempt = AttemptId::new();
+    instance.startup_workspaces = workspaces::startup_mounts(tx, id)?;
+    instance.observed = ObservedState::Pending {
+        stage: StartupStage::Admission,
+        reason: None,
+    };
+    if !instance.spec.restart.is_never() {
+        match origin {
+            Origin::Operator | Origin::Rollout | Origin::Job { .. } => {
+                instance.restart.consecutive = 0
+            }
+            Origin::Policy { .. } => {
+                instance.restart.restarts = instance.restart.restarts.saturating_add(1)
+            }
+        }
+
+        instance.restart.phase = Phase::Watching {
+            running_since: None,
+        };
+    }
+    Ok(())
+}
+
+fn apply_operation(
+    tx: &Connection,
+    instance: &mut Instance,
+    operation: &Operation,
+    origin: Origin<'_>,
+) -> Result<(), StoreError> {
+    let action = operation.action;
     instance.operation = operation.id;
     instance.desired = match action {
         OperationKind::Remove => DesiredState::Absent,
@@ -730,7 +916,7 @@ pub(crate) fn request_in_transaction(
         OperationKind::Stop | OperationKind::Create => DesiredState::Stopped,
     };
     if action == OperationKind::Remove {
-        jobs::instance_removing(tx, &instance)?;
+        jobs::instance_removing(tx, instance)?;
         instance.observed = ObservedState::Deleting;
     }
 
@@ -740,16 +926,7 @@ pub(crate) fn request_in_transaction(
     {
         instance.restart.phase = Phase::Suspended;
     }
-
-    tx.execute(
-        "UPDATE instances SET record = ?1 WHERE id = ?2",
-        params![records::encode(&instance)?, id],
-    )?;
-    tx.execute(
-        "INSERT INTO operations (id, request, record) VALUES (?1, ?2, ?3)",
-        params![operation.id, request, records::encode(&operation)?],
-    )?;
-    Ok(operation)
+    Ok(())
 }
 
 pub(crate) fn bind_copy_in(

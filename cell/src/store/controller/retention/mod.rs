@@ -1,6 +1,6 @@
 use rusqlite::params;
 
-use super::{ControllerStore, StoreError, records};
+use super::{ControllerStore, StoreError, put_instance, records};
 use crate::{
     domain::{Attempt, AttemptId, Instance, InstanceId, Operation},
     retention::{COLLECTION_BATCH, HISTORY_CAPACITY},
@@ -30,7 +30,7 @@ const HISTORY_CANDIDATES: &str = "
     SELECT h.record FROM attempt_history h
     JOIN instances i ON i.id = h.instance
     WHERE json_extract(i.record, '$.desired') != 'absent'
-        AND h.id != json_extract(i.record, '$.attempt')
+        AND h.id != i.attempt
         AND h.id IS NOT json_extract(i.record, '$.previous_attempt')
         AND NOT EXISTS(
             SELECT 1 FROM workspace_attachments w
@@ -49,11 +49,11 @@ const HISTORY_CANDIDATES: &str = "
 
 const RETAINS_ATTEMPT: &str = "
     SELECT EXISTS(SELECT 1 FROM attempt_history WHERE id = ?1)
-        OR EXISTS(SELECT 1 FROM instances WHERE json_extract(record, '$.attempt') = ?1)";
+        OR EXISTS(SELECT 1 FROM instances WHERE attempt = ?1)";
 
 const PRUNABLE_OPERATIONS: &str = "
     SELECT record FROM operations
-    WHERE json_extract(record, '$.instance') = ?1
+    WHERE instance = ?1
         AND json_extract(record, '$.attempt') = ?2
         AND json_extract(record, '$.source') IN ('restart', 'job')";
 
@@ -145,10 +145,7 @@ impl ControllerStore {
             }
 
             instance.pruned_attempts = instance.pruned_attempts.saturating_add(1);
-            tx.execute(
-                "UPDATE instances SET record = ?1 WHERE id = ?2",
-                params![records::encode(&instance)?, instance.id],
-            )?;
+            put_instance(&tx, &instance)?;
         }
 
         tx.commit()?;

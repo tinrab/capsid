@@ -12,7 +12,7 @@ use crate::{
         Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
         restart::BootTime,
     },
-    host::StateLayout,
+    host::{StateLayout, unix_millis},
     store::{ControllerStore, NewInstance},
     workload::{PublicationTarget, Spec, State},
 };
@@ -302,7 +302,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
     for replica in current.replicas {
         store.observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
     }
-    store.reconcile_workload(workload.id)?;
+    store.reconcile_workload(workload.id, unix_millis()?)?;
     store.reconcile_queue_retirements(&time(5004))?;
     assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Asleep);
     for (sequence, millis) in [(8, 6004), (9, 7005)] {
@@ -353,7 +353,7 @@ fn test_empty_replica_set_cannot_hide_an_owned_historical_vmm() -> Result {
     for replica in stopped.replicas {
         store.observe_replica(stopped.id, replica.id, &replica.state, State::Removed)?;
     }
-    store.reconcile_workload(stopped.id)?;
+    store.reconcile_workload(stopped.id, unix_millis()?)?;
     store.put_autoscale(
         "workers",
         &Mutation {

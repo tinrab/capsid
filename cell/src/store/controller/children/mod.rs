@@ -3,8 +3,10 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    ControllerStore, Resource, StoreError, records,
-    workloads::{deploy_with_source, find, owner, request, revision},
+    ControllerStore, Resource, StoreError,
+    receipts::{self, RequestKind},
+    records,
+    workloads::{self, deploy_with_source, find, owner, revision},
 };
 use crate::{
     domain::{
@@ -30,45 +32,58 @@ const INSERT_CHILD: &str = "
     INSERT INTO guest_children (workload, parent, name) VALUES (?1, ?2, ?3)
     ON CONFLICT(workload) DO NOTHING";
 
+pub(crate) struct Child {
+    pub name: String,
+
+    pub workload: Workload,
+}
+
+struct Charge {
+    vcpus: u32,
+
+    memory_mib: u32,
+}
+
 fn workload_name(parent: InstanceId, name: &str) -> String {
     let parent = parent.to_string();
     format!("{name}-{}", &parent[..8])
 }
 
-fn current(
-    connection: &Connection,
-    parent: InstanceId,
-) -> Result<Vec<(String, Workload)>, StoreError> {
+fn current(connection: &Connection, parent: InstanceId) -> Result<Vec<Child>, StoreError> {
     let rows = connection
         .prepare_cached(CHILDREN)?
         .query_map([parent], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter()
-        .map(|(name, record)| Ok((name, records::decode::<Workload>(&record)?)))
-        .filter(|child| !matches!(child, Ok((_, workload)) if workload.state == Lifecycle::Removed))
-        .collect()
+    let mut children = Vec::new();
+    for (name, record) in rows {
+        let workload: Workload = records::decode(&record)?;
+        if workload.state != Lifecycle::Removed {
+            children.push(Child { name, workload });
+        }
+    }
+    Ok(children)
 }
 
 const MAX_DEPTH: usize = 4;
 
-fn charge(template: &Template, replicas: u16) -> (u32, u32) {
+fn charge(template: &Template, replicas: u16) -> Charge {
     let replicas = u32::from(replicas);
     let (own_cpu, own_memory) = template
         .launch
         .children
         .as_ref()
         .map_or((0, 0), |own| (u32::from(own.vcpus), own.memory_mib));
-    (
-        (u32::from(template.launch.resources.vcpus) + own_cpu) * replicas,
-        template
+    Charge {
+        vcpus: (u32::from(template.launch.resources.vcpus) + own_cpu) * replicas,
+        memory_mib: template
             .launch
             .resources
             .memory_mib
             .saturating_add(own_memory)
             .saturating_mul(replicas),
-    )
+    }
 }
 
 fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize, StoreError> {
@@ -163,7 +178,7 @@ impl ControllerStore {
         parent: &Instance,
         request_id: RequestId,
         mut spec: Spec,
-    ) -> Result<(String, Workload), StoreError> {
+    ) -> Result<Child, StoreError> {
         let name = spec.template.name.clone();
         NAME.validate(&name)?;
         check_definition(parent, &spec)?;
@@ -179,7 +194,7 @@ impl ControllerStore {
 
         spec.template.name = workload_name(parent.id, &name);
         let tx = self.connection.write()?;
-        if request(&tx, request_id)?.is_none() {
+        if receipts::get::<workloads::Request>(&tx, RequestKind::Workload, request_id)?.is_none() {
             let budget = parent.spec.children.as_ref().ok_or_else(|| {
                 StoreError::Denied("this sandbox declares no children budget".into())
             })?;
@@ -190,7 +205,7 @@ impl ControllerStore {
             }
 
             let children = current(&tx, parent.id)?;
-            if children.iter().any(|(existing, _)| *existing == name) {
+            if children.iter().any(|child| child.name == name) {
                 return Err(StoreError::Conflict(format!("child {name} already exists")));
             }
 
@@ -200,14 +215,14 @@ impl ControllerStore {
                 ));
             }
 
-            let (mut cpu, mut memory) = charge(&spec.template, spec.replicas);
-            for (_, child) in &children {
-                let existing = revision(&tx, child.revision)?.spec;
-                let (child_cpu, child_memory) = charge(&existing, child.desired_replicas);
-                cpu += child_cpu;
-                memory = memory.saturating_add(child_memory);
+            let mut total = charge(&spec.template, spec.replicas);
+            for child in &children {
+                let existing = revision(&tx, child.workload.revision)?.spec;
+                let charged = charge(&existing, child.workload.desired_replicas);
+                total.vcpus += charged.vcpus;
+                total.memory_mib = total.memory_mib.saturating_add(charged.memory_mib);
             }
-            if cpu > u32::from(budget.vcpus) || memory > budget.memory_mib {
+            if total.vcpus > u32::from(budget.vcpus) || total.memory_mib > budget.memory_mib {
                 return Err(StoreError::QuotaExceeded(
                     "the children budget has no CPU or memory left for this child",
                 ));
@@ -217,13 +232,10 @@ impl ControllerStore {
         let workload = deploy_with_source(&tx, request_id, spec, None)?;
         tx.execute(INSERT_CHILD, params![workload.id, parent.id, name])?;
         tx.commit()?;
-        Ok((name, workload))
+        Ok(Child { name, workload })
     }
 
-    pub(crate) fn list_children(
-        &self,
-        parent: InstanceId,
-    ) -> Result<Vec<(String, Workload)>, StoreError> {
+    pub(crate) fn list_children(&self, parent: InstanceId) -> Result<Vec<Child>, StoreError> {
         current(&self.connection, parent)
     }
 

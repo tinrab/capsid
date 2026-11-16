@@ -5,11 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Manifest, Record, State, files};
+use super::{Manifest, State, Template, files};
 use crate::{reason, store::ControllerStore, worker::Worker};
 
 struct Work {
-    record: Record,
+    record: Template,
     handle: JoinHandle<io::Result<Manifest>>,
 }
 

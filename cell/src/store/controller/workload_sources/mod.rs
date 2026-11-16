@@ -1,6 +1,6 @@
 use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError, records, workloads};
+use super::{ControllerStore, Resource, StoreError, records, workloads};
 use crate::{
     domain::{RequestId, RevisionId, Source},
     runs::RunSource,
@@ -14,7 +14,7 @@ const PENDING: &str = "
     JOIN workload_revisions r ON r.id = s.revision
     JOIN workloads w ON w.id = r.workload
     WHERE w.name IS NOT NULL
-        AND json_extract(s.record, '$.state.kind') IN ('queued', 'acquiring')";
+        AND s.state IN ('queued', 'acquiring')";
 
 const LIVE: &str = "
     SELECT s.record FROM workload_sources s
@@ -27,17 +27,29 @@ pub(crate) fn find(
     connection: &Connection,
     revision: RevisionId,
 ) -> Result<Acquisition, StoreError> {
-    records::decode(&connection.query_row(
+    records::find(
+        connection,
         "SELECT record FROM workload_sources WHERE revision = ?1",
         [revision],
-        |row| row.get::<_, String>(0),
-    )?)
+        Resource::Revision,
+        revision,
+    )
+}
+
+fn state(source: &Acquisition) -> &'static str {
+    match source.state {
+        AcquisitionState::Deferred => "deferred",
+        AcquisitionState::Queued => "queued",
+        AcquisitionState::Acquiring { .. } => "acquiring",
+        AcquisitionState::Ready { .. } => "ready",
+        AcquisitionState::Failed { .. } => "failed",
+    }
 }
 
 fn save(connection: &Connection, source: &Acquisition) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE workload_sources SET record = ?1 WHERE revision = ?2",
-        params![records::encode(source)?, source.revision],
+        "UPDATE workload_sources SET state = ?1, record = ?2 WHERE revision = ?3",
+        params![state(source), records::encode(source)?, source.revision],
     )?;
     Ok(())
 }
@@ -93,8 +105,8 @@ pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
         state: AcquisitionState::Deferred,
     };
     connection.execute(
-        "INSERT INTO workload_sources (revision, record) VALUES (?1, ?2)",
-        params![revision, records::encode(&source)?],
+        "INSERT INTO workload_sources (revision, state, record) VALUES (?1, ?2, ?3)",
+        params![revision, state(&source), records::encode(&source)?],
     )?;
     Ok(())
 }

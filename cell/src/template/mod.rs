@@ -61,9 +61,21 @@ pub enum State {
     Deleted,
 }
 
+impl State {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Creating => "creating",
+            Self::Ready => "ready",
+            Self::Failed { .. } => "failed",
+            Self::Deleting => "deleting",
+            Self::Deleted => "deleted",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Record {
+pub struct Template {
     pub id: TemplateId,
 
     pub name: Option<String>,
@@ -104,7 +116,7 @@ pub struct CreateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Inspection {
     #[serde(flatten)]
-    pub record: Record,
+    pub record: Template,
 
     pub consumers: Vec<RequestId>,
 
@@ -128,7 +140,7 @@ pub struct RevisionConsumer {
     pub instances: Vec<InstanceId>,
 }
 
-impl Record {
+impl Template {
     pub(crate) fn resolve(&self, input: &RunSpec, image: &PreparedImage) -> Result<InstanceSpec> {
         if input.launch.resources.writable_mib != self.writable_mib {
             return Err(Error::invalid(format!(

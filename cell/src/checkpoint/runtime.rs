@@ -2,7 +2,7 @@ use std::{fs, io, path::Path};
 
 use serde::Deserialize;
 
-use super::{CaptureIntent, Manifest, Record, State, directory, invalid};
+use super::{CaptureIntent, Checkpoint, Manifest, State, directory, invalid};
 use crate::{
     domain::ObservedState,
     host::{self, IgnoreNotFound, StateLayout},
@@ -89,7 +89,7 @@ pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) ->
     Ok(())
 }
 
-fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
+fn capture(root: &Path, record: &mut Checkpoint) -> io::Result<()> {
     let attempt = root.attempt(record.source_attempt);
     let failure = match host::read_json::<CaptureFailure>(&attempt.join("checkpoint-error.json")) {
         Ok(failure) if failure.checkpoint == record.id => Some(failure),

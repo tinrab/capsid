@@ -17,15 +17,21 @@ const CONTROLLER: &str = "
         id TEXT PRIMARY KEY,
         name TEXT UNIQUE,
         creation_request TEXT UNIQUE NOT NULL,
+        worker TEXT,
+        attempt TEXT NOT NULL,
+        state TEXT NOT NULL,
         record TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS instances_current_attempt ON instances(json_extract(record, '$.attempt'));
-    CREATE INDEX IF NOT EXISTS instances_worker ON instances(json_extract(record, '$.worker'));
+    CREATE INDEX IF NOT EXISTS instances_attempt ON instances(attempt);
+    CREATE INDEX IF NOT EXISTS instances_worker ON instances(worker, state);
     CREATE TABLE IF NOT EXISTS operations (
         id TEXT PRIMARY KEY,
         request TEXT UNIQUE NOT NULL,
+        instance TEXT NOT NULL,
+        state TEXT NOT NULL,
         record TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS operations_instance ON operations(instance, state);
     CREATE TABLE IF NOT EXISTS requests (
         kind TEXT NOT NULL,
         request TEXT NOT NULL,
@@ -52,8 +58,11 @@ const CONTROLLER: &str = "
     CREATE TABLE IF NOT EXISTS volumes (
         id TEXT PRIMARY KEY,
         name TEXT UNIQUE,
+        worker TEXT,
+        state TEXT NOT NULL,
         record TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS volumes_worker ON volumes(worker, state);
     CREATE TABLE IF NOT EXISTS completion_logs (
         instance TEXT PRIMARY KEY REFERENCES instances(id),
         application BLOB NOT NULL,
@@ -62,6 +71,9 @@ const CONTROLLER: &str = "
     CREATE TABLE IF NOT EXISTS workloads (
         id TEXT PRIMARY KEY,
         name TEXT UNIQUE,
+        state TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        job TEXT,
         record TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS workload_revisions (
@@ -71,13 +83,17 @@ const CONTROLLER: &str = "
     );
     CREATE TABLE IF NOT EXISTS workload_sources (
         revision TEXT PRIMARY KEY REFERENCES workload_revisions(id),
+        state TEXT NOT NULL,
         record TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS workload_sources_state ON workload_sources(state);
     CREATE TABLE IF NOT EXISTS job_runs (
         id TEXT PRIMARY KEY,
         workload TEXT NOT NULL REFERENCES workloads(id),
+        state TEXT NOT NULL,
         record TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS job_runs_workload ON job_runs(workload);
     CREATE TABLE IF NOT EXISTS workload_launches (
         request TEXT PRIMARY KEY,
         workload TEXT NOT NULL REFERENCES workloads(id),
@@ -106,33 +122,38 @@ const CONTROLLER: &str = "
     CREATE TABLE IF NOT EXISTS remote_management (
         id TEXT PRIMARY KEY,
         instance TEXT NOT NULL REFERENCES instances(id),
+        request TEXT NOT NULL,
+        state TEXT NOT NULL,
         record TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS remote_management_live ON remote_management(instance)
-        WHERE json_extract(record, '$.state.kind') <> 'released';
-    CREATE INDEX IF NOT EXISTS remote_management_request
-        ON remote_management(instance, json_extract(record, '$.intent.request'));
-    CREATE INDEX IF NOT EXISTS remote_management_node ON remote_management(json_extract(record, '$.node'))
-        WHERE json_extract(record, '$.state.kind') <> 'released';
+        WHERE state <> 'released';
+    CREATE INDEX IF NOT EXISTS remote_management_request ON remote_management(instance, request);
     CREATE TABLE IF NOT EXISTS checkpoints (
         id TEXT PRIMARY KEY,
         name TEXT UNIQUE,
         instance TEXT NOT NULL REFERENCES instances(id),
+        state TEXT NOT NULL,
         record TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS checkpoints_instance ON checkpoints(instance);
+    CREATE INDEX IF NOT EXISTS checkpoints_instance ON checkpoints(instance, state);
+    CREATE INDEX IF NOT EXISTS checkpoints_state ON checkpoints(state);
     CREATE TABLE IF NOT EXISTS templates (
         id TEXT PRIMARY KEY,
         name TEXT UNIQUE,
         instance TEXT NOT NULL REFERENCES instances(id),
+        state TEXT NOT NULL,
         record TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS templates_source ON templates(instance);
+    CREATE INDEX IF NOT EXISTS templates_source ON templates(instance, state);
+    CREATE INDEX IF NOT EXISTS templates_state ON templates(state);
     CREATE TABLE IF NOT EXISTS sandbox_pools (
         id TEXT PRIMARY KEY,
         name TEXT UNIQUE,
+        template TEXT NOT NULL,
         record TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS sandbox_pools_template ON sandbox_pools(template);
     CREATE TABLE IF NOT EXISTS pool_members (
         request TEXT PRIMARY KEY,
         pool TEXT NOT NULL REFERENCES sandbox_pools(id),
@@ -178,17 +199,29 @@ const CONTROLLER: &str = "
         id TEXT PRIMARY KEY,
         name TEXT UNIQUE,
         storage TEXT NOT NULL REFERENCES instances(id),
+        volume TEXT NOT NULL,
+        state TEXT NOT NULL,
         record TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS workspace_storage ON workspaces(storage);
+    CREATE INDEX IF NOT EXISTS workspace_volume ON workspaces(volume) WHERE state <> 'removed';
     CREATE TABLE IF NOT EXISTS workspace_attachments (
         id TEXT PRIMARY KEY,
         workspace TEXT NOT NULL REFERENCES workspaces(id),
         instance TEXT NOT NULL REFERENCES instances(id),
+        attempt TEXT,
+        storage_attempt TEXT,
+        mounted INTEGER NOT NULL,
+        reconciling INTEGER NOT NULL,
         record TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS workspace_attachment_workspace ON workspace_attachments(workspace);
     CREATE INDEX IF NOT EXISTS workspace_attachment_instance ON workspace_attachments(instance);
+    CREATE INDEX IF NOT EXISTS workspace_attachment_attempt ON workspace_attachments(attempt);
+    CREATE INDEX IF NOT EXISTS workspace_attachment_storage_attempt
+        ON workspace_attachments(storage_attempt);
+    CREATE INDEX IF NOT EXISTS workspace_attachment_reconciling ON workspace_attachments(reconciling)
+        WHERE reconciling;
     CREATE TABLE IF NOT EXISTS workspace_storage_uids (
         volume TEXT PRIMARY KEY REFERENCES volumes(id),
         storage TEXT NOT NULL REFERENCES instances(id),
@@ -234,13 +267,13 @@ const CONTROLLER: &str = "
     CREATE TABLE IF NOT EXISTS egress_operations (
         id TEXT PRIMARY KEY,
         grant_id TEXT NOT NULL REFERENCES egress_grants(id),
+        state TEXT NOT NULL,
+        outcome TEXT,
         record TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS egress_operations_grant_id ON egress_operations(grant_id, id);
-    CREATE INDEX IF NOT EXISTS egress_operations_state
-        ON egress_operations(grant_id, json_extract(record, '$.state.kind'), id);
-    CREATE INDEX IF NOT EXISTS egress_operations_outcome
-        ON egress_operations(grant_id, json_extract(record, '$.state.outcome'), id);
+    CREATE INDEX IF NOT EXISTS egress_operations_state ON egress_operations(grant_id, state, id);
+    CREATE INDEX IF NOT EXISTS egress_operations_outcome ON egress_operations(grant_id, outcome, id);
     CREATE TABLE IF NOT EXISTS egress_terminated (
         attempt TEXT PRIMARY KEY,
         instance TEXT NOT NULL REFERENCES instances(id),
