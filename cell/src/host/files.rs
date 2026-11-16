@@ -3,12 +3,24 @@ use std::{
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
+    str,
 };
 
+use cell_protocol::read_bounded;
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
+use crate::error::{Category, Error, Result};
+
 const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
+
+pub fn read_toml<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> Result<T> {
+    let bytes = read_bounded(File::open(path)?, max_bytes)?;
+    let text = str::from_utf8(&bytes).map_err(|error| {
+        Error::invalid(format!("{}: not UTF-8", path.display())).with_source(error)
+    })?;
+    toml::from_str(text).map_err(|error| Error::invalid(format!("{}: {error}", path.display())))
+}
 
 pub trait IgnoreNotFound<T> {
     type Error;
@@ -28,13 +40,13 @@ impl<T> IgnoreNotFound<T> for io::Result<T> {
     }
 }
 
-impl<T> IgnoreNotFound<T> for crate::error::Result<T> {
-    type Error = crate::error::Error;
+impl<T> IgnoreNotFound<T> for Result<T> {
+    type Error = Error;
 
-    fn ignore_not_found(self) -> crate::error::Result<Option<T>> {
+    fn ignore_not_found(self) -> Result<Option<T>> {
         match self {
             Ok(value) => Ok(Some(value)),
-            Err(error) if error.category() == crate::error::Category::NotFound => Ok(None),
+            Err(error) if error.category() == Category::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -90,7 +102,7 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
-    let bytes = cell_protocol::read_bounded(File::open(path)?, MAX_STATE_FILE_BYTES)?;
+    let bytes = read_bounded(File::open(path)?, MAX_STATE_FILE_BYTES)?;
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 

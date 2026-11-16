@@ -2,38 +2,49 @@ use std::{
     collections::BTreeMap,
     env,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    process::ExitCode,
 };
 
-use cell::client::{Client, ssh};
+use cell::{
+    client::{Client, ssh},
+    error::{Error, Result},
+};
+use cell_protocol::read_bounded;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
 use crate::{installation, output};
 
-pub const DEFAULT_SOCKET: &str = "/run/cell/api.sock";
+pub(crate) const DEFAULT_SOCKET: &str = "/run/cell/api.sock";
+
+const CONFIG_VERSION: u32 = 1;
+
+const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+
+const LOCAL: &str = "local";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Endpoint {
+pub(crate) enum Endpoint {
     Unix { socket: PathBuf },
     Ssh { endpoint: ssh::Endpoint },
 }
 
 impl Endpoint {
-    fn validate(&self) -> io::Result<()> {
+    fn validate(&self) -> Result<()> {
         match self {
             Self::Unix { socket } if socket.is_absolute() => Ok(()),
-            Self::Unix { .. } => Err(io::Error::other(
+            Self::Unix { .. } => Err(Error::invalid(
                 "a Unix endpoint requires an absolute socket path",
             )),
-            Self::Ssh { endpoint } => endpoint.validate(),
+            Self::Ssh { endpoint } => Ok(endpoint.validate()?),
         }
     }
 
-    pub fn description(&self) -> String {
+    fn description(&self) -> String {
         match self {
             Self::Unix { socket } => format!("unix://{}", socket.display()),
             Self::Ssh { endpoint } => {
@@ -42,16 +53,16 @@ impl Endpoint {
         }
     }
 
-    pub fn client(&self) -> io::Result<Client> {
+    pub(crate) fn client(&self) -> Result<Client> {
         match self {
             Self::Unix { socket } => Ok(Client::new(socket.clone())),
-            Self::Ssh { endpoint } => Ok(Client::ssh(endpoint.clone())?),
+            Self::Ssh { endpoint } => Client::ssh(endpoint.clone()),
         }
     }
 }
 
 #[derive(Subcommand)]
-pub enum Commands {
+pub(crate) enum Command {
     Add {
         name: String,
         #[arg(long)]
@@ -68,10 +79,7 @@ pub enum Commands {
         name: String,
     },
 
-    Ls {
-        #[arg(long)]
-        json: bool,
-    },
+    Ls,
 
     Inspect {
         name: Option<String>,
@@ -93,58 +101,72 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            version: 1,
-            active: "local".into(),
+            version: CONFIG_VERSION,
+            active: LOCAL.into(),
             contexts: BTreeMap::new(),
         }
     }
 }
 
-fn name(value: &str) -> io::Result<()> {
+#[derive(Serialize)]
+struct Inspection<'a> {
+    name: &'a str,
+    active: bool,
+    endpoint: Endpoint,
+}
+
+#[derive(Serialize)]
+struct Listing<'a> {
+    active: &'a str,
+    contexts: &'a BTreeMap<String, Endpoint>,
+}
+
+fn name(value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 63
         || !value
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
     {
-        return Err(io::Error::other(
+        return Err(Error::invalid(
             "context name requires 1..63 letters, digits, '-' or '_'",
         ));
     }
     Ok(())
 }
 
-fn directory() -> io::Result<PathBuf> {
+fn directory() -> Result<PathBuf> {
     let value = if let Some(path) = env::var_os("CELL_CONFIG_DIR") {
         PathBuf::from(path)
     } else if let Some(path) = env::var_os("XDG_CONFIG_HOME") {
         PathBuf::from(path).join("cell")
     } else {
-        PathBuf::from(env::var_os("HOME").ok_or_else(|| io::Error::other("set CELL_CONFIG_DIR or XDG_CONFIG_HOME to select the context configuration directory"))?).join(".config/cell")
+        let home = env::var_os("HOME").ok_or_else(|| {
+            Error::invalid(
+                "set CELL_CONFIG_DIR or XDG_CONFIG_HOME to select the context configuration directory",
+            )
+        })?;
+        PathBuf::from(home).join(".config/cell")
     };
     if !value.is_absolute() {
-        return Err(io::Error::other(
+        return Err(Error::invalid(
             "context configuration directory must be absolute",
         ));
     }
     Ok(value)
 }
 
-fn read(directory: &Path) -> io::Result<Config> {
+fn read(directory: &Path) -> Result<Config> {
     let file = match File::open(directory.join("contexts.json")) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     };
-    let mut bytes = Vec::new();
-    file.take(256 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 256 * 1024 {
-        return Err(io::Error::other("context configuration exceeds 256 KiB"));
-    }
-
-    let config: Config = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if config.version != 1 {
-        return Err(io::Error::other(format!(
+    let bytes = read_bounded(file, MAX_CONFIG_BYTES)?;
+    let config: Config = serde_json::from_slice(&bytes)
+        .map_err(|error| Error::invalid("invalid context configuration").with_source(error))?;
+    if config.version != CONFIG_VERSION {
+        return Err(Error::unsupported(format!(
             "unsupported context configuration version {}",
             config.version
         )));
@@ -153,8 +175,8 @@ fn read(directory: &Path) -> io::Result<Config> {
     name(&config.active)?;
     for (key, endpoint) in &config.contexts {
         name(key)?;
-        if key == "local" {
-            return Err(io::Error::other("'local' is a built-in context"));
+        if key == LOCAL {
+            return Err(Error::invalid("'local' is a built-in context"));
         }
 
         endpoint.validate()?;
@@ -164,7 +186,7 @@ fn read(directory: &Path) -> io::Result<Config> {
     Ok(config)
 }
 
-fn change(directory: &Path, update: impl FnOnce(&mut Config) -> io::Result<()>) -> io::Result<()> {
+fn change(directory: &Path, update: impl FnOnce(&mut Config) -> Result<()>) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -179,9 +201,9 @@ fn change(directory: &Path, update: impl FnOnce(&mut Config) -> io::Result<()>) 
     lock.lock()?;
     let mut config = read(directory)?;
     update(&mut config)?;
-    let bytes = serde_json::to_vec_pretty(&config).map_err(io::Error::other)?;
-    if bytes.len() > 256 * 1024 {
-        return Err(io::Error::other("context configuration exceeds 256 KiB"));
+    let bytes = serde_json::to_vec_pretty(&config)?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(Error::invalid("context configuration exceeds 256 KiB"));
     }
 
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
@@ -190,11 +212,12 @@ fn change(directory: &Path, update: impl FnOnce(&mut Config) -> io::Result<()>) 
     file.as_file().sync_all()?;
     file.persist(directory.join("contexts.json"))
         .map_err(|error| error.error)?;
-    File::open(directory)?.sync_all()
+    File::open(directory)?.sync_all()?;
+    Ok(())
 }
 
-fn lookup(config: &Config, selected: &str) -> io::Result<Endpoint> {
-    if selected == "local" {
+fn lookup(config: &Config, selected: &str) -> Result<Endpoint> {
+    if selected == LOCAL {
         return Ok(Endpoint::Unix {
             socket: installation::local_socket()?,
         });
@@ -203,21 +226,21 @@ fn lookup(config: &Config, selected: &str) -> io::Result<Endpoint> {
         .contexts
         .get(selected)
         .cloned()
-        .ok_or_else(|| io::Error::other(format!("context not found: {selected}")))
+        .ok_or_else(|| Error::not_found(format!("context not found: {selected}")))
 }
 
-pub struct Selected {
-    pub name: String,
-    pub endpoint: Endpoint,
+pub(crate) struct Selected {
+    pub(crate) name: String,
+    pub(crate) endpoint: Endpoint,
 }
 
 impl Selected {
-    pub fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         format!("context '{}' ({})", self.name, self.endpoint.description())
     }
 }
 
-pub fn select(explicit: Option<&str>, socket: Option<&Path>) -> io::Result<Selected> {
+pub(crate) fn select(explicit: Option<&str>, socket: Option<&Path>) -> Result<Selected> {
     if let Some(socket) = socket {
         return Ok(Selected {
             name: "explicit-socket".into(),
@@ -235,70 +258,27 @@ pub fn select(explicit: Option<&str>, socket: Option<&Path>) -> io::Result<Selec
     })
 }
 
-pub fn execute(command: Commands) -> io::Result<()> {
+pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
     let directory = directory()?;
     match command {
-        Commands::Add {
+        Command::Add {
             name: key,
             endpoint,
             remote_socket,
             remote_cell,
             ssh_config,
         } => {
-            name(&key)?;
-            if key == "local" {
-                return Err(io::Error::other(
-                    "'local' is built in; choose a different context name",
-                ));
-            }
-
-            let endpoint = if endpoint.starts_with("ssh://") {
-                Endpoint::Ssh {
-                    endpoint: ssh::Endpoint {
-                        destination: endpoint,
-                        socket: remote_socket,
-                        remote_cell,
-                        config: ssh_config.map(fs::canonicalize).transpose()?,
-                    },
-                }
-            } else if let Some(socket) = endpoint.strip_prefix("unix://") {
-                if ssh_config.is_some()
-                    || remote_cell != "cell"
-                    || remote_socket != Path::new(DEFAULT_SOCKET)
-                {
-                    return Err(io::Error::other("SSH settings require an SSH endpoint"));
-                }
-                Endpoint::Unix {
-                    socket: socket.into(),
-                }
-            } else {
-                return Err(io::Error::other(
-                    "endpoint requires ssh://[user@]host[:port] or unix:///absolute/socket",
-                ));
-            };
-            endpoint.validate()?;
-            change(&directory, |config| {
-                match config.contexts.get(&key) {
-                    Some(old) if old != &endpoint => {
-                        return Err(io::Error::other(
-                            "context already exists with a different endpoint; remove it before replacing it",
-                        ));
-                    }
-                    _ => {
-                        config.contexts.insert(key, endpoint);
-                    }
-                }
-                Ok(())
-            })
+            let endpoint = parse_endpoint(endpoint, remote_socket, remote_cell, ssh_config)?;
+            add(&directory, key, endpoint)?;
         }
-        Commands::Use { name: key } => change(&directory, |config| {
+        Command::Use { name: key } => change(&directory, |config| {
             lookup(config, &key)?;
             config.active = key;
             Ok(())
-        }),
-        Commands::Rm { name: key } => change(&directory, |config| {
-            if key == "local" || config.active == key {
-                return Err(io::Error::other(
+        })?,
+        Command::Rm { name: key } => change(&directory, |config| {
+            if key == LOCAL || config.active == key {
+                return Err(Error::conflict(
                     "cannot remove the built-in or active context; select another context first",
                 ));
             }
@@ -306,43 +286,99 @@ pub fn execute(command: Commands) -> io::Result<()> {
             config
                 .contexts
                 .remove(&key)
-                .ok_or_else(|| io::Error::other(format!("context not found: {key}")))?;
+                .ok_or_else(|| Error::not_found(format!("context not found: {key}")))?;
             Ok(())
-        }),
-        Commands::Inspect { name } => {
+        })?,
+        Command::Inspect { name } => {
             let config = read(&directory)?;
-            let selected = name.unwrap_or(config.active.clone());
-            crate::print_json(
-                &serde_json::json!({"name":selected,"active":selected==config.active,"endpoint":lookup(&config,&selected)?}),
-            )
+            let selected = name.as_deref().unwrap_or(&config.active);
+            output::print_json(&Inspection {
+                name: selected,
+                active: selected == config.active,
+                endpoint: lookup(&config, selected)?,
+            })?;
         }
-        Commands::Ls { json } => {
+        Command::Ls => {
             let config = read(&directory)?;
-            let mut values = config.contexts.clone();
-            values.insert(
-                "local".into(),
+            let mut contexts = config.contexts.clone();
+            contexts.insert(
+                LOCAL.into(),
                 Endpoint::Unix {
                     socket: installation::local_socket()?,
                 },
             );
-            if json {
-                return crate::print_json(
-                    &serde_json::json!({"active":config.active,"contexts":values}),
-                );
-            }
-
-            writeln!(output::stdout(), "NAME\tACTIVE\tENDPOINT")?;
-            for (key, endpoint) in values {
-                writeln!(
-                    output::stdout(),
-                    "{key}\t{}\t{}",
-                    key == config.active,
-                    endpoint.description()
-                )?;
-            }
-            Ok(())
+            let listing = Listing {
+                active: &config.active,
+                contexts: &contexts,
+            };
+            output::show(json, &listing, |out| {
+                writeln!(out, "NAME\tACTIVE\tENDPOINT")?;
+                for (key, endpoint) in &contexts {
+                    writeln!(
+                        out,
+                        "{key}\t{}\t{}",
+                        *key == config.active,
+                        endpoint.description()
+                    )?;
+                }
+                Ok(())
+            })?;
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn parse_endpoint(
+    endpoint: String,
+    remote_socket: PathBuf,
+    remote_cell: String,
+    ssh_config: Option<PathBuf>,
+) -> Result<Endpoint> {
+    let endpoint = if endpoint.starts_with("ssh://") {
+        Endpoint::Ssh {
+            endpoint: ssh::Endpoint {
+                destination: endpoint,
+                socket: remote_socket,
+                remote_cell,
+                config: ssh_config.map(fs::canonicalize).transpose()?,
+            },
+        }
+    } else if let Some(socket) = endpoint.strip_prefix("unix://") {
+        if ssh_config.is_some()
+            || remote_cell != "cell"
+            || remote_socket != Path::new(DEFAULT_SOCKET)
+        {
+            return Err(Error::invalid("SSH settings require an SSH endpoint"));
+        }
+        Endpoint::Unix {
+            socket: socket.into(),
+        }
+    } else {
+        return Err(Error::invalid(
+            "endpoint requires ssh://[user@]host[:port] or unix:///absolute/socket",
+        ));
+    };
+    endpoint.validate()?;
+    Ok(endpoint)
+}
+
+fn add(directory: &Path, key: String, endpoint: Endpoint) -> Result<()> {
+    name(&key)?;
+    if key == LOCAL {
+        return Err(Error::invalid(
+            "'local' is built in; choose a different context name",
+        ));
+    }
+
+    change(directory, |config| match config.contexts.get(&key) {
+        Some(old) if *old != endpoint => Err(Error::conflict(
+            "context already exists with a different endpoint; remove it before replacing it",
+        )),
+        _ => {
+            config.contexts.insert(key, endpoint);
+            Ok(())
+        }
+    })
 }
 
 #[cfg(test)]
@@ -350,9 +386,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_concurrent_context_writers_preserve_each_others_updates() -> io::Result<()> {
+    fn test_concurrent_context_writers_preserve_each_others_updates() -> Result<()> {
         let root = tempfile::tempdir()?;
-        std::thread::scope(|scope| -> io::Result<()> {
+        std::thread::scope(|scope| -> Result<()> {
             let mut handles = Vec::new();
             for n in 0..12 {
                 let directory = root.path();
@@ -371,7 +407,7 @@ mod tests {
             for handle in handles {
                 handle
                     .join()
-                    .map_err(|_| io::Error::other("context writer panicked"))??;
+                    .map_err(|_| Error::internal("context writer panicked"))??;
             }
             Ok(())
         })?;
@@ -380,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn test_malformed_configuration_never_becomes_an_empty_local_default() -> io::Result<()> {
+    fn test_malformed_configuration_never_becomes_an_empty_local_default() -> Result<()> {
         let root = tempfile::tempdir()?;
         fs::write(root.path().join("contexts.json"), "{}")?;
         assert!(read(root.path()).is_err());

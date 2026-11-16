@@ -1,4 +1,5 @@
 use std::{
+    env,
     fs::{self, File, OpenOptions},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -31,6 +32,36 @@ pub struct Firecracker {
     pub firecracker: PathBuf,
 
     pub jailer: PathBuf,
+}
+
+impl Firecracker {
+    // Tools bundled with an installed release win over those on PATH.
+    pub fn locate(bundled: Option<&Path>) -> Result<Self> {
+        Ok(Self {
+            firecracker: executable("firecracker", bundled)?,
+            jailer: executable("jailer", bundled)?,
+        })
+    }
+}
+
+fn executable(name: &str, bundled: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = bundled
+        .map(|directory| directory.join(name))
+        .filter(|path| path.is_file())
+    {
+        return Ok(path);
+    }
+
+    let search = env::var_os("PATH").unwrap_or_default();
+    for directory in env::split_paths(&search) {
+        let path = directory.join(name);
+        if path.is_file() {
+            return Ok(fs::canonicalize(path)?);
+        }
+    }
+    Err(Error::not_found(format!(
+        "missing {name}; enter the host environment"
+    )))
 }
 
 pub(crate) fn directory(state: &Path, config: &SupervisorConfig) -> PathBuf {

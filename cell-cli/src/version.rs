@@ -1,0 +1,37 @@
+use std::{io::Write, process::ExitCode};
+
+use cell::{error::Result, versions};
+use serde::Serialize;
+
+use crate::output;
+
+const SCHEMA_VERSION: u32 = 1;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Serialize)]
+struct Report {
+    schema_version: u32,
+    version: &'static str,
+    fault_injection: bool,
+    api_version: u32,
+    cluster_protocol_version: u32,
+    state_version: u32,
+    guest_protocol_version: u32,
+    peer_network_version: u32,
+}
+
+pub(crate) fn run(json: bool) -> Result<ExitCode> {
+    let report = Report {
+        schema_version: SCHEMA_VERSION,
+        version: VERSION,
+        fault_injection: cfg!(feature = "fault-injection"),
+        api_version: versions::API,
+        cluster_protocol_version: versions::CLUSTER_PROTOCOL,
+        state_version: versions::STATE_RECORD,
+        guest_protocol_version: cell_protocol::VERSION,
+        peer_network_version: cell_p2p::VERSION,
+    };
+    output::show(json, &report, |out| writeln!(out, "cell {VERSION}"))?;
+    Ok(ExitCode::SUCCESS)
+}

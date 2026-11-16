@@ -1,20 +1,23 @@
-use std::{
-    io::{self, Write},
-    process::ExitCode,
+use std::{io::Write, process::ExitCode};
+
+use cell::{
+    api::{RegistryLogout, RegistryLogoutRequest},
+    client::{Client, route},
+    error::{Error, Result},
+    store::RegistryLogin,
 };
-
-use cell::{client::Client, store::RegistryLogin};
 use clap::Subcommand;
-use serde_json::{Value, json};
 
-use crate::{output, print_json};
+use crate::output;
 
 #[derive(Subcommand)]
-pub enum Commands {
+pub(crate) enum Command {
     Login {
         registry: String,
+
         #[arg(long)]
         username: String,
+
         #[arg(long)]
         secret: String,
     },
@@ -23,22 +26,19 @@ pub enum Commands {
         registry: String,
     },
 
-    Ls {
-        #[arg(long)]
-        json: bool,
-    },
+    Ls,
 }
 
-pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode> {
+pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
     match command {
-        Commands::Login {
+        Command::Login {
             registry,
             username,
             secret,
         } => {
             let login: RegistryLogin = client
                 .post(
-                    "/v1/registry-logins",
+                    route::REGISTRY_LOGINS,
                     &RegistryLogin {
                         registry,
                         username,
@@ -46,43 +46,31 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     },
                 )
                 .await?;
-            writeln!(
-                output::stdout(),
-                "logged in to {} as {}",
-                login.registry,
-                login.username
-            )?;
+            output::show(json, &login, |out| {
+                writeln!(out, "logged in to {} as {}", login.registry, login.username)
+            })?;
         }
-        Commands::Logout { registry } => {
-            let result: Value = client
-                .post(
-                    "/v1/registry-logins/remove",
-                    &json!({ "registry": registry }),
-                )
+        Command::Logout { registry } => {
+            let logout: RegistryLogout = client
+                .post(route::REGISTRY_LOGOUT, &RegistryLogoutRequest { registry })
                 .await?;
-            if result["removed"] != Value::Bool(true) {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "no login for this registry",
-                ));
+            if !logout.removed {
+                return Err(Error::not_found("no login for this registry"));
             }
         }
-        Commands::Ls { json } => {
-            let logins: Vec<RegistryLogin> = client.get("/v1/registry-logins").await?;
-            if json {
-                print_json(&logins)?;
-            } else {
-                writeln!(output::stdout(), "REGISTRY\tUSERNAME\tSECRET")?;
-                for login in logins {
+        Command::Ls => {
+            let logins: Vec<RegistryLogin> = client.get(route::REGISTRY_LOGINS).await?;
+            output::show(json, &logins, |out| {
+                writeln!(out, "REGISTRY\tUSERNAME\tSECRET")?;
+                for login in &logins {
                     writeln!(
-                        output::stdout(),
+                        out,
                         "{}\t{}\t{}",
-                        login.registry,
-                        login.username,
-                        login.secret
+                        login.registry, login.username, login.secret
                     )?;
                 }
-            }
+                Ok(())
+            })?;
         }
     }
     Ok(ExitCode::SUCCESS)

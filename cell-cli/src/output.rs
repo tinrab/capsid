@@ -1,10 +1,14 @@
 use std::{
-    error::Error,
+    error::Error as StdError,
     fmt,
     fs::{self, File, OpenOptions},
     io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
+
+use cell::{domain::RequestId, error::Error};
+use serde::Serialize;
 
 #[derive(Debug)]
 struct ClosedStdout;
@@ -15,12 +19,34 @@ impl fmt::Display for ClosedStdout {
     }
 }
 
-impl Error for ClosedStdout {}
+impl StdError for ClosedStdout {}
 
 pub(crate) struct Output<W>(W);
 
 pub(crate) fn stdout() -> Output<io::Stdout> {
     Output(io::stdout())
+}
+
+pub(crate) fn print_json(value: &impl Serialize) -> io::Result<()> {
+    json(&mut stdout().lock(), value, true)
+}
+
+pub(crate) fn show(
+    json: bool,
+    value: &impl Serialize,
+    text: impl FnOnce(&mut Output<io::StdoutLock<'static>>) -> io::Result<()>,
+) -> io::Result<()> {
+    if json {
+        print_json(value)
+    } else {
+        text(&mut stdout().lock())
+    }
+}
+
+pub(crate) fn announce(what: &str, id: RequestId, json: bool) {
+    if !json {
+        eprintln!("{what} request {id}");
+    }
 }
 
 pub(crate) struct JsonFile {
@@ -30,8 +56,7 @@ pub(crate) struct JsonFile {
 }
 
 impl JsonFile {
-    pub fn create(path: &Path) -> io::Result<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
+    pub(crate) fn create(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -44,7 +69,7 @@ impl JsonFile {
         })
     }
 
-    pub fn publish(mut self, value: &impl serde::Serialize) -> io::Result<()> {
+    pub(crate) fn publish(mut self, value: &impl Serialize) -> io::Result<()> {
         json(&mut self.file, value, true)?;
         self.file.sync_all()?;
         File::open(
@@ -69,7 +94,7 @@ impl Drop for JsonFile {
 
 pub(crate) fn json(
     writer: &mut impl Write,
-    value: &impl serde::Serialize,
+    value: &impl Serialize,
     pretty: bool,
 ) -> io::Result<()> {
     // Keep codec errors separate from sink errors. serde_json's source chain
@@ -85,7 +110,7 @@ pub(crate) fn json(
 }
 
 impl Output<io::Stdout> {
-    pub fn lock(self) -> Output<io::StdoutLock<'static>> {
+    pub(crate) fn lock(self) -> Output<io::StdoutLock<'static>> {
         Output(self.0.lock())
     }
 }
@@ -108,17 +133,17 @@ fn classify(error: io::Error) -> io::Error {
     }
 }
 
-pub(crate) fn closed(error: &(dyn Error + 'static)) -> bool {
-    if error.is::<ClosedStdout>() {
-        return true;
+pub(crate) fn closed(error: &Error) -> bool {
+    match error {
+        Error::Io(error) => closed_io(error),
+        _ => false,
     }
+}
 
-    if let Some(error) = error.downcast_ref::<io::Error>()
-        && let Some(inner) = error.get_ref()
-    {
-        return closed(inner);
-    }
-    error.source().is_some_and(closed)
+fn closed_io(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<ClosedStdout>())
 }
 
 #[cfg(test)]
@@ -136,12 +161,12 @@ mod tests {
             .err()
             .ok_or_else(|| io::Error::other("expected broken connection"))?;
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-        assert!(!closed(&error));
+        assert!(!closed_io(&error));
         let error = Output(stream)
             .write_all(b"stdout")
             .err()
             .ok_or_else(|| io::Error::other("expected closed stdout"))?;
-        assert!(closed(&error));
+        assert!(closed(&error.into()));
         Ok(())
     }
 
@@ -152,7 +177,7 @@ mod tests {
         let error = json(&mut Output(stream), &vec![1, 2, 3], false)
             .err()
             .ok_or_else(|| io::Error::other("expected closed stdout"))?;
-        assert!(closed(&error));
+        assert!(closed(&error.into()));
         Ok(())
     }
 }

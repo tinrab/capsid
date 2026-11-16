@@ -1,6 +1,6 @@
 pub(crate) mod controller;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,8 +11,11 @@ use crate::{
         restart::BootTime,
     },
     error::{Error, Result},
+    host,
     runs::RunIntent,
 };
+
+const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 
 pub const MAX_POOLS: u32 = 32;
 
@@ -83,6 +86,12 @@ pub struct Spec {
 }
 
 impl Spec {
+    pub fn read(path: &Path) -> Result<Self> {
+        let spec: Self = host::read_toml(path, MAX_DEFINITION_BYTES)?;
+        spec.validate()?;
+        Ok(spec)
+    }
+
     pub fn validate(&self) -> Result<()> {
         NAME.validate(&self.name)?;
         SELECTOR.validate(&self.template)?;

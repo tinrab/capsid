@@ -1,18 +1,25 @@
-use std::{
-    io::{self, Write},
-    net::SocketAddr,
-    path::PathBuf,
+use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
+
+use cell::{
+    cluster::proxy::{self, relay},
+    domain::PublishedPort,
+    error::{Error, Result},
+};
+use clap::Subcommand;
+use serde::Serialize;
+
+use crate::{
+    cli::StateDirArgs,
+    membership::{self, Member},
+    output,
 };
 
-use clap::Subcommand;
-
-use crate::{output::JsonFile, peer};
-
 #[derive(Subcommand)]
-pub enum Commands {
+pub(crate) enum Command {
     Relay {
         #[arg(long)]
         state_dir: PathBuf,
+
         #[arg(
             long,
             requires = "advertise",
@@ -20,6 +27,7 @@ pub enum Commands {
             required_unless_present = "libp2p_ingress"
         )]
         listen: Option<SocketAddr>,
+
         #[arg(long, requires = "listen", conflicts_with = "libp2p_ingress")]
         advertise: Option<SocketAddr>,
 
@@ -27,72 +35,35 @@ pub enum Commands {
         libp2p_ingress: bool,
     },
 
-    RelayStatus {
-        #[arg(long)]
-        state_dir: PathBuf,
-    },
+    RelayStatus(StateDirArgs),
 
-    RecoveryRequest {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        output: PathBuf,
-
-        #[arg(long)]
-        replace_pending: bool,
-    },
-
-    Recover {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        certificate: PathBuf,
-    },
-
-    Release {
-        #[arg(long)]
-        state_dir: PathBuf,
-    },
+    Release(StateDirArgs),
 
     Serve {
         #[arg(long)]
         state_dir: PathBuf,
+
         #[arg(long)]
         service: String,
 
         #[arg(long = "publish", required = true)]
-        ports: Vec<cell::domain::PublishedPort>,
+        ports: Vec<PublishedPort>,
     },
 
-    Status {
-        #[arg(long)]
-        state_dir: PathBuf,
-    },
+    Status(StateDirArgs),
 
-    Join {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        enrollment_file: PathBuf,
-
-        #[arg(long)]
-        peer_config: Option<PathBuf>,
-    },
-
-    Probe {
-        #[arg(long)]
-        state_dir: PathBuf,
-    },
-
-    Renew {
-        #[arg(long)]
-        state_dir: PathBuf,
-    },
+    #[command(flatten)]
+    Membership(membership::Command),
 }
 
-pub async fn run(command: Commands) -> io::Result<()> {
-    let member = match command {
-        Commands::Relay {
+#[derive(Serialize)]
+struct Released {
+    released: bool,
+}
+
+pub(crate) async fn run(command: Command) -> Result<ExitCode> {
+    match command {
+        Command::Relay {
             state_dir,
             listen,
             advertise,
@@ -100,78 +71,29 @@ pub async fn run(command: Commands) -> io::Result<()> {
         } => {
             let connectivity = match (listen, advertise, libp2p_ingress) {
                 (Some(listen), Some(advertise), false) => {
-                    cell::cluster::proxy::relay::Connectivity::Tcp { listen, advertise }
+                    relay::Connectivity::Tcp { listen, advertise }
                 }
-                (None, None, true) => cell::cluster::proxy::relay::Connectivity::Libp2p,
+                (None, None, true) => relay::Connectivity::Libp2p,
                 _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
+                    return Err(Error::invalid(
                         "proxy data ingress must select TCP or libp2p",
                     ));
                 }
             };
-            cell::cluster::proxy::relay::serve(&state_dir, connectivity).await?;
-            return Ok(());
+            relay::serve(&state_dir, connectivity).await?;
         }
-        Commands::RelayStatus { state_dir } => {
-            return crate::print_json(&cell::cluster::proxy::relay::status(&state_dir)?);
+        Command::RelayStatus(args) => output::print_json(&relay::status(&args.state_dir)?)?,
+        Command::Release(args) => {
+            proxy::release(&args.state_dir).await?;
+            output::print_json(&Released { released: true })?;
         }
-        Commands::RecoveryRequest {
-            state_dir,
-            output,
-            replace_pending,
-        } => {
-            let file = JsonFile::create(&output)?;
-            let request = cell::cluster::proxy::recovery_request(
-                &state_dir,
-                crate::pending_request(replace_pending),
-            )?;
-            file.publish(&request)?;
-            writeln!(
-                crate::output::stdout(),
-                "recovery request written: {}",
-                output.display()
-            )?;
-            return Ok(());
-        }
-        Commands::Recover {
-            state_dir,
-            certificate,
-        } => {
-            cell::cluster::proxy::recover(
-                &state_dir,
-                cell::cluster::RecoveryCertificate::read(&certificate)?,
-            )
-            .await?
-        }
-        Commands::Release { state_dir } => {
-            cell::cluster::proxy::release(&state_dir).await?;
-            return crate::print_json(&serde_json::json!({"released":true}));
-        }
-        Commands::Serve {
+        Command::Serve {
             state_dir,
             service,
             ports,
-        } => {
-            cell::cluster::proxy::serve(&state_dir, service, ports).await?;
-            return Ok(());
-        }
-        Commands::Status { state_dir } => {
-            return crate::print_json(&cell::cluster::proxy::status(&state_dir)?);
-        }
-        Commands::Join {
-            state_dir,
-            enrollment_file,
-            peer_config,
-        } => {
-            let config = match peer_config {
-                Some(path) => Some(peer::profile(&path).await?),
-                None => None,
-            };
-            cell::cluster::proxy::join(&state_dir, &enrollment_file, config.as_ref()).await?
-        }
-        Commands::Probe { state_dir } => cell::cluster::proxy::probe(&state_dir).await?,
-        Commands::Renew { state_dir } => cell::cluster::proxy::renew(&state_dir).await?,
-    };
-    crate::print_json(&member)
+        } => proxy::serve(&state_dir, service, ports).await?,
+        Command::Status(args) => output::print_json(&proxy::status(&args.state_dir)?)?,
+        Command::Membership(command) => return membership::run(Member::Proxy, command).await,
+    }
+    Ok(ExitCode::SUCCESS)
 }

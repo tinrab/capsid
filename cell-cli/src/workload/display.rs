@@ -1,0 +1,231 @@
+use std::io::{self, Write};
+
+use cell::{
+    error::Result,
+    job::{Outcome, Run, State as JobState},
+    workload::{
+        AcquisitionState, Inspection, Lifecycle, RevisionInspection, State, UpdatePhase, Workload,
+    },
+};
+use cell_protocol::ExitOutcome;
+
+use crate::output;
+
+pub(crate) fn workload(inspection: &Inspection, json: bool) -> Result<()> {
+    output::show(json, inspection, |out| describe(out, inspection))?;
+    Ok(())
+}
+
+pub(crate) fn job(run: &Run, json: bool) -> Result<()> {
+    output::show(json, run, |out| describe_job(out, run))?;
+    Ok(())
+}
+
+pub(crate) fn workloads(out: &mut impl Write, workloads: &[Workload]) -> io::Result<()> {
+    writeln!(out, "NAME\tID\tREVISION\tSTATE")?;
+    for workload in workloads {
+        writeln!(
+            out,
+            "{}\t{}\t{}\t{}",
+            workload.name,
+            workload.id,
+            workload.revision,
+            workload_state_name(workload)
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn revisions(out: &mut impl Write, revisions: &[RevisionInspection]) -> io::Result<()> {
+    writeln!(out, "REVISION\tSOURCE\tPINNED_TEMPLATE")?;
+    for value in revisions {
+        let pinned = match value.source.state {
+            AcquisitionState::Ready {
+                template: Some(id), ..
+            } => id.to_string(),
+            _ => "-".into(),
+        };
+        writeln!(
+            out,
+            "{}\t{}\t{}",
+            value.revision.id, value.revision.spec.launch.source, pinned,
+        )?;
+    }
+    Ok(())
+}
+
+fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
+    writeln!(
+        out,
+        "{}\t{}\t{}",
+        inspection.workload.name,
+        inspection.workload.id,
+        workload_state_name(&inspection.workload)
+    )?;
+    if let Some(http) = inspection
+        .publication
+        .as_ref()
+        .and_then(|publication| publication.http.as_ref())
+    {
+        writeln!(
+            out,
+            "http\twaiting={}\tactive={}\taccepting={}\tpolicy_generation={}",
+            http.waiting,
+            http.active.values().sum::<u32>(),
+            http.accepting,
+            http.policy_generation
+        )?;
+    }
+
+    if let Some(autoscale) = &inspection.autoscale {
+        if let Some(lifecycle) = &autoscale.http_lifecycle {
+            writeln!(out, "http_lifecycle\t{}", serde_json::to_string(lifecycle)?)?;
+        }
+
+        writeln!(
+            out,
+            "autoscale\t{}",
+            serde_json::to_string(&autoscale.control.progress)?
+        )?;
+    }
+
+    for entry in &inspection.replicas {
+        writeln!(
+            out,
+            "replica\t{}\t{}",
+            entry.replica.id,
+            state_name(&entry.replica.state)
+        )?;
+        if let Some(instance) = &entry.instance {
+            writeln!(
+                out,
+                "instance\t{}\treplica={}\trevision={}",
+                instance.id, entry.replica.id, entry.replica.revision
+            )?;
+        }
+        if let Some(reason) = &entry.replica.blocked {
+            writeln!(out, "blocked\t{}\t{}", entry.replica.id, reason)?;
+        }
+    }
+
+    if let Some(run) = inspection
+        .job_submission
+        .as_ref()
+        .or(inspection.job.as_ref())
+    {
+        describe_job(out, run)?;
+    }
+
+    if let Some(selected) = &inspection.submission {
+        writeln!(out, "requested-revision\t{}", selected.revision)?;
+        writeln!(out, "desired-revision\t{}", inspection.workload.revision)?;
+    }
+    Ok(())
+}
+
+fn describe_job(out: &mut impl Write, run: &Run) -> io::Result<()> {
+    writeln!(
+        out,
+        "job-run\t{}\t{}\tattempts={}",
+        run.id,
+        job_state_name(&run.state),
+        run.attempts
+    )
+}
+
+pub(crate) fn job_state_name(state: &JobState) -> &'static str {
+    match state {
+        JobState::Pending => "pending",
+        JobState::Preparing { .. } => "preparing",
+        JobState::Watching { .. } => "running",
+        JobState::Stopping {
+            timed_out: true, ..
+        } => "timing-out",
+        JobState::Stopping { .. } => "stopping",
+        JobState::Retrying {
+            blocked: Some(_), ..
+        } => "retry-blocked",
+        JobState::Retrying { .. } => "retrying",
+        JobState::Unknown { .. } => "unknown",
+        JobState::Finished {
+            result:
+                Outcome::Exited {
+                    outcome: ExitOutcome::Code(0),
+                    ..
+                },
+        } => "succeeded",
+        JobState::Finished {
+            result: Outcome::TimedOut { .. },
+        } => "timed-out",
+        JobState::Finished {
+            result: Outcome::Cancelled { .. },
+        } => "cancelled",
+        JobState::Finished { .. } => "failed",
+    }
+}
+
+fn workload_state_name(workload: &Workload) -> &'static str {
+    match workload.state {
+        Lifecycle::Removed => return "removed",
+        Lifecycle::Deleting => return "deleting",
+        Lifecycle::Active => {}
+    }
+
+    if workload
+        .replicas
+        .iter()
+        .any(|replica| matches!(replica.state, State::Retiring { .. }))
+    {
+        return "scaling-down";
+    }
+
+    if workload.desired_replicas == 0 {
+        return "scaled-to-zero";
+    }
+
+    for replica in &workload.replicas {
+        if let Some(rollout) = &replica.rollout {
+            match &rollout.phase {
+                UpdatePhase::Preparing { blocked: Some(_) } => return "update-blocked",
+                UpdatePhase::Preparing { .. } | UpdatePhase::Starting { .. } => return "updating",
+                UpdatePhase::Switching => return "switching",
+                UpdatePhase::Draining { .. } => return "draining",
+                UpdatePhase::Retiring => return "retiring",
+                UpdatePhase::Aborting { .. } | UpdatePhase::Failed { .. } => return "update-failed",
+                UpdatePhase::Succeeded => {}
+            }
+        }
+    }
+    if workload
+        .replicas
+        .iter()
+        .any(|replica| matches!(replica.state, State::Failed { .. }))
+    {
+        "failed"
+    } else if workload
+        .replicas
+        .iter()
+        .any(|replica| matches!(replica.state, State::Pending))
+    {
+        "pending"
+    } else if workload
+        .replicas
+        .iter()
+        .all(|replica| matches!(replica.state, State::Bound { .. }))
+    {
+        "bound"
+    } else {
+        "active"
+    }
+}
+
+fn state_name(state: &State) -> &'static str {
+    match state {
+        State::Pending => "pending",
+        State::Bound { .. } => "bound",
+        State::Failed { .. } => "failed",
+        State::Retiring { .. } => "retiring",
+        State::Deleting { .. } => "deleting",
+        State::Removed => "removed",
+    }
+}

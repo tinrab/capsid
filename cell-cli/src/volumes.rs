@@ -1,145 +1,170 @@
-use std::{
-    io::{self, Write},
-    process::ExitCode,
-    time::{Duration, Instant},
+use std::{io::Write, process::ExitCode, time::Duration};
+
+use cell::{
+    client::{Client, route},
+    domain::{IdempotentRequest, NodeId, Runtime},
+    error::{Error, Result},
+    volume::{
+        CreateRequest, Filesystem, Inspection, Ownership, Volume, VolumeSpec, VolumeState,
+        parse_size,
+    },
+};
+use clap::Subcommand;
+
+use crate::{
+    cli::{RequestArgs, TargetArgs},
+    output, wait,
 };
 
-use cell::{client::Client, domain::RequestId};
+const TIMEOUT: Duration = Duration::from_secs(200);
 
-use super::{Commands, VolumeCommands, output, print_json};
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    Create {
+        name: String,
 
-pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
+        #[arg(long)]
+        node: Option<NodeId>,
+
+        #[arg(long, value_parser = parse_size)]
+        size: u64,
+
+        #[arg(long, default_value_t = 0)]
+        uid: u32,
+
+        #[arg(long, default_value_t = 0)]
+        gid: u32,
+
+        #[arg(long, default_value = "ext4")]
+        filesystem: Filesystem,
+
+        #[arg(long, default_value = "firecracker")]
+        runtime: Runtime,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
+    Ls,
+
+    Inspect(TargetArgs),
+
+    Rm {
+        target: String,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Goal {
+    Ready,
+
+    Removed,
+}
+
+pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
     match command {
-        Commands::Volume { command } => match command {
-            VolumeCommands::Create {
+        Command::Create {
+            name,
+            node,
+            size,
+            uid,
+            gid,
+            filesystem,
+            runtime,
+            request,
+        } => {
+            let request_id = request.announce("volume", json);
+            let spec = VolumeSpec {
                 name,
-                node,
-                size,
+                size_mib: size,
                 uid,
                 gid,
                 filesystem,
                 runtime,
+            };
+            spec.validate()?;
+            let request = CreateRequest {
                 request_id,
-                json,
-            } => {
-                let request_id = request_id.unwrap_or_else(RequestId::new);
-                eprintln!("volume request {request_id}");
-                let spec = cell::volume::VolumeSpec {
-                    name,
-                    size_mib: size,
-                    uid,
-                    gid,
-                    filesystem,
-                    runtime,
-                };
-                spec.validate()?;
-                let volume: cell::volume::Volume = client
-                    .post(
-                        "/v1/volumes",
-                        &cell::volume::CreateRequest {
-                            request_id,
-                            spec,
-                            worker: node,
-                        },
-                    )
-                    .await?;
-                let volume = wait_volume(&client, volume, false).await?;
-                if json {
-                    print_json(&volume)?;
-                } else {
-                    writeln!(output::stdout(), "{}", volume.spec.name)?;
+                spec,
+                worker: node,
+            };
+            let volume: Volume = client.post(route::VOLUMES, &request).await?;
+            let volume = wait_for(client, &volume, Goal::Ready).await?;
+            output::show(json, &volume, |out| writeln!(out, "{}", volume.spec.name))?;
+        }
+        Command::Ls => {
+            let volumes: Vec<Volume> = client.get(route::VOLUMES).await?;
+            output::show(json, &volumes, |out| {
+                writeln!(out, "NAME\tSIZE_MIB\tSTATE\tVOLUME")?;
+                for volume in &volumes {
+                    writeln!(
+                        out,
+                        "{}\t{}\t{:?}\t{}",
+                        volume.spec.name, volume.spec.size_mib, volume.state, volume.id
+                    )?;
                 }
-            }
-            VolumeCommands::Ls { json } => {
-                let volumes: Vec<cell::volume::Volume> = client.get("/v1/volumes").await?;
-                if json {
-                    print_json(&volumes)?;
-                } else {
-                    writeln!(output::stdout(), "NAME\tSIZE_MIB\tSTATE\tVOLUME")?;
-                    for volume in volumes {
-                        writeln!(
-                            output::stdout(),
-                            "{}\t{}\t{:?}\t{}",
-                            volume.spec.name,
-                            volume.spec.size_mib,
-                            volume.state,
-                            volume.id
-                        )?;
-                    }
-                }
-            }
-            VolumeCommands::Inspect { target } => {
-                let volume: cell::volume::Inspection = client.get(&volume_path(&target)?).await?;
-                print_json(&volume)?;
-            }
-            VolumeCommands::Rm { target, request_id } => {
-                let request_id = request_id.unwrap_or_else(RequestId::new);
-                eprintln!("volume removal request {request_id}");
-                let volume: cell::volume::Volume = client
-                    .post(
-                        &format!("{}/remove", volume_path(&target)?),
-                        &cell::domain::IdempotentRequest { request_id },
-                    )
-                    .await?;
-                let removed = wait_volume(&client, volume, true).await?;
-                writeln!(output::stdout(), "{}", removed.spec.name)?;
-            }
-        },
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid command group",
-            ));
+                Ok(())
+            })?;
+        }
+        Command::Inspect(args) => {
+            let volume: Inspection = client
+                .get(&route::select(route::VOLUMES, &args.target)?)
+                .await?;
+            output::print_json(&volume)?;
+        }
+        Command::Rm { target, request } => {
+            let path = format!("{}/remove", route::select(route::VOLUMES, &target)?);
+            let request = IdempotentRequest {
+                request_id: request.announce("volume removal", json),
+            };
+            let volume: Volume = client.post(&path, &request).await?;
+            let removed = wait_for(client, &volume, Goal::Removed).await?;
+            output::show(json, &removed, |out| writeln!(out, "{}", removed.spec.name))?;
         }
     }
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn volume_path(target: &str) -> io::Result<String> {
-    cell::domain::SELECTOR.validate(target)?;
-    Ok(format!("/v1/volumes/{target}"))
-}
+async fn wait_for(client: &Client, volume: &Volume, goal: Goal) -> Result<Volume> {
+    if let Some(result) = settled(volume, goal) {
+        return result.map(|()| volume.clone());
+    }
 
-pub(crate) async fn wait_volume(
-    client: &Client,
-    mut volume: cell::volume::Volume,
-    removing: bool,
-) -> io::Result<cell::volume::Volume> {
-    let deadline = Instant::now() + Duration::from_secs(200);
-    loop {
-        match &volume.state {
-            cell::volume::VolumeState::Ready if !removing => return Ok(volume),
-            cell::volume::VolumeState::Removed if removing => return Ok(volume),
-            cell::volume::VolumeState::Failed { reason } => {
-                return Err(io::Error::other(reason.clone()));
-            }
-            cell::volume::VolumeState::Removed => {
-                return Err(io::Error::other(
-                    "volume was removed; the original request cannot create a replacement",
+    let path = route::item(route::VOLUMES, volume.id);
+    wait::until(
+        TIMEOUT,
+        async || {
+            let inspection: Inspection = client.get(&path).await?;
+            if matches!(inspection.ownership, Ownership::Uncertain { .. }) {
+                return Err(Error::conflict(
+                    "volume ownership is uncertain after an unobserved spawn; the disk remains fenced until a host reboot proves that the child terminated; inspect the volume before retrying",
                 ));
             }
-            _ => {}
-        }
 
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "volume operation remains pending; inspect the volume and retry the original request ID",
-            ));
-        }
+            match settled(&inspection.volume, goal) {
+                Some(Ok(())) => Ok(Some(inspection.volume)),
+                Some(Err(error)) => Err(error),
+                None => Ok(None),
+            }
+        },
+        || {
+            "volume operation remains pending; inspect the volume and retry the original request ID"
+                .into()
+        },
+    )
+    .await
+}
 
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let inspection: cell::volume::Inspection =
-            client.get(&volume_path(&volume.id.to_string())?).await?;
-        if matches!(
-            inspection.ownership,
-            cell::volume::Ownership::Uncertain { .. }
-        ) {
-            return Err(io::Error::other(
-                "volume ownership is uncertain after an unobserved spawn; the disk remains fenced until a host reboot proves that the child terminated; inspect the volume before retrying",
-            ));
-        }
-
-        volume = inspection.volume;
+fn settled(volume: &Volume, goal: Goal) -> Option<Result<()>> {
+    match (&volume.state, goal) {
+        (VolumeState::Ready, Goal::Ready) | (VolumeState::Removed, Goal::Removed) => Some(Ok(())),
+        (VolumeState::Failed { reason }, _) => Some(Err(Error::internal(reason.clone()))),
+        (VolumeState::Removed, Goal::Ready) => Some(Err(Error::conflict(
+            "volume was removed; the original request cannot create a replacement",
+        ))),
+        _ => None,
     }
 }

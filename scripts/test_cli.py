@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 
 import scratch
-from acceptance_process import process
+from acceptance_process import process, terminate_owned
 from cli_session import CliSession, UnixHTTP
 from guest_images import digest
 from node_observer import NodeObserver
@@ -207,20 +207,8 @@ def main():
             (root / "attempts" / crashed["attempt"] / "status.json").read_text()
         )
         assert crash_snapshot["runtime"]["kind"] == "running"
-        subprocess.run(
-            [
-                session.cell,
-                "internal",
-                "kill-vmm",
-                "--state-dir",
-                root,
-                "--attempt",
-                crashed["attempt"],
-            ],
-            check=True,
-            timeout=15,
-            env=session.environment,
-        )
+        forced, survivors = terminate_owned([crash_snapshot["runtime"]["process"]])
+        assert forced and not survivors, (forced, survivors)
         unknown = wait(
             lambda: (
                 value

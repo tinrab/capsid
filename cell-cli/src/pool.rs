@@ -1,253 +1,237 @@
-use std::{
-    fs::File,
-    io::{self, Read as _, Write as _},
-    path::PathBuf,
-};
+use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use cell::{
-    client::Client,
+    api::ClaimRelease,
+    client::{Client, route},
     domain::{AttemptId, RequestId},
-    pool::{self, Claim, ClaimState},
+    error::{Error, Result},
+    pool::{
+        Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Inspection, Pool,
+        Spec,
+    },
 };
 use clap::Subcommand;
 
-use crate::output;
+use crate::{
+    cli::{RequestArgs, TargetArgs},
+    output,
+};
+
+const MILLIS_PER_SECOND: u64 = 1000;
 
 #[derive(Subcommand)]
-pub enum Commands {
+pub(crate) enum Command {
     Create {
         file: PathBuf,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     Ls,
 
-    Inspect {
-        target: String,
-    },
+    Inspect(TargetArgs),
 
     Pause {
         target: String,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     Resume {
         target: String,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     Resize {
         target: String,
+
         #[arg(long)]
         ready: u16,
+
         #[arg(long)]
         max_total: u16,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     Rm {
         target: String,
+
         #[arg(long)]
         force: bool,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     Claim {
         target: String,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
+
         #[arg(long)]
         lease_seconds: Option<u64>,
+
         #[arg(long, default_value_t = 0)]
         wait_seconds: u64,
-        #[arg(long)]
-        json: bool,
     },
 
     Lease {
-        target: String,
+        lease: RequestId,
     },
 
     Release {
-        target: String,
+        lease: RequestId,
+
         #[arg(long)]
         expected_attempt: Option<AttemptId>,
     },
 
     Cancel {
-        target: String,
+        lease: RequestId,
     },
 }
 
-fn pool_path(target: &str) -> io::Result<String> {
-    cell::domain::SELECTOR.validate(target)?;
-    Ok(format!("/v1/pools/{target}"))
-}
-
-fn claim_path(target: &str) -> io::Result<String> {
-    let _: RequestId = target.parse().map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "lease selector must be a lease or request UUID",
-        )
-    })?;
-    Ok(format!("/v1/pool-claims/{target}"))
-}
-
-async fn mutate(
-    client: &Client,
-    target: &str,
-    request_id: Option<RequestId>,
-    change: pool::Change,
-) -> io::Result<()> {
-    let request = pool::ChangeRequest {
-        request_id: request_id.unwrap_or_else(RequestId::new),
-        change,
-    };
-    eprintln!("Pool request: {}", request.request_id);
-    let result: pool::Pool = client
-        .post(&format!("{}/mutate", pool_path(target)?), &request)
-        .await?;
-    crate::print_json(&result)
-}
-
-fn millis(seconds: u64) -> io::Result<u64> {
-    seconds
-        .checked_mul(1000)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "duration is too large"))
-}
-
-pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
+pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
     match command {
-        Commands::Create { file, request_id } => {
-            let mut bytes = Vec::new();
-            File::open(&file)?.take(65_537).read_to_end(&mut bytes)?;
-            if bytes.len() > 65_536 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "pool declaration exceeds 64 KiB",
-                ));
-            }
-
-            let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
-            let spec: pool::Spec = toml::from_str(text).map_err(io::Error::other)?;
-            spec.validate()?;
-            let request = pool::CreateRequest {
-                request_id: request_id.unwrap_or_else(RequestId::new),
-                spec,
+        Command::Create { file, request } => {
+            let request = CreateRequest {
+                spec: Spec::read(&file)?,
+                request_id: request.announce("pool", json),
             };
-            eprintln!("Pool request: {}", request.request_id);
-            let result: pool::Inspection = client.post("/v1/pools", &request).await?;
-            crate::print_json(&result)
+            let result: Inspection = client.post(route::POOLS, &request).await?;
+            output::print_json(&result)?;
         }
-        Commands::Ls => {
-            let result: Vec<pool::Pool> = client.get("/v1/pools").await?;
-            crate::print_json(&result)
+        Command::Ls => {
+            let result: Vec<Pool> = client.get(route::POOLS).await?;
+            output::print_json(&result)?;
         }
-        Commands::Inspect { target } => {
-            let result: pool::Inspection = client.get(&pool_path(&target)?).await?;
-            crate::print_json(&result)
+        Command::Inspect(args) => {
+            let result: Inspection = client
+                .get(&route::select(route::POOLS, &args.target)?)
+                .await?;
+            output::print_json(&result)?;
         }
-        Commands::Pause { target, request_id } => {
-            mutate(client, &target, request_id, pool::Change::Pause).await
+        Command::Pause { target, request } => {
+            change(client, &target, request, Change::Pause, json).await?;
         }
-        Commands::Resume { target, request_id } => {
-            mutate(client, &target, request_id, pool::Change::Resume).await
+        Command::Resume { target, request } => {
+            change(client, &target, request, Change::Resume, json).await?;
         }
-        Commands::Resize {
+        Command::Resize {
             target,
             ready,
             max_total,
-            request_id,
+            request,
         } => {
-            mutate(
-                client,
-                &target,
-                request_id,
-                pool::Change::Capacity { ready, max_total },
-            )
-            .await
+            let capacity = Change::Capacity { ready, max_total };
+            change(client, &target, request, capacity, json).await?;
         }
-        Commands::Rm {
+        Command::Rm {
             target,
             force,
-            request_id,
-        } => mutate(client, &target, request_id, pool::Change::Remove { force }).await,
-        Commands::Claim {
+            request,
+        } => change(client, &target, request, Change::Remove { force }, json).await?,
+        Command::Claim {
             target,
-            request_id,
+            request,
             lease_seconds,
             wait_seconds,
-            json,
-        } => {
-            let request = pool::ClaimRequest {
-                request_id: request_id.unwrap_or_else(RequestId::new),
-                lease_ms: lease_seconds.map(millis).transpose()?,
-                wait_ms: millis(wait_seconds)?,
-            };
-            eprintln!("Claim request: {}", request.request_id);
-            let result: Claim = client
-                .post(&format!("{}/claim", pool_path(&target)?), &request)
-                .await?;
-            eprintln!("Lease: {}", result.id);
-            if json {
-                crate::print_json(&result)?;
-            }
-            match result.state {
-                ClaimState::Active { selection } => {
-                    if !json {
-                        writeln!(output::stdout(), "{}", selection.instance)?;
-                    }
-                    Ok(())
-                }
-                ClaimState::Ended { reason, .. } => {
-                    Err(io::Error::other(format!("claim ended: {reason:?}")))
-                }
-                ClaimState::Retiring { reason, .. } => {
-                    Err(io::Error::other(format!("claim is retiring: {reason:?}")))
-                }
-                _ => Err(io::Error::other(
-                    "claim remains pending; inspect its request ID",
-                )),
-            }
+        } => claim(client, &target, request, lease_seconds, wait_seconds, json).await?,
+        Command::Lease { lease } => {
+            let result: Claim = client.get(&route::item(route::POOL_CLAIMS, lease)).await?;
+            output::print_json(&result)?;
         }
-        Commands::Lease { target } => {
-            let result: Claim = client.get(&claim_path(&target)?).await?;
-            crate::print_json(&result)
-        }
-        Commands::Release {
-            target,
+        Command::Release {
+            lease,
             expected_attempt,
         } => {
-            let path = claim_path(&target)?;
-            let result: Claim = client.get(&path).await?;
-            let selection = match &result.state {
+            let path = route::item(route::POOL_CLAIMS, lease);
+            let claim: Claim = client.get(&path).await?;
+            let selection = match &claim.state {
                 ClaimState::Active { selection }
                 | ClaimState::Reserved { selection }
                 | ClaimState::Retiring { selection, .. } => Some(selection),
                 ClaimState::Ended { selection, .. } => selection.as_ref(),
                 ClaimState::Waiting { .. } => None,
             };
-            let captured = selection.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "claim has no selected member; cancel it instead",
-                )
-            })?;
-            let input = serde_json::json!({"expected_attempt":expected_attempt.unwrap_or(captured.attempt)});
-            let released: Claim = client.post(&format!("{path}/release"), &input).await?;
-            crate::print_json(&released)
+            let captured = selection
+                .ok_or_else(|| Error::invalid("claim has no selected member; cancel it instead"))?;
+            let release = ClaimRelease {
+                expected_attempt: expected_attempt.unwrap_or(captured.attempt),
+            };
+            let released: Claim = client.post(&format!("{path}/release"), &release).await?;
+            output::print_json(&released)?;
         }
-        Commands::Cancel { target } => {
-            let result: Claim = client
-                .post(&format!("{}/cancel", claim_path(&target)?), &())
-                .await?;
-            crate::print_json(&result)
+        Command::Cancel { lease } => {
+            let path = format!("{}/cancel", route::item(route::POOL_CLAIMS, lease));
+            let result: Claim = client.post(&path, &()).await?;
+            output::print_json(&result)?;
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn change(
+    client: &Client,
+    target: &str,
+    request: RequestArgs,
+    change: Change,
+    json: bool,
+) -> Result<()> {
+    let request = ChangeRequest {
+        request_id: request.announce("pool", json),
+        change,
+    };
+    let path = format!("{}/mutate", route::select(route::POOLS, target)?);
+    let result: Pool = client.post(&path, &request).await?;
+    output::print_json(&result)?;
+    Ok(())
+}
+
+async fn claim(
+    client: &Client,
+    target: &str,
+    request: RequestArgs,
+    lease_seconds: Option<u64>,
+    wait_seconds: u64,
+    json: bool,
+) -> Result<()> {
+    let request = ClaimRequest {
+        request_id: request.announce("claim", json),
+        lease_ms: lease_seconds.map(millis).transpose()?,
+        wait_ms: millis(wait_seconds)?,
+    };
+    let path = format!("{}/claim", route::select(route::POOLS, target)?);
+    let claim: Claim = client.post(&path, &request).await?;
+    if !json {
+        eprintln!("lease {}", claim.id);
+    }
+
+    output::show(json, &claim, |out| match &claim.state {
+        ClaimState::Active { selection } => writeln!(out, "{}", selection.instance),
+        _ => Ok(()),
+    })?;
+    match claim.state {
+        ClaimState::Active { .. } => Ok(()),
+        ClaimState::Ended { reason, .. } => {
+            Err(Error::conflict(format!("claim ended: {reason:?}")))
+        }
+        ClaimState::Retiring { reason, .. } => {
+            Err(Error::conflict(format!("claim is retiring: {reason:?}")))
+        }
+        _ => Err(Error::busy("claim remains pending; inspect its request ID")),
+    }
+}
+
+fn millis(seconds: u64) -> Result<u64> {
+    seconds
+        .checked_mul(MILLIS_PER_SECOND)
+        .ok_or_else(|| Error::invalid("duration is too large"))
 }

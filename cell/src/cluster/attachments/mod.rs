@@ -212,8 +212,8 @@ impl Drop for DataPermit {
     }
 }
 
-#[derive(Serialize)]
-pub(crate) struct Usage {
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Usage {
     controller_streams: usize,
     delegated_streams: usize,
     pending: usize,

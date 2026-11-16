@@ -93,7 +93,7 @@ pub(crate) struct Terminal {
 }
 
 impl Terminal {
-    pub fn size(&self) -> io::Result<Option<Size>> {
+    pub(crate) fn size(&self) -> io::Result<Option<Size>> {
         self.console.as_ref().map(Console::size).transpose()
     }
 
@@ -101,7 +101,7 @@ impl Terminal {
         unsafe_code,
         reason = "AsyncFd owns a stable descriptor until deregistration, with no raw descriptor replacement"
     )]
-    pub fn prepare(interactive: bool, tty: bool) -> io::Result<Self> {
+    pub(crate) fn prepare(interactive: bool, tty: bool) -> io::Result<Self> {
         let stdin = io::stdin();
         let console = if tty {
             if !termios::isatty(&stdin) || !termios::isatty(io::stdout()) {
@@ -171,7 +171,7 @@ impl Terminal {
         Ok(Self { input, console })
     }
 
-    pub async fn run(
+    pub(crate) async fn run(
         mut self,
         stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
         mut offset: u64,

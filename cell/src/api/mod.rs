@@ -30,7 +30,12 @@ pub(crate) use action::{
     VolumeAction, WorkloadAction, WorkspaceAction,
 };
 pub(crate) use attachments::{Purpose, Selection, select};
+pub use cluster::Revocation;
+pub use pools::Release as ClaimRelease;
+pub use registry_logins::{Logout as RegistryLogout, RemoveRequest as RegistryLogoutRequest};
 pub use server::serve;
+
+pub use crate::cluster::attachments::Usage as AttachmentUsage;
 
 use crate::runtime::Channel;
 
@@ -95,6 +100,24 @@ pub struct RunRequest {
     pub request_id: RequestId,
 
     pub run: RunSpec,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Health {
+    pub api_version: u32,
+
+    pub mode: RuntimeMode,
+
+    pub managed_secret_key_configured: bool,
+
+    #[serde(default)]
+    pub remote_attachment_channels: Option<AttachmentUsage>,
+
+    pub max_published_ports: usize,
+
+    pub max_routed_targets: usize,
+
+    pub historical_attempt_capacity: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

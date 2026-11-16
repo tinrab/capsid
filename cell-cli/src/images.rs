@@ -1,244 +1,269 @@
-use std::{
-    io::{self, Write},
-    process::ExitCode,
-    time::{Duration, Instant},
-};
+use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use cell::{
-    client::Client,
-    domain::RequestId,
-    preparation::{self, CatalogEntry, ImportRequest, Preparation, PreparationState},
+    client::{Client, route},
+    domain::{RequestId, Runtime},
+    error::{Category, Error, Result},
+    preparation::{Availability, CatalogEntry, ImportRequest, Preparation, PreparationState},
     pruning::{PruneOperation, PruneRequest, PruneState},
-    runs::RunState,
-    store::Creation,
+    pull::{PullOperation, PullRequest, PullState},
+    storage::CacheUsage,
 };
+use cell_registry::RegistryReference;
+use clap::{Args, Subcommand};
 
-use super::{Commands, ImageCommands, output, print_json};
+use crate::{cli::RequestArgs, output, wait};
 
-pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
+const PULL_TIMEOUT: Duration = Duration::from_secs(420);
+
+const PREPARATION_TIMEOUT: Duration = Duration::from_secs(240);
+
+const PRUNE_TIMEOUT: Duration = Duration::from_secs(180);
+
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    Image {
+        #[command(subcommand)]
+        command: ImageCommand,
+    },
+
+    Pull(PullArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct PullArgs {
+    image: RegistryReference,
+
+    #[arg(long, default_value = "firecracker")]
+    runtime: Runtime,
+
+    #[command(flatten)]
+    request: RequestArgs,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ImageCommand {
+    Import {
+        archive: PathBuf,
+
+        #[arg(long)]
+        name: String,
+
+        #[arg(long)]
+        reference: Option<String>,
+
+        #[arg(long, default_value = "firecracker")]
+        runtime: Runtime,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
+    Ls,
+
+    Inspect {
+        name: String,
+    },
+
+    Usage,
+
+    Prune {
+        #[arg(long)]
+        all: bool,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+}
+
+pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
     match command {
-        Commands::Pull {
-            image,
-            runtime,
-            request_id,
-            json,
-        } => {
-            let request = cell::pull::PullRequest {
-                request_id: request_id.unwrap_or_else(RequestId::new),
-                reference: image,
-                runtime,
-            };
-            eprintln!("pull request {}: {}", request.request_id, request.reference);
-            let mut job: cell::pull::PullOperation =
-                client.post("/v1/image-pulls", &request).await?;
-            let deadline = Instant::now() + Duration::from_secs(420);
-            let mut previous = String::new();
-            loop {
-                use cell::pull::PullState;
-                let stage = match &job.state {
-                    PullState::Queued {
-                        reason: Some(reason),
-                    } => &format!("queued: {reason}"),
-                    PullState::Queued { reason: None } => "queued",
-                    PullState::Resolving => "resolving",
-                    PullState::Transferring => "transferring",
-                    PullState::Preparing => "preparing",
-                    PullState::Ready => "ready",
-                    PullState::Failed { .. } => "failed",
-                };
-                if stage != previous {
-                    eprintln!("pull {}: {stage}", request.request_id);
-                    previous = stage.to_owned();
-                }
-
-                match &job.state {
-                    PullState::Ready => {
-                        let preparation: Preparation = client
-                            .get(&format!(
-                                "/v1/image-preparations/{}",
-                                job.preparation.ok_or_else(|| io::Error::other(
-                                    "completed pull is missing its preparation"
-                                ))?
-                            ))
-                            .await?;
-                        if preparation.availability == preparation::Availability::Evicted {
-                            return Err(io::Error::other(
-                                "this pull completed but its cache was evicted; use a new request ID to prepare it again",
-                            ));
-                        }
-
-                        if json {
-                            print_json(&job)?;
-                        } else {
-                            writeln!(output::stdout(), "{}", request.reference)?;
-                        }
-
-                        break;
-                    }
-                    PullState::Failed { reason, category } => {
-                        return Err(io::Error::other(
-                            category.diagnostic("image acquisition", reason),
-                        ));
-                    }
-                    _ => {}
-                }
-
-                if Instant::now() >= deadline {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        format!(
-                            "pull {} is still pending; retry with the same --request-id",
-                            request.request_id
-                        ),
-                    ));
-                }
-
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                job = client
-                    .get(&format!("/v1/image-pulls/{}", request.request_id))
-                    .await?;
-            }
-        }
-        Commands::Image { command } => match command {
-            ImageCommands::Import {
-                archive,
-                name,
-                reference,
-                runtime,
-                request_id,
-            } => {
-                let request_id = request_id.unwrap_or_else(RequestId::new);
-                eprintln!("image import request {request_id}: transferring OCI archive");
-                let archive = client.upload_image(&archive).await?;
-                let job: Preparation = client
-                    .post(
-                        "/v1/image-imports",
-                        &ImportRequest {
-                            request_id,
-                            archive,
-                            name: name.clone(),
-                            reference,
-                            runtime,
-                        },
-                    )
-                    .await?;
-                eprintln!("image preparation {} attempt {}", job.id, job.attempt);
-                wait_preparation(&client, job).await?;
-                writeln!(output::stdout(), "{name}")?;
-            }
-            ImageCommands::Ls { json } => {
-                let images: Vec<CatalogEntry> = client.get("/v1/image-catalog").await?;
-                if json {
-                    print_json(&images)?;
-                } else {
-                    writeln!(output::stdout(), "NAME\tRUNTIME\tSTATE\tPREPARATION")?;
-                    for entry in images {
-                        writeln!(
-                            output::stdout(),
-                            "{}\t{}\t{}\t{}",
-                            entry.name,
-                            entry.preparation.request.runtime,
-                            preparation_name(&entry.preparation.state),
-                            entry.preparation.id
-                        )?;
-                    }
-                }
-            }
-            ImageCommands::Inspect { name } => {
-                let image: serde_json::Value = client.get(&image_path(&name)?).await?;
-                print_json(&image)?;
-            }
-            ImageCommands::Usage { json } => {
-                let usage: cell::storage::CacheUsage = client.get("/v1/cache").await?;
-                if json {
-                    print_json(&usage)?;
-                } else {
-                    writeln!(
-                        output::stdout(),
-                        "{} bytes stored, {} reserved, limit {}, {} leases",
-                        usage.used_bytes,
-                        usage.reserved_bytes,
-                        usage.limit_bytes,
-                        usage.leases
-                    )?;
-                }
-            }
-            ImageCommands::Prune {
-                all,
-                json,
-                request_id,
-            } => {
-                let request = PruneRequest {
-                    request_id: request_id.unwrap_or_else(RequestId::new),
-                    all,
-                };
-                eprintln!("cache prune request {}", request.request_id);
-                let mut operation: PruneOperation =
-                    client.post("/v1/cache/prunes", &request).await?;
-                let deadline = Instant::now() + Duration::from_secs(180);
-                loop {
-                    match &operation.state {
-                        PruneState::Complete {
-                            images,
-                            artifacts,
-                            reclaimed_bytes,
-                        } => {
-                            if json {
-                                print_json(&operation)?;
-                            } else {
-                                writeln!(
-                                    output::stdout(),
-                                    "removed {images} images and {artifacts} artifacts; reclaimed {reclaimed_bytes} bytes"
-                                )?;
-                            }
-
-                            break;
-                        }
-                        PruneState::Failed { reason } => {
-                            return Err(io::Error::other(reason.clone()));
-                        }
-                        PruneState::Running { .. } => {}
-                    }
-
-                    if Instant::now() >= deadline {
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            format!(
-                                "cache prune {} is still pending; retry with the same --request-id",
-                                request.request_id
-                            ),
-                        ));
-                    }
-
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    operation = client
-                        .get(&format!("/v1/cache/prunes/{}", request.request_id))
-                        .await?;
-                }
-            }
-        },
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid command group",
-            ));
-        }
+        Command::Pull(args) => pull(client, args, json).await?,
+        Command::Image { command } => image(client, command, json).await?,
     }
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn image_path(name: &str) -> io::Result<String> {
-    if cell::domain::IMAGE_ALIAS.validate(name).is_ok() {
-        return Ok(format!("/v1/image-catalog/{name}"));
+async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
+    let request = PullRequest {
+        request_id: args.request.announce("pull", json),
+        reference: args.image,
+        runtime: args.runtime,
+    };
+    let first = client.post(route::IMAGE_PULLS, &request).await?;
+    let path = route::item(route::IMAGE_PULLS, request.request_id);
+    let mut observed = wait::Observed::new(client, path, first);
+    let mut previous = String::new();
+    let operation = wait::until(
+        PULL_TIMEOUT,
+        async || {
+            let operation: PullOperation = observed.next().await?;
+            let stage = pull_stage(&operation.state);
+            if stage != previous {
+                eprintln!("pull {}: {stage}", request.request_id);
+                previous = stage;
+            }
+
+            match &operation.state {
+                PullState::Ready => Ok(Some(operation)),
+                PullState::Failed { reason, category } => Err(Error::new(
+                    Category::from_failure(*category),
+                    category.diagnostic("image acquisition", reason),
+                )),
+                _ => Ok(None),
+            }
+        },
+        || {
+            format!(
+                "pull {} is still pending; retry with the same --request-id",
+                request.request_id
+            )
+        },
+    )
+    .await?;
+    let id = operation
+        .preparation
+        .ok_or_else(|| Error::internal("completed pull is missing its preparation"))?;
+    let preparation: Preparation = client
+        .get(&route::item(route::IMAGE_PREPARATIONS, id))
+        .await?;
+    if preparation.availability == Availability::Evicted {
+        return Err(Error::conflict(
+            "this pull completed but its cache was evicted; use a new request ID to prepare it again",
+        ));
     }
 
-    let reference = name
-        .parse::<cell_registry::RegistryReference>()
-        .map_err(io::Error::other)?;
-    Ok(format!("/v1/image-catalog/{reference}"))
+    output::show(json, &operation, |out| {
+        writeln!(out, "{}", request.reference)
+    })?;
+    Ok(())
 }
 
-pub(crate) fn preparation_name(state: &PreparationState) -> &'static str {
+fn pull_stage(state: &PullState) -> String {
+    match state {
+        PullState::Queued {
+            reason: Some(reason),
+        } => format!("queued: {reason}"),
+        PullState::Queued { reason: None } => "queued".into(),
+        PullState::Resolving => "resolving".into(),
+        PullState::Transferring => "transferring".into(),
+        PullState::Preparing => "preparing".into(),
+        PullState::Ready => "ready".into(),
+        PullState::Failed { .. } => "failed".into(),
+    }
+}
+
+async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()> {
+    match command {
+        ImageCommand::Import {
+            archive,
+            name,
+            reference,
+            runtime,
+            request,
+        } => {
+            let request_id = request.announce("image import", json);
+            let archive = client.upload_image(&archive).await?;
+            let request = ImportRequest {
+                request_id,
+                archive,
+                name,
+                reference,
+                runtime,
+            };
+            let preparation: Preparation = client.post(route::IMAGE_IMPORTS, &request).await?;
+            if !json {
+                eprintln!(
+                    "image preparation {} attempt {}",
+                    preparation.id, preparation.attempt
+                );
+            }
+
+            let preparation = wait_preparation(client, preparation).await?;
+            output::show(json, &preparation, |out| writeln!(out, "{}", request.name))?;
+        }
+        ImageCommand::Ls => {
+            let images: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
+            output::show(json, &images, |out| {
+                writeln!(out, "NAME\tRUNTIME\tSTATE\tPREPARATION")?;
+                for entry in &images {
+                    writeln!(
+                        out,
+                        "{}\t{}\t{}\t{}",
+                        entry.name,
+                        entry.preparation.request.runtime,
+                        preparation_name(&entry.preparation.state),
+                        entry.preparation.id
+                    )?;
+                }
+                Ok(())
+            })?;
+        }
+        ImageCommand::Inspect { name } => {
+            // The daemon's image inspection borrows static strings and has no
+            // deserializable form; the command only relays it.
+            let image: serde_json::Value = client.get(&route::image(&name)?).await?;
+            output::print_json(&image)?;
+        }
+        ImageCommand::Usage => {
+            let usage: CacheUsage = client.get(route::CACHE).await?;
+            output::show(json, &usage, |out| {
+                writeln!(
+                    out,
+                    "{} bytes stored, {} reserved, limit {}, {} leases",
+                    usage.used_bytes, usage.reserved_bytes, usage.limit_bytes, usage.leases
+                )
+            })?;
+        }
+        ImageCommand::Prune { all, request } => {
+            let request = PruneRequest {
+                request_id: request.announce("cache prune", json),
+                all,
+            };
+            let operation: PruneOperation = client.post(route::CACHE_PRUNES, &request).await?;
+            let operation = wait_prune(client, operation, request.request_id).await?;
+            let PruneState::Complete {
+                images,
+                artifacts,
+                reclaimed_bytes,
+            } = &operation.state
+            else {
+                return Err(Error::internal("cache prune ended without completing"));
+            };
+            output::show(json, &operation, |out| {
+                writeln!(
+                    out,
+                    "removed {images} images and {artifacts} artifacts; reclaimed {reclaimed_bytes} bytes"
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+async fn wait_prune(
+    client: &Client,
+    operation: PruneOperation,
+    request: RequestId,
+) -> Result<PruneOperation> {
+    let path = route::item(route::CACHE_PRUNES, request);
+    let mut observed = wait::Observed::new(client, path, operation);
+    wait::until(
+        PRUNE_TIMEOUT,
+        async || {
+            let operation = observed.next().await?;
+            match &operation.state {
+                PruneState::Complete { .. } => Ok(Some(operation)),
+                PruneState::Failed { reason } => Err(Error::internal(reason.clone())),
+                PruneState::Running { .. } => Ok(None),
+            }
+        },
+        || format!("cache prune {request} is still pending; retry with the same --request-id"),
+    )
+    .await
+}
+
+fn preparation_name(state: &PreparationState) -> &'static str {
     match state {
         PreparationState::Queued => "queued",
         PreparationState::Preparing { .. } => "preparing",
@@ -248,113 +273,40 @@ pub(crate) fn preparation_name(state: &PreparationState) -> &'static str {
     }
 }
 
-pub(crate) async fn wait_preparation(client: &Client, mut job: Preparation) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(240);
+async fn wait_preparation(client: &Client, preparation: Preparation) -> Result<Preparation> {
+    let id = preparation.id;
+    let path = route::item(route::IMAGE_PREPARATIONS, id);
+    let mut observed = wait::Observed::new(client, path, preparation);
     let mut previous = String::new();
-    loop {
-        let progress = match &job.state {
-            PreparationState::Preparing { stage } => stage.as_str(),
-            state => preparation_name(state),
-        };
-        if progress != previous {
-            eprintln!("image preparation {}: {progress}", job.id);
-            previous = progress.to_owned();
-        }
+    wait::until(
+        PREPARATION_TIMEOUT,
+        async || {
+            let preparation = observed.next().await?;
+            let progress = match &preparation.state {
+                PreparationState::Preparing { stage } => stage.as_str(),
+                state => preparation_name(state),
+            };
+            if progress != previous {
+                eprintln!("image preparation {id}: {progress}");
+                previous = progress.to_owned();
+            }
 
-        match job.state {
-            PreparationState::Ready { .. } => {
-                if job.availability == preparation::Availability::Evicted {
-                    return Err(io::Error::other(
+            match &preparation.state {
+                PreparationState::Ready { .. } if preparation.availability == Availability::Evicted => {
+                    Err(Error::conflict(
                         "this import completed but its cache was evicted; use a new request ID to prepare it again",
-                    ));
+                    ))
                 }
-                return Ok(());
+                PreparationState::Ready { .. } => Ok(Some(preparation)),
+                PreparationState::Failed { reason, category } => Err(Error::new(
+                    Category::from_failure(*category),
+                    category.diagnostic("image preparation", reason),
+                )),
+                PreparationState::Unknown { reason } => Err(Error::internal(reason.clone())),
+                _ => Ok(None),
             }
-            PreparationState::Failed { reason, category } => {
-                return Err(io::Error::other(
-                    category.diagnostic("image preparation", &reason),
-                ));
-            }
-            PreparationState::Unknown { reason } => {
-                return Err(io::Error::other(reason));
-            }
-            _ => {}
-        }
-
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "preparation {} is still pending; inspect the image before retrying",
-                    job.id
-                ),
-            ));
-        }
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        job = client
-            .get(&format!("/v1/image-preparations/{}", job.id))
-            .await?;
-    }
-}
-
-pub(crate) async fn wait_run(
-    client: &Client,
-    request: RequestId,
-    mut response: cell::runs::RunResponse,
-) -> io::Result<Creation> {
-    let deadline = Instant::now() + Duration::from_secs(420);
-    let mut previous = None;
-    loop {
-        match response {
-            cell::runs::RunResponse::Created(creation) => return Ok(*creation),
-            cell::runs::RunResponse::Pending(intent) => match intent.state {
-                RunState::Pending { stage } => {
-                    if previous != Some(stage) {
-                        if stage == cell::runs::RunStage::Capacity
-                            && let Some(worker) = intent.worker
-                        {
-                            eprintln!(
-                                "run request {request}: waiting for capacity on worker {worker}"
-                            );
-                        } else {
-                            eprintln!(
-                                "run request {request}: {}",
-                                match stage {
-                                    cell::runs::RunStage::Capacity => "waiting for local capacity",
-                                    cell::runs::RunStage::Queued => "queued",
-                                    cell::runs::RunStage::Resolving => "resolving",
-                                    cell::runs::RunStage::Transferring => "transferring",
-                                    cell::runs::RunStage::Preparing => "preparing",
-                                }
-                            );
-                        }
-
-                        previous = Some(stage);
-                    }
-                }
-                RunState::Failed { reason } => return Err(io::Error::other(reason)),
-                RunState::Cancelled => {
-                    return Err(io::Error::other(
-                        "run request was cancelled; use a new request ID for a new launch",
-                    ));
-                }
-                RunState::Created { .. } => {
-                    return Err(io::Error::other(
-                        "run request committed without its creation result",
-                    ));
-                }
-            },
-        }
-
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("run request {request} is still pending; retry with the same --request-id"),
-            ));
-        }
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        response = client.get(&format!("/v1/runs/{request}")).await?;
-    }
+        },
+        || format!("preparation {id} is still pending; inspect the image before retrying"),
+    )
+    .await
 }

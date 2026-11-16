@@ -179,7 +179,7 @@ fn test_up_uses_installed_service_and_ignores_active_remote_context() -> Result<
             .status
             .success()
     );
-    let server = installed.health(br#"{"api_version":1,"mode":"diagnostic_unjailed"}"#, 2)?;
+    let server = installed.health(br#"{"api_version":1,"mode":"diagnostic_unjailed","managed_secret_key_configured":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#, 2)?;
     let output = installed.run(&["up"])?;
     server.join().map_err(|_| "health server panicked")??;
     assert!(
@@ -234,7 +234,7 @@ fn test_uninstalled_up_explains_how_to_install() -> Result<(), Box<dyn Error>> {
 #[test]
 fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result<(), Box<dyn Error>> {
     let installed = Installed::create()?;
-    let server = installed.health(br#"{"api_version":1,"mode":"diagnostic_unjailed"}"#, 1)?;
+    let server = installed.health(br#"{"api_version":1,"mode":"diagnostic_unjailed","managed_secret_key_configured":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#, 1)?;
     let output = execute(installed.command().arg("up").env("CELL_TEST_MAIN_PID", "1"))?;
     server.join().map_err(|_| "health server panicked")??;
     assert_eq!(output.status.code(), Some(1));
@@ -247,7 +247,7 @@ fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result<(), Box<dyn
 #[test]
 fn test_up_rejects_an_unsupported_health_api_version() -> Result<(), Box<dyn Error>> {
     let installed = Installed::create()?;
-    let server = installed.health(br#"{"api_version":99,"mode":"diagnostic_unjailed"}"#, 1)?;
+    let server = installed.health(br#"{"api_version":99,"mode":"diagnostic_unjailed","managed_secret_key_configured":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#, 1)?;
     let output = installed.run(&["up"])?;
     server.join().map_err(|_| "health server panicked")??;
     assert_eq!(output.status.code(), Some(1));
@@ -258,7 +258,7 @@ fn test_up_rejects_an_unsupported_health_api_version() -> Result<(), Box<dyn Err
 #[test]
 fn test_up_rejects_a_mode_that_differs_from_its_installation() -> Result<(), Box<dyn Error>> {
     let installed = Installed::create()?;
-    let server = installed.health(br#"{"api_version":1,"mode":"jailed"}"#, 1)?;
+    let server = installed.health(br#"{"api_version":1,"mode":"jailed","managed_secret_key_configured":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#, 1)?;
     let output = installed.run(&["up"])?;
     server.join().map_err(|_| "health server panicked")??;
     assert_eq!(output.status.code(), Some(1));

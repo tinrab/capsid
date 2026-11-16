@@ -1,11 +1,13 @@
 use std::{
     io::{self, Read, Write},
     process::ExitCode,
+    time::Duration,
 };
 
 use cell::{
-    client::Client,
-    domain::{IdempotentRequest, LedgerId, RequestId},
+    client::{Client, route},
+    domain::IdempotentRequest,
+    error::{Error, Result},
     ledger::{
         AppendRequest, Appended, CreateRequest, Ledger, Limits, Page, Snapshot, SnapshotRequest,
         Spec,
@@ -13,12 +15,15 @@ use cell::{
 };
 use clap::Subcommand;
 
-use crate::output;
+use crate::{
+    cli::{RequestArgs, TargetArgs},
+    output,
+};
 
-const FOLLOW_WAIT_MILLIS: u64 = 10_000;
+const FOLLOW_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Subcommand)]
-pub enum Commands {
+pub(crate) enum Command {
     Create {
         name: String,
 
@@ -27,49 +32,49 @@ pub enum Commands {
 
         #[arg(long)]
         max_bytes: Option<u64>,
-        #[arg(long)]
-        request_id: Option<RequestId>,
-        #[arg(long)]
-        json: bool,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
-    Ls {
-        #[arg(long)]
-        json: bool,
-    },
+    Ls,
 
-    Inspect {
-        target: String,
-    },
+    Inspect(TargetArgs),
 
     Rm {
         target: String,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     Append {
         target: String,
+
         data: Option<String>,
 
         #[arg(long)]
         expect_next: Option<u64>,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     Snapshot {
         target: String,
+
         #[arg(long)]
         index: u64,
 
         data: Option<String>,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     Read {
         target: String,
+
         #[arg(long, default_value_t = 1)]
         from: u64,
 
@@ -78,38 +83,13 @@ pub enum Commands {
     },
 }
 
-fn path(target: &str) -> io::Result<String> {
-    if target.parse::<LedgerId>().is_err() {
-        cell::domain::NAME.validate(target)?;
-    }
-    Ok(format!("/v1/ledgers/{target}"))
-}
-
-fn json_argument(data: Option<String>) -> io::Result<serde_json::Value> {
-    let text = match data {
-        Some(text) => text,
-        None => {
-            let mut text = String::new();
-            io::stdin().lock().read_to_string(&mut text)?;
-            text
-        }
-    };
-    serde_json::from_str(&text).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("input is not JSON: {error}"),
-        )
-    })
-}
-
-pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode> {
+pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
     match command {
-        Commands::Create {
+        Command::Create {
             name,
             max_entries,
             max_bytes,
-            request_id,
-            json,
+            request,
         } => {
             let defaults = Limits::default();
             let spec = Spec {
@@ -120,116 +100,116 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                 },
             };
             spec.validate()?;
-            let request_id = request_id.unwrap_or_else(RequestId::new);
-            eprintln!("ledger request {request_id}");
-            let ledger: Ledger = client
-                .post("/v1/ledgers", &CreateRequest { request_id, spec })
-                .await?;
-            if json {
-                crate::print_json(&ledger)?;
-            } else {
-                writeln!(output::stdout(), "{}", ledger.name)?;
-            }
+            let request = CreateRequest {
+                request_id: request.announce("ledger", json),
+                spec,
+            };
+            let ledger: Ledger = client.post(route::LEDGERS, &request).await?;
+            output::show(json, &ledger, |out| writeln!(out, "{}", ledger.name))?;
         }
-        Commands::Ls { json } => {
-            let ledgers: Vec<Ledger> = client.get("/v1/ledgers").await?;
-            if json {
-                crate::print_json(&ledgers)?;
-            } else {
-                writeln!(output::stdout(), "NAME\tFIRST\tNEXT\tBYTES\tLEDGER")?;
-                for ledger in ledgers {
+        Command::Ls => {
+            let ledgers: Vec<Ledger> = client.get(route::LEDGERS).await?;
+            output::show(json, &ledgers, |out| {
+                writeln!(out, "NAME\tFIRST\tNEXT\tBYTES\tLEDGER")?;
+                for ledger in &ledgers {
                     writeln!(
-                        output::stdout(),
+                        out,
                         "{}\t{}\t{}\t{}\t{}",
-                        ledger.name,
-                        ledger.first,
-                        ledger.next,
-                        ledger.bytes,
-                        ledger.id
+                        ledger.name, ledger.first, ledger.next, ledger.bytes, ledger.id
                     )?;
                 }
-            }
+                Ok(())
+            })?;
         }
-        Commands::Inspect { target } => {
-            let ledger: Ledger = client.get(&path(&target)?).await?;
-            crate::print_json(&ledger)?;
+        Command::Inspect(args) => {
+            let ledger: Ledger = client.get(&route::ledger(&args.target)?).await?;
+            output::print_json(&ledger)?;
         }
-        Commands::Rm { target, request_id } => {
-            let request_id = request_id.unwrap_or_else(RequestId::new);
-            eprintln!("ledger removal request {request_id}");
-            let ledger: Ledger = client
-                .post(
-                    &format!("{}/remove", path(&target)?),
-                    &IdempotentRequest { request_id },
-                )
-                .await?;
-            writeln!(output::stdout(), "{}", ledger.name)?;
+        Command::Rm { target, request } => {
+            let request = IdempotentRequest {
+                request_id: request.announce("ledger removal", json),
+            };
+            let path = format!("{}/remove", route::ledger(&target)?);
+            let ledger: Ledger = client.post(&path, &request).await?;
+            output::show(json, &ledger, |out| writeln!(out, "{}", ledger.name))?;
         }
-        Commands::Append {
+        Command::Append {
             target,
             data,
             expect_next,
-            request_id,
+            request,
         } => {
             let request = AppendRequest {
-                request_id: request_id.unwrap_or_else(RequestId::new),
+                request_id: request.announce("ledger append", json),
                 data: json_argument(data)?,
                 expected_next: expect_next,
                 lease: None,
             };
             request.encoded()?;
-            eprintln!("ledger append request {}", request.request_id);
-            let appended: Appended = client
-                .post(&format!("{}/entries", path(&target)?), &request)
-                .await?;
-            writeln!(output::stdout(), "{}", appended.index)?;
+            let path = format!("{}/entries", route::ledger(&target)?);
+            let appended: Appended = client.post(&path, &request).await?;
+            output::show(json, &appended, |out| writeln!(out, "{}", appended.index))?;
         }
-        Commands::Snapshot {
+        Command::Snapshot {
             target,
             index,
             data,
-            request_id,
+            request,
         } => {
             let request = SnapshotRequest {
-                request_id: request_id.unwrap_or_else(RequestId::new),
+                request_id: request.announce("ledger snapshot", json),
                 index,
                 data: json_argument(data)?,
                 lease: None,
             };
             request.encoded()?;
-            eprintln!("ledger snapshot request {}", request.request_id);
-            let snapshot: Snapshot = client
-                .post(&format!("{}/snapshot", path(&target)?), &request)
-                .await?;
-            writeln!(output::stdout(), "{}", snapshot.index)?;
+            let path = format!("{}/snapshot", route::ledger(&target)?);
+            let snapshot: Snapshot = client.post(&path, &request).await?;
+            output::show(json, &snapshot, |out| writeln!(out, "{}", snapshot.index))?;
         }
-        Commands::Read {
+        Command::Read {
             target,
-            mut from,
+            from,
             follow,
-        } => {
-            let base = format!("{}/entries", path(&target)?);
-            loop {
-                let wait = if follow { FOLLOW_WAIT_MILLIS } else { 0 };
-                let page: Page = client
-                    .get(&format!("{base}?from={from}&wait_ms={wait}"))
-                    .await?;
-                let mut stdout = output::stdout().lock();
-                if let Some(snapshot) = &page.snapshot {
-                    output::json(&mut stdout, snapshot, false)?;
-                }
-
-                for entry in &page.entries {
-                    output::json(&mut stdout, entry, false)?;
-                }
-
-                stdout.flush()?;
-                from = page.next;
-                if !follow && page.next >= page.tail {
-                    break;
-                }
-            }
-        }
+        } => read(client, &target, from, follow).await?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+// Entries are printed as JSON lines whether or not --json is given.
+async fn read(client: &Client, target: &str, mut from: u64, follow: bool) -> Result<()> {
+    let base = format!("{}/entries", route::ledger(target)?);
+    let wait_ms = if follow { FOLLOW_WAIT.as_millis() } else { 0 };
+    loop {
+        let page: Page = client
+            .get(&format!("{base}?from={from}&wait_ms={wait_ms}"))
+            .await?;
+        let mut stdout = output::stdout().lock();
+        if let Some(snapshot) = &page.snapshot {
+            output::json(&mut stdout, snapshot, false)?;
+        }
+
+        for entry in &page.entries {
+            output::json(&mut stdout, entry, false)?;
+        }
+
+        stdout.flush()?;
+        from = page.next;
+        if !follow && page.next >= page.tail {
+            return Ok(());
+        }
+    }
+}
+
+fn json_argument(data: Option<String>) -> Result<serde_json::Value> {
+    let text = match data {
+        Some(text) => text,
+        None => {
+            let mut text = String::new();
+            io::stdin().lock().read_to_string(&mut text)?;
+            text
+        }
+    };
+    serde_json::from_str(&text)
+        .map_err(|error| Error::invalid(format!("input is not JSON: {error}")))
 }

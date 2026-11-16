@@ -1,65 +1,95 @@
-use std::{io, process::ExitCode};
+use std::process::ExitCode;
 
-use cell::{client::Client, domain::RequestId};
+use cell::{
+    client::{Client, route},
+    domain::{
+        IdempotentRequest,
+        private_network::{Attachment, Name, ServicePort},
+    },
+    error::Result,
+    private_network::{CreateRequest, Inspection, Network, NetworkSpec},
+};
+use clap::Subcommand;
 
-use super::{Commands, print_json};
-use crate::args::NetworkCommands;
+use crate::{
+    cli::{RequestArgs, TargetArgs},
+    output,
+};
 
-pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
-    let Commands::Network { command } = command else {
-        return Err(io::Error::other("expected network command"));
-    };
-    match command {
-        NetworkCommands::Create {
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    Create {
+        name: Name,
+
+        #[arg(long = "service", required = true)]
+        services: Vec<ServicePort>,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
+    Ls,
+
+    Inspect(TargetArgs),
+
+    Rm {
+        target: String,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+}
+
+pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+    let network: Network = match command {
+        Command::Create {
             name,
             services,
-            request_id,
+            request,
         } => {
-            let request = cell::private_network::CreateRequest {
-                request_id: request_id.unwrap_or_else(RequestId::new),
-                spec: cell::private_network::NetworkSpec { name, services },
+            let request = CreateRequest {
+                request_id: request.announce("network", json),
+                spec: NetworkSpec { name, services },
             };
             request.spec.validate()?;
-            let network: cell::private_network::Network =
-                client.post("/v1/networks", &request).await?;
-            print_json(&network)?;
+            client.post(route::NETWORKS, &request).await?
         }
-        NetworkCommands::Ls => {
-            let networks: Vec<cell::private_network::Network> = client.get("/v1/networks").await?;
-            print_json(&networks)?;
+        Command::Ls => {
+            let networks: Vec<Network> = client.get(route::NETWORKS).await?;
+            output::print_json(&networks)?;
+            return Ok(ExitCode::SUCCESS);
         }
-        NetworkCommands::Inspect { target } => {
-            let network: cell::private_network::Inspection =
-                client.get(&format!("/v1/networks/{target}/status")).await?;
-            print_json(&network)?;
+        Command::Inspect(args) => {
+            let path = format!("{}/status", route::select(route::NETWORKS, &args.target)?);
+            let network: Inspection = client.get(&path).await?;
+            output::print_json(&network)?;
+            return Ok(ExitCode::SUCCESS);
         }
-        NetworkCommands::Rm { target, request_id } => {
-            let network: cell::private_network::Network = client
-                .post(
-                    &format!("/v1/networks/{target}/remove"),
-                    &cell::domain::IdempotentRequest {
-                        request_id: request_id.unwrap_or_else(RequestId::new),
-                    },
-                )
-                .await?;
-            print_json(&network)?;
+        Command::Rm { target, request } => {
+            let path = format!("{}/remove", route::select(route::NETWORKS, &target)?);
+            let request = IdempotentRequest {
+                request_id: request.announce("network removal", json),
+            };
+            client.post(&path, &request).await?
         }
-    }
+    };
+    output::print_json(&network)?;
     Ok(ExitCode::SUCCESS)
 }
 
 pub(crate) async fn attachment(
     client: &Client,
     target: Option<String>,
-    provide: Vec<cell::domain::private_network::ServicePort>,
-    allow: Vec<cell::domain::private_network::ServicePort>,
-) -> io::Result<Option<cell::domain::private_network::Attachment>> {
+    provide: Vec<ServicePort>,
+    allow: Vec<ServicePort>,
+) -> Result<Option<Attachment>> {
     let Some(target) = target else {
         return Ok(None);
     };
-    let network: cell::private_network::Network =
-        client.get(&format!("/v1/networks/{target}")).await?;
-    let attachment = cell::domain::private_network::Attachment {
+    let network: Network = client
+        .get(&route::select(route::NETWORKS, &target)?)
+        .await?;
+    let attachment = Attachment {
         network: network.id,
         provide,
         allow,

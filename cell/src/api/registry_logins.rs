@@ -19,6 +19,11 @@ pub struct RemoveRequest {
     pub registry: String,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Logout {
+    pub removed: bool,
+}
+
 fn normalize(registry: &str) -> Result<String, Error> {
     let invalid = || Error::invalid("invalid registry host");
     if registry.is_empty() || registry.contains(['/', '@']) {

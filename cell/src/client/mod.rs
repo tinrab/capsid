@@ -2,6 +2,7 @@ mod direct;
 mod egress;
 mod exchange;
 mod files;
+pub mod route;
 pub mod ssh;
 pub(crate) mod transport;
 
@@ -356,7 +357,7 @@ impl Client {
         expected: Option<crate::domain::SecretReference>,
         value: &crate::secrets::Value,
     ) -> Result<crate::secrets::Metadata> {
-        crate::domain::SECRET_NAME.validate(name)?;
+        let path = route::secret(name)?;
         let mut headers = HeaderMap::new();
         headers.insert(
             "content-type",
@@ -379,7 +380,7 @@ impl Client {
         let reply = self
             .send_with_headers(
                 Method::POST,
-                &format!("/v1/secrets/{name}"),
+                &path,
                 body,
                 value.expose().len() as u64,
                 headers,

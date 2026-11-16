@@ -1,14 +1,25 @@
-use std::{io, process::ExitCode};
+use std::process::ExitCode;
 
 use cell::{
-    client::Client,
-    domain::{AttemptId, RequestId, WorkspaceAttachmentId},
-    workspace::{self, Access, Attachment, DetachMode, Quota, Workspace},
+    client::{Client, route},
+    domain::{AttemptId, IdempotentRequest, WorkspaceAttachmentId},
+    error::{Error, Result},
+    workspace::{
+        Access, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection,
+        Quota, Workspace,
+    },
 };
 use clap::Subcommand;
 
+use crate::{
+    cli::{RequestArgs, TargetArgs},
+    output,
+};
+
+const MIB: u64 = 1024 * 1024;
+
 #[derive(Subcommand)]
-pub enum Commands {
+pub(crate) enum Command {
     Create {
         name: String,
 
@@ -17,31 +28,35 @@ pub enum Commands {
 
         #[arg(long, default_value_t = 4)]
         size_mib: u64,
+
         #[arg(long, default_value_t = 1024)]
         inodes: u64,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     Ls,
 
-    Inspect {
-        target: String,
-    },
+    Inspect(TargetArgs),
 
     Attach {
         workspace: String,
+
         #[arg(long)]
         instance: String,
+
         #[arg(long)]
         attempt: AttemptId,
+
         #[arg(long)]
         target: String,
 
         #[arg(long)]
         write: bool,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     Attachment {
@@ -53,121 +68,106 @@ pub enum Commands {
 
         #[arg(long)]
         revoke: bool,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     Rm {
         target: String,
-        #[arg(long)]
-        request_id: Option<RequestId>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 }
 
-fn path(target: &str) -> io::Result<String> {
-    cell::domain::SELECTOR.validate(target)?;
-    Ok(format!("/v1/workspaces/{target}"))
-}
-
-fn request(id: Option<RequestId>) -> RequestId {
-    let id = id.unwrap_or_else(RequestId::new);
-    eprintln!("workspace request {id}");
-    id
-}
-
-pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode> {
+pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
     match command {
-        Commands::Create {
+        Command::Create {
             name,
             storage,
             size_mib,
             inodes,
-            request_id,
+            request,
         } => {
             let bytes = size_mib
-                .checked_mul(1024 * 1024)
-                .ok_or_else(|| io::Error::other("workspace size overflows"))?;
+                .checked_mul(MIB)
+                .ok_or_else(|| Error::invalid("workspace size overflows"))?;
             let quota = Quota { bytes, inodes };
             quota.validate()?;
-            let value: Workspace = client
-                .post(
-                    "/v1/workspaces",
-                    &workspace::CreateRequest {
-                        request_id: request(request_id),
-                        name,
-                        storage,
-                        quota,
-                    },
-                )
+            let request = CreateRequest {
+                request_id: request.announce("workspace", json),
+                name,
+                storage,
+                quota,
+            };
+            let value: Workspace = client.post(route::WORKSPACES, &request).await?;
+            output::print_json(&value)?;
+        }
+        Command::Ls => {
+            let values: Vec<Workspace> = client.get(route::WORKSPACES).await?;
+            output::print_json(&values)?;
+        }
+        Command::Inspect(args) => {
+            let value: Inspection = client
+                .get(&route::select(route::WORKSPACES, &args.target)?)
                 .await?;
-            super::print_json(&value)?;
+            output::print_json(&value)?;
         }
-        Commands::Ls => super::print_json(&client.get::<Vec<Workspace>>("/v1/workspaces").await?)?,
-        Commands::Inspect { target } => {
-            super::print_json(&client.get::<workspace::Inspection>(&path(&target)?).await?)?
-        }
-        Commands::Attach {
+        Command::Attach {
             workspace,
             instance,
             attempt,
             target,
             write,
-            request_id,
+            request,
         } => {
             cell_protocol::workspace::validate_target(&target)?;
-            let value: Attachment = client
-                .post(
-                    &format!("{}/attach", path(&workspace)?),
-                    &workspace::AttachRequest {
-                        request_id: request(request_id),
-                        instance,
-                        expected_attempt: attempt,
-                        target,
-                        access: if write {
-                            Access::ReadWrite
-                        } else {
-                            Access::ReadOnly
-                        },
-                    },
-                )
-                .await?;
-            super::print_json(&value)?;
+            let request = AttachRequest {
+                request_id: request.announce("workspace attachment", json),
+                instance,
+                expected_attempt: attempt,
+                target,
+                access: if write {
+                    Access::ReadWrite
+                } else {
+                    Access::ReadOnly
+                },
+            };
+            let path = format!("{}/attach", route::select(route::WORKSPACES, &workspace)?);
+            let value: Attachment = client.post(&path, &request).await?;
+            output::print_json(&value)?;
         }
-        Commands::Attachment { id } => super::print_json(
-            &client
-                .get::<Attachment>(&format!("/v1/workspace-attachments/{id}"))
-                .await?,
-        )?,
-        Commands::Detach {
+        Command::Attachment { id } => {
+            let value: Attachment = client
+                .get(&route::item(route::WORKSPACE_ATTACHMENTS, id))
+                .await?;
+            output::print_json(&value)?;
+        }
+        Command::Detach {
             id,
             revoke,
-            request_id,
+            request,
         } => {
-            let value: Attachment = client
-                .post(
-                    &format!("/v1/workspace-attachments/{id}/detach"),
-                    &workspace::DetachRequest {
-                        request_id: request(request_id),
-                        mode: if revoke {
-                            DetachMode::Revoke
-                        } else {
-                            DetachMode::Graceful
-                        },
-                    },
-                )
-                .await?;
-            super::print_json(&value)?;
+            let request = DetachRequest {
+                request_id: request.announce("workspace detachment", json),
+                mode: if revoke {
+                    DetachMode::Revoke
+                } else {
+                    DetachMode::Graceful
+                },
+            };
+            let path = format!("{}/detach", route::item(route::WORKSPACE_ATTACHMENTS, id));
+            let value: Attachment = client.post(&path, &request).await?;
+            output::print_json(&value)?;
         }
-        Commands::Rm { target, request_id } => {
-            let value: Workspace = client
-                .post(
-                    &format!("{}/remove", path(&target)?),
-                    &cell::domain::IdempotentRequest {
-                        request_id: request(request_id),
-                    },
-                )
-                .await?;
-            super::print_json(&value)?;
+        Command::Rm { target, request } => {
+            let request = IdempotentRequest {
+                request_id: request.announce("workspace removal", json),
+            };
+            let path = format!("{}/remove", route::select(route::WORKSPACES, &target)?);
+            let value: Workspace = client.post(&path, &request).await?;
+            output::print_json(&value)?;
         }
     }
     Ok(ExitCode::SUCCESS)

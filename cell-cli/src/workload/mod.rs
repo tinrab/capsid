@@ -1,0 +1,258 @@
+mod autoscale;
+mod display;
+mod follow;
+
+use std::{io::Write, path::PathBuf, process::ExitCode};
+
+use cell::{
+    client::{Client, route},
+    domain::{IdempotentRequest, JobRunId, RevisionId},
+    error::{Error, Result},
+    job::{RetryRequest, Run as JobRun},
+    workload::{
+        DeployRequest, Inspection, MAX_REPLICAS, RevisionInspection, RollbackRequest, ScaleRequest,
+        Spec, Workload,
+    },
+};
+use clap::{Args, Subcommand};
+
+use crate::{
+    cli::{RequestArgs, TargetArgs},
+    egress, output,
+};
+
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    Deploy(DeployArgs),
+
+    Workload {
+        #[command(subcommand)]
+        command: WorkloadCommand,
+    },
+
+    Scale(ScaleArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct DeployArgs {
+    file: PathBuf,
+
+    #[arg(long)]
+    egress_policy: Option<String>,
+
+    #[arg(short = 'd', long)]
+    detach: bool,
+
+    #[command(flatten)]
+    request: RequestArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct ScaleArgs {
+    target: String,
+
+    #[arg(long)]
+    replicas: u16,
+
+    #[arg(short = 'd', long)]
+    detach: bool,
+
+    #[command(flatten)]
+    request: RequestArgs,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum WorkloadCommand {
+    Autoscale {
+        #[command(subcommand)]
+        command: autoscale::Command,
+    },
+
+    Runs(TargetArgs),
+
+    Wait {
+        target: String,
+
+        #[arg(long)]
+        run: Option<JobRunId>,
+    },
+
+    Retry {
+        target: String,
+
+        #[command(flatten)]
+        request: RequestArgs,
+
+        #[arg(long)]
+        allow_unknown: bool,
+
+        #[arg(long, short = 'd')]
+        detach: bool,
+    },
+
+    Ls,
+
+    Inspect(TargetArgs),
+
+    Revisions(TargetArgs),
+
+    Rollback {
+        target: String,
+
+        revision: RevisionId,
+
+        #[command(flatten)]
+        request: RequestArgs,
+
+        #[arg(long, short = 'd')]
+        detach: bool,
+    },
+
+    Rm {
+        target: String,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+}
+
+pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+    match command {
+        Command::Deploy(args) => deploy(client, args, json).await,
+        Command::Scale(args) => scale(client, args, json).await,
+        Command::Workload { command } => workload(client, command, json).await,
+    }
+}
+
+async fn deploy(client: &Client, args: DeployArgs, json: bool) -> Result<ExitCode> {
+    let mut spec = Spec::read(&args.file)?;
+    if let Some(selector) = args.egress_policy {
+        spec.template.launch.egress = egress::selection(client, &selector).await?;
+    }
+
+    let request = DeployRequest {
+        request_id: args.request.announce("deploy", json),
+        spec,
+    };
+    let inspection: Inspection = client.post(route::WORKLOADS, &request).await?;
+    if inspection.job_submission.is_some() {
+        return follow::submission(client, inspection, args.detach, json).await;
+    }
+
+    settle(client, inspection, args.detach, json).await
+}
+
+async fn scale(client: &Client, args: ScaleArgs, json: bool) -> Result<ExitCode> {
+    if args.replicas > MAX_REPLICAS {
+        return Err(Error::invalid("service replicas must be 0..16"));
+    }
+
+    let request = ScaleRequest {
+        request_id: args.request.announce("scale", json),
+        replicas: args.replicas,
+    };
+    let path = format!("{}/scale", path(&args.target)?);
+    let inspection: Inspection = client.post(&path, &request).await?;
+    settle(client, inspection, args.detach, json).await
+}
+
+async fn settle(
+    client: &Client,
+    inspection: Inspection,
+    detach: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    let inspection = if detach {
+        inspection
+    } else {
+        follow::service(client, inspection).await?
+    };
+    display::workload(&inspection, json)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Result<ExitCode> {
+    match command {
+        WorkloadCommand::Autoscale { command } => autoscale::run(client, command, json).await?,
+        WorkloadCommand::Runs(args) => {
+            let path = format!("{}/runs", path(&args.target)?);
+            let runs: Vec<JobRun> = client.get(&path).await?;
+            output::show(json, &runs, |out| {
+                writeln!(out, "RUN\tATTEMPTS\tSTATE")?;
+                for run in &runs {
+                    writeln!(
+                        out,
+                        "{}\t{}\t{}",
+                        run.id,
+                        run.attempts,
+                        display::job_state_name(&run.state)
+                    )?;
+                }
+                Ok(())
+            })?;
+        }
+        WorkloadCommand::Wait { target, run } => {
+            let inspection: Inspection = client.get(&path(&target)?).await?;
+            let id = run
+                .or(inspection.workload.job)
+                .ok_or_else(|| Error::invalid("workload is a service, not a finite job"))?;
+            let result = follow::job(client, inspection.workload.id, id).await?;
+            display::job(&result, json)?;
+            return Ok(follow::job_exit(&result));
+        }
+        WorkloadCommand::Retry {
+            target,
+            request,
+            allow_unknown,
+            detach,
+        } => {
+            let request = RetryRequest {
+                request_id: request.announce("job retry", json),
+                allow_unknown,
+            };
+            let path = format!("{}/retry", path(&target)?);
+            let inspection: Inspection = client.post(&path, &request).await?;
+            return follow::submission(client, inspection, detach, json).await;
+        }
+        WorkloadCommand::Revisions(args) => {
+            let path = format!("{}/revisions", path(&args.target)?);
+            let revisions: Vec<RevisionInspection> = client.get(&path).await?;
+            output::show(json, &revisions, |out| display::revisions(out, &revisions))?;
+        }
+        WorkloadCommand::Rollback {
+            target,
+            revision,
+            request,
+            detach,
+        } => {
+            let request = RollbackRequest {
+                request_id: request.announce("rollback", json),
+                revision,
+            };
+            let path = format!("{}/rollback", path(&target)?);
+            let inspection: Inspection = client.post(&path, &request).await?;
+            return settle(client, inspection, detach, json).await;
+        }
+        WorkloadCommand::Ls => {
+            let workloads: Vec<Workload> = client.get(route::WORKLOADS).await?;
+            output::show(json, &workloads, |out| display::workloads(out, &workloads))?;
+        }
+        WorkloadCommand::Inspect(args) => {
+            let inspection: Inspection = client.get(&path(&args.target)?).await?;
+            output::print_json(&inspection)?;
+        }
+        WorkloadCommand::Rm { target, request } => {
+            let request = IdempotentRequest {
+                request_id: request.announce("workload removal", json),
+            };
+            let path = format!("{}/remove", path(&target)?);
+            let inspection: Inspection = client.post(&path, &request).await?;
+            display::workload(&follow::removal(client, inspection).await?, json)?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn path(target: &str) -> Result<String> {
+    route::select(route::WORKLOADS, target)
+}

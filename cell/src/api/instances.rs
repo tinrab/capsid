@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::{
     Action, ApiState, AttachmentStream, CopyRequest, CopyTarget, CreateRequest, EXEC_PROTOCOL,
-    ExecRequest, ExecSessionRequest, FILES_PROTOCOL, GuestEndpoint, InstanceAction,
+    ExecRequest, ExecSessionRequest, FILES_PROTOCOL, GuestEndpoint, Health, InstanceAction,
     InstanceRequest, PeerSocket, RunRequest, StartReply, attachments, encode, files, proxy_session,
     switching_protocols, tcp, transfer,
 };
@@ -29,16 +29,16 @@ use crate::{
     worker::HISTORY_CAPACITY,
 };
 
-pub(crate) async fn health(State(state): State<ApiState>) -> Json<Value> {
-    Json(serde_json::json!({
-        "api_version": versions::API,
-        "mode": state.mode,
-        "managed_secret_key_configured": state.secret_key_configured,
-        "remote_attachment_channels": state.cluster.attachments.usage().ok(),
-        "max_published_ports": cell_protocol::forwarding::MAX_PORTS,
-        "max_routed_targets": MAX_ROUTED_ATTEMPTS,
-        "historical_attempt_capacity": HISTORY_CAPACITY,
-    }))
+pub(crate) async fn health(State(state): State<ApiState>) -> Json<Health> {
+    Json(Health {
+        api_version: versions::API,
+        mode: state.mode,
+        managed_secret_key_configured: state.secret_key_configured,
+        remote_attachment_channels: state.cluster.attachments.usage().ok(),
+        max_published_ports: cell_protocol::forwarding::MAX_PORTS,
+        max_routed_targets: MAX_ROUTED_ATTEMPTS,
+        historical_attempt_capacity: HISTORY_CAPACITY,
+    })
 }
 
 pub(crate) async fn create(

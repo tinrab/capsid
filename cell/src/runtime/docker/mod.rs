@@ -72,6 +72,19 @@ pub struct Docker {
     pub gpus: Vec<String>,
 }
 
+impl Docker {
+    pub fn create(socket: PathBuf, guest_assets: &Path) -> Result<Self> {
+        Ok(Self {
+            socket,
+            agent: crate::preparation::guest_agent(guest_assets)?,
+            gvisor: None,
+            minimum_isolation: Isolation::default(),
+            gvisor_gpu: None,
+            gpus: Vec::new(),
+        })
+    }
+}
+
 pub(crate) fn channel_directory(state: &Path, instance: InstanceId) -> PathBuf {
     state
         .join("instances")

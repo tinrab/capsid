@@ -107,7 +107,7 @@ impl Category {
         }
     }
 
-    fn from_failure(category: FailureCategory) -> Self {
+    pub fn from_failure(category: FailureCategory) -> Self {
         match category {
             FailureCategory::InvalidInput | FailureCategory::ResourceLimit => Self::InvalidInput,
             FailureCategory::GuestIncompatible => Self::Unsupported,

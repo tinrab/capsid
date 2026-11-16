@@ -57,6 +57,16 @@ pub enum RuntimeMode {
     DiagnosticUnjailed,
 }
 
+impl RuntimeMode {
+    pub fn selected(diagnostic_unjailed: bool) -> Self {
+        if diagnostic_unjailed {
+            Self::DiagnosticUnjailed
+        } else {
+            Self::Jailed
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Purpose {

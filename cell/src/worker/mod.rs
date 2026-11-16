@@ -8,9 +8,12 @@ mod runtime;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    env::consts::{ARCH, OS},
+    env::{
+        self,
+        consts::{ARCH, OS},
+    },
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Child,
     sync::Arc,
     thread,
@@ -51,6 +54,20 @@ pub struct DriverPaths {
 }
 
 impl DriverPaths {
+    // A Docker-only host may lack Firecracker; any other host needs it.
+    pub fn discover(bundled: Option<&Path>, docker: Option<Docker>) -> Result<Self> {
+        let firecracker = match Firecracker::locate(bundled) {
+            Ok(tools) => Some(tools),
+            Err(error) if docker.is_none() => return Err(error),
+            Err(_) => None,
+        };
+        Ok(Self {
+            cell: env::current_exe()?,
+            firecracker,
+            docker,
+        })
+    }
+
     pub(crate) fn runtime(&self, runtime: InstanceRuntime) -> Result<RuntimeConfig> {
         match runtime {
             InstanceRuntime::Firecracker => self

@@ -1,8 +1,8 @@
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Error, RegistryLoginAction, encode},
+    api::{Error, RegistryLoginAction, RegistryLogout, encode},
     error::Result,
 };
 
@@ -14,8 +14,8 @@ pub(crate) fn dispatch(action: RegistryLoginAction, owners: Owners<'_>) -> Resul
             encode(login)
         }
         RegistryLoginAction::List => encode(store.list_registry_logins()?),
-        RegistryLoginAction::Remove { registry } => {
-            Ok(json!({ "removed": store.remove_registry_login(&registry)? }))
-        }
+        RegistryLoginAction::Remove { registry } => encode(RegistryLogout {
+            removed: store.remove_registry_login(&registry)?,
+        }),
     }
 }

@@ -1,3 +1,4 @@
+mod definition;
 mod http;
 
 use std::collections::BTreeMap;

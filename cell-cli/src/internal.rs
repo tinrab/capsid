@@ -1,51 +1,31 @@
-use std::{ffi::OsString, io, path::Path, process::ExitCode};
+use std::{ffi::OsString, process::ExitCode};
 
 use cell::{
     disk,
-    domain::AttemptId,
-    host::{
-        self, StateLayout,
-        internal::{Invocation, Task},
-    },
+    error::{Error, Result},
+    host::internal::{Invocation, Task},
     netns, preparation, publication, supervisor, volume,
 };
 
-pub(crate) fn run(args: &[OsString]) -> io::Result<ExitCode> {
-    let Invocation { state_dir, task } =
-        Invocation::parse(args.iter().cloned()).map_err(io::Error::other)?;
+pub(crate) fn run(args: &[OsString]) -> Result<ExitCode> {
+    let Invocation { state_dir, task } = Invocation::parse(args.iter().cloned())
+        .map_err(|error| Error::invalid("invalid internal task").with_source(error))?;
     let state_dir = state_dir.as_path();
     match task {
-        Task::PrepareImage { id } => preparation::supervise(state_dir, id),
-        Task::PrepareImageWorker { id, owner } => preparation::prepare(state_dir, id, owner),
+        Task::PrepareImage { id } => preparation::supervise(state_dir, id)?,
+        Task::PrepareImageWorker { id, owner } => preparation::prepare(state_dir, id, owner)?,
         Task::FormatPrivateDisk {
             instance,
             attempt,
             staging,
             owner,
-        } => Ok(disk::run_formatter(
-            state_dir, instance, attempt, staging, owner,
-        )?),
-        Task::PrepareVolume { id } => Ok(volume::provision(state_dir, id)?),
-        Task::PublishService { workload } => Ok(publication::run(state_dir, workload)?),
-        Task::Supervise { attempt } => Ok(supervisor::run(state_dir, attempt)?),
-        Task::NetworkGateway { attempt } => Ok(netns::run_gateway(state_dir, attempt)?),
-        Task::NetworkProxy { attempt } => Ok(netns::run_proxy(state_dir, attempt)?),
-        Task::NetworkDns { attempt } => Ok(netns::run_dns(state_dir, attempt)?),
-        Task::KillVmm { attempt } => kill_vmm(state_dir, attempt),
+        } => disk::run_formatter(state_dir, instance, attempt, staging, owner)?,
+        Task::PrepareVolume { id } => volume::provision(state_dir, id)?,
+        Task::PublishService { workload } => publication::run(state_dir, workload)?,
+        Task::Supervise { attempt } => supervisor::run(state_dir, attempt)?,
+        Task::NetworkGateway { attempt } => netns::run_gateway(state_dir, attempt)?,
+        Task::NetworkProxy { attempt } => netns::run_proxy(state_dir, attempt)?,
+        Task::NetworkDns { attempt } => netns::run_dns(state_dir, attempt)?,
     }
-    .map(|()| ExitCode::SUCCESS)
-}
-
-fn kill_vmm(state_dir: &Path, attempt: AttemptId) -> io::Result<()> {
-    let snapshot: supervisor::Snapshot = host::read_json(&state_dir.attempt(attempt).status())?;
-    if snapshot.attempt != attempt || snapshot.host_boot_id != host::boot_id()? {
-        return Err(io::Error::other(
-            "VMM identity does not belong to this boot attempt",
-        ));
-    }
-    if let supervisor::ProcessState::Running { process } = snapshot.runtime {
-        host::terminate_process(&process)
-    } else {
-        Err(io::Error::other("attempt has no running VMM"))
-    }
+    Ok(ExitCode::SUCCESS)
 }

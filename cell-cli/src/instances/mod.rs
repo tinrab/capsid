@@ -1,0 +1,415 @@
+mod copy;
+mod create;
+mod exec;
+mod forward;
+mod logs;
+mod terminal;
+
+use std::{io::Write, process::ExitCode, time::Duration};
+
+use cell::{
+    api::InstanceRequest,
+    client::{Client, route},
+    domain::{
+        Attempt, AttemptId, Instance, Isolation, ObservedState, Operation, OperationKind,
+        OperationState, RequestId, StartupStage,
+    },
+    error::{Category, Error, Result},
+    runs::{RunIntent, RunResponse, RunState},
+};
+use clap::Subcommand;
+
+use crate::{
+    cli::{RequestArgs, TargetArgs},
+    output, wait,
+};
+
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(45);
+
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    Run(Box<create::RunArgs>),
+
+    Ps,
+
+    Inspect {
+        target: String,
+
+        #[arg(long, conflicts_with = "request")]
+        attempt: Option<AttemptId>,
+
+        #[arg(long)]
+        request: bool,
+    },
+
+    Attempts(TargetArgs),
+
+    Logs(logs::LogsArgs),
+
+    Exec(exec::ExecArgs),
+
+    Cp(copy::CopyArgs),
+
+    Forward(forward::ForwardArgs),
+
+    Start {
+        target: String,
+
+        #[arg(short = 'a', long)]
+        attach: bool,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
+    Stop {
+        target: String,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+
+    Cancel {
+        request: RequestId,
+    },
+
+    Rm {
+        target: String,
+
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Change {
+    Start,
+
+    Stop,
+
+    Remove,
+}
+
+impl Change {
+    fn action(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Remove => "remove",
+        }
+    }
+}
+
+pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+    match command {
+        Command::Run(args) => return create::run(client, *args, json).await,
+        Command::Logs(args) => return logs::run(client, args).await,
+        Command::Exec(args) => return exec::run(client, args, json).await,
+        Command::Cp(args) => copy::run(client, args, json).await?,
+        Command::Forward(args) => forward::run(client, args).await?,
+        Command::Ps => {
+            let instances: Vec<Instance> = client.get(route::INSTANCES).await?;
+            output::show(json, &instances, |out| {
+                writeln!(out, "NAME\tSTATE\tRUNTIME\tPORTS\tINSTANCE\tATTEMPT")?;
+                for instance in &instances {
+                    writeln!(
+                        out,
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        instance.spec.name,
+                        state_name(&instance.observed),
+                        runtime_name(instance),
+                        ports(instance),
+                        instance.id,
+                        instance.attempt
+                    )?;
+                }
+                Ok(())
+            })?;
+        }
+        Command::Cancel { request } => {
+            let path = format!("{}/cancel", route::item(route::RUNS, request));
+            let intent: RunIntent = client.post(&path, &()).await?;
+            if intent.state != RunState::Cancelled {
+                return Err(Error::conflict("run request was not cancelled"));
+            }
+
+            output::show(json, &intent, |out| writeln!(out, "{request}"))?;
+        }
+        Command::Inspect {
+            target,
+            request,
+            attempt,
+        } => {
+            if request {
+                let id: RequestId = target
+                    .parse()
+                    .map_err(|_| Error::invalid("--request requires a run request UUID"))?;
+                let result: RunResponse = client.get(&route::item(route::RUNS, id)).await?;
+                output::print_json(&result)?;
+            } else if let Some(attempt) = attempt {
+                let path = format!("{}/attempts/{attempt}", path(&target)?);
+                let record: Attempt = client.get(&path).await?;
+                output::print_json(&record)?;
+            } else {
+                let instance: Instance = client.get(&path(&target)?).await?;
+                output::print_json(&instance)?;
+            }
+        }
+        Command::Attempts(args) => {
+            let history: Vec<Attempt> = client
+                .get(&format!("{}/attempts", path(&args.target)?))
+                .await?;
+            output::show(json, &history, |out| {
+                writeln!(out, "ATTEMPT\tSTATE\tOUTCOME")?;
+                for attempt in &history {
+                    writeln!(
+                        out,
+                        "{}\t{}\t{}",
+                        attempt.id,
+                        state_name(&attempt.observed),
+                        outcome(&attempt.observed)
+                    )?;
+                }
+                Ok(())
+            })?;
+        }
+        Command::Start {
+            target,
+            attach,
+            request,
+        } => return start(client, &target, attach, request, json).await,
+        Command::Stop { target, request } => {
+            let request_id = request.announce("stop", json);
+            change(client, &target, Change::Stop, request_id, None).await?;
+        }
+        Command::Rm { target, request } => {
+            let request_id = request.announce("removal", json);
+            change(client, &target, Change::Remove, request_id, None).await?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn start(
+    client: &Client,
+    target: &str,
+    attach: bool,
+    request: RequestArgs,
+    json: bool,
+) -> Result<ExitCode> {
+    if attach && json {
+        return Err(Error::invalid(
+            "--attach prints the application's output, not JSON",
+        ));
+    }
+
+    let request_id = request.announce("start", json);
+    let operation = change(client, target, Change::Start, request_id, None).await?;
+    if attach {
+        return logs::follow(
+            client,
+            &operation.instance.to_string(),
+            logs::Follow {
+                offset: 0,
+                serial: false,
+                stop_on_interrupt: true,
+                attempt: operation.attempt,
+            },
+        )
+        .await;
+    }
+
+    if json {
+        output::print_json(&operation)?;
+    } else {
+        let instance: Instance = client
+            .get(&route::item(route::INSTANCES, operation.instance))
+            .await?;
+        writeln!(output::stdout(), "{}", instance.spec.name)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) fn path(target: &str) -> Result<String> {
+    route::select(route::INSTANCES, target)
+}
+
+pub(crate) async fn change(
+    client: &Client,
+    target: &str,
+    change: Change,
+    request_id: RequestId,
+    expected_attempt: Option<AttemptId>,
+) -> Result<Operation> {
+    let path = format!("{}/{}", path(target)?, change.action());
+    let request = InstanceRequest {
+        request_id,
+        expected_attempt,
+    };
+    let operation: Operation = client.post(&path, &request).await?;
+    wait_operation(client, operation).await
+}
+
+pub(crate) async fn wait_operation(client: &Client, operation: Operation) -> Result<Operation> {
+    let id = operation.id;
+    let path = route::item(route::OPERATIONS, id);
+    let mut observed = wait::Observed::new(client, path, operation);
+    let mut previous = None;
+    wait::until(
+        OPERATION_TIMEOUT,
+        async || {
+            let operation: Operation = observed.next().await?;
+            let launching = matches!(
+                operation.action,
+                OperationKind::Create | OperationKind::Start
+            );
+            if launching && operation.state == OperationState::Pending {
+                let instance: Instance = client
+                    .get(&route::item(route::INSTANCES, operation.instance))
+                    .await?;
+                if let ObservedState::Unknown { reason } = &instance.observed {
+                    let action = if operation.action == OperationKind::Start {
+                        "start"
+                    } else {
+                        "creation"
+                    };
+                    return Err(Error::internal(format!(
+                        "{action} outcome is unknown: {reason}; inspect instance {} before retrying the original request",
+                        operation.instance
+                    )));
+                }
+
+                report_pending(&instance, &mut previous);
+            }
+
+            match &operation.state {
+                OperationState::Complete => {
+                    if operation.action == OperationKind::Create {
+                        eprintln!("instance {}: creation complete", operation.instance);
+                    }
+                    Ok(Some(operation))
+                }
+                OperationState::Failed { reason, code } if launching => {
+                    Err(launch_failure(client, &operation, reason, *code).await)
+                }
+                OperationState::Failed { reason, code } => Err(Error::new(
+                    code.unwrap_or(Category::Internal),
+                    reason.clone(),
+                )),
+                OperationState::Pending => Ok(None),
+            }
+        },
+        || format!("operation {id} remains pending; inspect the instance before retrying"),
+    )
+    .await
+}
+
+// The attempt record names the startup stage that failed, which the operation
+// itself does not carry.
+async fn launch_failure(
+    client: &Client,
+    operation: &Operation,
+    reason: &str,
+    code: Option<Category>,
+) -> Error {
+    if let Some(attempt) = operation.attempt {
+        let path = format!(
+            "{}/attempts/{attempt}",
+            route::item(route::INSTANCES, operation.instance)
+        );
+        if let Ok(record) = client.get::<Attempt>(&path).await
+            && let ObservedState::Failed {
+                stage,
+                reason,
+                code: observed,
+            } = record.observed
+        {
+            return startup_error(stage, &reason, observed.or(code));
+        }
+    }
+    Error::new(
+        code.unwrap_or(Category::Internal),
+        format!("instance launch failed: {reason}"),
+    )
+}
+
+pub(crate) fn report_pending(instance: &Instance, previous: &mut Option<String>) {
+    if matches!(instance.observed, ObservedState::Pending { .. }) {
+        let message = format!(
+            "instance {} attempt {} operation {}: {}",
+            instance.id, instance.attempt, instance.operation, instance.observed
+        );
+        if previous.as_ref() != Some(&message) {
+            eprintln!("{message}");
+            *previous = Some(message);
+        }
+    }
+}
+
+fn startup_failure(stage: StartupStage, reason: &str) -> String {
+    match stage {
+        StartupStage::Application => format!("application launch failed: {reason}"),
+        StartupStage::Boot => format!("guest boot failed: {reason}"),
+        _ => format!("instance launch failed at {stage}: {reason}"),
+    }
+}
+
+fn startup_error(stage: StartupStage, reason: &str, code: Option<Category>) -> Error {
+    Error::new(
+        code.unwrap_or(Category::Internal),
+        startup_failure(stage, reason),
+    )
+}
+
+fn outcome(observed: &ObservedState) -> String {
+    match observed {
+        ObservedState::Stopped {
+            outcome: Some(outcome),
+        } => format!("{outcome:?}"),
+        ObservedState::Failed { stage, reason, .. } => startup_failure(*stage, reason),
+        ObservedState::Unknown { reason } => format!("execution outcome unknown: {reason}"),
+        _ => String::new(),
+    }
+}
+
+fn runtime_name(instance: &Instance) -> String {
+    match instance.spec.isolation {
+        Isolation::Standard => instance.spec.runtime.to_string(),
+        isolation => format!("{}+{isolation}", instance.spec.runtime),
+    }
+}
+
+fn ports(instance: &Instance) -> String {
+    if !matches!(instance.observed, ObservedState::Running { .. }) {
+        return String::new();
+    }
+
+    instance
+        .spec
+        .published_ports
+        .iter()
+        .map(|port| {
+            format!(
+                "{}:{}->{}/tcp",
+                port.bind_address, port.host_port, port.guest_port
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn state_name(state: &ObservedState) -> &'static str {
+    match state {
+        ObservedState::Pending { .. } => "starting",
+        ObservedState::Running {
+            application_ready: true,
+            ..
+        } => "ready",
+        ObservedState::Running { .. } => "running",
+        ObservedState::Stopped { .. } => "stopped",
+        ObservedState::Failed { .. } => "failed",
+        ObservedState::Unknown { .. } => "unknown",
+        ObservedState::Deleting => "deleting",
+        ObservedState::Removed => "removed",
+    }
+}

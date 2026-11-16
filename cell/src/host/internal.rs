@@ -60,10 +60,6 @@ pub enum Task {
         attempt: AttemptId,
     },
 
-    KillVmm {
-        attempt: AttemptId,
-    },
-
     NetworkGateway {
         attempt: AttemptId,
     },
@@ -104,7 +100,6 @@ impl Task {
             Self::PrepareVolume { .. } => "prepare-volume",
             Self::PublishService { .. } => "publish-service",
             Self::Supervise { .. } => "supervise",
-            Self::KillVmm { .. } => "kill-vmm",
             Self::NetworkGateway { .. } => "network-gateway",
             Self::NetworkProxy { .. } => "network-proxy",
             Self::NetworkDns { .. } => "network-dns",
@@ -142,7 +137,6 @@ impl Task {
             Self::PrepareVolume { id } => vec![(ID, id.to_string())],
             Self::PublishService { workload } => vec![(WORKLOAD, workload.to_string())],
             Self::Supervise { attempt }
-            | Self::KillVmm { attempt }
             | Self::NetworkGateway { attempt }
             | Self::NetworkProxy { attempt }
             | Self::NetworkDns { attempt } => vec![(ATTEMPT, attempt.to_string())],
@@ -171,9 +165,6 @@ impl Task {
                 workload: flags.take(WORKLOAD)?,
             },
             Some("supervise") => Self::Supervise {
-                attempt: flags.take(ATTEMPT)?,
-            },
-            Some("kill-vmm") => Self::KillVmm {
                 attempt: flags.take(ATTEMPT)?,
             },
             Some("network-gateway") => Self::NetworkGateway {
@@ -304,7 +295,6 @@ mod tests {
                 workload: WorkloadId::new(),
             },
             Task::Supervise { attempt },
-            Task::KillVmm { attempt },
             Task::NetworkGateway { attempt },
             Task::NetworkProxy { attempt },
             Task::NetworkDns { attempt },
@@ -334,7 +324,7 @@ mod tests {
         ));
         assert!(matches!(
             parse(&[
-                "kill-vmm",
+                "supervise",
                 "--state-dir",
                 "/state",
                 "--attempt",

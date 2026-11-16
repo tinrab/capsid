@@ -675,6 +675,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "toml",
  "url",
  "uuid",
  "x509-parser",
@@ -721,13 +722,13 @@ dependencies = [
  "cell-protocol",
  "cell-registry",
  "clap",
+ "futures-util",
  "rustix",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-util",
- "toml",
 ]
 
 [[package]]

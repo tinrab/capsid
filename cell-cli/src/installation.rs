@@ -1,22 +1,28 @@
 use std::{
     env,
     fs::File,
-    io::{self, Read},
+    io,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
+use cell::error::{Error, Result};
+use cell_protocol::read_bounded;
 use serde::Deserialize;
 
 use crate::context::DEFAULT_SOCKET;
 
+const RECEIPT_VERSION: u32 = 1;
+
+const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct Service {
-    pub user: bool,
-    pub unit: String,
-    pub state_dir: PathBuf,
-    pub socket: PathBuf,
-    pub diagnostic_unjailed: bool,
+    pub(crate) user: bool,
+    pub(crate) unit: String,
+    pub(crate) state_dir: PathBuf,
+    pub(crate) socket: PathBuf,
+    pub(crate) diagnostic_unjailed: bool,
 }
 
 #[derive(Deserialize)]
@@ -27,16 +33,22 @@ struct Receipt {
 
 #[derive(Debug)]
 pub(crate) struct Installation {
-    pub prefix: PathBuf,
-    pub release: PathBuf,
-    pub service: Service,
+    pub(crate) prefix: PathBuf,
+    pub(crate) release: PathBuf,
+    pub(crate) service: Service,
 }
 
-pub(crate) fn current() -> io::Result<Option<Installation>> {
+impl Installation {
+    pub(crate) fn guest_assets(&self) -> PathBuf {
+        self.release.join("share/cell/guests/builder.json")
+    }
+}
+
+pub(crate) fn current() -> Result<Option<Installation>> {
     from_executable(&env::current_exe()?)
 }
 
-fn from_executable(executable: &Path) -> io::Result<Option<Installation>> {
+fn from_executable(executable: &Path) -> Result<Option<Installation>> {
     let Some(bin) = executable
         .parent()
         .filter(|p| p.file_name().is_some_and(|s| s == "bin"))
@@ -89,25 +101,23 @@ fn from_executable(executable: &Path) -> io::Result<Option<Installation>> {
                     "read {}: {error}; use --socket to select an explicit endpoint",
                     path.display()
                 ),
-            ));
+            )
+            .into());
         }
     };
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.mode() & 0o022 != 0 || metadata.len() > 64 * 1024 {
-        return Err(io::Error::other(
+    if !metadata.is_file() || metadata.mode() & 0o022 != 0 || metadata.len() > MAX_RECEIPT_BYTES {
+        return Err(Error::invalid(
             "invalid installation receipt: expected a regular file of at most 64 KiB, not writable by other users",
         ));
     }
 
-    let mut bytes = Vec::new();
-    file.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 64 * 1024 {
-        return Err(io::Error::other("installation receipt exceeds 64 KiB"));
-    }
-
-    let receipt: Receipt = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if receipt.schema_version != 1 {
-        return Err(io::Error::other("unsupported installation receipt version"));
+    let bytes = read_bounded(file, MAX_RECEIPT_BYTES)?;
+    let receipt: Receipt = serde_json::from_slice(&bytes).map_err(invalid_receipt)?;
+    if receipt.schema_version != RECEIPT_VERSION {
+        return Err(Error::unsupported(
+            "unsupported installation receipt version",
+        ));
     }
 
     if receipt
@@ -118,7 +128,7 @@ fn from_executable(executable: &Path) -> io::Result<Option<Installation>> {
         return Ok(None);
     }
 
-    let service: Service = serde_json::from_value(receipt.config).map_err(io::Error::other)?;
+    let service: Service = serde_json::from_value(receipt.config).map_err(invalid_receipt)?;
     if !service.socket.is_absolute()
         || !service.state_dir.is_absolute()
         || service.unit.len() > 109
@@ -133,7 +143,7 @@ fn from_executable(executable: &Path) -> io::Result<Option<Installation>> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
     {
-        return Err(io::Error::other(
+        return Err(Error::invalid(
             "invalid paths or service name in installation receipt",
         ));
     }
@@ -144,22 +154,24 @@ fn from_executable(executable: &Path) -> io::Result<Option<Installation>> {
     }))
 }
 
-pub(crate) fn local_socket() -> io::Result<PathBuf> {
-    Ok(current()?
-        .map(|i| i.service.socket)
-        .unwrap_or_else(|| DEFAULT_SOCKET.into()))
+fn invalid_receipt(error: serde_json::Error) -> Error {
+    Error::invalid("invalid installation receipt").with_source(error)
+}
+
+pub(crate) fn local_socket() -> Result<PathBuf> {
+    Ok(current()?.map_or_else(|| DEFAULT_SOCKET.into(), |i| i.service.socket))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn receipt(root: &Path, config: serde_json::Value) -> io::Result<PathBuf> {
+    fn receipt(root: &Path, config: serde_json::Value) -> Result<PathBuf> {
         let executable = root.join("releases").join("a".repeat(64)).join("bin/cell");
         std::fs::create_dir_all(
             executable
                 .parent()
-                .ok_or_else(|| io::Error::other("missing test bin"))?,
+                .ok_or_else(|| Error::internal("missing test bin"))?,
         )?;
         std::fs::write(
             root.join("installation.json"),
@@ -169,14 +181,14 @@ mod tests {
     }
 
     #[test]
-    fn test_installed_executable_uses_its_own_service_settings() -> io::Result<()> {
+    fn test_installed_executable_uses_its_own_service_settings() -> Result<()> {
         let root = tempfile::tempdir()?;
         let executable = receipt(
             root.path(),
             serde_json::json!({"user":true,"unit":"custom.service","state_dir":"/tmp/state","socket":"/tmp/state/api.sock","diagnostic_unjailed":true,"runtime":false}),
         )?;
-        let installation = from_executable(&executable)?
-            .ok_or_else(|| io::Error::other("installation missing"))?;
+        let installation =
+            from_executable(&executable)?.ok_or_else(|| Error::internal("installation missing"))?;
         assert_eq!(
             installation.service.socket,
             Path::new("/tmp/state/api.sock")
@@ -187,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn test_malformed_receipt_never_falls_back_to_a_different_daemon() -> io::Result<()> {
+    fn test_malformed_receipt_never_falls_back_to_a_different_daemon() -> Result<()> {
         let root = tempfile::tempdir()?;
         let executable = receipt(
             root.path(),
@@ -198,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn test_worker_installation_does_not_select_a_controller_socket() -> io::Result<()> {
+    fn test_worker_installation_does_not_select_a_controller_socket() -> Result<()> {
         let root = tempfile::tempdir()?;
         let executable = receipt(root.path(), serde_json::json!({"role":"worker"}))?;
         assert!(from_executable(&executable)?.is_none());

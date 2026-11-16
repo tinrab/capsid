@@ -5,6 +5,7 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Action, ApiState, NodeAction, peer};
@@ -233,12 +234,17 @@ pub(crate) async fn cluster_relays(
     Ok(Json(state.cluster.relays((*state.root).clone()).await?))
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Revocation {
+    pub revoked: NodeId,
+}
+
 pub(crate) async fn cluster_revoke(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Revocation>, Error> {
     state.cluster.revoke((*state.root).clone(), node).await?;
-    Ok(Json(serde_json::json!({"revoked":node})))
+    Ok(Json(Revocation { revoked: node }))
 }
 
 pub(crate) async fn cluster_recover(

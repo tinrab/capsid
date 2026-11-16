@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -139,10 +139,10 @@ pub(crate) async fn cancel_claim(
         .await
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Release {
-    expected_attempt: AttemptId,
+pub struct Release {
+    pub expected_attempt: AttemptId,
 }
 
 pub(crate) async fn release(

@@ -1,11 +1,15 @@
 mod acquire;
 mod controller;
 
-use std::{io, path::Path};
+use std::{
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+};
 
 use cell_image::MAX_SOURCE_BYTES;
-use cell_protocol::{ContentDigest, image::FailureCategory};
-use cell_registry::{Credentials, RegistryReference};
+use cell_protocol::{ContentDigest, image::FailureCategory, read_bounded};
+use cell_registry::{Credentials, RegistryOptions, RegistryReference};
 pub(crate) use controller::Controller;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -13,6 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     domain::{PendingReason, PreparationId, RequestId, Runtime},
+    error::{Error, Result},
     preparation::{Images, PreparationState},
     pruning::Roots,
     secrets::HostKey,
@@ -26,6 +31,8 @@ const SOURCE_LIMIT: u64 = MAX_SOURCE_BYTES;
 const MAX_ACQUISITIONS: usize = 2;
 const MAX_QUEUED: usize = 128;
 const MAX_PENDING_EVENTS: usize = 2;
+const MAX_ROOT_CERTIFICATES: usize = 16;
+const MAX_ROOT_CERTIFICATE_BYTES: u64 = 64 * 1024;
 
 pub(crate) const ACQUISITION_RESERVATION: Reservations = Reservations {
     memory_mib: 256,
@@ -64,6 +71,25 @@ pub enum PullState {
 
         category: FailureCategory,
     },
+}
+
+pub fn registry_options(
+    insecure_registries: Vec<String>,
+    root_certificates: &[PathBuf],
+) -> Result<RegistryOptions> {
+    if root_certificates.len() > MAX_ROOT_CERTIFICATES {
+        return Err(Error::invalid("at most 16 registry CA files are allowed"));
+    }
+
+    let root_certificates = root_certificates
+        .iter()
+        .map(|path| read_bounded(File::open(path)?, MAX_ROOT_CERTIFICATE_BYTES))
+        .collect::<io::Result<_>>()?;
+    Ok(RegistryOptions {
+        insecure_registries: insecure_registries.into_iter().collect(),
+        root_certificates,
+        ..RegistryOptions::default()
+    })
 }
 
 pub(crate) fn registry_login(
