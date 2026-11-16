@@ -54,8 +54,8 @@ fn image(
     Ok((id, object))
 }
 
-fn catalog(root: &Path) -> io::Result<ImageJobs> {
-    ImageJobs::open(
+fn catalog(root: &Path) -> io::Result<Images> {
+    Images::open(
         root.to_owned(),
         None,
         RuntimeMode::DiagnosticUnjailed,
@@ -106,7 +106,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
         ObservedState::Stopped { outcome: None },
     )?;
     let mut images = catalog(root.path())?;
-    let mut pruner = Pruner::open(root.path())?;
+    let mut pruner = Controller::open(root.path())?;
     let request = PruneRequest {
         request_id: RequestId::new(),
         all: true,
@@ -294,7 +294,7 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references()
     let (id, object) = image(root.path(), &cache)?;
     let store = ControllerStore::open(&root.path().controller_db())?;
     let mut images = catalog(root.path())?;
-    let pruner = Pruner::open(root.path())?;
+    let pruner = Controller::open(root.path())?;
     let prepared = prepare(
         root.path(),
         cache.lock()?,
@@ -324,7 +324,7 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references()
         None,
         WriterKind::Transfer,
     )?;
-    let mut reopened = Pruner::open(root.path())?;
+    let mut reopened = Controller::open(root.path())?;
     reopened.recover(&store, &mut images)?;
     assert!(
         root.path()

@@ -118,7 +118,8 @@ pub enum Commands {
 pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode> {
     match command {
         Commands::Controllers { json } => {
-            let status: cell::controllers::Status = client.get("/v1/cluster/controllers").await?;
+            let status: cell::cluster::ControllerStatus =
+                client.get("/v1/cluster/controllers").await?;
             if json {
                 crate::print_json(&status)?;
             } else {
@@ -144,7 +145,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             }
         }
         Commands::ControllerRemove { member } => {
-            let status: cell::controllers::Status = client
+            let status: cell::cluster::ControllerStatus = client
                 .post(&format!("/v1/cluster/controllers/{member}/remove"), &())
                 .await?;
             crate::print_json(&status)?;

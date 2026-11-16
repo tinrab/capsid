@@ -16,7 +16,7 @@ use crate::{
     host::StateLayout,
     image,
     management::{
-        self, Jobs,
+        self, Controller,
         remote::{self as protocol, Desired, Intent, Observation, State},
     },
     reason,
@@ -192,7 +192,7 @@ impl Session {
 }
 
 pub(crate) struct Coordinator {
-    jobs: Jobs,
+    jobs: Controller,
     owners: HashMap<AttemptId, Owner>,
     recovered: HashSet<AttemptId>,
 }
@@ -231,7 +231,7 @@ impl Coordinator {
     }
 
     pub(crate) fn open(worker: &Worker, journal: &WorkerJournal) -> Result<Self> {
-        let jobs = Jobs::open(
+        let jobs = Controller::open(
             &worker.root,
             worker.mode,
             worker.paths.clone(),

@@ -21,7 +21,7 @@ use super::{
     AuthorityEpoch, CONTROLLER, HISTORY_TABLE, Leadership, REGISTRY, Shared, StoreError, shared,
 };
 use crate::{
-    controllers::Status,
+    cluster::controllers::Status,
     domain::LedgerId,
     ledger::Commits,
     store::{authority::group::Proposal, schema},

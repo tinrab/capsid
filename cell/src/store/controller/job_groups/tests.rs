@@ -3,8 +3,8 @@ use crate::{host::StateLayout, store::NewInstance, workload::Kind};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn spec(name: &str) -> Result<job_group::Spec> {
-    Ok(job_group::Spec {
+fn spec(name: &str) -> Result<group::Spec> {
+    Ok(group::Spec {
         name: name.into(),
         concurrency: 4.try_into()?,
     })
@@ -250,7 +250,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     assert_eq!(store.find_job_group(retired.id)?.state, State::Removed);
     let tx = store.connection.write()?;
     let count = receipts::count(&tx, RequestKind::JobGroup)?;
-    for _ in count..job_group::MAX_REQUESTS as u64 - 2 {
+    for _ in count..group::MAX_REQUESTS as u64 - 2 {
         insert_receipt(
             &tx,
             RequestId::new(),
@@ -301,7 +301,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     assert_eq!(store.remove_job_group("batch", remove)?.id, group.id);
     assert_eq!(
         receipts::count(&store.connection, RequestKind::JobGroup)?,
-        job_group::MAX_REQUESTS as u64
+        group::MAX_REQUESTS as u64
     );
     Ok(())
 }
@@ -321,7 +321,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
     );
     let first = RequestId::new();
     store.remove_workload(&workload.id.to_string(), first)?;
-    for _ in 2..job_group::MAX_MEMBER_REQUESTS {
+    for _ in 2..group::MAX_MEMBER_REQUESTS {
         store.remove_workload(&workload.id.to_string(), RequestId::new())?;
     }
     assert!(
@@ -347,7 +347,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
             MEMBER_RECEIPTS,
             params![RequestKind::Workload, workload.id]
         )?,
-        job_group::MAX_MEMBER_REQUESTS as u64
+        group::MAX_MEMBER_REQUESTS as u64
     );
     Ok(())
 }
@@ -358,7 +358,7 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
     store.create_job_group(RequestId::new(), spec("batch")?)?;
     let first = RequestId::new();
     let original = store.submit_group_job("batch", first, job("first")?)?;
-    for index in 1..job_group::MAX_MEMBERS {
+    for index in 1..group::MAX_MEMBERS {
         store.submit_group_job("batch", RequestId::new(), job(&format!("member-{index}"))?)?;
     }
     let excess = RequestId::new();
@@ -368,10 +368,10 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
             .is_err()
     );
     assert!(receipts::get::<Request>(&store.connection, RequestKind::JobGroup, excess)?.is_none());
-    assert_eq!(store.list_workloads()?.len(), job_group::MAX_MEMBERS);
+    assert_eq!(store.list_workloads()?.len(), group::MAX_MEMBERS);
     assert_eq!(
         store.inspect_job_group("batch")?.members.len(),
-        job_group::MAX_MEMBERS
+        group::MAX_MEMBERS
     );
     assert_eq!(
         store.submit_group_job("batch", first, job("first")?)?,

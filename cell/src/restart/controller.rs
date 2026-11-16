@@ -3,25 +3,28 @@ use std::{collections::BTreeMap, path::Path};
 use super::{Decision, RESET_AFTER_MS, decision, delay_ms};
 use crate::{
     cluster::{placement_candidates, require_worker},
+    controller::Context,
     domain::{
         DesiredState, Instance, ObservedState, RequestId,
         restart::{BootTime, Control, Phase, Plan, Waiting},
     },
     error::{Category, Error, Result},
-    fault, host, management,
+    fault, management,
     placement::Candidate,
     reason,
     store::{ControllerStore, StoreError},
     worker::Worker,
 };
 
-pub(crate) fn poll(
-    root: &Path,
-    worker: &mut Worker,
-    store: &mut ControllerStore,
-    management: &management::Jobs,
-) -> Result<()> {
-    let now = host::boot_time()?;
+pub(crate) fn poll(context: &mut Context<'_>, management: &management::Controller) -> Result<()> {
+    let Context {
+        root,
+        store,
+        worker,
+        boot: now,
+        ..
+    } = context;
+    let root = *root;
     let instances = store.list_instances()?;
     if instances.iter().all(|instance| {
         instance.spec.restart.is_never() || instance.desired == DesiredState::Absent
@@ -34,7 +37,7 @@ pub(crate) fn poll(
             continue;
         }
 
-        advance(root, worker, store, management, instance, &now)?;
+        advance(root, worker, store, management, instance, now)?;
     }
     Ok(())
 }
@@ -96,7 +99,7 @@ fn advance(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
-    management: &management::Jobs,
+    management: &management::Controller,
     instance: &Instance,
     now: &BootTime,
 ) -> Result<()> {

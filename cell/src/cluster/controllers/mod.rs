@@ -1,5 +1,6 @@
 pub(crate) mod artifacts;
 mod connections;
+mod status;
 
 use std::{
     collections::BTreeMap,
@@ -11,6 +12,7 @@ use std::{
 use cell_raft::{Request, Response};
 use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
+pub use status::Status;
 use x509_parser::extensions::GeneralName;
 
 use super::{

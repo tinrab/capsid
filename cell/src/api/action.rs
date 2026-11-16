@@ -15,8 +15,7 @@ use crate::{
         grants::{OperationFilter, Request},
     },
     guest::GuestCall,
-    job::RetryRequest,
-    job_group::SubmitRequest,
+    job::{RetryRequest, group::SubmitRequest},
     ledger::{AppendRequest, SnapshotRequest},
     pool::ClaimRequest,
     preparation::ImportRequest,
@@ -292,7 +291,7 @@ impl WorkspaceAction {
 )]
 pub(crate) enum GroupAction {
     Create {
-        request: crate::job_group::CreateRequest,
+        request: crate::job::group::CreateRequest,
     },
 
     List,

@@ -1,13 +1,15 @@
 use rusqlite::{Transaction, params};
 
 use super::{
-    ControllerStore, Membership, StoreError, job_group, members, membership, next_order, ordinal,
-    records, save, workloads,
+    ControllerStore, Membership, StoreError, members, membership, next_order, ordinal, records,
+    save, workloads,
 };
 use crate::{
     domain::{DesiredState, Instance, JobRunId, ObservedState, restart::BootTime},
-    job::{Run, State as JobState},
-    job_group::{Group, State},
+    job::{
+        Run, State as JobState,
+        group::{self, Group, State},
+    },
     store::controller::jobs,
     workload::{Lifecycle, State as ReplicaState},
 };
@@ -144,7 +146,7 @@ fn dispatch(
         .map(|group| group.last_dispatch)
         .max()
         .unwrap_or(0);
-    for _ in 0..job_group::DISPATCH_BUDGET {
+    for _ in 0..group::DISPATCH_BUDGET {
         groups.sort_by_key(|group| (group.last_dispatch, group.id));
         let mut selection = None;
         for (index, group) in groups.iter().enumerate() {

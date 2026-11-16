@@ -7,7 +7,7 @@ use cell::{
         self, StateLayout,
         internal::{Invocation, Task},
     },
-    netns, preparation, publication, supervisor, volume_jobs,
+    netns, preparation, publication, supervisor, volume,
 };
 
 pub(crate) fn run(args: &[OsString]) -> io::Result<ExitCode> {
@@ -25,7 +25,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<ExitCode> {
         } => Ok(disk::run_formatter(
             state_dir, instance, attempt, staging, owner,
         )?),
-        Task::PrepareVolume { id } => volume_jobs::run_worker(state_dir, id),
+        Task::PrepareVolume { id } => Ok(volume::provision(state_dir, id)?),
         Task::PublishService { workload } => Ok(publication::run(state_dir, workload)?),
         Task::Supervise { attempt } => Ok(supervisor::run(state_dir, attempt)?),
         Task::NetworkGateway { attempt } => Ok(netns::run_gateway(state_dir, attempt)?),

@@ -8,9 +8,10 @@ use std::{
 
 use super::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window};
 use crate::{
+    controller::Context,
     domain::{DesiredState, ObservedState, restart::BootTime},
     error::{Error, Result},
-    host, publication, reason,
+    publication, reason,
     store::ControllerStore,
     workload::{PublicationTarget, State, Workload},
 };
@@ -18,12 +19,14 @@ use crate::{
 #[cfg(test)]
 mod zero;
 
-pub(crate) struct Runtime {
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+pub(crate) struct Controller {
     observer: uuid::Uuid,
     last_poll: Option<Instant>,
 }
 
-impl Runtime {
+impl Controller {
     pub(crate) fn new() -> Self {
         Self {
             observer: uuid::Uuid::new_v4(),
@@ -31,19 +34,19 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn poll(&mut self, root: &Path, store: &mut ControllerStore) -> Result<()> {
+    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         if self
             .last_poll
-            .is_some_and(|last| last.elapsed() < Duration::from_secs(1))
+            .is_some_and(|last| context.now.duration_since(last) < POLL_INTERVAL)
         {
             return Ok(());
         }
 
-        self.last_poll = Some(Instant::now());
-        let now = host::boot_time()?;
-        store.reconcile_queue_retirements(&now)?;
+        self.last_poll = Some(context.now);
+        let (root, store, now) = (context.root, &mut *context.store, &context.boot);
+        store.reconcile_queue_retirements(now)?;
         for control in store.list_autoscale_controls()? {
-            if let Err(error) = self.scale(root, store, control, &now) {
+            if let Err(error) = self.scale(root, store, control, now) {
                 eprintln!("service autoscaling: {error}");
             }
         }

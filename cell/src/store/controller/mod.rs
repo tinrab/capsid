@@ -49,7 +49,7 @@ use super::{
     AuthorityEpoch, Leadership, Resource, Selector, StoreError, authority, receipts, records,
 };
 use crate::{
-    controllers::Status,
+    cluster::controllers::Status,
     domain::{Instance, InstanceId, VolumeId},
     ledger::Commits,
     volume::Volume,

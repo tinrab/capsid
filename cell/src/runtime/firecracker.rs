@@ -22,7 +22,7 @@ use crate::{
     runtime,
     supervisor::{Purpose, RuntimeMode, SupervisorConfig},
     template::files,
-    volume_jobs,
+    volume,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,7 +222,7 @@ pub(crate) fn prepare(
 
     for (index, mount) in config.spec.mounts.iter().enumerate() {
         let name = format!("volume-{index}.ext4");
-        let backing = volume_jobs::directory(state, mount.volume).join("data.ext4");
+        let backing = volume::directory(state, mount.volume).join("data.ext4");
         if !fs::symlink_metadata(&backing)?.is_file() {
             return Err(Error::internal("volume backing is not a regular file"));
         }
@@ -304,7 +304,7 @@ pub(crate) fn flush(state: &Path, config: &SupervisorConfig) -> Result<()> {
     backing.sync_all()?;
     for mount in &config.spec.mounts {
         let file = File::from(rustix::fs::open(
-            volume_jobs::directory(state, mount.volume).join("data.ext4"),
+            volume::directory(state, mount.volume).join("data.ext4"),
             rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
             rustix::fs::Mode::empty(),
         )?);

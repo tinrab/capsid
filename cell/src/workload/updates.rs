@@ -1,416 +1,393 @@
-use std::{io, path::Path};
+use std::io;
 
-use super::{Replica, UpdatePhase, UpdateStrategy, Workload};
+use super::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload, infrastructure};
 use crate::{
-    domain::{DesiredState, ObservedState, OperationKind, RequestId},
-    error::Error,
+    controller::Context,
+    domain::{DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId},
+    error::{Category, Error, Result},
     fault, host,
     host::StateLayout,
     logs::{LogStream, RetainedLog},
-    management::Jobs,
-    reason,
+    management, reason,
     runs::RunState,
-    store::{ControllerStore, StoreError},
-    worker::{Worker, admission::Footprint},
+    worker::admission::Footprint,
 };
 
 pub(crate) fn remove_launch(
-    root: &Path,
-    worker: &Worker,
-    store: &mut ControllerStore,
+    context: &mut Context<'_>,
     request: RequestId,
     stop: RequestId,
     remove: RequestId,
-) -> Result<bool, Error> {
-    if let Some(creation) = store.get_creation(request)? {
+) -> Result<bool> {
+    if let Some(creation) = context.store.get_creation(request)? {
         let instance = creation.instance;
         match instance.observed {
             ObservedState::Removed => return Ok(true),
             _ if instance.desired == DesiredState::Absent => {}
             ObservedState::Stopped { .. } | ObservedState::Failed { .. } => {
-                if instance.worker.is_some() {
-                    if store.capture_remote_service_completion(&instance)? {
-                        store.service_request(instance.id, remove, OperationKind::Remove)?;
-                    }
-                    return Ok(false);
-                }
-
-                if !worker.instance_terminated(&instance)? {
-                    return Ok(false);
-                }
-
-                let directory = root.attempt(instance.attempt);
-                let read = |name: &str| -> io::Result<RetainedLog> {
-                    match host::read_json(&directory.join(name)) {
-                        Ok(value) => Ok(value),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                            Ok(Default::default())
-                        }
-                        Err(error) => Err(error),
-                    }
-                };
-                store.capture_service_completion(
-                    instance.id,
-                    instance.attempt,
-                    &read(LogStream::Application.file_name())?,
-                    &read(LogStream::Serial.file_name())?,
-                )?;
-                store.service_request(instance.id, remove, OperationKind::Remove)?;
+                remove_stopped(context, &instance, remove)?;
             }
             _ => {
-                store.service_request(instance.id, stop, OperationKind::Stop)?;
+                context
+                    .store
+                    .service_request(instance.id, stop, OperationKind::Stop)?;
             }
         }
         return Ok(false);
     }
 
-    if let Some(intent) = store.get_run_intent(request)?
+    if let Some(intent) = context.store.get_run_intent(request)?
         && matches!(intent.state, RunState::Pending { .. })
     {
-        store.cancel_run(request)?;
+        context.store.cancel_run(request)?;
     }
     Ok(true)
 }
 
+fn remove_stopped(context: &mut Context<'_>, instance: &Instance, remove: RequestId) -> Result<()> {
+    if instance.worker.is_some() {
+        if context.store.capture_remote_service_completion(instance)? {
+            context
+                .store
+                .service_request(instance.id, remove, OperationKind::Remove)?;
+        }
+        return Ok(());
+    }
+
+    if !context.worker.instance_terminated(instance)? {
+        return Ok(());
+    }
+
+    let directory = context.root.attempt(instance.attempt);
+    let read = |stream: LogStream| -> io::Result<RetainedLog> {
+        match host::read_json(&directory.join(stream.file_name())) {
+            Ok(value) => Ok(value),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(RetainedLog::default()),
+            Err(error) => Err(error),
+        }
+    };
+    context.store.capture_service_completion(
+        instance.id,
+        instance.attempt,
+        &read(LogStream::Application)?,
+        &read(LogStream::Serial)?,
+    )?;
+    context
+        .store
+        .service_request(instance.id, remove, OperationKind::Remove)?;
+    Ok(())
+}
+
+struct Update<'a> {
+    workload: &'a Workload,
+    replica: &'a Replica,
+    rollout: &'a Rollout,
+}
+
+impl Update<'_> {
+    fn enter(
+        &self,
+        context: &mut Context<'_>,
+        phase: UpdatePhase,
+        promote: Option<InstanceId>,
+    ) -> Result<()> {
+        context.store.advance_rollout(
+            self.workload.id,
+            self.replica.id,
+            self.rollout,
+            phase,
+            promote,
+        )?;
+        Ok(())
+    }
+
+    fn blocked(&self, context: &Context<'_>, point: &str) -> Result<bool> {
+        Ok(fault::run_blocked(
+            context.root,
+            point,
+            self.rollout.selection.run_request,
+        )?)
+    }
+
+    fn start(&self, context: &mut Context<'_>) -> Result<()> {
+        let deadline = context.boot.after(self.rollout.settings.ready_timeout_ms);
+        self.enter(context, UpdatePhase::Starting { deadline }, None)
+    }
+}
+
 pub(crate) fn poll(
-    root: &Path,
-    worker: &mut Worker,
-    store: &mut ControllerStore,
-    management: &Jobs,
+    context: &mut Context<'_>,
+    management: &management::Controller,
     workload: &Workload,
     replica: &Replica,
-) -> Result<(), Error> {
+) -> Result<()> {
     let Some(rollout) = &replica.rollout else {
         return Ok(());
     };
-    let next =
-        advance(root, worker, store, management, workload, replica).map_err(|error| match error {
-            Error::Store(StoreError::Busy(reason)) => {
-                Error::Io(io::Error::new(io::ErrorKind::WouldBlock, reason))
-            }
-            other => other,
-        });
-    match next {
-        Err(Error::Store(
-            error @ (StoreError::Sqlite(_)
-            | StoreError::Json(_)
-            | StoreError::Io(_)
-            | StoreError::Authority(_)),
-        )) => Err(error.into()),
-        Err(Error::Io(error))
-            if error.kind() == io::ErrorKind::WouldBlock
-                && matches!(rollout.phase, UpdatePhase::Preparing { .. }) =>
-        {
-            store.advance_rollout(
-                workload.id,
-                replica.id,
-                rollout,
-                UpdatePhase::Preparing {
-                    blocked: Some(reason::of(&error)),
-                },
-                None,
-            )?;
-            Ok(())
+    let update = Update {
+        workload,
+        replica,
+        rollout,
+    };
+    let Err(error) = advance(context, management, &update) else {
+        return Ok(());
+    };
+    if infrastructure(&error) {
+        return Err(error);
+    }
+
+    match &rollout.phase {
+        UpdatePhase::Preparing { .. } if error.category() == Category::Busy => {
+            let blocked = Some(reason::of(&error));
+            update.enter(context, UpdatePhase::Preparing { blocked }, None)
         }
-        Err(error)
-            if matches!(
-                rollout.phase,
-                UpdatePhase::Retiring | UpdatePhase::Aborting { .. }
-            ) =>
-        {
-            Err(error)
+        UpdatePhase::Retiring | UpdatePhase::Aborting { .. } => Err(error),
+        _ => {
+            let reason = reason::of(&error);
+            update.enter(context, UpdatePhase::Aborting { reason }, None)
         }
-        Err(error) => {
-            store.advance_rollout(
-                workload.id,
-                replica.id,
-                rollout,
-                UpdatePhase::Aborting {
-                    reason: reason::of(&error),
-                },
-                None,
-            )?;
-            Ok(())
-        }
-        value => value,
     }
 }
 
 fn advance(
-    root: &Path,
-    worker: &mut Worker,
-    store: &mut ControllerStore,
-    management: &Jobs,
-    workload: &Workload,
-    replica: &Replica,
-) -> Result<(), Error> {
-    let Some(rollout) = &replica.rollout else {
-        return Ok(());
-    };
-    let now = host::boot_time()?;
-    let candidate = store
+    context: &mut Context<'_>,
+    management: &management::Controller,
+    update: &Update<'_>,
+) -> Result<()> {
+    let rollout = update.rollout;
+    let candidate = context
+        .store
         .get_creation(rollout.selection.run_request)?
         .map(|value| value.instance);
-    let old = store.find_instance(rollout.previous_instance)?;
+    let old = context.store.find_instance(rollout.previous_instance)?;
     if matches!(
         rollout.phase,
         UpdatePhase::Preparing { .. } | UpdatePhase::Starting { .. }
-    ) && store.manually_stopped(&old)?
+    ) && context.store.manually_stopped(&old)?
     {
-        return Err(
-            io::Error::other("serving instance was manually stopped during rollout").into(),
-        );
+        return Err(Error::conflict(
+            "serving instance was manually stopped during rollout",
+        ));
     }
 
     match &rollout.phase {
-        UpdatePhase::Preparing { .. } => {
-            if fault::run_blocked(root, "rollout_accepted", rollout.selection.run_request)? {
-                return Ok(());
-            }
-
-            if let Some(_candidate) = &candidate {
-                store.advance_rollout(
-                    workload.id,
-                    replica.id,
-                    rollout,
-                    UpdatePhase::Starting {
-                        deadline: now.after(rollout.settings.ready_timeout_ms),
-                    },
-                    None,
-                )?;
-                return Ok(());
-            }
-
-            if rollout.settings.strategy == UpdateStrategy::StopBeforeStart {
-                store.service_request(old.id, rollout.stop, OperationKind::Stop)?;
-                if !matches!(
-                    old.observed,
-                    ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-                ) {
-                    return Ok(());
-                }
-
-                let terminated = if old.worker.is_some() {
-                    store.remote_restart_ready(&old)?
-                } else {
-                    worker.instance_terminated(&old)?
-                };
-                if !terminated || management.busy(old.id) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "previous execution or management VM still owns exclusive storage",
-                    )
-                    .into());
-                }
-            }
-
-            let revision = store.find_workload_revision(rollout.selection.revision)?;
-            if fault::run_blocked(root, "rollout_capacity", rollout.selection.run_request)? {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "insufficient replacement capacity (injected)",
-                )
-                .into());
-            }
-
-            if matches!(revision.spec.placement, super::Placement::Local) {
-                worker.admit_replacement(
-                    Footprint::from(&revision.spec.launch),
-                    &store.list_instances()?,
-                )?;
-            }
-
-            store.request_revision_source(revision.id)?;
-            if fault::run_blocked(root, "rollout_before_create", rollout.selection.run_request)? {
-                return Ok(());
-            }
-            match super::sources::launch(
-                root,
-                worker,
-                store,
-                &revision,
-                rollout.selection.run_request,
-                true,
-                &workload.replica_environment(replica),
-            )? {
-                Some(_) => store.advance_rollout(
-                    workload.id,
-                    replica.id,
-                    rollout,
-                    UpdatePhase::Starting {
-                        deadline: now.after(rollout.settings.ready_timeout_ms),
-                    },
-                    None,
-                )?,
-                None => {
-                    if !matches!(rollout.phase, UpdatePhase::Preparing { blocked: None }) {
-                        store.advance_rollout(
-                            workload.id,
-                            replica.id,
-                            rollout,
-                            UpdatePhase::Preparing { blocked: None },
-                            None,
-                        )?;
-                    }
-                }
-            }
-        }
+        UpdatePhase::Preparing { .. } => prepare(context, management, update, candidate, &old),
         UpdatePhase::Starting { deadline } => {
-            if fault::run_blocked(root, "rollout_created", rollout.selection.run_request)? {
+            if update.blocked(context, "rollout_created")? {
                 return Ok(());
             }
 
             let candidate =
-                candidate.ok_or_else(|| io::Error::other("candidate instance disappeared"))?;
-            if deadline.boot_id != now.boot_id || deadline.reached_by(&now) {
-                return Err(io::Error::other(format!(
+                candidate.ok_or_else(|| Error::internal("candidate instance disappeared"))?;
+            if deadline.boot_id != context.boot.boot_id || deadline.reached_by(&context.boot) {
+                return Err(Error::timed_out(format!(
                     "candidate startup/readiness deadline expired; {}",
                     candidate.observed
-                ))
-                .into());
+                )));
             }
+
             if candidate.serves_traffic() {
-                if fault::run_blocked(root, "rollout_ready", rollout.selection.run_request)? {
+                if update.blocked(context, "rollout_ready")? {
                     return Ok(());
                 }
 
-                store.advance_rollout(
-                    workload.id,
-                    replica.id,
-                    rollout,
-                    UpdatePhase::Switching,
-                    Some(candidate.id),
-                )?;
-            } else if matches!(
+                return update.enter(context, UpdatePhase::Switching, Some(candidate.id));
+            }
+
+            if matches!(
                 candidate.observed,
                 ObservedState::Failed { .. }
                     | ObservedState::Stopped { .. }
                     | ObservedState::Unknown { .. }
             ) {
-                return Err(io::Error::other(format!(
+                return Err(Error::conflict(format!(
                     "candidate failed readiness or startup: {:?}",
                     candidate.observed
-                ))
-                .into());
+                )));
             }
+            Ok(())
         }
         UpdatePhase::Switching | UpdatePhase::Draining { .. } => {
-            if fault::run_blocked(root, "rollout_promoted", rollout.selection.run_request)? {
-                return Ok(());
-            }
-
-            let candidate =
-                candidate.ok_or_else(|| io::Error::other("promoted candidate disappeared"))?;
-            if store.manually_stopped(&candidate)? {
-                store.advance_rollout(
-                    workload.id,
-                    replica.id,
-                    rollout,
-                    UpdatePhase::Retiring,
-                    None,
-                )?;
-                return Ok(());
-            }
-
-            if !candidate.serves_traffic() {
-                return Err(io::Error::other(
-                    "promoted candidate lost readiness before retirement",
-                )
-                .into());
-            }
-
-            let revision = store.find_workload_revision(rollout.selection.revision)?;
-            if !revision.spec.launch.published_ports.is_empty() {
-                let Some(publication) = crate::publication::acknowledged(root, workload.id)? else {
-                    return Ok(());
-                };
-                if !publication.targets.iter().any(|target| {
-                    target.revision == rollout.selection.revision
-                        && target.instance == candidate.id
-                        && target.attempt == candidate.attempt
-                }) || publication
-                    .targets
-                    .iter()
-                    .any(|target| target.instance == old.id)
-                {
-                    return Ok(());
-                }
-                if let UpdatePhase::Draining { deadline } = &rollout.phase
-                    && deadline.boot_id == now.boot_id
-                    && !deadline.reached_by(&now)
-                    && publication
-                        .connections
-                        .get(&old.attempt)
-                        .is_some_and(|count| *count > 0)
-                {
-                    return Ok(());
-                }
-            }
-            if matches!(rollout.phase, UpdatePhase::Switching) {
-                store.advance_rollout(
-                    workload.id,
-                    replica.id,
-                    rollout,
-                    UpdatePhase::Draining {
-                        deadline: now.after(rollout.settings.drain_timeout_ms),
-                    },
-                    None,
-                )?;
-            } else {
-                store.advance_rollout(
-                    workload.id,
-                    replica.id,
-                    rollout,
-                    UpdatePhase::Retiring,
-                    None,
-                )?;
-            }
+            switch(context, update, candidate, &old)
         }
         UpdatePhase::Retiring => {
-            if fault::run_blocked(root, "rollout_retiring", rollout.selection.run_request)? {
+            if update.blocked(context, "rollout_retiring")?
+                || !remove_launch(
+                    context,
+                    rollout.previous.run_request,
+                    rollout.stop,
+                    rollout.remove,
+                )?
+            {
                 return Ok(());
             }
-            if remove_launch(
-                root,
-                worker,
-                store,
-                rollout.previous.run_request,
-                rollout.stop,
-                rollout.remove,
-            )? {
-                store.advance_rollout(
-                    workload.id,
-                    replica.id,
-                    rollout,
-                    UpdatePhase::Succeeded,
-                    None,
-                )?;
-            }
+            update.enter(context, UpdatePhase::Succeeded, None)
         }
         UpdatePhase::Aborting { reason } => {
-            if fault::run_blocked(root, "rollout_aborting", rollout.selection.run_request)? {
+            if update.blocked(context, "rollout_aborting")?
+                || !remove_launch(
+                    context,
+                    rollout.selection.run_request,
+                    rollout.cancel_stop,
+                    rollout.cancel_remove,
+                )?
+            {
                 return Ok(());
             }
-            if remove_launch(
-                root,
-                worker,
-                store,
-                rollout.selection.run_request,
-                rollout.cancel_stop,
-                rollout.cancel_remove,
-            )? {
-                store.advance_rollout(
-                    workload.id,
-                    replica.id,
-                    rollout,
-                    UpdatePhase::Failed {
-                        reason: reason.clone(),
-                    },
-                    None,
-                )?;
-            }
+
+            let reason = reason.clone();
+            update.enter(context, UpdatePhase::Failed { reason }, None)
         }
-        UpdatePhase::Succeeded | UpdatePhase::Failed { .. } => {}
+        UpdatePhase::Succeeded | UpdatePhase::Failed { .. } => Ok(()),
     }
-    Ok(())
+}
+
+fn prepare(
+    context: &mut Context<'_>,
+    management: &management::Controller,
+    update: &Update<'_>,
+    candidate: Option<Instance>,
+    old: &Instance,
+) -> Result<()> {
+    let rollout = update.rollout;
+    if update.blocked(context, "rollout_accepted")? {
+        return Ok(());
+    }
+
+    if candidate.is_some() {
+        return update.start(context);
+    }
+
+    if rollout.settings.strategy == UpdateStrategy::StopBeforeStart {
+        context
+            .store
+            .service_request(old.id, rollout.stop, OperationKind::Stop)?;
+        if !matches!(
+            old.observed,
+            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+        ) {
+            return Ok(());
+        }
+
+        let terminated = if old.worker.is_some() {
+            context.store.remote_restart_ready(old)?
+        } else {
+            context.worker.instance_terminated(old)?
+        };
+        if !terminated || management.busy(old.id) {
+            return Err(Error::busy(
+                "previous execution or management VM still owns exclusive storage",
+            ));
+        }
+    }
+
+    let revision = context
+        .store
+        .find_workload_revision(rollout.selection.revision)?;
+    if update.blocked(context, "rollout_capacity")? {
+        return Err(Error::busy("insufficient replacement capacity (injected)"));
+    }
+
+    if matches!(revision.spec.placement, Placement::Local) {
+        let instances = context.store.list_instances()?;
+        context
+            .worker
+            .admit_replacement(Footprint::from(&revision.spec.launch), &instances)?;
+    }
+
+    context.store.request_revision_source(revision.id)?;
+    if update.blocked(context, "rollout_before_create")? {
+        return Ok(());
+    }
+
+    let environment = update.workload.replica_environment(update.replica);
+    let launched = super::sources::launch(
+        context,
+        &revision,
+        rollout.selection.run_request,
+        true,
+        &environment,
+    )?;
+    if launched.is_some() {
+        update.start(context)
+    } else if matches!(rollout.phase, UpdatePhase::Preparing { blocked: None }) {
+        Ok(())
+    } else {
+        update.enter(context, UpdatePhase::Preparing { blocked: None }, None)
+    }
+}
+
+fn switch(
+    context: &mut Context<'_>,
+    update: &Update<'_>,
+    candidate: Option<Instance>,
+    old: &Instance,
+) -> Result<()> {
+    let rollout = update.rollout;
+    if update.blocked(context, "rollout_promoted")? {
+        return Ok(());
+    }
+
+    let candidate = candidate.ok_or_else(|| Error::internal("promoted candidate disappeared"))?;
+    if context.store.manually_stopped(&candidate)? {
+        return update.enter(context, UpdatePhase::Retiring, None);
+    }
+
+    if !candidate.serves_traffic() {
+        return Err(Error::conflict(
+            "promoted candidate lost readiness before retirement",
+        ));
+    }
+
+    if !traffic_moved(context, update, &candidate, old)? {
+        return Ok(());
+    }
+
+    if matches!(rollout.phase, UpdatePhase::Switching) {
+        let deadline = context.boot.after(rollout.settings.drain_timeout_ms);
+        update.enter(context, UpdatePhase::Draining { deadline }, None)
+    } else {
+        update.enter(context, UpdatePhase::Retiring, None)
+    }
+}
+
+fn traffic_moved(
+    context: &Context<'_>,
+    update: &Update<'_>,
+    candidate: &Instance,
+    old: &Instance,
+) -> Result<bool> {
+    let rollout = update.rollout;
+    let revision = context
+        .store
+        .find_workload_revision(rollout.selection.revision)?;
+    if revision.spec.launch.published_ports.is_empty() {
+        return Ok(true);
+    }
+
+    let Some(publication) = crate::publication::acknowledged(context.root, update.workload.id)?
+    else {
+        return Ok(false);
+    };
+    let promoted = publication.targets.iter().any(|target| {
+        target.revision == rollout.selection.revision
+            && target.instance == candidate.id
+            && target.attempt == candidate.attempt
+    });
+    if !promoted
+        || publication
+            .targets
+            .iter()
+            .any(|target| target.instance == old.id)
+    {
+        return Ok(false);
+    }
+
+    let draining = matches!(&rollout.phase, UpdatePhase::Draining { deadline }
+        if deadline.boot_id == context.boot.boot_id && !deadline.reached_by(&context.boot));
+    let connected = publication
+        .connections
+        .get(&old.attempt)
+        .is_some_and(|count| *count > 0);
+    Ok(!(draining && connected))
 }

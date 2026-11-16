@@ -17,6 +17,7 @@ use crate::{
     job::{Run, Settings},
     node,
     runs::{RunSource, RunStage},
+    store::StoreError,
 };
 
 pub const MAX_WORKLOADS: usize = 128;
@@ -634,7 +635,20 @@ pub struct ReplicaInspection {
     pub acquisition: Option<Acquisition>,
 }
 
-pub(crate) mod runtime;
+// Store infrastructure failures are retried by the next poll instead of failing a replica.
+fn infrastructure(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Store(
+            StoreError::Sqlite(_)
+                | StoreError::Json(_)
+                | StoreError::Io(_)
+                | StoreError::Authority(_)
+        )
+    )
+}
+
+pub(crate) mod controller;
 pub(crate) mod sources;
 pub(crate) mod updates;
 

@@ -12,7 +12,7 @@ use crate::{
     error::{Error, Result},
     logs::{LogStream, local},
     store::ControllerStore,
-    workload::{Workload, runtime::inspect},
+    workload::{Workload, controller::inspect},
 };
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);

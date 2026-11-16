@@ -173,7 +173,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
             active: 0,
         });
     }
-    let observe = |runtime: &Runtime,
+    let observe = |runtime: &Controller,
                    store: &mut ControllerStore,
                    millis|
      -> Result<(), Box<dyn std::error::Error>> {
@@ -181,7 +181,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
         runtime.scale(root.path(), store, control, &time(millis))?;
         Ok(())
     };
-    let runtime = Runtime::new();
+    let runtime = Controller::new();
     observe(&runtime, &mut store, 0)?;
     let authority = store
         .put_autoscale_queue(
@@ -228,7 +228,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     report.sequence += 1;
     store.report_autoscale_queue("workers", &report, &time(3000))?;
     observe(&runtime, &mut store, 3000)?;
-    let restarted = Runtime::new();
+    let restarted = Controller::new();
     observe(&restarted, &mut store, 4000)?;
     assert!(matches!(
         store

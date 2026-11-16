@@ -15,7 +15,10 @@ use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 use super::{State, Workspace};
 use crate::{
     cluster::attachments::{self, Access, Broker, Operation, Target},
+    controller::Context,
     domain::{AttemptId, Instance, NodeId, WorkspaceId},
+    error::Result,
+    fault,
     node::Capability,
     runtime::Channel,
     store::ControllerStore,
@@ -23,6 +26,7 @@ use crate::{
 
 const CAPACITY: usize = 2;
 const RETRY_DELAY: Duration = Duration::from_millis(500);
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(9);
 
 mod grants;
 mod mounts;
@@ -48,21 +52,21 @@ struct Pending {
     task: JoinHandle<()>,
 }
 
-pub(crate) struct Jobs {
+pub(crate) struct Controller {
     handle: Handle,
     broker: Arc<Broker>,
     pending: BTreeMap<WorkspaceId, Pending>,
     retry: BTreeMap<WorkspaceId, Instant>,
     cursor: usize,
-    grants: grants::Jobs,
-    mounts: mounts::Jobs,
+    grants: grants::Controller,
+    mounts: mounts::Controller,
 }
 
-impl Jobs {
+impl Controller {
     pub(crate) fn new(handle: Handle, broker: Arc<Broker>) -> Self {
         Self {
-            grants: grants::Jobs::new(handle.clone(), Arc::clone(&broker)),
-            mounts: mounts::Jobs::new(handle.clone(), Arc::clone(&broker)),
+            grants: grants::Controller::new(handle.clone(), Arc::clone(&broker)),
+            mounts: mounts::Controller::new(handle.clone(), Arc::clone(&broker)),
             handle,
             broker,
             pending: BTreeMap::new(),
@@ -71,14 +75,32 @@ impl Jobs {
         }
     }
 
-    pub(crate) fn poll(
-        &mut self,
-        root: &Path,
-        store: &mut ControllerStore,
-        worker: &crate::worker::Worker,
-    ) -> io::Result<()> {
-        self.grants.poll(root, store, worker)?;
-        self.mounts.poll(root, store)?;
+    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+        self.grants.poll(context)?;
+        self.mounts.poll(context)?;
+        self.collect(context)?;
+        let values = context.store.list_workspaces()?;
+        if values.is_empty() {
+            return Ok(());
+        }
+
+        let start = self.cursor % values.len();
+        for index in 0..values.len() {
+            if self.pending.len() >= CAPACITY {
+                break;
+            }
+
+            let position = (start + index) % values.len();
+            let workspace = &values[position];
+            if self.ready(context, workspace) {
+                self.cursor = position + 1;
+                self.start(context, workspace)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn collect(&mut self, context: &mut Context<'_>) -> Result<()> {
         let completed: Vec<_> = self
             .pending
             .iter()
@@ -95,87 +117,58 @@ impl Jobs {
                 .and_then(|value| value);
             // The task has already ended; cancelling its handle cannot detach I/O.
             job.task.abort();
-            match result.and_then(|result| apply(store, &job.work, result)) {
-                Ok(()) => {}
-                Err(error) => {
-                    store.block_workspace(
-                        id,
-                        &job.work.workspace.state,
-                        job.work.attempt,
-                        error.to_string(),
-                    )?;
-                    self.retry.insert(id, Instant::now() + RETRY_DELAY);
-                }
+            if let Err(error) = result.and_then(|result| apply(context.store, &job.work, result)) {
+                context.store.block_workspace(
+                    id,
+                    &job.work.workspace.state,
+                    job.work.attempt,
+                    error.to_string(),
+                )?;
+                self.retry.insert(id, context.now + RETRY_DELAY);
             }
         }
+        Ok(())
+    }
 
-        let values = store.list_workspaces()?;
-        if values.is_empty() {
-            return Ok(());
-        }
+    fn ready(&self, context: &Context<'_>, workspace: &Workspace) -> bool {
+        matches!(workspace.state, State::Creating | State::Deleting { .. })
+            && !self.pending.contains_key(&workspace.id)
+            && self
+                .retry
+                .get(&workspace.id)
+                .is_none_or(|until| context.now >= *until)
+            && !self
+                .pending
+                .values()
+                .any(|job| job.work.workspace.storage == workspace.storage)
+    }
 
-        let start = self.cursor % values.len();
-        for index in 0..values.len() {
-            if self.pending.len() >= CAPACITY {
-                break;
+    fn start(&mut self, context: &mut Context<'_>, workspace: &Workspace) -> Result<()> {
+        let instance = context.store.find_instance(workspace.storage)?;
+        let route = match select_route(context.root, context.store, &instance) {
+            Ok(route) => route,
+            Err(error) => {
+                context.store.block_workspace(
+                    workspace.id,
+                    &workspace.state,
+                    instance.attempt,
+                    error.to_string(),
+                )?;
+                self.retry.insert(workspace.id, context.now + RETRY_DELAY);
+                return Ok(());
             }
-
-            let position = (start + index) % values.len();
-            let workspace = &values[position];
-            if !matches!(workspace.state, State::Creating | State::Deleting { .. })
-                || self.pending.contains_key(&workspace.id)
-                || self
-                    .retry
-                    .get(&workspace.id)
-                    .is_some_and(|until| Instant::now() < *until)
-                || self
-                    .pending
-                    .values()
-                    .any(|job| job.work.workspace.storage == workspace.storage)
-            {
-                continue;
-            }
-
-            self.cursor = position + 1;
-            let instance = store.find_instance(workspace.storage)?;
-            let selected = select_route(root, store, &instance);
-            let route = match selected {
-                Ok(route) => route,
-                Err(error) => {
-                    store.block_workspace(
-                        workspace.id,
-                        &workspace.state,
-                        instance.attempt,
-                        error.to_string(),
-                    )?;
-                    self.retry
-                        .insert(workspace.id, Instant::now() + RETRY_DELAY);
-                    continue;
-                }
-            };
-            let work = Work {
-                workspace: workspace.clone(),
-                attempt: instance.attempt,
-                route,
-            };
-            let (reply, result) = oneshot::channel();
-            let selected = work.clone();
-            let broker = Arc::clone(&self.broker);
-            let directory = root.to_owned();
-            let task = self.handle.spawn(async move {
-                let result = tokio::time::timeout(Duration::from_secs(9), async {
-                    let result = perform(&selected, broker).await?;
-                    if !matches!(result, StorageResult::Error { .. }) {
-                        let name = if selected.workspace.state == State::Creating {
-                            "workspace_create_reply"
-                        } else {
-                            "workspace_delete_reply"
-                        };
-                        crate::fault::reply(&directory, name, &selected.workspace.id.to_string())
-                            .await?;
-                    }
-                    Ok(result)
-                })
+        };
+        let work = Work {
+            workspace: workspace.clone(),
+            attempt: instance.attempt,
+            route,
+        };
+        let (reply, result) = oneshot::channel();
+        let selected = work.clone();
+        let broker = Arc::clone(&self.broker);
+        let directory = context.root.to_owned();
+        let task = self.handle.spawn(async move {
+            let result = tokio::time::timeout(RESPONSE_TIMEOUT, run(&selected, broker, &directory))
                 .await
                 .map_err(|_| {
                     io::Error::new(
@@ -184,16 +177,28 @@ impl Jobs {
                     )
                 })
                 .and_then(|value| value);
-                let _ = reply.send(result);
-            });
-            self.pending
-                .insert(workspace.id, Pending { work, result, task });
-        }
+            let _ = reply.send(result);
+        });
+        self.pending
+            .insert(workspace.id, Pending { work, result, task });
         Ok(())
     }
 }
 
-impl Drop for Jobs {
+async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> io::Result<StorageResult> {
+    let result = perform(work, broker).await?;
+    if !matches!(result, StorageResult::Error { .. }) {
+        let name = if work.workspace.state == State::Creating {
+            "workspace_create_reply"
+        } else {
+            "workspace_delete_reply"
+        };
+        fault::reply(root, name, &work.workspace.id.to_string()).await?;
+    }
+    Ok(result)
+}
+
+impl Drop for Controller {
     fn drop(&mut self) {
         for job in self.pending.values() {
             job.task.abort();

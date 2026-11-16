@@ -3,7 +3,7 @@ use std::num::NonZeroU16;
 use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec, workspace};
 use crate::{
     domain::{self, Resources},
-    job_group::Spec,
+    job::group::Spec,
     store::NewInstance,
     workload::State,
 };

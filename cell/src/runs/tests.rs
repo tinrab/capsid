@@ -44,14 +44,14 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             RuntimeMode::DiagnosticUnjailed,
             paths.clone(),
         ))?;
-        let images = ImageJobs::open(
+        let images = Images::open(
             root.to_owned(),
             None,
             RuntimeMode::DiagnosticUnjailed,
             paths,
             Default::default(),
         )?;
-        let mut pulls = PullJobs::open(root, Default::default())?;
+        let mut pulls = pull::Controller::open(root, Default::default())?;
         let mut store = ControllerStore::open(&root.controller_db())?;
         ArtifactCache::configure(root, None)?;
         let image = "a".repeat(64);
@@ -102,7 +102,11 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             "UPDATE preparations SET record=?1 WHERE id=?2",
             rusqlite::params![serde_json::to_string(&preparation)?, id.to_string()],
         )?;
-        poll(root, &mut worker, &mut store, &images, &mut pulls)?;
+        poll(
+            &mut Context::create(root, &mut store, &mut worker)?,
+            &images,
+            &mut pulls,
+        )?;
         let retained = store
             .get_run_intent(request)?
             .ok_or("missing waiting image run")?;
@@ -135,7 +139,11 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             RunResponse::Pending(_)
         ));
         worker.reserve_auxiliary(Some(Reservations::default()));
-        poll(root, &mut worker, &mut store, &images, &mut pulls)?;
+        poll(
+            &mut Context::create(root, &mut store, &mut worker)?,
+            &images,
+            &mut pulls,
+        )?;
         if target.is_some() {
             assert!(
                 store.get_creation(request)?.is_none(),
@@ -148,7 +156,11 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             assert_eq!(retained.source, RunSource::Preparation { preparation: id });
             assert!(store.get_creation(cancelled)?.is_none());
             cancel(&mut store, request)?;
-            poll(root, &mut worker, &mut store, &images, &mut pulls)?;
+            poll(
+                &mut Context::create(root, &mut store, &mut worker)?,
+                &images,
+                &mut pulls,
+            )?;
             assert!(store.list_instances()?.is_empty());
             continue;
         }
@@ -194,14 +206,14 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
         RuntimeMode::DiagnosticUnjailed,
         paths.clone(),
     ))?;
-    let images = ImageJobs::open(
+    let images = Images::open(
         root.as_path().to_owned(),
         None,
         RuntimeMode::DiagnosticUnjailed,
         paths,
         Default::default(),
     )?;
-    let mut pulls = PullJobs::open(root.as_path(), Default::default())?;
+    let mut pulls = pull::Controller::open(root.as_path(), Default::default())?;
     let path = root.as_path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -262,10 +274,18 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
         memory_mib: crate::worker::admission::host_memory()?.total_mib,
         disk_bytes: 0,
     }));
-    poll(root.as_path(), &mut worker, &mut store, &images, &mut pulls)?;
+    poll(
+        &mut Context::create(root.as_path(), &mut store, &mut worker)?,
+        &images,
+        &mut pulls,
+    )?;
     drop(store);
     let mut store = ControllerStore::open(&path)?;
-    poll(root.as_path(), &mut worker, &mut store, &images, &mut pulls)?;
+    poll(
+        &mut Context::create(root.as_path(), &mut store, &mut worker)?,
+        &images,
+        &mut pulls,
+    )?;
     let intent = store
         .get_run_intent(request)?
         .ok_or("missing pending clone")?;

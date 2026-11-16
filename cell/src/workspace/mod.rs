@@ -1,9 +1,10 @@
+pub(crate) mod controller;
 pub(crate) mod data;
 pub(crate) mod gateway;
-pub(crate) mod runtime;
 pub(crate) mod storage;
 
 pub use cell_protocol::workspace::{Access, Quota};
+pub(crate) use controller::Controller;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{

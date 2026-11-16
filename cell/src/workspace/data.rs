@@ -136,7 +136,7 @@ pub(crate) fn select(
     };
     Ok(Plan {
         destination,
-        authority: super::runtime::grant_spec(&attachment, storage.attempt),
+        authority: super::controller::grant_spec(&attachment, storage.attempt),
     })
 }
 

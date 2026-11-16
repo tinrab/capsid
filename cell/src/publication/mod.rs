@@ -25,6 +25,7 @@ use self::{
 };
 use crate::{
     cluster::{self, ingress::Remote, proxy::routes},
+    controller::Context,
     domain::{Instance, InstanceId, ProcessIdentity, PublishedPort, WorkloadId, restart::BootTime},
     error::{Error, Result},
     fault,
@@ -243,14 +244,14 @@ pub(crate) fn withdrawn(
     Ok(stopped(root, id)?.then_some(publication))
 }
 
-pub(crate) struct Jobs {
+pub(crate) struct Controller {
     root: PathBuf,
     cell: PathBuf,
     children: Vec<Child>,
     retries: HashMap<WorkloadId, Instant>,
 }
 
-impl Jobs {
+impl Controller {
     pub fn open(root: &Path, cell: PathBuf) -> Result<Self> {
         host::private_directory(&root.join("publishers"))?;
         Ok(Self {
@@ -261,7 +262,8 @@ impl Jobs {
         })
     }
 
-    pub fn poll(&mut self, store: &mut ControllerStore) -> Result<()> {
+    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+        let store = &mut *context.store;
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
         let workloads = store.list_workloads()?;

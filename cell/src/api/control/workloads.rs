@@ -6,7 +6,7 @@ use crate::{
     error::Result,
     host,
     store::{Resource, StoreError},
-    workload::{Http, Placement, RevisionInspection, runtime, sources},
+    workload::{Http, Placement, RevisionInspection, controller, sources},
 };
 
 pub(crate) fn dispatch(action: WorkloadAction, owners: Owners<'_>) -> Result<Value> {
@@ -24,7 +24,7 @@ pub(crate) fn dispatch(action: WorkloadAction, owners: Owners<'_>) -> Result<Val
             if let Some(workload) =
                 store.replay_deploy_workload(request.request_id, &request.spec)?
             {
-                let mut inspection = runtime::inspect(root, store, workload)?;
+                let mut inspection = controller::inspect(root, store, workload)?;
                 inspection.submission = store.get_workload_selection(request.request_id)?;
                 inspection.job_submission = store
                     .get_job_submission(request.request_id)?
@@ -75,7 +75,7 @@ pub(crate) fn dispatch(action: WorkloadAction, owners: Owners<'_>) -> Result<Val
             let source = sources::select_template(root, worker, store, &request.spec)?;
             let workload =
                 store.deploy_workload_with_source(request.request_id, request.spec, source)?;
-            let mut inspection = runtime::inspect(root, store, workload)?;
+            let mut inspection = controller::inspect(root, store, workload)?;
             inspection.submission = store.get_workload_selection(request.request_id)?;
             inspection.job_submission = store
                 .get_job_submission(request.request_id)?
@@ -87,7 +87,7 @@ pub(crate) fn dispatch(action: WorkloadAction, owners: Owners<'_>) -> Result<Val
         WorkloadAction::JobRun { target, run: id } => encode(store.find_job_run(&target, id)?),
         WorkloadAction::JobRetry { target, request } => {
             let workload = store.retry_job(&target, &request, &host::boot_time()?)?;
-            let mut inspection = runtime::inspect(root, store, workload)?;
+            let mut inspection = controller::inspect(root, store, workload)?;
             inspection.job_submission = store
                 .get_job_submission(request.request_id)?
                 .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
@@ -110,7 +110,7 @@ pub(crate) fn dispatch(action: WorkloadAction, owners: Owners<'_>) -> Result<Val
         WorkloadAction::Rollback { target, request } => {
             let workload =
                 store.rollback_workload(&target, request.request_id, request.revision)?;
-            let mut inspection = runtime::inspect(root, store, workload)?;
+            let mut inspection = controller::inspect(root, store, workload)?;
             inspection.submission = store.get_workload_selection(request.request_id)?;
             encode(inspection)
         }
@@ -122,7 +122,7 @@ pub(crate) fn dispatch(action: WorkloadAction, owners: Owners<'_>) -> Result<Val
             } else {
                 store.scale_workload(&target, request.request_id, request.replicas)?
             };
-            let mut inspection = runtime::inspect(root, store, workload)?;
+            let mut inspection = controller::inspect(root, store, workload)?;
             inspection.submission = store.get_workload_selection(request.request_id)?;
             encode(inspection)
         }
@@ -131,7 +131,7 @@ pub(crate) fn dispatch(action: WorkloadAction, owners: Owners<'_>) -> Result<Val
             mutation: request,
         } => {
             let workload = store.put_autoscale(&target, &request)?;
-            encode(runtime::inspect(root, store, workload)?)
+            encode(controller::inspect(root, store, workload)?)
         }
         WorkloadAction::Queue { target } => {
             let workload = store.find_workload(&target)?;
@@ -145,14 +145,14 @@ pub(crate) fn dispatch(action: WorkloadAction, owners: Owners<'_>) -> Result<Val
             encode(store.report_autoscale_queue(&target, &report, &host::boot_time()?)?)
         }
         WorkloadAction::List => encode(store.list_workloads()?),
-        WorkloadAction::Get { target } => encode(runtime::inspect(
+        WorkloadAction::Get { target } => encode(controller::inspect(
             root,
             store,
             store.find_workload(&target)?,
         )?),
         WorkloadAction::Remove { target, request } => {
             let workload = store.remove_workload(&target, request.request_id)?;
-            encode(runtime::inspect(root, store, workload)?)
+            encode(controller::inspect(root, store, workload)?)
         }
     }
 }

@@ -5,7 +5,7 @@ use crate::{
     api::{PoolAction, encode},
     error::Result,
     host,
-    pool::{End, State, runtime},
+    pool::{End, State, controller},
     template::files,
 };
 
@@ -42,7 +42,7 @@ pub(crate) fn dispatch(action: PoolAction, owners: Owners<'_>) -> Result<Value> 
         PoolAction::Claim { target, request } => {
             let claim =
                 store.claim_pool(&target, request, &host::boot_time()?, host::unix_millis()?)?;
-            encode(runtime::commit_claim(root, store, claim)?)
+            encode(controller::commit_claim(root, store, claim)?)
         }
         PoolAction::ClaimStatus { target } => encode(store.find_pool_claim(&target)?),
         PoolAction::ClaimCancel { target } => {

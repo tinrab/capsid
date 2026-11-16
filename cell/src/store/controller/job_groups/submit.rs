@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     domain::{JobGroupId, RequestId},
-    job_group::{self, Group, State},
+    job::group::{self, Group, State},
     runs::RunSource,
     store::{ControllerStore, StoreError, receipts::RequestKind},
     workload::{Kind, Spec, Workload},
@@ -49,7 +49,7 @@ impl ControllerStore {
     pub fn create_job_group(
         &mut self,
         id: RequestId,
-        spec: job_group::Spec,
+        spec: group::Spec,
     ) -> Result<Group, StoreError> {
         spec.validate()?;
         let tx = self.connection.write()?;
@@ -69,7 +69,7 @@ impl ControllerStore {
             &tx,
             "SELECT COUNT(*) FROM job_groups",
             [],
-            job_group::MAX_GROUPS as u64,
+            group::MAX_GROUPS as u64,
             StoreError::Busy("retained job-group history is full"),
         )?;
         if records::exists(
@@ -150,7 +150,7 @@ impl ControllerStore {
             &tx,
             "SELECT COUNT(*) FROM job_group_members WHERE group_id = ?1",
             [group.id],
-            job_group::MAX_MEMBERS as u64,
+            group::MAX_MEMBERS as u64,
             StoreError::Busy("retained job-group membership is full"),
         )?;
         if records::exists(

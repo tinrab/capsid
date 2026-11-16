@@ -343,7 +343,7 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
     let record = ready(&mut store, &record)?;
     let group = store.create_job_group(
         RequestId::new(),
-        crate::job_group::Spec {
+        crate::job::group::Spec {
             name: "batch".into(),
             concurrency: 1.try_into()?,
         },
@@ -445,9 +445,7 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
     for _ in 0..2 {
         let revision = store.find_workload_revision(job.revision)?;
         match crate::workload::sources::launch(
-            &root,
-            &mut worker,
-            &mut store,
+            &mut crate::controller::Context::create(&root, &mut store, &mut worker)?,
             &revision,
             launch,
             false,

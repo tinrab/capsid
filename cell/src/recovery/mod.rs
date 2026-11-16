@@ -36,9 +36,8 @@ use crate::{
     host::{self, IgnoreNotFound, StateLayout},
     management,
     preparation::Preparation,
-    publication,
+    publication, volume,
     volume::{Ownership, Volume, VolumeState},
-    volume_jobs,
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -315,7 +314,7 @@ pub fn inspect(root: &Path) -> Result<Inventory> {
                     state: volume.state,
                 });
             }
-        } else if volume_jobs::reserves_resources(&root, &volume)? {
+        } else if volume::controller::reserves_resources(&root, &volume)? {
             blockers.push(Blocker::Volume { id: volume.id });
         }
     }

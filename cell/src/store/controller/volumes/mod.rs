@@ -67,7 +67,7 @@ pub(crate) fn reservations(
     for volume in records::list::<Volume>(connection, PENDING_RECORDS_ON_WORKER, [node])? {
         reserved.memory_mib = reserved
             .memory_mib
-            .saturating_add(crate::volume_jobs::RESERVATION_MIB);
+            .saturating_add(crate::volume::controller::RESERVATION_MIB);
         reserved.disk_bytes = reserved
             .disk_bytes
             .saturating_add(volume.spec.size_mib.saturating_mul(1024 * 1024));

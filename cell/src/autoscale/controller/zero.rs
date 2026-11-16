@@ -1,6 +1,6 @@
 use std::{error::Error, path::Path, slice};
 
-use super::Runtime;
+use super::Controller;
 use crate::{
     autoscale::{
         Action, ExecutionLifecycle, Mutation,
@@ -26,7 +26,7 @@ fn time(millis: u64) -> BootTime {
     }
 }
 
-fn setup(replicas: u16) -> Result<(tempfile::TempDir, ControllerStore, Runtime, Authority)> {
+fn setup(replicas: u16) -> Result<(tempfile::TempDir, ControllerStore, Controller, Authority)> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
@@ -35,7 +35,7 @@ fn setup(replicas: u16) -> Result<(tempfile::TempDir, ControllerStore, Runtime, 
             "source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":3000,"idle_timeout_ms":10000}}
     }))?;
     store.deploy_workload(RequestId::new(), spec)?;
-    let runtime = Runtime::new();
+    let runtime = Controller::new();
     observe(&runtime, root.path(), &mut store, 0)?;
     let authority = register(&mut store, None, 0)?;
     Ok((root, store, runtime, authority))
@@ -64,7 +64,7 @@ fn register(
         .ok_or("missing reporter authority")?)
 }
 
-fn observe(runtime: &Runtime, root: &Path, store: &mut ControllerStore, millis: u64) -> Result {
+fn observe(runtime: &Controller, root: &Path, store: &mut ControllerStore, millis: u64) -> Result {
     let workload = store.find_workload("workers")?;
     let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
     runtime.scale(root, store, control, &time(millis))?;
@@ -132,7 +132,7 @@ fn test_zero_activation_requires_fresh_reports_and_replays_one_durable_launch() 
     );
     drop(store);
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let restarted = Runtime::new();
+    let restarted = Controller::new();
     for sequence in 3..=5 {
         let millis = sequence * 1000;
         observe(&restarted, root.path(), &mut store, millis)?;

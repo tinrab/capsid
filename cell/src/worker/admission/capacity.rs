@@ -445,7 +445,7 @@ impl Worker {
 
     pub(crate) fn admit_volume(&self, disk_mib: u64, all: &[Instance]) -> Result<()> {
         self.admit_capacity(
-            crate::volume_jobs::RESERVATION_MIB,
+            crate::volume::controller::RESERVATION_MIB,
             self.reservations(all, None)?,
             disk_mib,
         )

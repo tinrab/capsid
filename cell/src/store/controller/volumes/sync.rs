@@ -58,7 +58,7 @@ impl ControllerStore {
         }
 
         let reserved = resources;
-        let needed = crate::volume_jobs::RESERVATION_MIB;
+        let needed = crate::volume::controller::RESERVATION_MIB;
         if !reserved.fits_memory(report.capacity.memory_total_mib, needed)
             || !Reservations::default().fits_memory(report.capacity.memory_available_mib, needed)
             || !reserved.fits_disk(

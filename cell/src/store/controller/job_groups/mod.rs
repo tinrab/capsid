@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     domain::{Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId},
-    job_group::{self, Group, State},
+    job::group::{self, Group, State},
     workload::{Spec, Workload},
 };
 
@@ -36,7 +36,7 @@ pub(crate) struct Membership {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Request {
     Create {
-        spec: job_group::Spec,
+        spec: group::Spec,
         group: JobGroupId,
     },
     Submit {
@@ -137,7 +137,7 @@ fn insert_receipt(
     // receipt, so those operations consume their reserved room. Repeated new
     // mutation IDs cannot spend another group's cleanup budget.
     let reserved = records::count(connection, RESERVED_RECEIPTS, [])?;
-    if count + reserved >= job_group::MAX_REQUESTS as u64 {
+    if count + reserved >= group::MAX_REQUESTS as u64 {
         return Err(StoreError::Busy("job-group receipt history is full"));
     }
 
@@ -301,7 +301,7 @@ pub(crate) fn retry_member(
         "SELECT COUNT(*) FROM job_runs WHERE workload = ?1",
         [workload],
     )?;
-    if retained > job_group::MAX_RETAINED_RUNS as u64 {
+    if retained > group::MAX_RETAINED_RUNS as u64 {
         return Err(StoreError::Conflict(
             "group member retained-run limit reached; submit a new member".into(),
         ));
@@ -334,7 +334,7 @@ pub(crate) fn admit_member_removal(
         connection,
         MEMBER_RECEIPTS,
         params![RequestKind::Workload, workload],
-        job_group::MAX_MEMBER_REQUESTS as u64,
+        group::MAX_MEMBER_REQUESTS as u64,
         StoreError::Busy(
             "group member receipt history is full; replay the original removal request",
         ),

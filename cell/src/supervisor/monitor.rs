@@ -17,7 +17,7 @@ use crate::{
     fault, host,
     logs::{LogStream, RetainedLog},
     netns::NetworkLease,
-    pool::{Deadline, runtime::DEADLINE_FILE},
+    pool::{Deadline, controller::DEADLINE_FILE},
     publication::TcpPorts,
     runtime::{Channel, Process, RuntimeConfig, label},
     secrets::LaunchEnvironment,

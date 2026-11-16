@@ -76,7 +76,7 @@ pub(crate) enum State {
     },
 }
 
-pub(crate) struct Jobs {
+pub(crate) struct Controller {
     root: PathBuf,
     mode: RuntimeMode,
     paths: DriverPaths,
@@ -85,7 +85,7 @@ pub(crate) struct Jobs {
     launches: HashMap<AttemptId, Instant>,
 }
 
-impl Jobs {
+impl Controller {
     pub fn open(
         root: &Path,
         mode: RuntimeMode,

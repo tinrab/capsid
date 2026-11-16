@@ -26,7 +26,7 @@ use crate::{
     runtime::Channel,
     secrets::{self, LaunchEnvironment},
     supervisor::{self, RuntimeMode, SupervisorConfig},
-    volume_jobs,
+    volume,
     worker::IntentStore,
 };
 
@@ -94,8 +94,8 @@ impl Worker {
                 continue;
             }
 
-            let backing = volume_jobs::directory(&self.root, mount.volume).join("data.ext4");
-            volume_jobs::check_backend(&backing)?;
+            let backing = volume::directory(&self.root, mount.volume).join("data.ext4");
+            volume::check_backend(&backing)?;
             if !fs::symlink_metadata(backing)?.is_file() {
                 return Err(Error::internal(
                     "volume backing is missing or not a regular file",

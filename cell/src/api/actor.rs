@@ -13,19 +13,16 @@ use crate::{
         attachments::select,
         control::{dispatch, refresh_admission},
     },
-    autoscale::runtime::Runtime,
-    checkpoint, cluster,
+    autoscale, checkpoint, cluster,
+    controller::Context,
     error::{Error, Result},
     guest::children,
-    host, job, job_group, management,
-    preparation::ImageJobs,
-    pruning::Pruner,
-    publication,
-    pull::{self, PullJobs},
-    restart, runs,
+    job, management, pool,
+    preparation::Images,
+    pruning, publication, pull, restart, runs,
     secrets::HostKey,
-    store::{ControllerStore, StoreError},
-    template, volume_jobs,
+    store::ControllerStore,
+    template, volume,
     worker::{Worker, admission::Reservations},
     workload, workspace,
 };
@@ -36,18 +33,18 @@ pub(crate) struct Actor {
     pub root: PathBuf,
     pub worker: Worker,
     pub store: ControllerStore,
-    pub images: ImageJobs,
-    pub management: management::Jobs,
-    pub publishers: publication::Jobs,
-    pub volumes: volume_jobs::Jobs,
-    pub pulls: PullJobs,
-    pub pruner: Pruner,
-    pub workspaces: workspace::runtime::Jobs,
+    pub images: Images,
+    pub management: management::Controller,
+    pub publishers: publication::Controller,
+    pub volumes: volume::Controller,
+    pub pulls: pull::Controller,
+    pub pruner: pruning::Controller,
+    pub workspaces: workspace::Controller,
     pub secret_key: Option<Arc<HostKey>>,
 
     pub key_checked: bool,
-    pub autoscale: Runtime,
-    pub templates: template::runtime::Jobs,
+    pub autoscale: autoscale::controller::Controller,
+    pub templates: template::Controller,
     pub pool_claims: pools::Pending,
 
     pub leading: bool,
@@ -234,100 +231,115 @@ impl Actor {
             }
         };
         worker.reserve_publications(publication_memory);
-        report("service publications", publishers.poll(store));
-        report("guest children", children::reap(store));
+        let mut context = match Context::create(root.as_path(), store, worker) {
+            Ok(context) => context,
+            Err(error) => {
+                eprintln!("controller clock: {error}");
+                return;
+            }
+        };
+        report("service publications", publishers.poll(&mut context));
+        report("guest children", children::reap(context.store));
         report("cache pruning", pruner.poll(images));
-        worker.reserve_acquisitions(pulls.reservations());
-        let helpers = refresh_admission(root, worker, store, images, management);
-        let instances = store.list_instances();
+        context.worker.reserve_acquisitions(pulls.reservations());
+        let helpers = refresh_admission(
+            context.root,
+            context.worker,
+            context.store,
+            images,
+            management,
+        );
+        let instances = context.store.list_instances();
         if let Err(error) = &instances {
             eprintln!("registry admission: {error}");
         }
 
         report(
             "registry acquisition",
-            pulls.poll(images, worker, instances.as_deref().ok(), &|reference| {
-                pull::registry_login(store, secret_key.as_deref(), reference)
-            }),
+            pulls.poll(
+                &mut context,
+                images,
+                instances.as_deref().ok(),
+                secret_key.as_deref(),
+            ),
         );
-        worker.reserve_acquisitions(pulls.reservations());
+        context.worker.reserve_acquisitions(pulls.reservations());
         if let Err(error) = &helpers {
             eprintln!("shared resource reservations: {error}");
         }
 
-        report(
-            "run acquisition",
-            runs::poll(root, worker, store, images, pulls),
-        );
+        report("run acquisition", runs::poll(&mut context, images, pulls));
         report(
             "job-group reconciliation",
-            job_group::runtime::poll(worker, store),
+            job::group::controller::poll(&mut context),
         );
         report(
             "revision acquisition",
-            workload::sources::poll(root, store, images, pulls),
+            workload::sources::poll(&mut context, images, pulls),
         );
         report(
             "workload reconciliation",
-            workload::runtime::poll(root, worker, store, management),
+            workload::controller::poll(&mut context, management),
         );
         report(
             "remote management expiry",
-            host::unix_millis()
-                .map_err(StoreError::from)
-                .and_then(|now| store.expire_management(now)),
+            context.store.expire_management(context.unix_ms),
         );
-        report("file management", management.poll(worker));
-        report("volume provisioning", volumes.poll(store));
+        report("file management", management.poll(context.worker));
+        report("volume provisioning", volumes.poll(&mut context));
         report(
             "workspace storage reconciliation",
-            workspaces.poll(root, store, worker),
+            workspaces.poll(&mut context),
         );
         report(
             "job reconciliation",
-            job::runtime::poll_all(root, worker, store, management),
+            job::controller::poll(&mut context, management),
         );
         report(
             "checkpoint reconciliation",
-            checkpoint::runtime::poll(root, store, worker),
+            checkpoint::controller::poll(&mut context),
         );
-        report("filesystem templates", templates.poll(root, store, worker));
-        report("worker reconciliation", worker.reconcile(store));
-        match pool_claims.cancel_disconnected(store) {
+        report("filesystem templates", templates.poll(&mut context));
+        report(
+            "worker reconciliation",
+            context.worker.reconcile(context.store),
+        );
+        match pool_claims.cancel_disconnected(context.store) {
             // Failed cancellation must not allow an unowned waiter to dispatch.
             Err(error) => eprintln!("sandbox pool cancellation: {error}"),
             Ok(()) => {
                 report(
                     "sandbox pool reconciliation",
-                    crate::pool::runtime::poll(root, worker, store),
+                    pool::controller::poll(&mut context),
                 );
-                report("sandbox pool replies", pool_claims.finish(store));
+                report("sandbox pool replies", pool_claims.finish(context.store));
             }
         }
 
-        report("service publications", publishers.poll(store));
-        report("attempt history collection", worker.collect_history(store));
-        report("autoscale reconciliation", autoscale.poll(root, store));
+        report("service publications", publishers.poll(&mut context));
+        report(
+            "attempt history collection",
+            context.worker.collect_history(context.store),
+        );
+        report("autoscale reconciliation", autoscale.poll(&mut context));
         report(
             "automatic restart",
-            restart::runtime::poll(root, worker, store, management),
+            restart::controller::poll(&mut context, management),
         );
         if let Ok(helpers) = helpers {
+            let reserved = Reservations {
+                memory_mib: publication_memory,
+                disk_bytes: 0,
+            };
             report(
                 "image reconciliation",
-                store
+                context
+                    .store
                     .list_instances()
                     .map_err(Error::from)
-                    .and_then(|instances| worker.reservations(&instances, None))
+                    .and_then(|instances| context.worker.reservations(&instances, None))
                     .and_then(|applications| {
-                        Ok(images.reconcile(
-                            applications
-                                + helpers
-                                + Reservations {
-                                    memory_mib: publication_memory,
-                                    disk_bytes: 0,
-                                },
-                        )?)
+                        Ok(images.reconcile(applications + helpers + reserved)?)
                     }),
             );
         }

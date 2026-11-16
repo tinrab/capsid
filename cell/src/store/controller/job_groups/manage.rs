@@ -6,8 +6,10 @@ use super::{
 };
 use crate::{
     domain::{JobGroupId, OperationKind, RequestId},
-    job::{Outcome, Run, State as JobState},
-    job_group::{Group, Inspection, Member, Progress, State},
+    job::{
+        Outcome, Run, State as JobState,
+        group::{Group, Inspection, Member, Progress, State},
+    },
     restart::Origin,
     runs::RunState,
     store::{

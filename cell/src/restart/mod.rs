@@ -76,7 +76,7 @@ pub(crate) fn unallocated_admission(instance: &Instance) -> bool {
         )
 }
 
-pub(crate) mod runtime;
+pub(crate) mod controller;
 
 #[cfg(test)]
 mod tests {

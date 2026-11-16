@@ -22,15 +22,13 @@ use super::Action;
 use crate::{
     domain::{Instance, PublishedPort, RequestId},
     error::{Error, Result},
-    host,
-    management::Jobs,
-    preparation::ImageJobs,
-    pruning::Pruner,
-    pull::PullJobs,
+    host, management,
+    preparation::Images,
+    pruning, pull,
     secrets::HostKey,
     store::{ControllerStore, PoolAccess},
     template::files,
-    volume_jobs,
+    volume,
     worker::{Worker, admission::Reservations},
 };
 
@@ -56,10 +54,10 @@ struct Owners<'a> {
     root: &'a Path,
     worker: &'a mut Worker,
     store: &'a mut ControllerStore,
-    images: &'a mut ImageJobs,
-    pruner: &'a mut Pruner,
-    pulls: &'a mut PullJobs,
-    management: &'a mut Jobs,
+    images: &'a mut Images,
+    pruner: &'a mut pruning::Controller,
+    pulls: &'a mut pull::Controller,
+    management: &'a mut management::Controller,
     secret_key: Option<&'a HostKey>,
 }
 
@@ -67,13 +65,13 @@ pub(crate) fn refresh_admission(
     root: &Path,
     worker: &mut Worker,
     store: &ControllerStore,
-    images: &ImageJobs,
-    management: &Jobs,
+    images: &Images,
+    management: &management::Controller,
 ) -> Result<Reservations> {
     // An unreadable owner must never leave a previously smaller budget usable.
     worker.reserve_auxiliary(None);
     let helpers = management.reservations()?
-        + volume_jobs::reservations(root, store)?
+        + volume::controller::reservations(root, store)?
         + files::reservations(root, store)?;
     let resources = images.reservations()? + helpers;
     worker.reserve_publications(store.publication_memory_mib()?);
@@ -90,10 +88,10 @@ pub(crate) fn dispatch(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
-    images: &mut ImageJobs,
-    pruner: &mut Pruner,
-    pulls: &mut PullJobs,
-    management: &mut Jobs,
+    images: &mut Images,
+    pruner: &mut pruning::Controller,
+    pulls: &mut pull::Controller,
+    management: &mut management::Controller,
     secret_key: Option<&HostKey>,
 ) -> Result<Value> {
     worker.reserve_acquisitions(pulls.reservations());

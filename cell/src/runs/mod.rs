@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{self, private_services},
+    controller::Context,
     domain::{
         InstanceId, InstanceSpec, NamedCreation, NodeId, PreparationId, PullPolicy, RequestId,
         RunSpec, Source, TemplateId, VolumeMount, WorkspaceMount,
@@ -12,9 +13,9 @@ use crate::{
     fault,
     host::IgnoreNotFound,
     image,
-    preparation::{Availability, ImageJobs, PreparationState},
+    preparation::{Availability, Images, PreparationState},
     pruning::Roots,
-    pull::{PullJobs, PullRequest, PullState},
+    pull::{self, PullRequest, PullState},
     storage::ArtifactCache,
     store::{ControllerStore, Creation, NewInstance, StoreError},
     template::files,
@@ -181,7 +182,7 @@ pub(crate) fn start(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
-    images: &ImageJobs,
+    images: &Images,
     request: RequestId,
     run: RunSpec,
     target: Option<NodeId>,
@@ -335,12 +336,17 @@ pub(crate) fn start(
 }
 
 pub(crate) fn poll(
-    root: &Path,
-    worker: &mut Worker,
-    store: &mut ControllerStore,
-    images: &ImageJobs,
-    pulls: &mut PullJobs,
+    context: &mut Context<'_>,
+    images: &Images,
+    pulls: &mut pull::Controller,
 ) -> Result<(), Error> {
+    let Context {
+        root,
+        store,
+        worker,
+        ..
+    } = context;
+    let root = *root;
     for intent in store.list_pending_runs()? {
         if store.workload_launch(intent.request_id)? {
             continue;
@@ -373,8 +379,8 @@ fn advance(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
-    images: &ImageJobs,
-    pulls: &mut PullJobs,
+    images: &Images,
+    pulls: &mut pull::Controller,
     intent: &RunIntent,
 ) -> Result<Option<RunStage>, Error> {
     if fault::run_blocked(root, "run_accepted", intent.request_id)? {
@@ -478,7 +484,7 @@ fn advance(
 pub(crate) fn cache_roots(
     root: &Path,
     intents: &[RunIntent],
-    images: &ImageJobs,
+    images: &Images,
     roots: &mut Roots,
 ) -> io::Result<()> {
     let connection = if intents
@@ -506,7 +512,7 @@ pub(crate) fn cache_roots(
                 let connection = connection
                     .as_ref()
                     .ok_or_else(|| io::Error::other("registry state connection is missing"))?;
-                crate::pull::get(connection, *pull_request)
+                pull::get(connection, *pull_request)
                     .ignore_not_found()?
                     .and_then(|pull| pull.preparation)
             }

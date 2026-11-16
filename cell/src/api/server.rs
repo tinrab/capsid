@@ -26,17 +26,15 @@ use super::{
 };
 use crate::{
     api::FOLLOWER_HEADER,
-    autoscale::runtime::Runtime,
+    autoscale,
     cluster::Service,
     error::{Error, Result},
     host,
     host::StateLayout,
     management::Recovery,
-    preparation::ImageJobs,
+    preparation::Images,
     private_network::GatewayKind,
-    pruning::Pruner,
-    pull::PullJobs,
-    recovery,
+    pruning, pull, recovery,
     secrets::HostKey,
     storage::ArtifactCache,
     store::{ControllerStore, Leadership},
@@ -102,25 +100,25 @@ pub async fn serve(
     let cluster = Arc::new(Service::default());
     recovery::check_worker_history(&root)?;
     let cache = ArtifactCache::configure(&root, options.cache_limit_bytes)?;
-    let mut images = ImageJobs::open(
+    let mut images = Images::open(
         root.clone(),
         options.guest_assets.as_deref(),
         mode,
         paths.clone(),
         options.builder_concurrency,
     )?;
-    let management = crate::management::Jobs::open(
+    let management = crate::management::Controller::open(
         &root,
         mode,
         paths.clone(),
         images.management_runtime(),
         Recovery::Release,
     )?;
-    let publishers = crate::publication::Jobs::open(&root, paths.cell.clone())?;
-    let volumes = crate::volume_jobs::Jobs::open(&root, paths.cell, mode, paths.docker)?;
-    let pulls = PullJobs::open(&root, options.registry)?;
+    let publishers = crate::publication::Controller::open(&root, paths.cell.clone())?;
+    let volumes = crate::volume::Controller::open(&root, paths.cell, mode, paths.docker.as_ref())?;
+    let pulls = pull::Controller::open(&root, options.registry)?;
     worker.reserve_publications(store.publication_memory_mib()?);
-    let mut pruner = Pruner::open(&root)?;
+    let mut pruner = pruning::Controller::open(&root)?;
     pruner.recover(&store, &mut images)?;
     let listener = bind_socket(&socket).await?;
     cluster.resume(&root, worker.inspect_node()?.id).await?;
@@ -131,7 +129,7 @@ pub async fn serve(
         sender: Arc::downgrade(&sender),
         commits: Arc::clone(&commits),
     });
-    let workspaces = crate::workspace::runtime::Jobs::new(
+    let workspaces = crate::workspace::Controller::new(
         tokio::runtime::Handle::current(),
         Arc::clone(&cluster.attachments),
     );
@@ -148,8 +146,8 @@ pub async fn serve(
         workspaces,
         secret_key,
         key_checked,
-        autoscale: Runtime::new(),
-        templates: template::runtime::Jobs::new(),
+        autoscale: autoscale::controller::Controller::new(),
+        templates: template::Controller::new(),
         pool_claims: pools::Pending::default(),
         leading: false,
     };

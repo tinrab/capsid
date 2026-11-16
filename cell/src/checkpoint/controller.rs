@@ -4,13 +4,12 @@ use serde::Deserialize;
 
 use super::{CaptureIntent, Checkpoint, Manifest, State, directory};
 use crate::{
+    controller::Context,
     domain::ObservedState,
     error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
-    store::ControllerStore,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
-    worker::Worker,
 };
 
 #[derive(Deserialize)]
@@ -22,7 +21,14 @@ struct CaptureFailure {
     error: String,
 }
 
-pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) -> Result<()> {
+pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+    let Context {
+        root,
+        store,
+        worker,
+        ..
+    } = context;
+    let root = *root;
     for mut record in store.list_checkpoints()? {
         let old_state = record.state.clone();
         let old_error = record.last_error.clone();

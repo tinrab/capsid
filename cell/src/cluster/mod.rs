@@ -33,7 +33,7 @@ use std::{
 };
 
 use cell_protocol::read_bounded;
-pub use controllers::join_controller;
+pub use controllers::{Status as ControllerStatus, join_controller};
 pub use credential_recovery::{
     PendingRequest, RecoveryCertificate, RecoveryRequest, recover, recovery_request,
 };

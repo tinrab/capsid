@@ -179,7 +179,7 @@ pub struct CatalogEntry {
     pub preparation: Preparation,
 }
 
-pub struct ImageJobs {
+pub struct Images {
     root: PathBuf,
     connection: Connection,
     assets: Option<Assets>,
@@ -191,7 +191,7 @@ pub struct ImageJobs {
     concurrency: BuilderConcurrency,
 }
 
-impl ImageJobs {
+impl Images {
     pub(crate) fn management_runtime(&self) -> Option<supervisor::ManagementRuntime> {
         self.assets
             .as_ref()
@@ -1044,7 +1044,7 @@ mod tests {
             }),
             docker: None,
         };
-        let mut store = ImageJobs::open(
+        let mut store = Images::open(
             root.clone(),
             Some(&path),
             RuntimeMode::DiagnosticUnjailed,
@@ -1068,7 +1068,7 @@ mod tests {
         assert_eq!(first.attempt, alias.attempt);
         assert_eq!(store.list()?.len(), 2);
         drop(store);
-        let mut reopened = ImageJobs::open(
+        let mut reopened = Images::open(
             root,
             Some(&path),
             RuntimeMode::DiagnosticUnjailed,

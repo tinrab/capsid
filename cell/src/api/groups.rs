@@ -9,7 +9,7 @@ use super::{Action, ApiState, Error, GroupAction};
 use crate::{
     domain::IdempotentRequest,
     error::Result,
-    job_group::{CreateRequest, SubmitRequest},
+    job::group::{CreateRequest, SubmitRequest},
 };
 
 pub(crate) async fn create(

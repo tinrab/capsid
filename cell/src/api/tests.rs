@@ -6,9 +6,8 @@ use crate::{
     domain::{Launch, NamedCreation, ObservedState, OperationKind, Resources, Runtime, Source},
     error::Category,
     host::StateLayout,
-    preparation::ImageJobs,
-    pruning::Pruner,
-    pull::PullJobs,
+    preparation::Images,
+    pruning, pull,
     runtime::Firecracker,
     store::{ControllerStore, Creation, NewInstance},
     worker::{DriverPaths, Worker, WorkerConfig},
@@ -32,14 +31,14 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         RuntimeMode::DiagnosticUnjailed,
         paths.clone(),
     ))?;
-    let mut images = ImageJobs::open(
+    let mut images = Images::open(
         root.clone(),
         None,
         RuntimeMode::DiagnosticUnjailed,
         paths.clone(),
         BuilderConcurrency::default(),
     )?;
-    let mut management = crate::management::Jobs::open(
+    let mut management = crate::management::Controller::open(
         &root,
         RuntimeMode::DiagnosticUnjailed,
         paths,
@@ -48,8 +47,8 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
     )?;
     let mut store = ControllerStore::open(&root.controller_db())?;
     ArtifactCache::configure(&root, None)?;
-    let mut pruner = Pruner::open(&root)?;
-    let mut pulls = PullJobs::open(&root, Default::default())?;
+    let mut pruner = pruning::Controller::open(&root)?;
+    let mut pulls = pull::Controller::open(&root, Default::default())?;
     let request_id = RequestId::new();
     let spec = InstanceSpec {
         isolation: Default::default(),

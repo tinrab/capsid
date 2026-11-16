@@ -151,7 +151,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     let mut store = ControllerStore::open(&path)?;
     let group = store.create_job_group(
         RequestId::new(),
-        crate::job_group::Spec {
+        crate::job::group::Spec {
             name: "batch".into(),
             concurrency: 1.try_into()?,
         },

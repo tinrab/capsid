@@ -4,7 +4,7 @@ use super::Owners;
 use crate::{
     api::{GroupAction, encode},
     error::Result,
-    workload::{Placement, runtime, sources},
+    workload::{Placement, controller, sources},
 };
 
 pub(crate) fn dispatch(action: GroupAction, owners: Owners<'_>) -> Result<Value> {
@@ -55,7 +55,7 @@ pub(crate) fn dispatch(action: GroupAction, owners: Owners<'_>) -> Result<Value>
                     source,
                 )?
             };
-            let mut inspection = runtime::inspect(root, store, workload)?;
+            let mut inspection = controller::inspect(root, store, workload)?;
             inspection.job_submission = store
                 .get_job_submission(request.request_id)?
                 .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))

@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     io,
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -12,13 +11,18 @@ use cell_protocol::{
 };
 use tokio::sync::oneshot;
 
+use super::RETRY_DELAY;
 use crate::{
     cluster::attachments::{self, Broker, Operation, Target},
+    controller::Context,
     domain::{DesiredState, WorkspaceAttachmentId},
+    error::Result,
     runtime::Channel,
     store::ControllerStore,
     workspace::{Attachment, DetachMode, Grant, Intent, MountState, data, storage},
 };
+
+const MAX_PENDING: usize = 4;
 
 #[derive(Clone)]
 enum Route {
@@ -48,7 +52,7 @@ struct Pending {
     task: tokio::task::JoinHandle<()>,
 }
 
-pub(crate) struct Jobs {
+pub(crate) struct Controller {
     handle: tokio::runtime::Handle,
     broker: Arc<Broker>,
     pending: BTreeMap<WorkspaceAttachmentId, Pending>,
@@ -56,7 +60,7 @@ pub(crate) struct Jobs {
     cursor: usize,
 }
 
-impl Jobs {
+impl Controller {
     pub(crate) fn new(handle: tokio::runtime::Handle, broker: Arc<Broker>) -> Self {
         Self {
             handle,
@@ -67,7 +71,9 @@ impl Jobs {
         }
     }
 
-    pub(crate) fn poll(&mut self, root: &Path, store: &mut ControllerStore) -> io::Result<()> {
+    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+        let (root, now) = (context.root, context.now);
+        let store = &mut *context.store;
         let finished: Vec<_> = self
             .pending
             .iter()
@@ -93,8 +99,7 @@ impl Jobs {
                 )?;
             }
 
-            self.next
-                .insert(id, Instant::now() + Duration::from_millis(500));
+            self.next.insert(id, now + RETRY_DELAY);
         }
 
         let values = store.list_reconciling_workspace_attachments()?;
@@ -106,17 +111,14 @@ impl Jobs {
 
         let start = self.cursor % values.len();
         for index in 0..values.len() {
-            if self.pending.len() >= 4 {
+            if self.pending.len() >= MAX_PENDING {
                 break;
             }
 
             let position = (start + index) % values.len();
             let value = store.find_workspace_attachment(values[position].id)?;
             if self.pending.contains_key(&value.id)
-                || self
-                    .next
-                    .get(&value.id)
-                    .is_some_and(|next| *next > Instant::now())
+                || self.next.get(&value.id).is_some_and(|next| *next > now)
                 || self
                     .pending
                     .values()
@@ -262,7 +264,7 @@ impl Jobs {
     }
 }
 
-impl Drop for Jobs {
+impl Drop for Controller {
     fn drop(&mut self) {
         for job in self.pending.values() {
             job.task.abort();

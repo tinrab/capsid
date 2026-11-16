@@ -9,7 +9,7 @@ use std::{
 use cell::{
     client::Client,
     domain::{IdempotentRequest, RequestId},
-    job_group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
+    job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
 };
 use clap::Subcommand;
 

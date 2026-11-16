@@ -173,7 +173,7 @@ fn setup_on(
     let workload = if grouped {
         store.create_job_group(
             RequestId::new(),
-            crate::job_group::Spec {
+            crate::job::group::Spec {
                 name: "group".into(),
                 concurrency: 1.try_into()?,
             },
@@ -380,7 +380,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     let now = crate::host::boot_time()?;
     let mut selected = initial;
     let mut last_request = deploy;
-    for _ in 1..crate::job_group::MAX_RETAINED_RUNS {
+    for _ in 1..crate::job::group::MAX_RETAINED_RUNS {
         last_request = RequestId::new();
         selected = store.retry_job("batch", &retry(last_request), &now)?;
         let run = store.find_job_run("batch", selected.job.ok_or("missing run")?)?;
@@ -401,7 +401,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     assert_eq!(store.find_workload("batch")?, selected);
     assert_eq!(
         store.list_job_runs("batch")?.len(),
-        crate::job_group::MAX_RETAINED_RUNS
+        crate::job::group::MAX_RETAINED_RUNS
     );
     assert!(
         receipts::get::<workloads::Request>(&store.connection, RequestKind::Workload, rejected)?

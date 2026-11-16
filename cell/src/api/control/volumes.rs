@@ -7,8 +7,7 @@ use crate::{
     disk::{Disk, DiskLease},
     error::{Error, Result},
     node::Capability,
-    volume::{Inspection, MAX_PROVISIONING_JOBS, Ownership},
-    volume_jobs::{self, RESERVATION_MIB},
+    volume::{self, Inspection, MAX_PROVISIONING_JOBS, Ownership, controller::RESERVATION_MIB},
 };
 
 pub(crate) fn dispatch(action: VolumeAction, owners: Owners<'_>) -> Result<Value, Error> {
@@ -46,8 +45,8 @@ pub(crate) fn dispatch(action: VolumeAction, owners: Owners<'_>) -> Result<Value
                 )?);
             }
 
-            volume_jobs::check_backend(root)?;
-            if volume_jobs::reservations(root, store)?.memory_mib / RESERVATION_MIB
+            volume::check_backend(root)?;
+            if volume::controller::reservations(root, store)?.memory_mib / RESERVATION_MIB
                 >= MAX_PROVISIONING_JOBS as u64
             {
                 return Err(Error::busy(
@@ -83,7 +82,7 @@ pub(crate) fn dispatch(action: VolumeAction, owners: Owners<'_>) -> Result<Value
             }
 
             if store.find_volume(&target)?.worker.is_none() {
-                volume_jobs::check_backend(root)?;
+                volume::check_backend(root)?;
             }
             encode(store.remove_volume(&target, request)?)
         }

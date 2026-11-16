@@ -14,14 +14,14 @@ use crate::{
     runtime::Firecracker,
     store::{NewInstance, Placement},
     supervisor::RuntimeMode,
-    worker::{DriverPaths, WorkerConfig},
+    worker::{DriverPaths, Worker, WorkerConfig},
 };
 
 #[cfg(feature = "fault-injection")]
 use crate::domain::PendingReason;
 #[cfg(feature = "fault-injection")]
 use std::fs;
-use std::{error::Error, path::PathBuf, slice};
+use std::{error::Error, path::PathBuf, slice, time::Instant};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -29,7 +29,7 @@ struct Fixture {
     _root: tempfile::TempDir,
     state: PathBuf,
     worker: Worker,
-    management: management::Jobs,
+    management: management::Controller,
     store: ControllerStore,
     workload: Workload,
     instance: Instance,
@@ -61,7 +61,7 @@ impl Fixture {
         let mode = RuntimeMode::DiagnosticUnjailed;
         let worker = Worker::open(WorkerConfig::new(state.clone(), mode, paths.clone()))?;
         let management =
-            management::Jobs::open(&state, mode, paths, None, management::Recovery::Release)?;
+            management::Controller::open(&state, mode, paths, None, management::Recovery::Release)?;
         let mut store = ControllerStore::open(&state.controller_db())?;
         let policy = store.put_egress(
             RequestId::new(),
@@ -123,15 +123,29 @@ impl Fixture {
         })
     }
 
+    fn context(&mut self, millis: u64) -> Context<'_> {
+        Context {
+            root: &self.state,
+            store: &mut self.store,
+            worker: &mut self.worker,
+            now: Instant::now(),
+            unix_ms: millis,
+            boot: now(millis),
+        }
+    }
+
     fn poll(&mut self, millis: u64) -> Result {
-        poll_at(
-            &self.state,
-            &mut self.worker,
-            &mut self.store,
-            &self.management,
-            &self.workload,
-            &now(millis),
-        )?;
+        let workload = self.workload.clone();
+        let management = &self.management;
+        let mut context = Context {
+            root: &self.state,
+            store: &mut self.store,
+            worker: &mut self.worker,
+            now: Instant::now(),
+            unix_ms: millis,
+            boot: now(millis),
+        };
+        poll_workload(&mut context, management, &workload)?;
         Ok(())
     }
 
@@ -413,21 +427,23 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     })?;
     let current = fixture.run()?;
     let instance = fixture.store.find_instance(fixture.instance.id)?;
-    finish(
-        &mut fixture.store,
-        &current,
-        &instance,
+    let settings = Settings {
+        retry: super::super::RetryPolicy::OnFailure,
+        max_attempts: 3,
+        backoff_ms: 100,
+        timeout_ms: Some(100),
+    };
+    let step = Step {
+        run: &current,
+        instance: &instance,
+        settings: &settings,
+    };
+    step.finish(
+        &mut fixture.context(1000),
         Outcome::Exited {
             attempt: instance.attempt,
             outcome: cell_protocol::ExitOutcome::Code(1),
         },
-        &Settings {
-            retry: super::super::RetryPolicy::OnFailure,
-            max_attempts: 3,
-            backoff_ms: 100,
-            timeout_ms: Some(100),
-        },
-        &now(1000),
     )?;
     let retry = fixture.run()?;
     let State::Retrying { plan, .. } = &retry.state else {

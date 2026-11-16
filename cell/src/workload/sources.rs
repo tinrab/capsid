@@ -1,20 +1,21 @@
 use std::{collections::BTreeMap, io, path::Path};
 
-use super::{Acquisition, AcquisitionState, Lifecycle, Revision};
+use super::{Acquisition, AcquisitionState, Lifecycle, Revision, infrastructure};
 use crate::{
     cluster,
+    controller::Context,
     domain::{NamedCreation, PullPolicy, RequestId, RevisionId, VolumeMountRequest},
-    error::Error,
+    error::{Category, Error, Result},
     fault,
     host::IgnoreNotFound,
     image,
-    preparation::{Availability, ImageJobs, PreparationState, PreparedRecord},
+    preparation::{Availability, Images, PreparationState, PreparedRecord},
     pruning::Roots,
-    pull::{PullJobs, PullRequest, PullState},
+    pull::{self, PullRequest, PullState},
     reason,
     runs::{RunSource, RunStage},
     storage::ArtifactCache,
-    store::{ControllerStore, Creation, NewInstance, StoreError},
+    store::{ControllerStore, Creation, NewInstance},
     template::files,
     worker::{Worker, admission::Footprint},
 };
@@ -24,7 +25,7 @@ pub(crate) fn select_template(
     worker: &Worker,
     store: &ControllerStore,
     definition: &super::Spec,
-) -> Result<Option<RunSource>, Error> {
+) -> Result<Option<RunSource>> {
     definition.validate()?;
     let super::Source::Template(target) = &definition.template.launch.source else {
         return Ok(None);
@@ -44,11 +45,12 @@ pub(crate) fn select_template(
 }
 
 pub(crate) fn poll(
-    root: &Path,
-    store: &mut ControllerStore,
-    images: &ImageJobs,
-    pulls: &mut PullJobs,
-) -> Result<(), Error> {
+    context: &mut Context<'_>,
+    images: &Images,
+    pulls: &mut pull::Controller,
+) -> Result<()> {
+    let root = context.root;
+    let store = &mut *context.store;
     for source in store.list_revision_sources()? {
         if !matches!(
             source.state,
@@ -67,17 +69,8 @@ pub(crate) fn poll(
         }
         match advance(root, store, images, pulls, &revision, &source) {
             Ok(()) => {}
-            Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(
-                error @ Error::Store(
-                    StoreError::Sqlite(_)
-                    | StoreError::Json(_)
-                    | StoreError::Io(_)
-                    | StoreError::Authority(_),
-                ),
-            ) => {
-                return Err(error);
-            }
+            Err(error) if infrastructure(&error) => return Err(error),
+            Err(error) if error.category() == Category::Busy => {}
             Err(error) => store.observe_revision_source(
                 &source,
                 AcquisitionState::Failed {
@@ -94,10 +87,9 @@ fn pin(
     revision: &Revision,
     source: &Acquisition,
     image: PreparedRecord,
-) -> Result<(), Error> {
+) -> Result<()> {
     let mut resolved =
-        image::resolve_run(&revision.spec.run(revision.id), &image.id, &image.defaults)
-            .map_err(io::Error::other)?;
+        image::resolve_run(&revision.spec.run(revision.id), &image.id, &image.defaults)?;
     resolved.mounts = revision.mounts.clone();
     resolved.workspaces = revision.workspaces.clone();
     store.observe_revision_source(
@@ -114,19 +106,18 @@ fn pin(
 fn advance(
     root: &Path,
     store: &mut ControllerStore,
-    images: &ImageJobs,
-    pulls: &mut PullJobs,
+    images: &Images,
+    pulls: &mut pull::Controller,
     revision: &Revision,
     source: &Acquisition,
-) -> Result<(), Error> {
+) -> Result<()> {
     let selected = match &source.state {
         AcquisitionState::Queued => {
             let _guard = ArtifactCache::open(root).try_lock()?;
             let super::Source::Image(image) = &revision.spec.launch.source else {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "template workload was accepted without its pinned source",
-                )
-                .into());
+                ));
             };
             let selection = match images.lookup(image, Some(revision.spec.launch.runtime)) {
                 Ok(entry) => match entry.preparation.state {
@@ -141,32 +132,31 @@ fn advance(
                         }
                     }
                     PreparationState::Failed { reason, category } => {
-                        return Err(io::Error::other(
+                        return Err(Error::internal(
                             category.diagnostic("image preparation", &reason),
-                        )
-                        .into());
+                        ));
                     }
                     PreparationState::Unknown { reason } => {
-                        return Err(io::Error::other(format!(
+                        return Err(Error::internal(format!(
                             "selected image preparation is unavailable: {reason}"
-                        ))
-                        .into());
+                        )));
                     }
                     PreparationState::Ready { .. } => {
-                        return Err(io::Error::other(
+                        return Err(Error::conflict(
                             "selected image cache was evicted; use a fresh pull or import request",
-                        )
-                        .into());
+                        ));
                     }
                 },
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     if revision.spec.launch.pull_policy == PullPolicy::Never {
-                        return Err(io::Error::other("image is not cached and pull policy is never; use cell pull or --pull missing").into());
+                        return Err(Error::conflict(
+                            "image is not cached and pull policy is never; use cell pull or --pull missing",
+                        ));
                     }
 
                     images.require_assets()?;
                     RunSource::Registry {
-                        reference: image.parse().map_err(io::Error::other)?,
+                        reference: image.parse()?,
                         pull_request: source.request_id,
                     }
                 }
@@ -186,10 +176,9 @@ fn advance(
     };
     let preparation = match selected {
         RunSource::Template { .. } => {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "template workload is missing its acceptance-time source pin",
-            )
-            .into());
+            ));
         }
         RunSource::Preparation { preparation } => *preparation,
         RunSource::Registry {
@@ -211,10 +200,9 @@ fn advance(
                 PullState::Preparing => Some(RunStage::Preparing),
                 PullState::Ready => None,
                 PullState::Failed { reason, category } => {
-                    return Err(io::Error::other(
+                    return Err(Error::internal(
                         category.diagnostic("image acquisition", &reason),
-                    )
-                    .into());
+                    ));
                 }
             };
             if let Some(stage) = stage {
@@ -228,7 +216,7 @@ fn advance(
                 return Ok(());
             }
             pull.preparation.ok_or_else(|| {
-                io::Error::other("completed revision pull has no preparation identity")
+                Error::internal("completed revision pull has no preparation identity")
             })?
         }
     };
@@ -250,27 +238,32 @@ fn advance(
             )?;
             Ok(())
         }
-        PreparationState::Failed { reason, category } => {
-            Err(io::Error::other(category.diagnostic("image preparation", &reason)).into())
-        }
-        PreparationState::Unknown { reason } => {
-            Err(io::Error::other(format!("image preparation is unavailable: {reason}")).into())
-        }
+        PreparationState::Failed { reason, category } => Err(Error::internal(
+            category.diagnostic("image preparation", &reason),
+        )),
+        PreparationState::Unknown { reason } => Err(Error::internal(format!(
+            "image preparation is unavailable: {reason}"
+        ))),
         PreparationState::Ready { .. } => {
-            Err(io::Error::other("pinned revision preparation was evicted").into())
+            Err(Error::conflict("pinned revision preparation was evicted"))
         }
     }
 }
 
 pub(crate) fn launch(
-    root: &Path,
-    worker: &mut Worker,
-    store: &mut ControllerStore,
+    context: &mut Context<'_>,
     revision: &Revision,
     request: RequestId,
     replacement: bool,
     identity: &BTreeMap<String, String>,
-) -> Result<Option<Creation>, Error> {
+) -> Result<Option<Creation>> {
+    let Context {
+        root,
+        store,
+        worker,
+        ..
+    } = context;
+    let root = *root;
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{request}");
     run.launch.environment.extend(identity.clone());
@@ -295,7 +288,7 @@ pub(crate) fn launch(
     } = source.state
     else {
         return match source.state {
-            AcquisitionState::Failed { reason } => Err(io::Error::other(reason).into()),
+            AcquisitionState::Failed { reason } => Err(Error::internal(reason)),
             _ => Ok(None),
         };
     };
@@ -338,7 +331,7 @@ pub(crate) fn launch(
 pub(crate) fn cache_roots(
     root: &Path,
     store: &ControllerStore,
-    images: &ImageJobs,
+    images: &Images,
     roots: &mut Roots,
 ) -> io::Result<()> {
     for source in store.list_revision_sources()? {
@@ -363,7 +356,7 @@ pub(crate) fn cache_roots(
                     rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
                 )
                 .map_err(io::Error::other)?;
-                crate::pull::get(&connection, pull_request)
+                pull::get(&connection, pull_request)
                     .ignore_not_found()?
                     .and_then(|pull| pull.preparation)
             }

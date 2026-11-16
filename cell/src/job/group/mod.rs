@@ -135,7 +135,7 @@ pub struct Inspection {
     pub members: Vec<Member>,
 }
 
-pub(crate) mod runtime;
+pub(crate) mod controller;
 
 #[cfg(test)]
 mod tests {

@@ -21,7 +21,7 @@ use crate::{
     node::{Capability, Inspection},
     secrets::{HostKey, LaunchEnvironment},
     store::WorkerJournal,
-    volume_jobs::{self, Jobs},
+    volume::{self, Controller as Volumes},
     worker::{WorkerRecord, admission::Reservations},
 };
 
@@ -146,13 +146,13 @@ impl Runtime {
             }
         }
 
-        let mut volumes = Jobs::open(
+        let mut volumes = Volumes::open(
             &worker.root,
             worker.paths.cell.clone(),
             worker.mode,
-            worker.paths.docker.clone(),
+            worker.paths.docker.as_ref(),
         )?;
-        worker.reserved_volumes = volume_jobs::reservations(&worker.root, &intents).ok();
+        worker.reserved_volumes = volume::controller::reservations(&worker.root, &intents).ok();
         let mut management = management::Coordinator::open(&worker, &intents)?;
         management.poll(&mut worker, &mut intents)?;
         let report = Arc::new(Mutex::new(Ok(inspect(&worker)?)));
@@ -177,7 +177,7 @@ impl Runtime {
 
                     let volume_result = poll_volumes(&mut volumes, &mut worker, &mut intents);
                     worker.reserved_volumes =
-                        volume_jobs::reservations(&worker.root, &intents).ok();
+                        volume::controller::reservations(&worker.root, &intents).ok();
                     if let Err(error) = volume_result {
                         eprintln!("worker volume reconciliation: {error}");
                     }
@@ -234,22 +234,26 @@ impl Runtime {
 
 fn inspect(worker: &Worker) -> Result<Inspection> {
     let mut report = worker.inspect_node()?;
-    if volume_jobs::check_backend(&worker.root).is_ok() {
+    if volume::check_backend(&worker.root).is_ok() {
         report.capabilities.insert(Capability::RemoteVolumes);
     }
     Ok(report)
 }
 
-fn poll_volumes(jobs: &mut Jobs, worker: &mut Worker, intents: &mut WorkerJournal) -> Result<()> {
+fn poll_volumes(
+    jobs: &mut Volumes,
+    worker: &mut Worker,
+    intents: &mut WorkerJournal,
+) -> Result<()> {
     let all = intents.list_execution_instances()?;
     let root = worker.root.clone();
-    Ok(jobs.poll_admitted(intents, |volume, volumes| {
+    jobs.poll_admitted(intents, |volume, volumes| {
         let total = volumes
             .iter()
             .try_fold(Reservations::default(), |total, volume| {
-                Ok::<_, Error>(total + volume_jobs::reservation(&root, volume)?)
+                Ok::<_, Error>(total + volume::controller::reservation(&root, volume)?)
             })?;
-        let own = volume_jobs::reservation(&root, volume)?;
+        let own = volume::controller::reservation(&root, volume)?;
         worker.reserved_volumes = Some(Reservations {
             memory_mib: total.memory_mib.saturating_sub(own.memory_mib),
             disk_bytes: total.disk_bytes.saturating_sub(own.disk_bytes),
@@ -259,7 +263,7 @@ fn poll_volumes(jobs: &mut Jobs, worker: &mut Worker, intents: &mut WorkerJourna
             .is_ok();
         worker.reserved_volumes = Some(total);
         Ok(result)
-    })?)
+    })
 }
 
 impl Drop for Runtime {

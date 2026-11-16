@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, PreparationId, RequestId},
+    error::Result,
     fault,
     host::{self, IgnoreNotFound, StateLayout},
     image,
-    preparation::{ImageJobs, PreparedRecord},
+    preparation::{Images, PreparedRecord},
     runs,
     runtime::docker,
     storage::{ArtifactCache, CacheLock, CacheUsage},
@@ -98,13 +99,13 @@ struct Work {
     receiver: Receiver<io::Result<Outcome>>,
 }
 
-pub(crate) struct Pruner {
+pub(crate) struct Controller {
     root: PathBuf,
     connection: Connection,
     work: Option<Work>,
 }
 
-impl Pruner {
+impl Controller {
     pub fn open(root: &Path) -> io::Result<Self> {
         let connection = store::open(&root.join("cache/prunes.db"), Database::Prunes)?;
         Ok(Self {
@@ -152,7 +153,7 @@ impl Pruner {
         &mut self,
         request: PruneRequest,
         store: &ControllerStore,
-        images: &ImageJobs,
+        images: &Images,
     ) -> io::Result<PruneOperation> {
         match self.get(request.request_id) {
             Ok(operation) if operation.request == request => return Ok(operation),
@@ -192,7 +193,7 @@ impl Pruner {
         Ok(operation)
     }
 
-    pub fn poll(&mut self, images: &mut ImageJobs) -> io::Result<()> {
+    pub fn poll(&mut self, images: &mut Images) -> Result<()> {
         let Some(work) = self.work.take() else {
             return Ok(());
         };
@@ -206,60 +207,63 @@ impl Pruner {
                 Err(io::Error::other("cache collection worker stopped"))
             }
         };
-        let result = (|| -> io::Result<()> {
-            match outcome? {
-                Outcome::Prepared(mut prepared) => {
-                    prepared.plan.catalog = images.eviction_candidates(&prepared.plan.images)?;
-                    let operation = PruneOperation {
-                        request: work.request.clone(),
-                        state: PruneState::Running {
-                            stage: "deleting".to_owned(),
-                        },
-                    };
-                    // The journal precedes catalog eviction and canonical cache unlinks.
-                    self.save(&operation, Some(&prepared.plan))?;
-                    images.evict(&prepared.plan.catalog)?;
-                    let root = self.root.clone();
-                    let request = work.request.clone();
-                    let request_id = request.request_id;
-                    let (sender, receiver) = mpsc::channel();
-                    thread::spawn(move || {
-                        let result = fault::point(&root, "prune_planned", request_id)
-                            .and_then(|()| delete(&root, prepared))
-                            .and_then(|state| {
-                                fault::point(&root, "prune_deleted", request_id)?;
-                                Ok(Outcome::Complete(state))
-                            });
-                        let _ = sender.send(result);
-                    });
-                    self.work = Some(Work { request, receiver });
-                }
-                Outcome::Complete(state) => self.save(
-                    &PruneOperation {
-                        request: work.request.clone(),
-                        state,
-                    },
-                    None,
-                )?,
-            }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            self.save(
-                &PruneOperation {
-                    request: work.request,
-                    state: PruneState::Failed {
-                        reason: error.to_string(),
-                    },
+        if let Err(error) = outcome.and_then(|outcome| self.advance(images, &work.request, outcome))
+        {
+            let failed = PruneOperation {
+                request: work.request,
+                state: PruneState::Failed {
+                    reason: error.to_string(),
                 },
-                None,
-            )?;
-            return Err(error);
+            };
+            self.save(&failed, None)?;
+            return Err(error.into());
         }
         Ok(())
     }
 
-    pub fn recover(&mut self, store: &ControllerStore, images: &mut ImageJobs) -> io::Result<()> {
+    fn advance(
+        &mut self,
+        images: &mut Images,
+        request: &PruneRequest,
+        outcome: Outcome,
+    ) -> io::Result<()> {
+        let mut prepared = match outcome {
+            Outcome::Prepared(prepared) => prepared,
+            Outcome::Complete(state) => {
+                let request = request.clone();
+                return self.save(&PruneOperation { request, state }, None);
+            }
+        };
+        prepared.plan.catalog = images.eviction_candidates(&prepared.plan.images)?;
+        let operation = PruneOperation {
+            request: request.clone(),
+            state: PruneState::Running {
+                stage: "deleting".to_owned(),
+            },
+        };
+        // The journal precedes catalog eviction and canonical cache unlinks.
+        self.save(&operation, Some(&prepared.plan))?;
+        images.evict(&prepared.plan.catalog)?;
+        let root = self.root.clone();
+        let request_id = request.request_id;
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let result = fault::point(&root, "prune_planned", request_id)
+                .and_then(|()| delete(&root, prepared))
+                .and_then(|state| {
+                    fault::point(&root, "prune_deleted", request_id)?;
+                    Ok(Outcome::Complete(state))
+                });
+            let _ = sender.send(result);
+        });
+        self.work = Some(Work {
+            request: request.clone(),
+            receiver,
+        });
+        Ok(())
+    }
+
+    pub fn recover(&mut self, store: &ControllerStore, images: &mut Images) -> io::Result<()> {
         let pending: Vec<(String, Option<String>)> = self
             .connection
             .prepare(
@@ -333,7 +337,7 @@ impl Pruner {
     }
 }
 
-fn roots(root: &Path, store: &ControllerStore, images: &ImageJobs, all: bool) -> io::Result<Roots> {
+fn roots(root: &Path, store: &ControllerStore, images: &Images, all: bool) -> io::Result<Roots> {
     let mut roots = images.cache_roots(all)?;
     for template in store.list_templates()? {
         if template.state != State::Deleted {
