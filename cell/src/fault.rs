@@ -6,12 +6,12 @@ use std::{
     time::Duration,
 };
 
-use serde_json::{Value, json};
+use serde::Serialize;
 
 #[cfg(feature = "fault-injection")]
 use crate::error::{Category, Error};
 use crate::{
-    domain::{AttemptId, RequestId, TransferId, WorkloadId},
+    domain::{AttemptId, ProcessIdentity, RequestId, TransferId, WorkloadId},
     host,
 };
 
@@ -22,24 +22,57 @@ const FAST_RESTART_DELAY_MS: u64 = 10;
 #[cfg(feature = "fault-injection")]
 const MAX_SELECTION_BYTES: u64 = 32;
 
+// What a reached fault was acting on, recorded under its kind's name.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Record {
+    Attempt(String),
+
+    Transfer(String),
+
+    RequestId(String),
+
+    Workload(String),
+
+    Binding(String),
+}
+
+#[derive(Serialize)]
+struct Reached {
+    #[serde(flatten)]
+    record: Record,
+
+    process: ProcessIdentity,
+
+    host_boot_id: String,
+}
+
 pub(crate) trait Subject: Display {
-    const KEY: &'static str;
+    fn record(&self) -> Record;
 }
 
 impl Subject for AttemptId {
-    const KEY: &'static str = "attempt";
+    fn record(&self) -> Record {
+        Record::Attempt(self.to_string())
+    }
 }
 
 impl Subject for TransferId {
-    const KEY: &'static str = "transfer";
+    fn record(&self) -> Record {
+        Record::Transfer(self.to_string())
+    }
 }
 
 impl Subject for RequestId {
-    const KEY: &'static str = "request_id";
+    fn record(&self) -> Record {
+        Record::RequestId(self.to_string())
+    }
 }
 
 impl Subject for WorkloadId {
-    const KEY: &'static str = "workload";
+    fn record(&self) -> Record {
+        Record::Workload(self.to_string())
+    }
 }
 
 struct Fault {
@@ -68,14 +101,16 @@ impl Fault {
         self.flag.with_extension("reached")
     }
 
-    fn reach(&self, mut record: Value) -> io::Result<()> {
-        record["process"] = serde_json::to_value(host::process_identity(process::id())?)
-            .map_err(io::Error::other)?;
-        record["host_boot_id"] = host::boot_id()?.into();
-        host::atomic_json(&self.reached(), &record)
+    fn reach(&self, record: Record) -> io::Result<()> {
+        let reached = Reached {
+            record,
+            process: host::process_identity(process::id())?,
+            host_boot_id: host::boot_id()?,
+        };
+        host::atomic_json(&self.reached(), &reached)
     }
 
-    fn reach_once(&self, record: Value) -> io::Result<()> {
+    fn reach_once(&self, record: Record) -> io::Result<()> {
         if self.reached().try_exists()? {
             return Ok(());
         }
@@ -95,14 +130,10 @@ impl Fault {
     }
 }
 
-fn record<S: Subject>(subject: &S) -> Value {
-    json!({ S::KEY: subject.to_string() })
-}
-
 fn inject(
     root: &Path,
     name: &str,
-    record: Value,
+    record: Record,
     kind: io::ErrorKind,
     reason: &'static str,
 ) -> io::Result<()> {
@@ -116,7 +147,7 @@ fn inject(
 pub(crate) fn point<S: Subject>(root: &Path, name: &str, subject: S) -> io::Result<()> {
     for selector in [name.to_owned(), format!("{name}-{subject}")] {
         if let Some(fault) = Fault::armed(root, &selector)? {
-            fault.reach(record(&subject))?;
+            fault.reach(subject.record())?;
             fault.hold()?;
         }
     }
@@ -127,7 +158,7 @@ pub(crate) fn run_blocked(root: &Path, name: &str, request: RequestId) -> io::Re
     let Some(fault) = Fault::selected(root, name, &request)? else {
         return Ok(false);
     };
-    fault.reach_once(record(&request))?;
+    fault.reach_once(request.record())?;
     Ok(true)
 }
 
@@ -135,14 +166,14 @@ pub(crate) fn admit(root: &Path, attempt: AttemptId) -> io::Result<()> {
     inject(
         root,
         "worker_admission_failed",
-        record(&attempt),
+        attempt.record(),
         io::ErrorKind::Other,
         "injected admission failure before any allocation",
     )?;
     inject(
         root,
         "worker_admission_busy",
-        record(&attempt),
+        attempt.record(),
         io::ErrorKind::WouldBlock,
         "injected admission capacity pressure",
     )
@@ -152,7 +183,7 @@ pub(crate) fn restart_capacity(root: &Path, attempt: AttemptId) -> io::Result<()
     inject(
         root,
         "restart_capacity_busy",
-        record(&attempt),
+        attempt.record(),
         io::ErrorKind::WouldBlock,
         "injected restart capacity pressure",
     )
@@ -162,7 +193,7 @@ pub(crate) fn service_capacity(root: &Path, request: RequestId) -> io::Result<()
     inject(
         root,
         "service_capacity_busy",
-        record(&request),
+        request.record(),
         io::ErrorKind::WouldBlock,
         "injected service capacity pressure",
     )
@@ -198,7 +229,7 @@ async fn hold_reply(root: &Path, name: &str, binding: &str) -> io::Result<bool> 
         let Some(fault) = Fault::selected(&root, &name, &binding)? else {
             return Ok(false);
         };
-        fault.reach_once(json!({ "binding": binding }))?;
+        fault.reach_once(Record::Binding(binding.clone()))?;
         if fault.holds_reply()? {
             fault.hold()?;
         }
@@ -227,7 +258,7 @@ pub(crate) async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> io:
                 ));
             }
         };
-        fault.reach(record(&attempt))?;
+        fault.reach(attempt.record())?;
         Err(Error::new(
             code,
             "REJECTION_CANARY: raw controller diagnostic must not be persisted",

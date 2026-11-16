@@ -3,6 +3,7 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
+use serde::Serialize;
 use serde_json::Value;
 
 use super::{ApiState, Error};
@@ -14,12 +15,17 @@ pub(crate) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<Va
     Ok(Json(serde_json::to_value(usage)?))
 }
 
+#[derive(Serialize)]
+pub(crate) struct Released {
+    released: TransferId,
+}
+
 pub(crate) async fn release_transfer(
     State(state): State<ApiState>,
     Path(id): Path<TransferId>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Released>, Error> {
     tokio::task::spawn_blocking(move || state.cache.lock()?.consume(id)).await??;
-    Ok(Json(serde_json::json!({"released":id})))
+    Ok(Json(Released { released: id }))
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

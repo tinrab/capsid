@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::Owners;
 use crate::{
     api::{CheckpointAction, encode},
-    checkpoint::{State, quota},
+    checkpoint::{RestoreReply, State, quota},
     domain::{DesiredState, OperationKind},
     error::{Error, Result},
     host::{self, StateLayout},
@@ -52,7 +52,10 @@ pub(crate) fn dispatch(action: CheckpointAction, owners: Owners<'_>) -> Result<V
                 OperationKind::Start,
             )? {
                 let checkpoint = store.restore_checkpoint(&target, request.request_id)?;
-                return encode(serde_json::json!({"checkpoint":checkpoint,"operation":operation}));
+                return encode(RestoreReply {
+                    checkpoint,
+                    operation,
+                });
             }
 
             if management.busy(instance.id)
@@ -86,7 +89,10 @@ pub(crate) fn dispatch(action: CheckpointAction, owners: Owners<'_>) -> Result<V
                 .ok_or_else(|| {
                     Error::internal("accepted restore is missing its lifecycle receipt")
                 })?;
-            encode(serde_json::json!({"checkpoint":checkpoint,"operation":operation}))
+            encode(RestoreReply {
+                checkpoint,
+                operation,
+            })
         }
         CheckpointAction::Remove { target, request } => {
             let record = store.checkpoint_remove_target(&target, request.request_id)?;

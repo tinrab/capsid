@@ -5,13 +5,12 @@ use std::{
 };
 
 use cell::{
-    checkpoint::{Checkpoint, CreateRequest, State},
+    checkpoint::{Checkpoint, CreateRequest, RestoreReply, State},
     client::{Client, route},
-    domain::{IdempotentRequest, Operation, OperationState, RequestId},
+    domain::{IdempotentRequest, OperationState, RequestId},
     error::{Category, Error, Result},
 };
 use clap::{Args, Subcommand};
-use serde::{Deserialize, Serialize};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -67,12 +66,6 @@ pub(crate) struct RestoreArgs {
 
     #[command(flatten)]
     request: RequestArgs,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Restored {
-    checkpoint: Checkpoint,
-    operation: Operation,
 }
 
 pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
@@ -172,7 +165,7 @@ async fn restore(client: &Client, args: RestoreArgs, json: bool) -> Result<()> {
     let request = IdempotentRequest {
         request_id: args.request.announce("restore", json),
     };
-    let first: Restored = client
+    let first: RestoreReply = client
         .post(&format!("{}/restore", path(&args.target)?), &request)
         .await?;
     let checkpoint = route::item(route::CHECKPOINTS, first.checkpoint.id);
@@ -183,7 +176,7 @@ async fn restore(client: &Client, args: RestoreArgs, json: bool) -> Result<()> {
         async || {
             let reply = match current.take() {
                 Some(reply) => reply,
-                None => Restored {
+                None => RestoreReply {
                     checkpoint: client.get(&checkpoint).await?,
                     operation: client.get(&operation).await?,
                 },
@@ -214,7 +207,7 @@ async fn restore(client: &Client, args: RestoreArgs, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn restoring(reply: &Restored) -> bool {
+fn restoring(reply: &RestoreReply) -> bool {
     matches!(
         reply.checkpoint.state,
         State::Restoring { attempt, .. } if Some(attempt) == reply.operation.attempt

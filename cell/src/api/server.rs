@@ -17,6 +17,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use rustix::fs::{FileTypeExt, MetadataExt};
+use serde::Serialize;
 use tokio::{signal::unix::SignalKind, sync::Semaphore};
 
 use super::{
@@ -302,14 +303,19 @@ async fn mark_follower(leadership: Leadership, request: Request, next: Next) -> 
     response
 }
 
+#[derive(Serialize)]
+struct VersionMismatch {
+    error: &'static str,
+}
+
 async fn require_version(request: Request, next: Next) -> Response {
     let version = request.headers().get(VERSION_HEADER);
     if version.is_some_and(|value| value.to_str().ok() != Some(&versions::API.to_string())) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "client and daemon API versions differ; use one build for both"
-            })),
+            Json(VersionMismatch {
+                error: "client and daemon API versions differ; use one build for both",
+            }),
         )
             .into_response();
     }

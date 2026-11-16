@@ -17,7 +17,7 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    domain::{AttemptId, InstanceId, InstanceSpec, RequestId},
+    domain::{AttemptId, InstanceId, InstanceSpec, Operation, RequestId},
     error::{Error, Result},
     image::PreparedImage,
     supervisor::{Purpose, RuntimeMode, SupervisorConfig},
@@ -353,6 +353,13 @@ pub struct CreateRequest {
     pub instance: String,
 
     pub name: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RestoreReply {
+    pub checkpoint: Checkpoint,
+
+    pub operation: Operation,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

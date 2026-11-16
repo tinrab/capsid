@@ -189,12 +189,19 @@ pub(crate) async fn preparation(
         .await
 }
 
+#[derive(Serialize)]
+pub(crate) struct ImportReceipt {
+    image: String,
+
+    transfer: TransferId,
+}
+
 pub(crate) async fn import(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<ImportReceipt>, Error> {
     let transfer = transfer(&headers)?.unwrap_or_else(TransferId::new);
     let response_id = target.clone();
     let root = Arc::clone(&state.root);
@@ -211,9 +218,10 @@ pub(crate) async fn import(
         Ok(())
     })
     .await??;
-    Ok(Json(
-        serde_json::json!({"image":response_id,"transfer":transfer}),
-    ))
+    Ok(Json(ImportReceipt {
+        image: response_id,
+        transfer,
+    }))
 }
 
 pub(crate) fn routes() -> Router<ApiState> {
