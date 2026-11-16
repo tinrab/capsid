@@ -23,11 +23,11 @@ struct AuthorityStore {
 }
 
 impl Authority for AuthorityStore {
-    async fn request(&self, action: Action) -> io::Result<Authorized> {
+    async fn request(&self, action: Action) -> crate::error::Result<Authorized> {
         if matches!(action, Action::Check | Action::Renew { .. }) {
             self.checks.fetch_add(1, Ordering::Relaxed);
         }
-        let response = lock(&self.store)?.egress_request(&self.handle, action, 1000)?;
+        let response = lock(&self.store).egress_request(&self.handle, action, 1000)?;
         Ok(Authorized {
             sent_at: Instant::now(),
             response,
@@ -129,7 +129,7 @@ async fn test_revoked_authority_still_collects_pending_cleanup_without_restoring
     let collecting = collect_cleanup(Arc::clone(&authority), Arc::clone(&pending));
     let observed = async {
         while *alive.borrow()
-            || !lock(&pending)?.is_empty()
+            || !lock(&pending).is_empty()
             || authority.checks.load(Ordering::Relaxed) == 0
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -142,7 +142,7 @@ async fn test_revoked_authority_still_collects_pending_cleanup_without_restoring
         _ = &mut collecting => return Err("cleanup collector ended".into()),
         result = tokio::time::timeout(Duration::from_secs(2), observed) => result??,
     }
-    let retained = lock(&authority.store)?.find_egress_grant(grant.id)?;
+    let retained = lock(&authority.store).find_egress_grant(grant.id)?;
     assert_eq!(
         retained.usage,
         Usage {
@@ -165,7 +165,7 @@ async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams() -> Resu
     }
 
     impl Authority for SlowCleanup {
-        async fn request(&self, action: Action) -> io::Result<Authorized> {
+        async fn request(&self, action: Action) -> crate::error::Result<Authorized> {
             if matches!(action, Action::Close { .. } | Action::Cancel { .. }) {
                 self.started.store(true, Ordering::Release);
                 self.release.notified().await;
@@ -195,9 +195,9 @@ async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams() -> Resu
         while *alive.borrow() || !authority.started.load(Ordering::Acquire) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(lock(&pending)?.len(), 1);
+        assert_eq!(lock(&pending).len(), 1);
         authority.release.notify_one();
-        while !lock(&pending)?.is_empty() {
+        while !lock(&pending).is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         Ok::<_, io::Error>(())

@@ -1,19 +1,15 @@
 use std::{
     convert::Infallible,
-    future, io,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
-use axum::http::{Method, Request, Response, StatusCode};
 use hyper::{
+    Method, Request, Response, StatusCode,
     body::Incoming,
-    client::conn::http1::Builder as ClientBuilder,
-    server::conn::http1::Builder as ServerBuilder,
     service::service_fn,
     upgrade::{self, OnUpgrade},
 };
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::TokioIo;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpStream,
@@ -21,54 +17,49 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{Body, Listeners, MAX_CONNECTIONS, body, lock, rejection, relay, request, response};
-use crate::egress::resolver::Resolver;
+use super::{
+    Body, Listeners, MAX_CONNECTIONS, body, exchange, rejection, relay, request, response, server,
+};
+use crate::{
+    egress::resolver::Resolver,
+    error::{Error, Result},
+    host::lock,
+};
 
 type Tunnel = Mutex<Option<(OnUpgrade, TcpStream)>>;
 
+// Public egress without accounting: the same request checks and destination
+// protection as `serve`, with no grant, reservation, or byte metering.
 pub async fn serve_public(
     listeners: Listeners,
     resolver: Resolver,
     stop: CancellationToken,
-) -> io::Result<()> {
+) -> Result<()> {
     let resolver = Arc::new(resolver);
-    let Listeners { tcp, unix, .. } = listeners;
-    let accept_unix = async || match &unix {
-        Some(listener) => listener.accept().await.map(|(stream, _)| stream),
-        None => future::pending().await,
-    };
     let mut tasks = JoinSet::new();
     let result = loop {
         tokio::select! {
-            _ = stop.cancelled() => break Ok(()),
+            () = stop.cancelled() => break Ok(()),
             Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
-                if let Err(error) = joined { break Err(io::Error::other(error)); }
+                if let Err(error) = joined {
+                    break Err(error.into());
+                }
             }
-            accepted = tcp.accept() => match accepted {
-                Ok((stream, _)) => admit(&mut tasks, stream, &resolver),
-                Err(error) => break Err(error),
-            },
-            accepted = accept_unix() => match accepted {
-                Ok(stream) => admit(&mut tasks, stream, &resolver),
-                Err(error) => break Err(error),
+            accepted = listeners.accept() => match accepted {
+                Ok(stream) => {
+                    while tasks.try_join_next().is_some() {}
+                    if tasks.len() < MAX_CONNECTIONS {
+                        tasks.spawn(connection(stream, Arc::clone(&resolver)));
+                    }
+                }
+                Err(error) => break Err(error.into()),
             },
         }
     };
-    drop((tcp, unix));
+    drop(listeners);
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
     result
-}
-
-fn admit<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
-    tasks: &mut JoinSet<()>,
-    stream: S,
-    resolver: &Arc<Resolver>,
-) {
-    while tasks.try_join_next().is_some() {}
-    if tasks.len() < MAX_CONNECTIONS {
-        tasks.spawn(connection(stream, Arc::clone(resolver)));
-    }
 }
 
 async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
@@ -93,20 +84,12 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             }
         }
     });
-    let served = ServerBuilder::new()
-        .keep_alive(false)
-        .max_headers(64)
-        .max_buf_size(32 * 1024)
-        .timer(TokioTimer::new())
-        .header_read_timeout(Duration::from_secs(5))
+    let served = server()
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades()
         .await;
-    if let Ok(mut drivers) = drivers.lock() {
-        drivers.abort_all();
-    }
-
-    let tunnel = tunnel.lock().ok().and_then(|mut tunnel| tunnel.take());
+    lock(&drivers).abort_all();
+    let tunnel = lock(&tunnel).take();
     if let (Ok(()), Some((upgrade, upstream))) = (served, tunnel)
         && let Ok(upgraded) = upgrade.await
     {
@@ -119,12 +102,9 @@ async fn forward(
     resolver: &Resolver,
     tunnel: &Tunnel,
     drivers: &Mutex<JoinSet<()>>,
-) -> io::Result<Response<Body>> {
+) -> Result<Response<Body>> {
     if request.uri().scheme().is_none() && request.method() != Method::CONNECT {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "public egress has no broker routes",
-        ));
+        return Err(Error::invalid("public egress has no broker routes"));
     }
 
     let prepared = request::prepare(request.method(), request.uri(), request.headers())?;
@@ -134,35 +114,12 @@ async fn forward(
         .connect()
         .await?;
     if prepared.tunnel {
-        *lock(tunnel)? = Some((upgrade::on(&mut request), upstream));
+        *lock(tunnel) = Some((upgrade::on(&mut request), upstream));
         return Ok(response(StatusCode::OK, ""));
     }
 
-    let (mut sender, connection) = ClientBuilder::new()
-        .max_headers(64)
-        .max_buf_size(32 * 1024)
-        .handshake(TokioIo::new(upstream))
-        .await
-        .map_err(|_| io::Error::other("upstream HTTP handshake failed"))?;
-    lock(drivers)?.spawn(async move {
-        let _ = connection.await;
-    });
-    *request.uri_mut() = prepared.origin;
-    *request.headers_mut() = prepared.headers;
-    let upstream = sender
-        .send_request(request.map(|incoming| body(incoming, None)))
-        .await
-        .map_err(|_| io::Error::other("upstream request failed"))?;
-    if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "upstream upgrades unsupported",
-        ));
-    }
-
-    let (mut parts, incoming) = upstream.into_parts();
-    request::strip_hop(&mut parts.headers)?;
-    Ok(Response::from_parts(parts, body(incoming, None)))
+    let upstream = exchange(drivers, Box::new(upstream), request, prepared).await?;
+    Ok(upstream.map(|incoming| body(incoming, None)))
 }
 
 #[cfg(test)]

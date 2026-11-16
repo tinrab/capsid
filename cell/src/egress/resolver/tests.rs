@@ -11,7 +11,7 @@ use crate::error::Category;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
-fn destination() -> io::Result<Destination> {
+fn destination() -> crate::error::Result<Destination> {
     Destination::authority("api.example.com:443", None)
 }
 

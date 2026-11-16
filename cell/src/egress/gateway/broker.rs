@@ -1,31 +1,39 @@
-use std::{io, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
-use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use zeroize::Zeroizing;
 
-use crate::{egress::access::BrokerRoute, error::Category, host, secrets::Value};
+use crate::{
+    egress::access::BrokerRoute,
+    error::{Category, Error, Result},
+    host,
+    secrets::Value,
+};
 
-pub(crate) fn connector() -> io::Result<TlsConnector> {
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_CREDENTIAL_BYTES: usize = 4096;
+
+pub(crate) fn connector() -> Result<TlsConnector> {
     let certificates = rustls_native_certs::load_native_certs();
     let mut roots = rustls::RootCertStore::empty();
     for certificate in certificates.certs {
-        roots
-            .add(certificate)
-            .map_err(|_| io::Error::other("invalid broker TLS trust roots"))?;
+        roots.add(certificate).map_err(|error| {
+            Error::internal("invalid broker TLS trust roots").with_source(error)
+        })?;
     }
 
     if roots.is_empty() {
-        return Err(io::Error::other("broker TLS trust roots unavailable"));
+        return Err(Error::unsupported("broker TLS trust roots unavailable"));
     }
 
     let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
-    .map_err(|_| io::Error::other("broker TLS configuration failed"))?
+    .map_err(|error| Error::internal("broker TLS configuration failed").with_source(error))?
     .with_root_certificates(roots)
     .with_no_client_auth();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -38,23 +46,20 @@ pub(crate) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
     connector: &TlsConnector,
     route: &BrokerRoute,
     stream: S,
-) -> io::Result<TlsStream<S>> {
+) -> Result<TlsStream<S>> {
     let name = ServerName::try_from(route.upstream.host.as_str().to_owned())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid broker TLS identity"))?;
+        .map_err(|error| Error::invalid("invalid broker TLS identity").with_source(error))?;
     host::with_deadline(
-        Duration::from_secs(3),
+        HANDSHAKE_TIMEOUT,
         "broker TLS handshake",
         connector.connect(name, stream),
     )
     .await?
     .map_err(|error| {
         if Category::retained(&error).is_some() {
-            return error;
+            return Error::from(error);
         }
-        io::Error::new(
-            io::ErrorKind::ConnectionAborted,
-            "broker TLS verification failed",
-        )
+        Error::internal("broker TLS verification failed").with_source(error)
     })
 }
 
@@ -62,14 +67,13 @@ pub(crate) fn inject(
     headers: &mut HeaderMap,
     route: &BrokerRoute,
     credential: Value,
-) -> io::Result<()> {
+) -> Result<()> {
     let bytes = credential.expose();
-    if bytes.is_empty() || bytes.len() > 4096 || !bytes.iter().all(|byte| (33..=126).contains(byte))
+    if bytes.is_empty()
+        || bytes.len() > MAX_CREDENTIAL_BYTES
+        || !bytes.iter().all(|byte| (33..=126).contains(byte))
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "invalid broker credential",
-        ));
+        return Err(Error::denied("invalid broker credential"));
     }
 
     let mut joined = Zeroizing::new(Vec::with_capacity(
@@ -78,10 +82,10 @@ pub(crate) fn inject(
     joined.extend_from_slice(route.credential_prefix.as_bytes());
     joined.extend_from_slice(bytes);
     let mut value = HeaderValue::from_bytes(&joined)
-        .map_err(|_| io::Error::other("invalid broker credential header"))?;
+        .map_err(|error| Error::internal("invalid broker credential header").with_source(error))?;
     value.set_sensitive(true);
     let name = HeaderName::from_bytes(route.credential_header.as_bytes())
-        .map_err(|_| io::Error::other("invalid broker credential mapping"))?;
+        .map_err(|error| Error::internal("invalid broker credential mapping").with_source(error))?;
     headers.insert(name, value);
     Ok(())
 }

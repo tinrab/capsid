@@ -45,7 +45,7 @@ fn test_authorities_reject_aliases_and_non_dns_targets() {
 }
 
 #[test]
-fn test_forward_requests_require_matching_canonical_authority() -> io::Result<()> {
+fn test_forward_requests_require_matching_canonical_authority() -> Result<()> {
     let target = Destination::http_target("http://EXAMPLE.com/a?b=c", "example.com:80")?;
     assert_eq!(target, Destination::authority("example.com:80", None)?);
     for (uri, host) in [
@@ -71,7 +71,7 @@ fn test_deserialization_validates_hostname_before_policy_matching() {
 }
 
 #[test]
-fn test_permissions_are_exact_and_operation_specific() -> io::Result<()> {
+fn test_permissions_are_exact_and_operation_specific() -> Result<()> {
     let destination = Destination::authority("example.com:443", None)?;
     let permission = Permission {
         destination: destination.clone(),
@@ -124,7 +124,7 @@ fn test_limits_reject_unbounded_and_inconsistent_allowances() {
 }
 
 #[test]
-fn test_broker_routes_reject_path_aliases_and_header_injection() -> io::Result<()> {
+fn test_broker_routes_reject_path_aliases_and_header_injection() -> Result<()> {
     let route = BrokerRoute {
         upstream: Destination::authority("api.example.com:443", None)?,
         methods: vec!["POST".into()],

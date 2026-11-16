@@ -1,6 +1,9 @@
-use std::{collections::BTreeMap, io};
+use std::collections::BTreeMap;
 
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Uri, header};
+use hyper::{
+    Method, Uri,
+    header::{self, HeaderMap, HeaderName, HeaderValue},
+};
 
 use crate::{
     domain::NAME,
@@ -8,8 +11,24 @@ use crate::{
         access::{BrokerRoute, Destination, Operation},
         grants::Target,
     },
-    error::Error,
+    error::{Error, Result},
+    net::hop,
 };
+
+const MAX_HEADERS: usize = 64;
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_URI_BYTES: usize = 8 * 1024;
+const AMBIGUOUS: &str = "invalid or ambiguous gateway request";
+
+// Proxy credentials and client-supplied forwarding claims stop at the gateway.
+const PROXY_ONLY: [&str; 6] = [
+    "proxy-authorization",
+    "proxy-authenticate",
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+];
 
 pub(crate) struct Prepared {
     pub target: Target,
@@ -20,105 +39,69 @@ pub(crate) struct Prepared {
     pub broker: Option<BrokerRoute>,
 }
 
-fn invalid() -> io::Error {
-    Error::invalid("invalid or ambiguous gateway request").into()
+fn ambiguous() -> Error {
+    Error::invalid(AMBIGUOUS)
 }
 
-pub(crate) fn strip_hop(headers: &mut HeaderMap) -> io::Result<()> {
-    let mut nominated = Vec::new();
-    for value in headers.get_all(header::CONNECTION) {
-        for name in value.to_str().map_err(|_| invalid())?.split(',') {
-            if nominated.len() >= 64 {
-                return Err(invalid());
-            }
-
-            let name: HeaderName = name.trim().parse().map_err(|_| invalid())?;
-            if matches!(
-                name.as_str(),
-                "host" | "content-length" | "transfer-encoding" | "trailer" | "upgrade"
-            ) {
-                return Err(invalid());
-            }
-
-            nominated.push(name);
-        }
-    }
-
-    for name in nominated {
-        headers.remove(name);
-    }
-
-    for name in [
-        "connection",
-        "proxy-connection",
-        "keep-alive",
-        "te",
-        "trailer",
-        "transfer-encoding",
-        "upgrade",
-        "proxy-authorization",
-        "proxy-authenticate",
-        "forwarded",
-        "x-forwarded-for",
-        "x-forwarded-host",
-        "x-forwarded-proto",
-    ] {
+pub(crate) fn strip_hop(headers: &mut HeaderMap) -> Result<()> {
+    hop::strip(headers)?;
+    for name in PROXY_ONLY {
         headers.remove(name);
     }
     Ok(())
 }
 
-fn validate<'a>(uri: &Uri, headers: &'a HeaderMap) -> io::Result<&'a str> {
+fn validate<'a>(uri: &Uri, headers: &'a HeaderMap) -> Result<&'a str> {
     let length = headers.iter().try_fold(0usize, |sum, (name, value)| {
         sum.checked_add(name.as_str().len() + value.len() + 4)
-            .ok_or_else(invalid)
+            .ok_or_else(ambiguous)
     })?;
-    if headers.len() > 64
-        || length > 16 * 1024
-        || uri.to_string().len() > 8 * 1024
+    if headers.len() > MAX_HEADERS
+        || length > MAX_HEADER_BYTES
+        || uri.to_string().len() > MAX_URI_BYTES
         || headers.contains_key(header::UPGRADE)
         || headers.contains_key(header::TRAILER)
     {
-        return Err(invalid());
+        return Err(ambiguous());
     }
 
     let mut hosts = headers.get_all(header::HOST).iter();
     let host = hosts
         .next()
-        .ok_or_else(invalid)?
+        .ok_or_else(ambiguous)?
         .to_str()
-        .map_err(|_| invalid())?;
+        .map_err(|_| ambiguous())?;
     if hosts.next().is_some() {
-        return Err(invalid());
+        return Err(ambiguous());
     }
 
     let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
     if let Some(length) = lengths.next() {
-        let length = length.to_str().map_err(|_| invalid())?;
-        let parsed: u64 = length.parse().map_err(|_| invalid())?;
+        let length = length.to_str().map_err(|_| ambiguous())?;
+        let parsed: u64 = length.parse().map_err(|_| ambiguous())?;
         if parsed.to_string() != length
             || lengths.next().is_some()
             || headers.contains_key(header::TRANSFER_ENCODING)
         {
-            return Err(invalid());
+            return Err(ambiguous());
         }
     }
     Ok(host)
 }
 
-pub(crate) fn prepare(method: &Method, uri: &Uri, headers: &HeaderMap) -> io::Result<Prepared> {
+pub(crate) fn prepare(method: &Method, uri: &Uri, headers: &HeaderMap) -> Result<Prepared> {
     let host = validate(uri, headers)?;
     let tunnel = method == Method::CONNECT;
     let destination = if tunnel {
         if headers.contains_key(header::CONTENT_LENGTH)
             || headers.contains_key(header::TRANSFER_ENCODING)
         {
-            return Err(invalid());
+            return Err(ambiguous());
         }
 
         let target = Destination::authority(&uri.to_string(), None)?;
         if Destination::authority(host, Some(target.port))? != target {
-            return Err(invalid());
+            return Err(ambiguous());
         }
         target
     } else {
@@ -128,7 +111,7 @@ pub(crate) fn prepare(method: &Method, uri: &Uri, headers: &HeaderMap) -> io::Re
         .path_and_query()
         .map_or("/", |path| path.as_str())
         .parse()
-        .map_err(|_| invalid())?;
+        .map_err(|_| ambiguous())?;
     let mut headers = headers.clone();
     strip_hop(&mut headers)?;
     headers.insert(
@@ -138,7 +121,7 @@ pub(crate) fn prepare(method: &Method, uri: &Uri, headers: &HeaderMap) -> io::Re
             destination.host.as_str(),
             destination.port
         ))
-        .map_err(|_| invalid())?,
+        .map_err(|_| ambiguous())?,
     );
     headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     Ok(Prepared {
@@ -164,25 +147,25 @@ pub(crate) fn prepare_broker(
     headers: &HeaderMap,
     routes: &BTreeMap<String, BrokerRoute>,
     proxy: &str,
-) -> io::Result<Prepared> {
+) -> Result<Prepared> {
     let host = validate(uri, headers)?;
     if host != proxy
         || uri.scheme().is_some()
         || uri.authority().is_some()
         || method == Method::CONNECT
     {
-        return Err(invalid());
+        return Err(ambiguous());
     }
 
     let (alias, path) = uri
         .path()
         .strip_prefix("/broker/")
         .and_then(|path| path.split_once('/'))
-        .ok_or_else(invalid)?;
+        .ok_or_else(ambiguous)?;
     NAME.validate(alias)?;
     let route = routes
         .get(alias)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "broker route denied"))?;
+        .ok_or_else(|| Error::denied("broker route denied"))?;
     let path = format!("/{path}");
     if !route
         .methods
@@ -190,10 +173,7 @@ pub(crate) fn prepare_broker(
         .any(|allowed| allowed == method.as_str())
         || !route.paths.contains(&path)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "broker method or path denied",
-        ));
+        return Err(Error::denied("broker method or path denied"));
     }
 
     let mut filtered = headers.clone();
@@ -208,7 +188,7 @@ pub(crate) fn prepare_broker(
     }
 
     for name in &route.request_headers {
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?;
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| ambiguous())?;
         for value in filtered.get_all(&name) {
             headers.append(name.clone(), value.clone());
         }
@@ -221,7 +201,7 @@ pub(crate) fn prepare_broker(
             route.upstream.host.as_str(),
             route.upstream.port
         ))
-        .map_err(|_| invalid())?,
+        .map_err(|_| ambiguous())?,
     );
     headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     let origin = if let Some(query) = uri.query() {
@@ -237,7 +217,7 @@ pub(crate) fn prepare_broker(
         },
         destination: route.upstream.clone(),
         headers,
-        origin: origin.parse().map_err(|_| invalid())?,
+        origin: origin.parse().map_err(|_| ambiguous())?,
         tunnel: false,
         broker: Some(route.clone()),
     })

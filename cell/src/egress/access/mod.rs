@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
     net::IpAddr,
     num::NonZeroU16,
 };
@@ -9,21 +8,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{NAME, PolicyReference, RequestId, SecretReference},
-    error::Error,
+    error::{Error, Result},
+    net::hop,
 };
-
-pub(crate) fn invalid(message: &'static str) -> io::Error {
-    Error::invalid(message).into()
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Hostname(String);
 
 impl Hostname {
-    pub fn parse(value: &str) -> io::Result<Self> {
+    pub fn parse(value: &str) -> Result<Self> {
         if value.len() > 253 || !value.is_ascii() || !value.contains('.') {
-            return Err(invalid("expected an exact ASCII DNS hostname"));
+            return Err(Error::invalid("expected an exact ASCII DNS hostname"));
         }
 
         for label in value.split('.') {
@@ -35,7 +31,7 @@ impl Hostname {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
             {
-                return Err(invalid("invalid DNS hostname label"));
+                return Err(Error::invalid("invalid DNS hostname label"));
             }
         }
 
@@ -46,7 +42,7 @@ impl Hostname {
             .is_none_or(|label| !label.as_bytes()[0].is_ascii_alphabetic())
             || value.parse::<IpAddr>().is_ok()
         {
-            return Err(invalid("IP destinations are not hostname policies"));
+            return Err(Error::invalid("IP destinations are not hostname policies"));
         }
         Ok(Self(value.to_ascii_lowercase()))
     }
@@ -57,9 +53,9 @@ impl Hostname {
 }
 
 impl TryFrom<String> for Hostname {
-    type Error = io::Error;
+    type Error = Error;
 
-    fn try_from(value: String) -> io::Result<Self> {
+    fn try_from(value: String) -> Result<Self> {
         Self::parse(&value)
     }
 }
@@ -79,20 +75,20 @@ pub struct Destination {
 }
 
 impl Destination {
-    pub fn authority(value: &str, default: Option<NonZeroU16>) -> io::Result<Self> {
+    pub fn authority(value: &str, default: Option<NonZeroU16>) -> Result<Self> {
         let (host, port) = match value.split_once(':') {
             Some((host, port)) => {
                 let parsed = port
                     .parse::<NonZeroU16>()
-                    .map_err(|_| invalid("invalid destination port"))?;
+                    .map_err(|_| Error::invalid("invalid destination port"))?;
                 if parsed.to_string() != port {
-                    return Err(invalid("destination port must be canonical decimal"));
+                    return Err(Error::invalid("destination port must be canonical decimal"));
                 }
                 (host, parsed)
             }
             None => (
                 value,
-                default.ok_or_else(|| invalid("explicit port required"))?,
+                default.ok_or_else(|| Error::invalid("explicit port required"))?,
             ),
         };
         Ok(Self {
@@ -101,21 +97,25 @@ impl Destination {
         })
     }
 
-    pub fn http_target(target: &str, host: &str) -> io::Result<Self> {
-        let uri: hyper::Uri = target.parse().map_err(|_| invalid("invalid HTTP target"))?;
+    pub fn http_target(target: &str, host: &str) -> Result<Self> {
+        let uri: hyper::Uri = target
+            .parse()
+            .map_err(|_| Error::invalid("invalid HTTP target"))?;
         if uri.scheme_str() != Some("http") || target.contains('#') {
-            return Err(invalid("forward proxy requires an absolute HTTP target"));
+            return Err(Error::invalid(
+                "forward proxy requires an absolute HTTP target",
+            ));
         }
 
         let default = NonZeroU16::new(80);
         let destination = Self::authority(
             uri.authority()
-                .ok_or_else(|| invalid("missing HTTP authority"))?
+                .ok_or_else(|| Error::invalid("missing HTTP authority"))?
                 .as_str(),
             default,
         )?;
         if Self::authority(host, default)? != destination {
-            return Err(invalid("conflicting HTTP authorities"));
+            return Err(Error::invalid("conflicting HTTP authorities"));
         }
         Ok(destination)
     }
@@ -155,7 +155,7 @@ pub enum Definition {
 }
 
 impl Definition {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         match self {
             Self::Policy(policy) => policy.validate(),
             Self::Broker(route) => route.validate(),
@@ -204,7 +204,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if !(1..=64).contains(&self.concurrent)
             || !(1..=1_000_000).contains(&self.requests)
             || !(1..=1_099_511_627_776).contains(&self.bytes)
@@ -212,7 +212,7 @@ impl Limits {
             || self.idle_seconds == 0
             || self.idle_seconds > self.lifetime_seconds
         {
-            return Err(invalid("invalid restricted-network limits"));
+            return Err(Error::invalid("invalid restricted-network limits"));
         }
         Ok(())
     }
@@ -230,10 +230,12 @@ pub struct Policy {
 }
 
 impl Policy {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         self.limits.validate()?;
         if self.brokers.len() > 8 {
-            return Err(invalid("too many broker routes in restricted policy"));
+            return Err(Error::invalid(
+                "too many broker routes in restricted policy",
+            ));
         }
 
         let mut references = BTreeSet::new();
@@ -243,17 +245,19 @@ impl Policy {
                 || reference.revision.get() > i64::MAX as u64
                 || !references.insert((reference.id, reference.revision))
             {
-                return Err(invalid("invalid or aliased broker revision"));
+                return Err(Error::invalid("invalid or aliased broker revision"));
             }
         }
 
         if self.permissions.len() > 128 {
-            return Err(invalid("too many restricted destinations"));
+            return Err(Error::invalid("too many restricted destinations"));
         }
 
         let unique: BTreeSet<_> = self.permissions.iter().collect();
         if unique.len() != self.permissions.len() {
-            return Err(invalid("duplicate restricted destination permission"));
+            return Err(Error::invalid(
+                "duplicate restricted destination permission",
+            ));
         }
         Ok(())
     }
@@ -303,23 +307,17 @@ const RESERVED_HEADERS: &[&str] = &[
     "location",
     "x-original-url",
     "x-rewrite-url",
-    "connection",
-    "keep-alive",
-    "upgrade",
-    "te",
-    "trailer",
-    "transfer-encoding",
     "content-length",
 ];
 
-fn validate_headers(names: &[String], credential: &str) -> io::Result<()> {
+fn validate_headers(names: &[String], credential: &str) -> Result<()> {
     if names.len() > 16 {
-        return Err(invalid("too many broker pass-through headers"));
+        return Err(Error::invalid("too many broker pass-through headers"));
     }
 
     let unique: BTreeSet<_> = names.iter().collect();
     if unique.len() != names.len() {
-        return Err(invalid("duplicate broker pass-through header"));
+        return Err(Error::invalid("duplicate broker pass-through header"));
     }
 
     for name in names {
@@ -330,11 +328,12 @@ fn validate_headers(names: &[String], credential: &str) -> io::Result<()> {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             || name == credential
             || RESERVED_HEADERS.contains(&name.as_str())
+            || hop::is_hop_by_hop(name)
             || ["proxy-", "x-forwarded-", "sec-"]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
         {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "broker pass-through headers must be lowercase names that carry no credentials or routing",
             ));
         }
@@ -343,10 +342,10 @@ fn validate_headers(names: &[String], credential: &str) -> io::Result<()> {
 }
 
 impl BrokerRoute {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         self.limits.validate()?;
         if self.secret.id.is_nil() || self.secret.revision.get() > i64::MAX as u64 {
-            return Err(invalid("invalid broker secret reference"));
+            return Err(Error::invalid("invalid broker secret reference"));
         }
 
         if !matches!(
@@ -358,7 +357,7 @@ impl BrokerRoute {
                 .bytes()
                 .all(|b| (32..=126).contains(&b))
         {
-            return Err(invalid("invalid broker credential mapping"));
+            return Err(Error::invalid("invalid broker credential mapping"));
         }
 
         validate_headers(&self.request_headers, &self.credential_header)?;
@@ -368,7 +367,7 @@ impl BrokerRoute {
             || self.paths.is_empty()
             || self.paths.len() > 64
         {
-            return Err(invalid("invalid broker method/path count"));
+            return Err(Error::invalid("invalid broker method/path count"));
         }
 
         for method in &self.methods {
@@ -376,7 +375,7 @@ impl BrokerRoute {
                 method.as_str(),
                 "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
             ) {
-                return Err(invalid("unsupported broker method"));
+                return Err(Error::invalid("unsupported broker method"));
             }
         }
 
@@ -389,7 +388,7 @@ impl BrokerRoute {
                     .all(|b| b.is_ascii_alphanumeric() || b"/-._~".contains(&b))
                 || path.split('/').any(|part| matches!(part, "." | ".."))
             {
-                return Err(invalid(
+                return Err(Error::invalid(
                     "broker paths must be exact unambiguous origin paths",
                 ));
             }
@@ -398,7 +397,7 @@ impl BrokerRoute {
         for values in [&self.methods, &self.paths] {
             let unique: BTreeSet<_> = values.iter().collect();
             if unique.len() != values.len() {
-                return Err(invalid("duplicate broker method or path"));
+                return Err(Error::invalid("duplicate broker method or path"));
             }
         }
         Ok(())

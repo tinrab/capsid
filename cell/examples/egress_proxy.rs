@@ -129,7 +129,13 @@ fn now() -> io::Result<i64> {
 }
 
 impl Authority for Fixture {
-    async fn request(&self, action: Action) -> io::Result<Authorized> {
+    async fn request(&self, action: Action) -> cell::error::Result<Authorized> {
+        Ok(self.account(action).await?)
+    }
+}
+
+impl Fixture {
+    async fn account(&self, action: Action) -> io::Result<Authorized> {
         let sent_at = tokio::time::Instant::now();
         let stage = match &action {
             Action::Reserve { .. } => "reserve",
@@ -267,12 +273,9 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
             unix: None,
             proxy: gateway::PROXY_ADDRESS.to_owned(),
         };
-        Box::pin(gateway::serve(
-            listeners,
-            resolver,
-            Arc::clone(&authority),
-            stop.clone(),
-        ))
+        let authority = Arc::clone(&authority);
+        let stop = stop.clone();
+        Box::pin(async move { Ok(gateway::serve(listeners, resolver, authority, stop).await?) })
     };
     print(&grant, "ready")?;
     tokio::pin!(serving);

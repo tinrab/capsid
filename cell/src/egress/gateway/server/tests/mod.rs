@@ -1,16 +1,15 @@
 mod lifecycle;
 
-use std::error::Error;
+use std::error::Error as StdError;
 
 use tokio::io::AsyncReadExt as _;
 
 use super::*;
-use crate::{domain::EgressGrantId, store::StoreError};
+use crate::{domain::EgressGrantId, egress::gateway::authority_error, store::StoreError};
 
 #[test]
 fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transport_hops()
--> Result<(), Box<dyn Error>> {
-    use crate::error::{self, Category};
+-> Result<(), Box<dyn StdError>> {
     for (error, category, code) in [
         (
             StoreError::QuotaExceeded("restricted budget exhausted"),
@@ -23,18 +22,17 @@ fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transpor
             "authority_unavailable",
         ),
     ] {
-        let boundary = error::Error::from(error);
+        let boundary = Error::from(error);
         // Controller -> worker -> local helper, including plain-text adapter errors.
         let remote: io::Error =
-            error::Error::response(category.status(), &serde_json::to_vec(&boundary)?).into();
+            Error::response(category.status(), &serde_json::to_vec(&boundary)?).into();
         assert_eq!(Category::from_io(&remote), category);
         let remote = io::Error::other(io::Error::other(remote));
         assert_eq!(Category::from_io(&remote), category);
-        let local: io::Error = error::Error::response(
+        let local = Error::response(
             Category::from_io(&remote).status(),
             b"authority denied or unavailable",
-        )
-        .into();
+        );
         let response = rejection(&local);
         assert_eq!(response.status().as_u16(), category.status());
         assert_eq!(response.headers()["x-cell-egress-error"], code);
@@ -44,21 +42,18 @@ fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transpor
 
 #[test]
 fn test_missing_authority_socket_is_unavailable_while_a_missing_grant_keeps_its_category() {
-    use crate::error::{self, Category};
-    let missing_socket = super::super::authority_error(io::Error::from(io::ErrorKind::NotFound));
+    let missing_socket = authority_error(io::Error::from(io::ErrorKind::NotFound).into());
     assert_eq!(
         rejection(&missing_socket).status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    let missing_grant = super::super::authority_error(
-        error::Error::new(Category::NotFound, "grant not found").into(),
-    );
-    assert_eq!(Category::from_io(&missing_grant), Category::NotFound);
+    let missing_grant = authority_error(Error::new(Category::NotFound, "grant not found"));
+    assert_eq!(missing_grant.category(), Category::NotFound);
 }
 
 #[tokio::test]
 async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailable()
--> Result<(), Box<dyn Error>> {
+-> Result<(), Box<dyn StdError>> {
     use crate::egress::{
         gateway::Authorized,
         grants::{Reservation, Response},
@@ -67,8 +62,8 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
     struct LostReply(Mutex<Option<Reservation>>);
 
     impl Authority for LostReply {
-        async fn request(&self, action: Action) -> io::Result<Authorized> {
-            let mut stored = lock(&self.0)?;
+        async fn request(&self, action: Action) -> Result<Authorized> {
+            let mut stored = lock(&self.0);
             match action {
                 Action::Reserve { id, target } => {
                     *stored = Some(Reservation {
@@ -82,18 +77,14 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
                     });
                     // Admission committed but its response was lost on the way
                     // through the enrolled worker's local authority adapter.
-                    Err(crate::error::Error::new(
-                        crate::error::Category::Busy,
-                        "authority unavailable",
-                    )
-                    .into())
+                    Err(Error::busy("authority unavailable"))
                 }
                 Action::Cancel { id, target } => {
                     let operation = stored
                         .as_mut()
-                        .ok_or_else(|| io::Error::other("missing admission"))?;
+                        .ok_or_else(|| Error::internal("missing admission"))?;
                     if operation.id != id || operation.target != target {
-                        return Err(io::Error::other("cleanup changed the operation identity"));
+                        return Err(Error::internal("cleanup changed the operation identity"));
                     }
                     operation.state = OperationState::Closed {
                         outcome: Outcome::Cancelled,
@@ -106,7 +97,7 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
                         },
                     })
                 }
-                _ => Err(io::Error::other("unexpected authority operation")),
+                _ => Err(Error::internal("unexpected authority operation")),
             }
         }
     }
@@ -149,7 +140,7 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
     client?;
     drop(available);
     assert!(matches!(
-        lock(&authority.0)?
+        lock(&authority.0)
             .as_ref()
             .ok_or("admission was never received")?
             .state,
@@ -157,13 +148,13 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
             outcome: Outcome::Cancelled
         }
     ));
-    assert!(lock(&pending)?.is_empty());
+    assert!(lock(&pending).is_empty());
     Ok(())
 }
 
 #[tokio::test]
 async fn test_tunnel_half_close_cannot_hold_the_other_direction_open_indefinitely()
--> Result<(), Box<dyn Error>> {
+-> Result<(), Box<dyn StdError>> {
     let (guest, mut client) = tokio::io::duplex(128);
     let (upstream, mut application) = tokio::io::duplex(128);
     let forwarding = relay(guest, upstream);

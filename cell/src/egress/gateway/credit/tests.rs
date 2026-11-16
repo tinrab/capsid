@@ -30,24 +30,22 @@ struct Fixture {
 }
 
 impl Authority for Fixture {
-    async fn request(&self, action: Action) -> io::Result<Authorized> {
+    async fn request(&self, action: Action) -> crate::error::Result<Authorized> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         if self.unavailable.load(Ordering::Relaxed) {
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
                 "fixture authority unavailable",
-            ));
+            )
+            .into());
         }
         let Action::Credit { id, through_bytes } = action else {
-            return Err(io::Error::other("unexpected fixture action"));
+            return Err(crate::error::Error::internal("unexpected fixture action"));
         };
         if id != self.reservation.id {
-            return Err(io::Error::other("wrong operation"));
+            return Err(crate::error::Error::internal("wrong operation"));
         }
-        let mut charged = self
-            .charged
-            .lock()
-            .map_err(|_| io::Error::other("fixture poisoned"))?;
+        let mut charged = crate::host::lock(&self.charged);
         *charged = (*charged).max(through_bytes.min(self.limit));
         let mut reservation = self.reservation.clone();
         reservation.bytes = *charged;

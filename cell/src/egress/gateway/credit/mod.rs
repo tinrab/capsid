@@ -16,12 +16,12 @@ use super::{Authority, Authorized};
 use crate::{
     domain::{EgressGrantId, RequestId},
     egress::grants::{Action, OperationState, Reply, Reservation},
-    error::{Category, Error},
+    error::{Error, Result},
 };
 
 const CREDIT_CHUNK: u64 = 4096;
 
-type Pending = Pin<Box<dyn Future<Output = io::Result<Authorized>> + Send>>;
+type Pending = Pin<Box<dyn Future<Output = Result<Authorized>> + Send>>;
 
 pub struct Metered<S, A> {
     inner: S,
@@ -43,10 +43,9 @@ impl<S, A: Authority> Metered<S, A> {
         reservation: &Reservation,
         deadline: Instant,
         activity: watch::Sender<Instant>,
-    ) -> io::Result<Self> {
+    ) -> Result<Self> {
         if reservation.state != OperationState::Dispatched || reservation.bytes != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "gateway stream cannot replay an existing operation",
             ));
         }
@@ -64,18 +63,15 @@ impl<S, A: Authority> Metered<S, A> {
         })
     }
 
-    fn credit(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+    // Bytes the stream may still move, asking the authority for the next
+    // chunk once the current one is spent.
+    fn credit(&mut self, cx: &mut Context<'_>) -> Poll<Result<usize>> {
         if Instant::now() >= self.deadline {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "gateway operation expired",
-            )));
+            return Poll::Ready(Err(Error::denied("gateway operation expired")));
         }
 
         if self.used < self.reserved {
-            return Poll::Ready(Ok(
-                usize::try_from(self.reserved - self.used).map_err(io::Error::other)?
-            ));
+            return Poll::Ready(Ok(usize::try_from(self.reserved - self.used)?));
         }
 
         if self.pending.is_none() {
@@ -84,7 +80,7 @@ impl<S, A: Authority> Metered<S, A> {
             let through_bytes = self
                 .reserved
                 .checked_add(CREDIT_CHUNK)
-                .ok_or_else(|| io::Error::other("gateway byte credit overflow"))?;
+                .ok_or_else(|| Error::internal("gateway byte credit overflow"))?;
             self.pending = Some(Box::pin(async move {
                 authority
                     .request(Action::Credit { id, through_bytes })
@@ -95,7 +91,7 @@ impl<S, A: Authority> Metered<S, A> {
         let pending = self
             .pending
             .as_mut()
-            .ok_or_else(|| io::Error::other("missing gateway credit operation"))?;
+            .ok_or_else(|| Error::internal("missing gateway credit operation"))?;
         let result = ready!(pending.as_mut().poll(cx));
         self.pending = None;
         let authorized = result?;
@@ -103,10 +99,7 @@ impl<S, A: Authority> Metered<S, A> {
             .deadline
             .min(authorized.deadline(self.deadline_millis)?);
         let Reply::Reservation(reservation) = authorized.response.reply else {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid gateway credit response",
-            )));
+            return Poll::Ready(Err(Error::internal("invalid gateway credit response")));
         };
         if reservation.id != self.operation
             || reservation.grant != self.grant
@@ -115,24 +108,15 @@ impl<S, A: Authority> Metered<S, A> {
             || reservation.bytes < self.reserved
             || reservation.bytes - self.reserved > CREDIT_CHUNK
         {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid gateway byte credit binding",
-            )));
+            return Poll::Ready(Err(Error::internal("invalid gateway byte credit binding")));
         }
 
         if reservation.bytes == self.reserved {
-            return Poll::Ready(Err(Error::new(
-                Category::QuotaExceeded,
-                "gateway byte allowance exhausted",
-            )
-            .into()));
+            return Poll::Ready(Err(Error::quota("gateway byte allowance exhausted")));
         }
 
         self.reserved = reservation.bytes;
-        Poll::Ready(Ok(
-            usize::try_from(self.reserved - self.used).map_err(io::Error::other)?
-        ))
+        Poll::Ready(Ok(usize::try_from(self.reserved - self.used)?))
     }
 }
 
@@ -147,7 +131,7 @@ impl<S: AsyncRead + Unpin, A: Authority> AsyncRead for Metered<S, A> {
             return Poll::Ready(Ok(()));
         }
 
-        let credit = ready!(this.credit(cx))?;
+        let credit = ready!(this.credit(cx)).map_err(io::Error::from)?;
         let mut limited =
             ReadBuf::new(buffer.initialize_unfilled_to(credit.min(buffer.remaining())));
         ready!(Pin::new(&mut this.inner).poll_read(cx, &mut limited))?;
@@ -172,7 +156,7 @@ impl<S: AsyncWrite + Unpin, A: Authority> AsyncWrite for Metered<S, A> {
             return Poll::Ready(Ok(0));
         }
 
-        let credit = ready!(this.credit(cx))?;
+        let credit = ready!(this.credit(cx)).map_err(io::Error::from)?;
         let length =
             ready!(Pin::new(&mut this.inner).poll_write(cx, &bytes[..credit.min(bytes.len())]))?;
         this.used += u64::try_from(length).map_err(io::Error::other)?;

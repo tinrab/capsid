@@ -1,5 +1,6 @@
 mod accept;
 mod frame;
+pub(crate) mod hop;
 mod relay;
 mod socket;
 

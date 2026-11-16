@@ -332,7 +332,7 @@ impl Source {
         )
         .await
         .map_err(|_| unavailable())?
-        .map_err(|error| Error::from(gateway::authority_error(error.into())))?;
+        .map_err(gateway::authority_error)?;
         if host::lock(&self.shared).session != Some(session) {
             let _erased = Zeroizing::new(bytes);
             return Err(unavailable());

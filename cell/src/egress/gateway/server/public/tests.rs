@@ -1,7 +1,9 @@
 use std::{
     collections::BTreeSet,
     error::Error,
+    io,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    time::Duration,
 };
 
 use hickory_resolver::proto::{
