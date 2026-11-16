@@ -18,6 +18,7 @@ use crate::{
     domain::{AttemptId, DesiredState, InstanceId, TransferId},
     host::{self, StateLayout},
     private_network::Network,
+    reason,
     remote_management::Desired,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::WorkerJournal,
@@ -88,7 +89,7 @@ impl Task {
                     if let Ok(mut slot) = saved.lock() {
                         let error: Option<String> = control_error
                             .or_else(|| download_error.clone())
-                            .map(|e| e.chars().take(2048).collect());
+                            .map(|e| reason::truncate(&e));
                         if let Some(error) = &error
                             && *slot != Some(error.clone())
                         {

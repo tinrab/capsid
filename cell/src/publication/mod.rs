@@ -27,6 +27,7 @@ use crate::{
     },
     network::{Backends, Destination, Endpoint, Publications, Routing},
     ports::PublishedPort,
+    reason,
     restart::BootTime,
     runtime::Channel,
     store::ControllerStore,
@@ -646,7 +647,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
                     snapshot.error = None;
                 }
                 Err(e) => {
-                    snapshot.error = Some(e.to_string().chars().take(8192).collect());
+                    snapshot.error = Some(reason::of(&e));
                 }
             }
         }
@@ -693,7 +694,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
                                 .map_err(|_| io::Error::other("routing state failed"))? =
                                 Backends::default();
                             snapshot.targets.clear();
-                            snapshot.error = Some(e.to_string().chars().take(8192).collect());
+                            snapshot.error = Some(reason::of(&e));
                             applied = false;
                         }
                     }

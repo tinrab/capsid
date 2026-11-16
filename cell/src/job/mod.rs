@@ -8,6 +8,7 @@ use crate::{
         WorkloadId,
     },
     failure::Uncertainty,
+    reason,
     restart::BootTime,
 };
 
@@ -129,7 +130,7 @@ pub(crate) fn known(instance: &Instance) -> Option<Outcome> {
         } => Some(Outcome::Failed {
             code: *code,
             attempt: Some(instance.attempt),
-            reason: format!("{stage:?}: {reason}").chars().take(8192).collect(),
+            reason: reason::truncate(&format!("{stage:?}: {reason}")),
         }),
         _ => None,
     }

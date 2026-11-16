@@ -19,6 +19,7 @@ use crate::{
     domain::{AttemptId, DesiredState, ObservedState},
     host::{self, StateLayout},
     logs::RetainedLog,
+    reason,
     remote_management::{self, Desired},
     runtime::Channel,
     store::WorkerJournal,
@@ -67,7 +68,7 @@ impl Task {
                         result=polling=>result,
                     };
                     if let Err(error) = &result {
-                        let message = error.to_string().chars().take(2048).collect::<String>();
+                        let message = reason::of(&error);
                         if poll_error.as_ref() != Some(&message) {
                             eprintln!("worker attachment poll: {message}");
                             poll_error = Some(message);
@@ -443,7 +444,7 @@ pub(crate) async fn answer<
         .map_err(io::Error::other)?;
     let failure = prepared.as_ref().err().map(|error| Failure {
         busy: error.kind() == io::ErrorKind::AlreadyExists,
-        message: error.to_string().chars().take(2048).collect(),
+        message: reason::of(&error),
     });
     super::direct::write(&mut channel, &Handshake { failure })
         .await
@@ -496,7 +497,7 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
                         cell_protocol::write_frame(
                             &mut response,
                             &cell_protocol::copy::Response::Rejected {
-                                message: error.to_string().chars().take(512).collect(),
+                                message: reason::of(&error),
                             },
                         )?;
                         tokio::runtime::Handle::current().block_on(async {

@@ -8,6 +8,7 @@ use crate::{
     domain::{
         AttemptId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
     },
+    reason,
     workspace::{Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
 };
 
@@ -98,7 +99,7 @@ impl ControllerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut value = attachment(&tx, id)?;
         if value.execution.id == grant && value.execution.grant == expected {
-            let message: String = message.chars().take(256).collect();
+            let message: String = reason::truncate(&message);
             if value.blocked.as_ref() != Some(&message) {
                 value.blocked = Some(message);
                 save_attachment(&tx, &value)?;
@@ -125,7 +126,7 @@ impl ControllerStore {
             return Ok(());
         }
 
-        let message: String = message.chars().take(256).collect();
+        let message: String = reason::truncate(&message);
         if value.blocked.as_ref() != Some(&message) {
             value.blocked = Some(message);
             save(&tx, &value)?;

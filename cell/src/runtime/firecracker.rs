@@ -1,10 +1,30 @@
-use std::{fs::{self, File, OpenOptions}, io, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{self, Command}};
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{self, Command},
+};
 
 use cell_protocol::boot::Platform;
 use rustix::fs::MetadataExt;
 use serde::{Deserialize, Serialize};
 
-use crate::{disk::DiskClaims, domain::DiskStagingId, egress::EgressPolicy, host::{self, systemd, StateLayout, internal::{Invocation, Task}}, image::PreparedImage, runtime, supervisor::{Purpose, RuntimeMode, SupervisorConfig}, template::files, volume_jobs};
+use crate::{
+    disk::DiskClaims,
+    domain::DiskStagingId,
+    egress::EgressPolicy,
+    host::{
+        self, StateLayout,
+        internal::{Invocation, Task},
+        systemd,
+    },
+    image::PreparedImage,
+    runtime,
+    supervisor::{Purpose, RuntimeMode, SupervisorConfig},
+    template::files,
+    volume_jobs,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

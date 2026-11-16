@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{ClusterId, NodeId},
-    versions,
+    reason, versions,
     volume::Volume,
 };
 
@@ -55,7 +55,9 @@ pub(crate) fn same_allocation(left: &Volume, right: &Volume) -> bool {
 
 pub(crate) fn bounded_state(volume: &Volume) -> bool {
     match &volume.state {
-        crate::volume::VolumeState::Failed { reason } => reason.chars().count() <= 256,
+        crate::volume::VolumeState::Failed { reason } => {
+            reason.chars().count() <= reason::MAX_CHARS
+        }
         _ => true,
     }
 }

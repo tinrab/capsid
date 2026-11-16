@@ -15,7 +15,7 @@ use super::{
 use crate::{
     domain::{ClusterId, NodeId, RequestId},
     host::{self, IgnoreNotFound},
-    versions,
+    reason, versions,
 };
 
 pub const CONTROL_PROTOCOL: &str = "cell-control-v1";
@@ -99,7 +99,7 @@ pub async fn inspect(root: &Path, role: Role) -> io::Result<serde_json::Value> {
                 serde_json::json!({"available": false, "reason": "runtime rejected inspection"})
             }
             Ok(Err(error)) => {
-                serde_json::json!({"available": false, "reason": error.to_string().chars().take(512).collect::<String>()})
+                serde_json::json!({"available": false, "reason": reason::of(&error)})
             }
             Err(_) => {
                 serde_json::json!({"available": false, "reason": "runtime inspection timed out"})

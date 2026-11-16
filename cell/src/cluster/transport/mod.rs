@@ -41,6 +41,7 @@ use crate::{
     egress::protection,
     host::{self, StateLayout},
     node::Destination,
+    reason,
     store::{NOT_LEADER, Replicated},
 };
 
@@ -199,10 +200,7 @@ impl Service {
         let mut tasks = self.peer_streams.lock().await;
         while let Some(result) = tasks.try_join_next() {
             if let Err(error) = result.map_err(io::Error::other).and_then(|value| value) {
-                eprintln!(
-                    "peer attachment: {}",
-                    error.to_string().chars().take(512).collect::<String>()
-                );
+                eprintln!("peer attachment: {}", reason::for_log(&error));
             }
         }
 
@@ -297,10 +295,7 @@ impl Service {
                 let _ = stop.send(());
             }
             if let Err(error) = (&mut listener.task.0).await {
-                eprintln!(
-                    "cluster listener shutdown: {}",
-                    error.to_string().chars().take(512).collect::<String>()
-                );
+                eprintln!("cluster listener shutdown: {}", reason::for_log(&error));
             }
         }
 
@@ -639,7 +634,7 @@ async fn start(
         {
             eprintln!(
                 "controller peer runtime cleanup: {}",
-                error.to_string().chars().take(512).collect::<String>()
+                reason::for_log(&error)
             );
         }
     }));

@@ -5,7 +5,7 @@ use crate::{
     cluster,
     domain::{DesiredState, Instance, ObservedState, RequestId, StartupStage},
     failure::Uncertainty,
-    fault, host, management,
+    fault, host, management, reason,
     restart::BootTime,
     runs::RunError,
     store::{ControllerStore, StoreError},
@@ -65,7 +65,7 @@ fn blocked(
         run,
         State::Retrying {
             plan: Box::new(plan.clone()),
-            blocked: Some(reason.chars().take(8192).collect()),
+            blocked: Some(reason::truncate(reason)),
         },
     )
 }

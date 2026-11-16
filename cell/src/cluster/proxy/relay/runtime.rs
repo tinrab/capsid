@@ -34,6 +34,7 @@ use crate::{
     domain::{AgentTag, NodeId, ProcessIdentity},
     host::{self, StateLayout},
     node::{Destination, Ingress},
+    reason,
     store::WorkerJournal,
     versions,
 };
@@ -393,7 +394,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
                             pending=None;
                         },
                         Err(error) if matches!(error.kind(),io::ErrorKind::PermissionDenied|io::ErrorKind::InvalidInput|io::ErrorKind::AlreadyExists)=>return Err(error),
-                        Err(error)=>{status.connected=false;status.error=Some(error.to_string().chars().take(1024).collect());}
+                        Err(error)=>{status.connected=false;status.error=Some(reason::of(&error));}
                     }
                     status.connections=active.load(Ordering::Relaxed);
                     status.bytes_from_clients=traffic.0.load(Ordering::Relaxed);
@@ -415,7 +416,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
     status.connected = false;
     status.connections = 0;
     if let Err(error) = &result {
-        status.error = Some(error.to_string().chars().take(1024).collect());
+        status.error = Some(reason::of(&error));
     }
 
     host::atomic_json(&root.join("relay-status.json"), &status)?;
@@ -425,10 +426,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
 fn report_connection(result: Result<io::Result<()>, tokio::task::JoinError>, errors: &mut usize) {
     if let Err(error) = result.map_err(io::Error::other).and_then(|value| value) {
         if *errors < 16 {
-            eprintln!(
-                "relay connection: {}",
-                error.to_string().chars().take(512).collect::<String>()
-            );
+            eprintln!("relay connection: {}", reason::for_log(&error));
         }
 
         *errors = errors.saturating_add(1);

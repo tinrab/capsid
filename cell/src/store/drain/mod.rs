@@ -5,6 +5,7 @@ use crate::{
     domain::{DesiredState, NodeId, ObservedState, RequestId, WorkloadId},
     drain::{self, Blocker, Mode, Phase, Policy},
     job::State,
+    reason,
     workload::{Lifecycle, Placement, UpdatePhase},
 };
 
@@ -262,7 +263,7 @@ impl ControllerStore {
                         workload: id,
                         instance: instance.id,
                         progressing,
-                        reason: reason.chars().take(1024).collect(),
+                        reason: reason::truncate(&reason),
                     }
                 }
             } else {

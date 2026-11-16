@@ -5,6 +5,7 @@ use crate::{
     domain::{DesiredState, Instance, ObservedState, RequestId},
     fault, host, management,
     placement::Candidate,
+    reason,
     store::{ControllerStore, StoreError},
     worker::Worker,
 };
@@ -190,7 +191,7 @@ fn advance(
                         instance,
                         plan,
                         Waiting::Capacity {
-                            reason: error.to_string().chars().take(8192).collect(),
+                            reason: reason::of(&error),
                         },
                     );
                 }
@@ -208,7 +209,7 @@ fn advance(
                 Err(error) => {
                     let mut control = instance.restart.clone();
                     control.phase = Phase::Blocked {
-                        reason: error.to_string().chars().take(8192).collect(),
+                        reason: reason::of(&error),
                     };
                     return save(store, instance, control);
                 }
@@ -227,7 +228,7 @@ fn advance(
                         instance,
                         plan,
                         Waiting::Capacity {
-                            reason: error.to_string().chars().take(8192).collect(),
+                            reason: reason::of(&error),
                         },
                     );
                 }

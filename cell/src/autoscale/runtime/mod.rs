@@ -10,7 +10,7 @@ use std::{
 use super::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window};
 use crate::{
     domain::{DesiredState, ObservedState},
-    host, publication,
+    host, publication, reason,
     restart::BootTime,
     store::ControllerStore,
     workload::{PublicationTarget, State, Workload},
@@ -104,7 +104,7 @@ impl Runtime {
                     control.demand = None;
                     control.window = None;
                     control.progress = Progress::Blocked {
-                        reason: error.to_string().chars().take(512).collect(),
+                        reason: reason::of(&error),
                     };
                     None
                 }

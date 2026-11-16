@@ -31,6 +31,7 @@ use crate::{
     image,
     network::Publications,
     preparation::assets::Asset,
+    reason,
     runtime::{Channel, Process, RuntimeConfig, docker, firecracker},
     secrets::{self, LaunchEnvironment},
     versions,
@@ -567,7 +568,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         host::atomic_json(
             &directory.join("network-cleanup-error.json"),
             &serde_json::json!({
-                "schema_version":1, "attempt":attempt, "error":error.to_string().chars().take(4096).collect::<String>()
+                "schema_version":1, "attempt":attempt, "error":reason::of(&error)
             }),
         )?;
     }

@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{Manifest, Record, State, files};
-use crate::{store::ControllerStore, worker::Worker};
+use crate::{reason, store::ControllerStore, worker::Worker};
 
 struct Work {
     record: Record,
@@ -57,11 +57,11 @@ impl Jobs {
                         next.blocked = None;
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        next.blocked = Some(error.to_string().chars().take(512).collect())
+                        next.blocked = Some(reason::of(&error))
                     }
                     Err(error) => {
                         next.state = State::Failed {
-                            reason: error.to_string().chars().take(512).collect(),
+                            reason: reason::of(&error),
                         };
                         next.blocked = None;
                     }
@@ -120,9 +120,7 @@ impl Jobs {
                                 next.manifest = None;
                                 next.blocked = None;
                             }
-                            Err(error) => {
-                                next.blocked = Some(error.to_string().chars().take(512).collect())
-                            }
+                            Err(error) => next.blocked = Some(reason::of(&error)),
                         }
                     } else {
                         next.blocked = Some(

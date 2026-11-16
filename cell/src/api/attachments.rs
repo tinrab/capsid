@@ -14,6 +14,7 @@ use crate::{
     cluster::attachments::{self as transport, Operation, Target},
     domain::{AttemptId, Instance, ObservedState},
     host::{self, StateLayout},
+    reason,
     runs::RunError,
     runtime::Channel,
     store::{ControllerStore, StoreError},
@@ -516,7 +517,7 @@ pub(crate) fn managed_copy(
                 Err(error) => {
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
                     let mut bytes = Vec::new();
-                    let message = error.to_string().chars().take(512).collect::<String>();
+                    let message = reason::of(&error);
                     let encoded = match request.action {
                         cell_protocol::copy::Action::Upload { .. } => cell_protocol::write_frame(
                             &mut bytes,

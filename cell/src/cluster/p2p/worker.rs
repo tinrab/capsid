@@ -11,7 +11,7 @@ use super::Network;
 use crate::{
     cluster::{self, peers, sessions::Session},
     node::Ingress,
-    versions,
+    reason, versions,
 };
 
 pub(crate) struct Task {
@@ -106,10 +106,7 @@ impl Task {
 fn report_stream(result: Result<io::Result<()>, tokio::task::JoinError>, failures: &mut usize) {
     if let Err(error) = result.map_err(io::Error::other).and_then(|value| value) {
         if *failures < 16 {
-            eprintln!(
-                "worker peer stream: {}",
-                error.to_string().chars().take(512).collect::<String>()
-            );
+            eprintln!("worker peer stream: {}", reason::for_log(&error));
         }
 
         *failures = failures.saturating_add(1);

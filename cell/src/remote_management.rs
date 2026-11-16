@@ -2,7 +2,10 @@ use std::io::{Error, ErrorKind, Result};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{AttemptId, InstanceId, RequestId};
+use crate::{
+    domain::{AttemptId, InstanceId, RequestId},
+    reason,
+};
 
 pub const CAPACITY: usize = cell_protocol::copy::MAX_ACTIVE;
 
@@ -185,7 +188,9 @@ impl Observation {
         };
         if self.id != intent.id
             || result.is_some_and(|(error, receipt)| {
-                error.as_ref().is_some_and(|s| s.chars().count() > 512)
+                error
+                    .as_ref()
+                    .is_some_and(|s| s.chars().count() > reason::MAX_CHARS)
                     || receipt.as_ref().is_some_and(|r| {
                         r.request_id != intent.request.to_string()
                             || r.entries > cell_files::MAX_ENTRIES

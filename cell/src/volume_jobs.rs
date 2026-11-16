@@ -17,6 +17,7 @@ use crate::{
     domain::{AttemptId, ObservedState, ProcessIdentity, Runtime, VolumeId},
     fault, host,
     host::internal::{Invocation, Task},
+    reason,
     runtime::{Docker, docker},
     store::{ControllerStore, WorkerJournal},
     supervisor::RuntimeMode,
@@ -306,7 +307,7 @@ impl Jobs {
                         ) {
                             Ok(()) => VolumeState::Ready,
                             Err(error) => VolumeState::Failed {
-                                reason: error.to_string().chars().take(256).collect(),
+                                reason: reason::of(&error),
                             },
                         };
                         store.observe(volume.id, state).map_err(io::Error::other)?;
@@ -316,7 +317,7 @@ impl Jobs {
 
                     if path.join("failed.json").try_exists()? {
                         let reason: String = host::read_json(&path.join("failed.json"))?;
-                        let reason = reason.chars().take(256).collect();
+                        let reason = reason::truncate(&reason);
                         store
                             .observe(volume.id, VolumeState::Failed { reason })
                             .map_err(io::Error::other)?;
@@ -368,7 +369,7 @@ impl Jobs {
                 match docker::create_volume(socket, &self.root, volume.id) {
                     Ok(()) => VolumeState::Ready,
                     Err(error) => VolumeState::Failed {
-                        reason: error.to_string().chars().take(256).collect(),
+                        reason: reason::of(&error),
                     },
                 }
             }
@@ -574,10 +575,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
         Ok(())
     })();
     if let Err(error) = &result {
-        host::atomic_json(
-            &path.join("failed.json"),
-            &error.to_string().chars().take(512).collect::<String>(),
-        )?;
+        host::atomic_json(&path.join("failed.json"), &reason::of(&error))?;
     }
     result
 }

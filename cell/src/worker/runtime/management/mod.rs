@@ -15,6 +15,7 @@ use crate::{
     host::StateLayout,
     image,
     management::{self, Jobs},
+    reason,
     remote_management::{self as protocol, Desired, Intent, Observation, State},
     runtime::Channel,
     store::WorkerJournal,
@@ -469,7 +470,7 @@ impl Coordinator {
                     ));
                 }
                 management::State::Terminated { error } => State::Terminated {
-                    error: error.map(|error| error.chars().take(512).collect()),
+                    error: error.map(|error| reason::truncate(&error)),
                     receipt: journal.management_receipt(intent.id)?,
                 },
             };

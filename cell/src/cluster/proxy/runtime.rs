@@ -23,6 +23,7 @@ use crate::{
     host::{self, IgnoreNotFound, StateLayout},
     network::{Backends, Destination, Endpoint, Publications, Routing},
     ports::PublishedPort,
+    reason,
     store::WorkerJournal,
     versions,
 };
@@ -275,9 +276,7 @@ fn serve_running(
                     {
                         return Err(error);
                     }
-                    Err(error) => {
-                        status.error = Some(error.to_string().chars().take(2048).collect())
-                    }
+                    Err(error) => status.error = Some(reason::of(&error)),
                 }
             }
 
@@ -340,7 +339,7 @@ fn serve_running(
                 }
                 Err(error) => {
                     status.connected = false;
-                    status.error = Some(error.to_string().chars().take(2048).collect());
+                    status.error = Some(reason::of(&error));
                 }
             }
 
@@ -409,7 +408,7 @@ fn serve_running(
                         Backends::default();
                     observation = Observation::Pending;
                     status.generation = None;
-                    status.error = Some(error.to_string().chars().take(2048).collect());
+                    status.error = Some(reason::of(&error));
                 }
             }
 

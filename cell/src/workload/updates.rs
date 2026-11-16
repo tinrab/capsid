@@ -7,6 +7,7 @@ use crate::{
     host::StateLayout,
     logs::RetainedLog,
     management::Jobs,
+    reason,
     runs::RunError,
     store::{ControllerStore, StoreError},
     worker::Worker,
@@ -118,7 +119,7 @@ pub(crate) fn poll(
                 replica.id,
                 rollout,
                 UpdatePhase::Preparing {
-                    blocked: Some(error.to_string().chars().take(8192).collect()),
+                    blocked: Some(reason::of(&error)),
                 },
                 None,
             )?;
@@ -138,7 +139,7 @@ pub(crate) fn poll(
                 replica.id,
                 rollout,
                 UpdatePhase::Aborting {
-                    reason: error.to_string().chars().take(8192).collect(),
+                    reason: reason::of(&error),
                 },
                 None,
             )?;

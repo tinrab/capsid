@@ -1,7 +1,35 @@
-use std::{fs::{self, File}, io::{self, Write}, net::Shutdown, os::{fd::OwnedFd, unix::net::UnixStream}, process::{Command, Stdio}, time::{Duration, Instant}};
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    net::Shutdown,
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 use super::Worker;
-use crate::{domain::{self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Isolation, Runtime}, egress::{self, EgressPolicy, gateway::{self, Proxied}}, fault, host::{self, systemd, StateLayout, internal::{Invocation, Task}}, image, ports, private_network::{GatewayKind, Network}, runtime::{Channel, docker}, secrets::{self, LaunchEnvironment}, supervisor::{self, RuntimeMode, SupervisorConfig}, volume_jobs, worker::IntentStore};
+use crate::{
+    domain::{
+        self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Isolation, Runtime,
+    },
+    egress::{
+        self, EgressPolicy,
+        gateway::{self, Proxied},
+    },
+    fault,
+    host::{
+        self, StateLayout,
+        internal::{Invocation, Task},
+        systemd,
+    },
+    image, ports,
+    private_network::{GatewayKind, Network},
+    runtime::{Channel, docker},
+    secrets::{self, LaunchEnvironment},
+    supervisor::{self, RuntimeMode, SupervisorConfig},
+    volume_jobs,
+    worker::IntentStore,
+};
 
 impl Worker {
     pub(crate) fn validate_egress(&self, policy: EgressPolicy) -> io::Result<()> {

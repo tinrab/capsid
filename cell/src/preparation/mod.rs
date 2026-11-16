@@ -4,21 +4,46 @@ mod executor;
 mod guard;
 mod inspection;
 
-use std::{collections::HashMap, fs::{self, File}, io::{self, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, str::FromStr, time::{Duration, Instant}};
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    str::FromStr,
+    time::{Duration, Instant},
+};
 
 use assets::Assets;
 pub use cache::ConversionKey;
 use cell_image::MAX_SOURCE_BYTES;
-use cell_protocol::{ContentDigest, image::{FailureCategory, ImageDefaults}};
+use cell_protocol::{
+    ContentDigest,
+    image::{FailureCategory, ImageDefaults},
+};
 pub use executor::run_worker;
 use executor::{Config, ExecutionState, Snapshot};
-pub ( crate ) use guard::recovery_blockers;
+pub(crate) use guard::recovery_blockers;
 pub use guard::run;
-pub use inspection::{CacheFootprint, CachedPreparation, CachedSource, ImageCacheInspection, ImageInspection};
+pub use inspection::{
+    CacheFootprint, CachedPreparation, CachedSource, ImageCacheInspection, ImageInspection,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{admission::Reservations, domain::{AttemptId, CleanupState, PreparationId, RequestId, Runtime}, host::{self, internal::{Invocation, Task}, systemd}, pruning::Roots, pull, store, supervisor::{self, ProcessState, RuntimeMode}, worker::DriverPaths};
+use crate::{
+    admission::Reservations,
+    domain::{AttemptId, CleanupState, PreparationId, RequestId, Runtime},
+    host::{
+        self,
+        internal::{Invocation, Task},
+        systemd,
+    },
+    pruning::Roots,
+    pull, store,
+    supervisor::{self, ProcessState, RuntimeMode},
+    worker::DriverPaths,
+};
 
 const BUILDER_GUEST_MIB: u64 = 1024;
 

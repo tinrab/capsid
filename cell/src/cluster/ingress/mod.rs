@@ -35,6 +35,7 @@ use crate::{
     host::{self, IgnoreNotFound, StateLayout},
     node::{Ingress, Inspection},
     ports::PublishedPort,
+    reason,
     runtime::Channel,
     store::WorkerJournal,
     supervisor::{self, SupervisorConfig},
@@ -492,7 +493,7 @@ impl Task {
                                 result=serve(root,socket,direct,private,None)=>{
                                     if let Err(error)=result {
                                         let count=errors.fetch_add(1,Ordering::Relaxed);
-                                        if count<16 { eprintln!("worker ingress: {}",error.to_string().chars().take(512).collect::<String>()); }
+                                        if count<16 { eprintln!("worker ingress: {}",reason::for_log(&error)); }
                                         if count==16 { eprintln!("worker ingress: further connection errors suppressed"); }
                                     }
                                 }

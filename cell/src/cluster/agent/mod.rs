@@ -20,7 +20,7 @@ use crate::{
     egress::{NetworkOptions, protection},
     host::{self, StateLayout},
     node::{Capability, Ingress, Inspection},
-    recovery,
+    reason, recovery,
     store::WorkerJournal,
     supervisor::RuntimeMode,
     versions,
@@ -303,7 +303,7 @@ fn label(state: &State) -> &'static str {
 }
 
 fn diagnostic(error: &io::Error) -> String {
-    error.to_string().chars().take(2048).collect()
+    reason::of(&error)
 }
 
 pub async fn serve(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> io::Result<()> {

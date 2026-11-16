@@ -19,6 +19,7 @@ use crate::{
         RevisionId, RunSource, RunState, VolumeId, WorkloadId,
     },
     drain::Mode,
+    reason,
     restart::Origin,
     workload::{
         AcquisitionState, DesiredSelection, Http, Kind, Lifecycle, MAX_WORKLOADS, Placement,
@@ -1282,7 +1283,7 @@ impl ControllerStore {
                 .find(|replica| replica.id == replica_id)
             && replica.state == State::Pending
         {
-            let reason = reason.map(|reason| reason.chars().take(8192).collect());
+            let reason = reason.map(|reason| reason::truncate(&reason));
             if replica.blocked != reason {
                 replica.blocked = reason;
                 save(&tx, &workload)?;

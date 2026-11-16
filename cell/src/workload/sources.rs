@@ -9,6 +9,7 @@ use crate::{
     preparation::{Availability, ImageJobs, PreparationState, PreparedRecord},
     pruning::Roots,
     pull::{PullJobs, PullRequest, PullState},
+    reason,
     runs::RunError,
     storage::ArtifactCache,
     store::{ControllerStore, Creation, StoreError},
@@ -81,7 +82,7 @@ pub(crate) fn poll(
             Err(error) => store.observe_revision_source(
                 &source,
                 AcquisitionState::Failed {
-                    reason: error.to_string().chars().take(8192).collect(),
+                    reason: reason::of(&error),
                 },
             )?,
         }

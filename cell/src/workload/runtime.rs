@@ -4,6 +4,7 @@ use crate::{
     autoscale::{ExecutionLifecycle, Source},
     cluster, fault, host,
     management::Jobs,
+    reason,
     runs::RunError,
     store::{ControllerStore, StoreError},
     worker::Worker,
@@ -267,7 +268,7 @@ fn poll_replica(
                     return Err(error);
                 }
                 Err(error) => State::Failed {
-                    reason: error.to_string().chars().take(8192).collect(),
+                    reason: reason::of(&error),
                 },
             };
             store.observe_replica(workload.id, replica.id, &replica.state, state)?;

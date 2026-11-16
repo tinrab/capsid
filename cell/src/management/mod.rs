@@ -1,11 +1,21 @@
 pub(crate) mod preparation;
 pub(crate) mod transfer;
 
-use std::{collections::HashMap, fs::{self, File}, io, path::{Path, PathBuf}, time::{Duration, Instant}};
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{host::{StateLayout, systemd}, runtime::{Channel, docker}, versions};
+use crate::{
+    host::{StateLayout, systemd},
+    runtime::{Channel, docker},
+    versions,
+};
 
 fn staging_bytes(runtime: Option<&supervisor::ManagementRuntime>) -> u64 {
     cell_files::MAX_BYTES

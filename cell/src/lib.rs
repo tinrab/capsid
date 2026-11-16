@@ -36,6 +36,7 @@ pub mod private_network;
 pub mod pruning;
 pub mod publication;
 pub mod pull;
+pub mod reason;
 pub mod recovery;
 pub mod remote_management;
 mod remote_volumes;

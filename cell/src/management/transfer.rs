@@ -19,7 +19,10 @@ use tokio::{
 };
 use tokio_util::{io::SyncIoBridge, sync::CancellationToken};
 
-use crate::runtime::{Channel, DeadlineStream};
+use crate::{
+    reason,
+    runtime::{Channel, DeadlineStream},
+};
 
 pub(crate) trait Control {
     fn ready(&self) -> io::Result<Channel>;
@@ -140,7 +143,7 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
             Ok(())
         }
         Err(error) => {
-            let message: String = error.to_string().chars().take(512).collect();
+            let message: String = reason::of(&error);
             match request.action {
                 CopyAction::Upload { .. } => {
                     let sent = write_frame(
