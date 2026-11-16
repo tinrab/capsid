@@ -58,7 +58,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             detach,
         } => {
             let request = CreateRequest {
-                request_id: request_id.unwrap_or_default(),
+                request_id: request_id.unwrap_or_else(RequestId::new),
                 instance,
                 name,
             };
@@ -100,7 +100,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             json,
         } => {
             let request = IdempotentRequest {
-                request_id: request_id.unwrap_or_default(),
+                request_id: request_id.unwrap_or_else(RequestId::new),
             };
             let mut record: Record = client
                 .post(&format!("{}/remove", path(&target)?), &request)
@@ -131,7 +131,7 @@ pub async fn restore(
     json: bool,
 ) -> io::Result<()> {
     let request = IdempotentRequest {
-        request_id: request_id.unwrap_or_default(),
+        request_id: request_id.unwrap_or_else(RequestId::new),
     };
     eprintln!("Restore request {}", request.request_id);
     let mut reply: Restored = client

@@ -120,7 +120,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                 },
             };
             spec.validate()?;
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             eprintln!("ledger request {request_id}");
             let ledger: Ledger = client
                 .post("/v1/ledgers", &CreateRequest { request_id, spec })
@@ -155,7 +155,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             crate::print_json(&ledger)?;
         }
         Commands::Rm { target, request_id } => {
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             eprintln!("ledger removal request {request_id}");
             let ledger: Ledger = client
                 .post(
@@ -172,7 +172,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             request_id,
         } => {
             let request = AppendRequest {
-                request_id: request_id.unwrap_or_default(),
+                request_id: request_id.unwrap_or_else(RequestId::new),
                 data: json_argument(data)?,
                 expected_next: expect_next,
                 lease: None,
@@ -191,7 +191,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             request_id,
         } => {
             let request = SnapshotRequest {
-                request_id: request_id.unwrap_or_default(),
+                request_id: request_id.unwrap_or_else(RequestId::new),
                 index,
                 data: json_argument(data)?,
                 lease: None,

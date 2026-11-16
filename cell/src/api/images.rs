@@ -79,7 +79,7 @@ pub(crate) async fn receive_artifact(
     let permit = Arc::clone(&s.uploads)
         .try_acquire_owned()
         .map_err(|_| Error::busy("artifact upload limit reached"))?;
-    let transfer = transfer(&headers)?.unwrap_or_default();
+    let transfer = transfer(&headers)?.unwrap_or_else(TransferId::new);
     let object = ObjectSpec {
         digest: format!("sha256:{id}").parse().map_err(io::Error::other)?,
         bytes: length,

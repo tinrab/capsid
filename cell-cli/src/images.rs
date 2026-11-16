@@ -24,7 +24,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             json,
         } => {
             let request = cell::pull::PullRequest {
-                request_id: request_id.unwrap_or_default(),
+                request_id: request_id.unwrap_or_else(RequestId::new),
                 reference: image,
                 runtime,
             };
@@ -107,7 +107,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 runtime,
                 request_id,
             } => {
-                let request_id = request_id.unwrap_or_default();
+                let request_id = request_id.unwrap_or_else(RequestId::new);
                 eprintln!("image import request {request_id}: transferring OCI archive");
                 let archive = client.upload_image(&archive).await?;
                 let job: Preparation = client
@@ -169,7 +169,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 request_id,
             } => {
                 let request = PruneRequest {
-                    request_id: request_id.unwrap_or_default(),
+                    request_id: request_id.unwrap_or_else(RequestId::new),
                     all,
                 };
                 eprintln!("cache prune request {}", request.request_id);

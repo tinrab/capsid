@@ -76,7 +76,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             }
 
             let value = Value::read_from(io::stdin().lock())?;
-            let request = request_id.unwrap_or_default();
+            let request = request_id.unwrap_or_else(RequestId::new);
             eprintln!("secret request {request}");
             let metadata = client.put_secret(&name, request, expect, &value).await?;
             if json {

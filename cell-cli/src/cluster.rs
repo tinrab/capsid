@@ -10,7 +10,7 @@ use std::{
 use cell::{
     client::Client,
     cluster::{ControlTransport, Endpoint, Grant, Info, InitRequest, Role, TokenRequest},
-    domain::NodeId,
+    domain::{NodeId, RequestId},
 };
 use clap::Subcommand;
 
@@ -89,7 +89,7 @@ pub enum Commands {
         #[arg(long,default_value="300",value_parser=clap::value_parser!(u32).range(1..=86400))]
         timeout_seconds: u32,
         #[arg(long)]
-        request_id: Option<cell::domain::RequestId>,
+        request_id: Option<RequestId>,
         #[arg(short = 'd', long)]
         detach: bool,
         #[arg(long)]
@@ -99,7 +99,7 @@ pub enum Commands {
     Resume {
         node: NodeId,
         #[arg(long)]
-        request_id: Option<cell::domain::RequestId>,
+        request_id: Option<RequestId>,
     },
 
     DrainStatus {
@@ -309,7 +309,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                 .await?,
         )?,
         Commands::Resume { node, request_id } => {
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             eprintln!("node scheduling request {request_id}");
             let value: cell::drain::Inspection = client
                 .post(
@@ -334,7 +334,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             detach,
             json,
         } => {
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             eprintln!("node drain request {request_id}");
             let path = format!("/v1/cluster/nodes/{node}/drain");
             let mut value: cell::drain::Inspection = client

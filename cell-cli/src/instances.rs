@@ -71,7 +71,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             let private_network =
                 private_network::attachment(&client, network, private_services, allowed_services)
                     .await?;
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             let name = name.unwrap_or_else(|| format!("cell-{request_id}"));
             eprintln!("request {request_id}: resolving application image");
             let environment = parse_environment(environment)?;
@@ -357,7 +357,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             request_id,
             json,
         } => {
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             eprintln!("start request {request_id}");
             let operation: Operation = client
                 .post(
@@ -429,7 +429,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             argv,
         } => {
             let path = instance_path(&target)?;
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             let selected: Instance = client.get(&path).await?;
             let path = instance_path(&selected.id.to_string())?;
             let selected_attempt = attempt.unwrap_or(selected.attempt);
@@ -542,7 +542,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 &client,
                 source,
                 destination,
-                request_id.unwrap_or_default(),
+                request_id.unwrap_or_else(RequestId::new),
                 attempt,
                 json,
             )
@@ -553,7 +553,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 &client,
                 &target,
                 "stop",
-                request_id.unwrap_or_default(),
+                request_id.unwrap_or_else(RequestId::new),
                 None,
             )
             .await?
@@ -563,7 +563,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 &client,
                 &target,
                 "remove",
-                request_id.unwrap_or_default(),
+                request_id.unwrap_or_else(RequestId::new),
                 None,
             )
             .await?

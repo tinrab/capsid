@@ -128,7 +128,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             crate::print_json(&page)?;
         }
         Commands::Revoke { id, request_id } => {
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             eprintln!("egress revocation request {request_id}");
             let grant: Grant = client
                 .post(
@@ -156,7 +156,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
 
             let definition: Definition = serde_json::from_slice(&bytes)?;
             definition.validate()?;
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             eprintln!("egress request {request_id}");
             let result: Entry = client
                 .post(
@@ -201,7 +201,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             reference,
             request_id,
         } => {
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             eprintln!("egress request {request_id}");
             let entry: Entry = client
                 .post(

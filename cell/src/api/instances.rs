@@ -24,7 +24,7 @@ use crate::{
     api::attachments::{Purpose, Selection},
     autoscale::queue::Report,
     cluster::attachments::Operation,
-    domain::{AttemptId, JobRunId, OperationId, OperationKind, RequestId},
+    domain::{AttemptId, JobRunId, OperationId, OperationKind, RequestId, TransferId},
     host, image,
     job::RetryRequest,
     network::MAX_ROUTED_ATTEMPTS,
@@ -859,7 +859,7 @@ pub(crate) async fn import(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, Error> {
-    let transfer = transfer(&headers)?.unwrap_or_default();
+    let transfer = transfer(&headers)?.unwrap_or_else(TransferId::new);
     let response_id = v.clone();
     let root = Arc::clone(&s.root);
     let cache = s.cache.clone();

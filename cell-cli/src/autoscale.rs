@@ -75,7 +75,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
     }
 
     let mutation = Mutation {
-        request_id: selection.request_id.unwrap_or_default(),
+        request_id: selection.request_id.unwrap_or_else(RequestId::new),
         action,
     };
     eprintln!("Autoscale request: {}", mutation.request_id);

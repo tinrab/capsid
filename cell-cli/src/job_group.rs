@@ -93,7 +93,7 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
 }
 
 fn request_id(value: Option<RequestId>, json: bool) -> RequestId {
-    let id = value.unwrap_or_default();
+    let id = value.unwrap_or_else(RequestId::new);
     if !json {
         eprintln!("Job-group request: {id}");
     }

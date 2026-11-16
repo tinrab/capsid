@@ -70,7 +70,7 @@ fn path(target: &str) -> io::Result<String> {
 }
 
 fn request(id: Option<RequestId>) -> RequestId {
-    let id = id.unwrap_or_default();
+    let id = id.unwrap_or_else(RequestId::new);
     eprintln!("workspace request {id}");
     id
 }

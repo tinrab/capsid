@@ -106,7 +106,7 @@ async fn mutate(
     change: pool::Change,
 ) -> io::Result<()> {
     let request = pool::ChangeRequest {
-        request_id: request_id.unwrap_or_default(),
+        request_id: request_id.unwrap_or_else(RequestId::new),
         change,
     };
     eprintln!("Pool request: {}", request.request_id);
@@ -138,7 +138,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             let spec: pool::Spec = toml::from_str(text).map_err(io::Error::other)?;
             spec.validate()?;
             let request = pool::CreateRequest {
-                request_id: request_id.unwrap_or_default(),
+                request_id: request_id.unwrap_or_else(RequestId::new),
                 spec,
             };
             eprintln!("Pool request: {}", request.request_id);
@@ -186,7 +186,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             json,
         } => {
             let request = pool::ClaimRequest {
-                request_id: request_id.unwrap_or_default(),
+                request_id: request_id.unwrap_or_else(RequestId::new),
                 lease_ms: lease_seconds.map(millis).transpose()?,
                 wait_ms: millis(wait_seconds)?,
             };

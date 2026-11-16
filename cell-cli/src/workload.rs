@@ -116,7 +116,7 @@ pub async fn deploy(
         spec.template.launch.egress = crate::egress::selection(client, selector).await?;
     }
 
-    let request_id = request_id.unwrap_or_default();
+    let request_id = request_id.unwrap_or_else(RequestId::new);
     if !json {
         eprintln!("Deploy request: {request_id}");
     }
@@ -149,7 +149,7 @@ pub async fn scale(
         return Err(io::Error::other("service replicas must be 0..16"));
     }
 
-    let request_id = request_id.unwrap_or_default();
+    let request_id = request_id.unwrap_or_else(RequestId::new);
     if !json {
         eprintln!("Scale request: {request_id}");
     }
@@ -212,7 +212,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             detach,
             json,
         } => {
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             if !json {
                 eprintln!("Job retry request: {request_id}");
             }
@@ -260,7 +260,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             detach,
             json,
         } => {
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             if !json {
                 eprintln!("Rollback request: {request_id}");
             }
@@ -309,7 +309,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             request_id,
             json,
         } => {
-            let request_id = request_id.unwrap_or_default();
+            let request_id = request_id.unwrap_or_else(RequestId::new);
             if !json {
                 eprintln!("Workload removal request: {request_id}");
             }

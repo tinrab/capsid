@@ -54,7 +54,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             detach,
         } => {
             let request = CreateRequest {
-                request_id: request_id.unwrap_or_default(),
+                request_id: request_id.unwrap_or_else(RequestId::new),
                 instance,
                 name,
             };
@@ -123,7 +123,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             json,
         } => {
             let request = IdempotentRequest {
-                request_id: request_id.unwrap_or_default(),
+                request_id: request_id.unwrap_or_else(RequestId::new),
             };
             eprintln!("Template deletion request: {}", request.request_id);
             let inspection: Inspection = client

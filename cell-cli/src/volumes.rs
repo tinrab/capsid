@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell::client::Client;
+use cell::{client::Client, domain::RequestId};
 
 use super::{Commands, VolumeCommands, output, print_json};
 
@@ -22,7 +22,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 request_id,
                 json,
             } => {
-                let request_id = request_id.unwrap_or_default();
+                let request_id = request_id.unwrap_or_else(RequestId::new);
                 eprintln!("volume request {request_id}");
                 let spec = cell::volume::VolumeSpec {
                     name,
@@ -73,7 +73,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 print_json(&volume)?;
             }
             VolumeCommands::Rm { target, request_id } => {
-                let request_id = request_id.unwrap_or_default();
+                let request_id = request_id.unwrap_or_else(RequestId::new);
                 eprintln!("volume removal request {request_id}");
                 let volume: cell::volume::Volume = client
                     .post(

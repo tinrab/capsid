@@ -1,6 +1,6 @@
 use std::{io, process::ExitCode};
 
-use cell::client::Client;
+use cell::{client::Client, domain::RequestId};
 
 use super::{Commands, print_json};
 use crate::args::NetworkCommands;
@@ -16,7 +16,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             request_id,
         } => {
             let request = cell::private_network::CreateRequest {
-                request_id: request_id.unwrap_or_default(),
+                request_id: request_id.unwrap_or_else(RequestId::new),
                 spec: cell::private_network::NetworkSpec { name, services },
             };
             request.spec.validate()?;
@@ -38,7 +38,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 .post(
                     &format!("/v1/networks/{target}/remove"),
                     &cell::domain::IdempotentRequest {
-                        request_id: request_id.unwrap_or_default(),
+                        request_id: request_id.unwrap_or_else(RequestId::new),
                     },
                 )
                 .await?;
