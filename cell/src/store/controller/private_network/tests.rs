@@ -1,8 +1,9 @@
+use std::path::Path;
+
 use super::*;
 use crate::{
-    domain::{self, NamedCreation, Runtime},
+    domain::{self, InstanceSpec, NamedCreation, OperationKind, Runtime, StartupStage},
     host::StateLayout,
-    store::{InstanceSpec, OperationKind, Path, StartupStage},
 };
 
 #[test]

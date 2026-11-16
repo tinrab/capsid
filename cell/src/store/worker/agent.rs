@@ -147,7 +147,7 @@ mod tests {
             drop(journal);
             let before = std::fs::read(&path)?;
             assert!(
-                super::super::check_controller_binding(root.path()).is_err(),
+                crate::store::check_controller_binding(root.path()).is_err(),
                 "{damage}"
             );
             assert!(!root.path().controller_db().exists());

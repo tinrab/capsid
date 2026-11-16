@@ -6,13 +6,15 @@ use std::error::Error;
 use super::*;
 use crate::{
     domain::{
-        Launch, NamedCreation, NodeId, PreparationId, Runtime, Source, VolumeMount,
-        VolumeMountRequest,
+        AttemptId, DesiredState, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState,
+        OperationKind, OperationState, PreparationId, RequestId, RunSpec, Runtime, Source,
+        StartupStage, VolumeMount, VolumeMountRequest,
     },
     host::StateLayout,
     logs::{COMPLETION_RETENTION, LOG_CAPACITY, RetainedLog},
     runs::RunSource,
-    volume::VolumeSpec,
+    store::WorkerJournal,
+    volume::{VolumeSpec, VolumeState},
     worker::{CleanupState, WorkerRecord},
 };
 

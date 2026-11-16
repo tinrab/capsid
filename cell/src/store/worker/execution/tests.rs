@@ -429,7 +429,7 @@ fn test_damaged_modern_execution_projection_is_refused_before_initialization() -
         f.journal.connection.execute_batch(mutation)?;
         drop(f.journal);
         let before = fs::read(&path)?;
-        assert!(super::super::check_controller_binding(&f.root.path().join("worker")).is_err());
+        assert!(crate::store::check_controller_binding(&f.root.path().join("worker")).is_err());
         assert_eq!(before, fs::read(&path)?);
         assert!(WorkerJournal::open(&path).is_err());
         assert!(!f.root.path().join("worker/controller.db").exists());

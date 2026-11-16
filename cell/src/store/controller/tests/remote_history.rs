@@ -2,10 +2,14 @@ use std::{error::Error, fs, mem, num::NonZeroU64};
 
 use super::*;
 use crate::{
-    domain::{AgentTag, ClusterId, NodeId, Resources},
+    domain::{
+        AgentTag, Attempt, AttemptId, ClusterId, InstanceSpec, NodeId, ObservedState,
+        OperationKind, RequestId, Resources,
+    },
     execution::{Command, Delivery},
     retention::HISTORY_CAPACITY,
     runtime::Firecracker,
+    store::WorkerJournal,
     supervisor::RuntimeMode,
     versions,
     worker::{CleanupState, DriverPaths, Worker, WorkerRecord},

@@ -9,7 +9,10 @@ use super::{
 use crate::{
     domain::{DesiredState, ObservedState, OperationKind, ReplicaId, RequestId, restart::Phase},
     runs::RunState,
-    store::{failure, find_instance, records},
+    store::{
+        controller::{failure, find_instance},
+        records,
+    },
     workload::{
         DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_OWNED_REPLICAS, MAX_REPLICAS,
         Placement, Replica, RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,

@@ -600,9 +600,8 @@ impl ControllerStore {
 mod tests {
     use super::*;
     use crate::{
-        domain::{Runtime, restart::Policy},
+        domain::{Instance, InstanceSpec, Runtime, restart::Policy},
         host::StateLayout,
-        store::{Instance, InstanceSpec},
     };
 
     fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {

@@ -9,9 +9,9 @@ use crate::{
     restart::Origin,
     runs::RunState,
     store::{
-        Selector, find_intent, jobs,
+        Selector,
+        controller::{find_intent, jobs, request_in_transaction, save_intent},
         receipts::{self, RequestKind},
-        request_in_transaction, save_intent,
     },
     workload::{Lifecycle, State as ReplicaState},
 };

@@ -1,11 +1,15 @@
+pub(crate) mod agent;
+pub(crate) mod execution;
+pub(crate) mod management;
+pub(crate) mod node;
+pub(crate) mod volumes;
+
 use std::path::Path;
 
+pub(crate) use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{
-    AuthorityEpoch, Database, StoreError, Transactions, agent, execution, management, node,
-    records, schema, volumes, worker_authority,
-};
+use super::{AuthorityEpoch, Database, StoreError, Transactions, records, schema};
 use crate::{domain::AttemptId, worker::WorkerRecord};
 
 const FORGET_REMOVED: &str = "
@@ -37,7 +41,7 @@ impl WorkerJournal {
         }
 
         tx.commit()?;
-        worker_authority(&connection)?;
+        authority(&connection)?;
         node::read_identity(&connection)?;
         node::read_cluster(&connection)?;
         node::read_role(&connection)?;
@@ -56,7 +60,7 @@ impl WorkerJournal {
             ));
         }
 
-        match worker_authority(&tx)? {
+        match authority(&tx)? {
             Some(existing) if existing != *epoch => {
                 return Err(StoreError::Authority(
                     "bound controller authority differs from worker journal".to_owned(),
@@ -102,4 +106,19 @@ impl WorkerJournal {
             [],
         )
     }
+}
+
+pub(crate) fn authority(connection: &Connection) -> Result<Option<AuthorityEpoch>, StoreError> {
+    let missing = || StoreError::Authority("worker authority binding is missing".to_owned());
+    connection
+        .query_row(
+            "SELECT epoch FROM controller_authority WHERE id = 1",
+            [],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|_| missing())?
+        .ok_or_else(missing)?
+        .map(|value| AuthorityEpoch::from_record(&value))
+        .transpose()
 }

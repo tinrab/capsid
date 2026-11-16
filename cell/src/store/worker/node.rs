@@ -93,7 +93,7 @@ impl WorkerJournal {
         role: Role,
     ) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
-        if super::worker_authority(&tx)?.is_some() {
+        if super::authority(&tx)?.is_some() {
             return Err(StoreError::Conflict(
                 "standalone controller ownership cannot be merged into a worker".into(),
             ));
@@ -204,7 +204,7 @@ mod tests {
     fn test_worker_identity_survives_reopen_and_controller_rebuild() -> Result {
         let root = tempfile::tempdir()?;
         let path = root.path().worker_db();
-        let mut controller = super::super::ControllerStore::open(&root.path().controller_db())?;
+        let mut controller = crate::store::ControllerStore::open(&root.path().controller_db())?;
         let mut journal = WorkerJournal::open(&path)?;
         let id = journal.node_id()?;
         journal.bind_authority(&controller.authority_epoch()?)?;
@@ -212,7 +212,7 @@ mod tests {
         let expected_epoch = controller.authority_epoch()?;
         drop(controller);
         fs::remove_file(root.path().controller_db())?;
-        controller = super::super::ControllerStore::open(&root.path().controller_db())?;
+        controller = crate::store::ControllerStore::open(&root.path().controller_db())?;
         assert_eq!(controller.authority_epoch()?, expected_epoch);
         assert_eq!(WorkerJournal::open(&path)?.node_id()?, id);
         assert_ne!(
@@ -236,7 +236,7 @@ mod tests {
             drop(journal);
             let before = fs::read(&path)?;
             assert!(
-                super::super::check_controller_binding(root.path()).is_err(),
+                crate::store::check_controller_binding(root.path()).is_err(),
                 "{damage}"
             );
             assert!(!root.path().controller_db().exists());
@@ -256,7 +256,10 @@ mod tests {
         journal.join_cluster(cluster, &ca, Role::Proxy)?;
         let node = journal.node_id()?;
         assert!(journal.begin_agent().is_err());
-        assert_eq!(super::super::agent::read(&journal.connection)?, (None, 0));
+        assert_eq!(
+            crate::store::worker::agent::read(&journal.connection)?,
+            (None, 0)
+        );
         assert!(journal.join_cluster(cluster, &ca, Role::Worker).is_err());
         drop(journal);
         let mut journal = WorkerJournal::open(&path)?;
@@ -276,7 +279,7 @@ mod tests {
             journal.connection.execute_batch(damage)?;
             drop(journal);
             assert!(WorkerJournal::open(&path).is_err());
-            assert!(super::super::check_controller_binding(root.path()).is_err());
+            assert!(crate::store::check_controller_binding(root.path()).is_err());
         }
         Ok(())
     }

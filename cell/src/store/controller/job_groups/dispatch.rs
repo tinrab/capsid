@@ -8,7 +8,7 @@ use crate::{
     domain::{DesiredState, Instance, ObservedState, restart::BootTime},
     job::{Run, State as JobState},
     job_group::{Group, State},
-    store::jobs,
+    store::controller::jobs,
     workload::{Lifecycle, State as ReplicaState},
 };
 

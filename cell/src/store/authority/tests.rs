@@ -72,7 +72,7 @@ fn test_worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Re
         Err(StoreError::Authority(_))
     ));
     assert_eq!(
-        super::super::worker_authority(&worker.connection)?,
+        crate::store::worker::authority(&worker.connection)?,
         Some(first.authority_epoch()?)
     );
     Ok(())

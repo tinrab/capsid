@@ -7,6 +7,7 @@ use crate::{
     host::StateLayout,
     node::{Capability, Capacity, Scheduling},
     placement::{self, Candidate},
+    store::{WorkerJournal, worker::execution},
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -336,7 +337,7 @@ fn test_worker_refuses_reopen_mutation_dropped_ownership_and_application_id_coll
     let original = f.delivery.clone();
     for mutation in 0..4 {
         let mut next = original.clone();
-        next.command.sequence = super::super::execution::next(original.command.sequence)?;
+        next.command.sequence = execution::next(original.command.sequence)?;
         match mutation {
             0 => next.command.management.clear(),
             1 => next.command.management[0].expires_ms += 1,
@@ -353,7 +354,7 @@ fn test_worker_refuses_reopen_mutation_dropped_ownership_and_application_id_coll
     f.source.close_management(lease.intent.id)?;
     f.deliver()?;
     let mut reopen = f.delivery.clone();
-    reopen.command.sequence = super::super::execution::next(reopen.command.sequence)?;
+    reopen.command.sequence = execution::next(reopen.command.sequence)?;
     reopen.command.management[0].desired = Desired::Open;
     assert!(f.worker.accept_execution(&reopen).is_err());
     Ok(())
@@ -459,7 +460,7 @@ fn test_released_helper_is_retired_and_cannot_reappear_as_helper_or_application(
     assert!(dropped.management.is_empty());
     assert!(f.worker.management_intents()?.is_empty());
     let mut resurrect = f.delivery.clone();
-    resurrect.command.sequence = super::super::execution::next(dropped.sequence)?;
+    resurrect.command.sequence = execution::next(dropped.sequence)?;
     resurrect.command.management = vec![lease.intent.clone()];
     assert!(f.worker.accept_execution(&resurrect).is_err());
     f.source.request(

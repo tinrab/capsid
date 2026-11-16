@@ -1,7 +1,14 @@
 use std::{error::Error, num::NonZeroU64};
 
 use super::*;
-use crate::{cluster::sessions::Session, domain::RequestId, host::StateLayout, volume::VolumeSpec};
+use crate::{
+    cluster::sessions::Session,
+    domain::RequestId,
+    host::StateLayout,
+    remote_volumes::Snapshot,
+    store::WorkerJournal,
+    volume::{VolumeSpec, VolumeState},
+};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
