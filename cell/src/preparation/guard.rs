@@ -1,11 +1,31 @@
-use std::{collections::BTreeSet, env, fs::{self, OpenOptions}, io::{self, Read, Write}, path::Path, process::Stdio, thread, time::Duration};
+use std::{
+    collections::BTreeSet,
+    env,
+    fs::{self, OpenOptions},
+    io::{self, Read, Write},
+    path::Path,
+    process::Stdio,
+    thread,
+    time::Duration,
+};
 
 use cell_protocol::image::{FailureCategory, ImageFailure};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use serde::{Deserialize, Serialize};
 
-use super::{PreparationId, executor::{self, Config, FormatterState, Snapshot}};
-use crate::{domain::{AttemptId, ProcessIdentity}, host::{self, internal::{Invocation, Task}, IgnoreNotFound}, recovery, supervisor::{ProcessState, RuntimeMode}};
+use super::{
+    PreparationId,
+    executor::{self, Config, FormatterState, Snapshot},
+};
+use crate::{
+    domain::{AttemptId, ProcessIdentity},
+    host::{
+        self, IgnoreNotFound,
+        internal::{Invocation, Task},
+    },
+    recovery,
+    supervisor::{ProcessState, RuntimeMode},
+};
 
 const PIPELINE_SECONDS: u64 = 300;
 

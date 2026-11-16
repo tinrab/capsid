@@ -1,7 +1,5 @@
 use std::{
     fs, io,
-    path::Path,
-    process::Command,
     time::{Duration, Instant},
 };
 
@@ -16,7 +14,7 @@ use crate::{
     egress::{self, grants::Scope},
     error::Category,
     fault, host,
-    host::{AttemptDir, StateLayout},
+    host::{AttemptDir, StateLayout, systemd},
     logs::RetainedLog,
     runtime::docker,
     supervisor::{ProcessState, RuntimeMode, Snapshot, StopIntent, SupervisorConfig},
@@ -509,26 +507,13 @@ impl Worker {
             return Ok(true);
         }
 
-        let output = Command::new("systemctl")
-            .args([
-                "show",
-                "--property=MainPID",
-                "--property=ControlGroup",
-                "--property=ActiveState",
-            ])
-            .arg(instance.attempt.unit_name())
-            .output()?;
-        if !output.status.success() {
+        let Some(unit) = systemd::show(instance.attempt)? else {
             return Ok(false);
-        }
-
-        let properties = String::from_utf8_lossy(&output.stdout);
-        let property = |name: &str| properties.lines().find_map(|line| line.strip_prefix(name));
-        let cgroup = format!("/system.slice/{}", instance.attempt.unit_name());
-        if property("MainPID=").and_then(|pid| pid.parse::<u32>().ok())
-            != Some(snapshot.supervisor.pid)
-            || property("ControlGroup=") != Some(cgroup.as_str())
-            || !matches!(property("ActiveState="), Some("active" | "activating"))
+        };
+        let cgroup = systemd::control_group(instance.attempt);
+        if unit.main_pid != Some(snapshot.supervisor.pid)
+            || unit.control_group.as_ref() != Some(&cgroup)
+            || !unit.is_running()
         {
             return Ok(false);
         }
@@ -620,20 +605,12 @@ impl Worker {
         }
 
         if self.mode == RuntimeMode::Jailed {
-            let output = Command::new("systemctl")
-                .args(["show", "--property=ActiveState", "--value"])
-                .arg(instance.attempt.unit_name())
-                .output()?;
-            let state = String::from_utf8_lossy(&output.stdout);
-            if !output.status.success() || !matches!(state.trim(), "inactive" | "failed") {
+            if !systemd::is_inactive(instance.attempt)? {
                 return Err(io::Error::other(
                     "systemd has not confirmed the VM service stopped",
                 ));
             }
-            if Path::new("/sys/fs/cgroup/system.slice")
-                .join(instance.attempt.unit_name())
-                .exists()
-            {
+            if systemd::cgroup_directory(instance.attempt).exists() {
                 return Err(io::Error::other("VM cgroup cleanup remains pending"));
             }
         }
@@ -700,13 +677,7 @@ impl Worker {
             if let Some(snapshot) = snapshot
                 && !host::process_is_live(&snapshot.supervisor)?
             {
-                let status = Command::new("systemctl")
-                    .arg("stop")
-                    .arg(instance.attempt.unit_name())
-                    .status()?;
-                if !status.success() {
-                    return Err(io::Error::other("systemd could not stop the VM unit"));
-                }
+                systemd::stop(instance.attempt)?;
             }
         } else if let Ok(snapshot) = host::read_json::<Snapshot>(&directory.status())
             && snapshot.host_boot_id == self.boot

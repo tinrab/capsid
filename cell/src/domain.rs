@@ -221,12 +221,6 @@ impl RequestId {
     }
 }
 
-impl AttemptId {
-    pub fn unit_name(self) -> String {
-        format!("cell-vm-{self}.service")
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesiredState {

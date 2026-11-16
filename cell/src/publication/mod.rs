@@ -1,12 +1,42 @@
 mod http;
 pub(crate) mod wire;
 
-use std::{collections::{BTreeMap, HashMap}, fs::{self, OpenOptions, TryLockError}, io, os::unix::fs::OpenOptionsExt, path::{Path, PathBuf}, process::{Child, Stdio}, sync::{Arc, RwLock}, thread, time::{Duration, Instant}};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::{self, OpenOptions, TryLockError},
+    io,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Stdio},
+    sync::{Arc, RwLock},
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 use wire::{Route, Snapshot};
 
-use crate::{autoscale::{Mode, SAMPLE_MAX_AGE_MS}, cluster::{self, ingress::Client, proxy::routes}, domain::{DesiredState, Instance, InstanceId, ObservedState, ProcessIdentity, WorkloadId}, fault, host::{self, internal::{Invocation, Task}, IgnoreNotFound, StateLayout}, network::{Backends, Destination, Endpoint, Publications, Routing}, ports::PublishedPort, restart::BootTime, runtime::Channel, store::ControllerStore, supervisor::{self, SupervisorConfig}, versions, workload::{HttpInspection, Lifecycle, Placement, Publication, PublicationTarget, Revision, State, Workload}};
+use crate::{
+    autoscale::{Mode, SAMPLE_MAX_AGE_MS},
+    cluster::{self, ingress::Client, proxy::routes},
+    domain::{DesiredState, Instance, InstanceId, ObservedState, ProcessIdentity, WorkloadId},
+    fault,
+    host::{
+        self, IgnoreNotFound, StateLayout,
+        internal::{Invocation, Task},
+    },
+    network::{Backends, Destination, Endpoint, Publications, Routing},
+    ports::PublishedPort,
+    restart::BootTime,
+    runtime::Channel,
+    store::ControllerStore,
+    supervisor::{self, SupervisorConfig},
+    versions,
+    workload::{
+        HttpInspection, Lifecycle, Placement, Publication, PublicationTarget, Revision, State,
+        Workload,
+    },
+};
 
 pub(crate) struct ConnectionSample {
     pub http: Option<HttpInspection>,

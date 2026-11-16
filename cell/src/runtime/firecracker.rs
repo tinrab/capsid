@@ -4,7 +4,7 @@ use cell_protocol::boot::Platform;
 use rustix::fs::MetadataExt;
 use serde::{Deserialize, Serialize};
 
-use crate::{disk::DiskClaims, domain::DiskStagingId, egress::EgressPolicy, host::{self, internal::{Invocation, Task}, StateLayout}, image::PreparedImage, runtime, supervisor::{Purpose, RuntimeMode, SupervisorConfig}, template::files, volume_jobs};
+use crate::{disk::DiskClaims, domain::DiskStagingId, egress::EgressPolicy, host::{self, systemd, StateLayout, internal::{Invocation, Task}}, image::PreparedImage, runtime, supervisor::{Purpose, RuntimeMode, SupervisorConfig}, template::files, volume_jobs};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -254,7 +254,7 @@ pub(crate) fn command(
                     "2",
                     "--parent-cgroup",
                 ])
-                .arg(format!("system.slice/{}", config.attempt.unit_name()))
+                .arg(systemd::slice_cgroup(config.attempt))
                 .arg("--chroot-base-dir")
                 .arg(state.join("jails"))
                 .args(["--", "--api-sock", "/api.sock"]);

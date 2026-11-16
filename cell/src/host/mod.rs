@@ -3,6 +3,7 @@ mod files;
 pub mod internal;
 mod layout;
 mod process;
+pub mod systemd;
 
 pub use deadline::timed_out;
 pub(crate) use deadline::{poll_until, poll_until_async, with_deadline};

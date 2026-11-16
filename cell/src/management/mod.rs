@@ -1,22 +1,11 @@
 pub(crate) mod preparation;
 pub(crate) mod transfer;
 
-use std::{
-    collections::HashMap,
-    fs::{self, File},
-    io,
-    path::{Path, PathBuf},
-    process::Command,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, fs::{self, File}, io, path::{Path, PathBuf}, time::{Duration, Instant}};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    host::StateLayout,
-    runtime::{Channel, docker},
-    versions,
-};
+use crate::{host::{StateLayout, systemd}, runtime::{Channel, docker}, versions};
 
 fn staging_bytes(runtime: Option<&supervisor::ManagementRuntime>) -> u64 {
     cell_files::MAX_BYTES
@@ -631,18 +620,7 @@ fn service_stopped(mode: RuntimeMode, attempt: AttemptId) -> io::Result<bool> {
         return Ok(true);
     }
 
-    let output = Command::new("systemctl")
-        .args(["show", "--property=ActiveState", "--value"])
-        .arg(attempt.unit_name())
-        .output()?;
-    Ok(output.status.success()
-        && matches!(
-            String::from_utf8_lossy(&output.stdout).trim(),
-            "inactive" | "failed"
-        )
-        && !Path::new("/sys/fs/cgroup/system.slice")
-            .join(attempt.unit_name())
-            .try_exists()?)
+    systemd::is_stopped(attempt)
 }
 
 pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<AttemptId>> {

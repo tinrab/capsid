@@ -1,7 +1,7 @@
 use std::{fs::{self, File}, io::{self, Write}, net::Shutdown, os::{fd::OwnedFd, unix::net::UnixStream}, process::{Command, Stdio}, time::{Duration, Instant}};
 
 use super::Worker;
-use crate::{domain::{self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Isolation, Runtime}, egress::{self, EgressPolicy, gateway::{self, Proxied}}, fault, host, host::{StateLayout, internal::{Invocation, Task}}, image, ports, private_network::{GatewayKind, Network}, runtime::{Channel, docker}, secrets::{self, LaunchEnvironment}, supervisor::{self, RuntimeMode, SupervisorConfig}, volume_jobs, worker::IntentStore};
+use crate::{domain::{self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Isolation, Runtime}, egress::{self, EgressPolicy, gateway::{self, Proxied}}, fault, host::{self, systemd, StateLayout, internal::{Invocation, Task}}, image, ports, private_network::{GatewayKind, Network}, runtime::{Channel, docker}, secrets::{self, LaunchEnvironment}, supervisor::{self, RuntimeMode, SupervisorConfig}, volume_jobs, worker::IntentStore};
 
 impl Worker {
     pub(crate) fn validate_egress(&self, policy: EgressPolicy) -> io::Result<()> {
@@ -309,7 +309,7 @@ impl Worker {
                     "--property=KillMode=control-group",
                     "--property=TasksMax=64",
                 ])
-                .arg(format!("--unit={}", attempt.unit_name()))
+                .arg(format!("--unit={}", systemd::unit_name(attempt)))
                 .arg(format!(
                     "--property=MemoryMax={}M",
                     spec.reserved_memory_mib()?

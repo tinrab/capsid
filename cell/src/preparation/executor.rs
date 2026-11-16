@@ -29,6 +29,7 @@ use super::{
 use crate::{
     domain::{AttemptId, PreparationId, ProcessIdentity, Runtime, TransferId},
     fault, host,
+    host::systemd,
     image::{self, Content},
     logs::RetainedLog,
     runtime::Channel,
@@ -325,7 +326,7 @@ fn execute(
                     "2",
                     "--parent-cgroup",
                 ])
-                .arg(format!("system.slice/{}", config.attempt.unit_name()))
+                .arg(systemd::slice_cgroup(config.attempt))
                 .arg("--chroot-base-dir")
                 .arg(root.join("jails"))
                 .args(["--", "--no-api", "--config-file", "/config.json"]);
