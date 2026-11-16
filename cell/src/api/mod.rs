@@ -67,7 +67,6 @@ use crate::{
     },
     drain::DrainRequest,
     egress::{
-        NetworkOptions,
         access::PutRequest,
         grants::{CredentialRequest, OperationFilter, Request},
     },
@@ -76,6 +75,7 @@ use crate::{
     job::RetryRequest,
     job_group::SubmitRequest,
     ledger::{AppendRequest, Commits, SnapshotRequest},
+    netns::NetworkOptions,
     pool::ClaimRequest,
     preparation::{BuilderConcurrency, ImportRequest},
     private_network::ConnectRequest,

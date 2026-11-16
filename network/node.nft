@@ -1,0 +1,33 @@
+# Node-side table for one instance uplink. The runtime prepends blocked4.nft,
+# names the table and comment after the attempt, and fills the lease address,
+# the uplink interfaces, and the protected node addresses.
+table inet @CELL_TABLE@ {
+    comment "@CELL_OWNER@";
+    set lease4 { type ipv4_addr; flags constant; elements = { @CELL_PEER@ }; }
+    set blocked4 { type ipv4_addr; flags interval; elements = $CELL_BLOCKED4; }
+    set protected4 { type ipv4_addr; flags interval; elements = { @CELL_PROTECTED@ }; }
+    ct timeout tcp_lifetime { protocol tcp; l3proto ip; policy = { time_wait: 120, close: 10 }; }
+    chain track {
+        type filter hook prerouting priority -150; policy accept;
+        iifname "@CELL_INTERFACE@" meta l4proto tcp ct timeout set "tcp_lifetime";
+    }
+    chain input {
+        type filter hook input priority filter; policy accept;
+        iifname "@CELL_INTERFACE@" drop;
+    }
+    chain forward {
+        type filter hook forward priority filter; policy accept;
+        iifname "@CELL_INTERFACE@" meta nfproto != ipv4 drop;
+        iifname "@CELL_INTERFACE@" ip saddr != @CELL_PEER@ drop;
+        iifname "@CELL_INTERFACE@" ip daddr @blocked4 drop;
+        iifname "@CELL_INTERFACE@" ip daddr @protected4 drop;
+        oifname "@CELL_INTERFACE@" ip saddr @protected4 drop;
+        iifname "@CELL_INTERFACE@" oifname != "@CELL_UPLINK@" drop;
+        iifname "@CELL_INTERFACE@" ct state invalid drop;
+        oifname "@CELL_INTERFACE@" ct state != { established, related } drop;
+    }
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        iifname "@CELL_INTERFACE@" oifname "@CELL_UPLINK@" ip saddr @CELL_PEER@ masquerade;
+    }
+}

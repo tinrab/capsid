@@ -26,7 +26,7 @@ def run(session, root, report, instance, execution_state, peer_path, action, rep
         if lease.get(key)
     ]
     owned.append(snapshot["runtime"]["process"])
-    handle = lease["restricted"]["handle"]
+    handle = lease["uplink"]["restricted"]["authority"]["handle"]
     workload = command("workload", "inspect", "restricted-service")["workload"]["id"]
     request = str(uuid.uuid4())
     arguments = (

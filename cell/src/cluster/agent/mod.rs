@@ -25,10 +25,10 @@ use super::{
 };
 use crate::{
     domain::{AgentTag, ClusterId, NodeId, ProcessIdentity},
-    egress::{NetworkOptions, protection},
     error::{Category, Error, Result},
     guest,
     host::{self, ServiceTask, StateLayout},
+    netns::{NetworkOptions, protection},
     node::{Capability, Ingress, Inspection},
     reason, recovery,
     store::WorkerJournal,

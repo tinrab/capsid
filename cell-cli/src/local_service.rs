@@ -109,7 +109,7 @@ pub(crate) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
                     cache_limit_bytes,
                     builder_concurrency,
                     registry: registry_options,
-                    network: cell::egress::NetworkOptions {
+                    network: cell::netns::NetworkOptions {
                         dns_upstream,
                         protected_addresses: egress_deny,
                     },

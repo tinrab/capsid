@@ -1438,7 +1438,7 @@ def inside(report, options):
                     state / "attempts" / grant["scope"]["attempt"] / "network.json"
                 )
                 lease = json.loads(lease_path.read_text())
-                assert lease["schema_version"] == 4 and lease["public_egress"] is False
+                assert lease["schema_version"] == 4 and "restricted" in lease["uplink"]
                 client = start(
                     ["unshare", "--net", sys.executable, __file__, "--guest"]
                 )

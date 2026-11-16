@@ -8,11 +8,12 @@ use crate::{
     checkpoint::restore,
     disk::{self, Disk, DiskLease},
     domain::{DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage},
-    egress::{self, grants::Scope},
+    egress::grants::Scope,
     error::Category,
     fault, host,
     host::{AttemptDir, StateLayout, systemd},
     logs::RetainedLog,
+    netns,
     runtime::docker,
     supervisor::{ProcessState, RuntimeMode, Snapshot, StopIntent, SupervisorConfig},
     versions,
@@ -591,7 +592,7 @@ impl Worker {
             }
         }
 
-        egress::cleanup(&self.root.attempt(instance.attempt), instance.attempt)?;
+        netns::cleanup(&self.root.attempt(instance.attempt), instance.attempt)?;
         let config_path = self.root.attempt(instance.attempt).supervisor();
         match host::read_json::<SupervisorConfig>(&config_path) {
             Ok(config) if config.instance == instance.id && config.attempt == instance.attempt => {

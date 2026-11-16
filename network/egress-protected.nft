@@ -1,0 +1,2 @@
+# Appended to egress.nft: the node addresses an instance must not reach.
+add element inet cell_egress protected4 { @CELL_PROTECTED@ }

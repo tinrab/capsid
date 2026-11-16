@@ -13,9 +13,9 @@ use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, publish_observ
 use crate::{
     checkpoint::{self, CaptureIntent},
     domain::{ObservedState, StartupStage},
-    egress::NetworkLease,
     fault, host,
     logs::RetainedLog,
+    netns::NetworkLease,
     network::Publications,
     pool::{Deadline, runtime::DEADLINE_FILE},
     runtime::{Channel, Process, RuntimeConfig},

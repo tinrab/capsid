@@ -22,13 +22,11 @@ use crate::{
         AttemptId, EgressPolicy, InstanceId, InstanceSpec, ObservedState, ProcessIdentity,
         StartupStage, WorkloadId,
     },
-    egress::{
-        NetworkLease, NetworkOptions, NetworkPlan,
-        gateway::{self, Proxied},
-    },
+    egress::gateway::{self, Proxied},
     fault, host,
     host::StateLayout,
     image,
+    netns::{NetworkLease, NetworkOptions, NetworkPlan, Uplink},
     network::Publications,
     preparation::assets::Asset,
     reason,
@@ -422,14 +420,13 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             rustix::process::geteuid().as_raw()
         };
         let setup = NetworkLease::start(
-            &directory,
+            state,
             attempt,
             tap_uid,
             NetworkPlan {
                 options: config.network.clone(),
-                public: public_egress,
+                uplink: Uplink::create(public_egress, config.restricted_context.clone()),
                 private: config.private_context.clone(),
-                restricted: config.restricted_context.clone(),
                 proxy_socket: container
                     .then(|| Channel::of(state, &config).listener(cell_protocol::ports::EGRESS)),
             },
@@ -564,7 +561,9 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         disk.as_mut().map_or(Ok(()), DiskClaims::release)
     })();
     let result = result.and(disk_result);
-    let network_result = network.as_mut().map_or(Ok(()), |network| network.close());
+    let network_result = network
+        .as_mut()
+        .map_or(Ok(()), |network| network.close().map_err(io::Error::from));
     if let Err(error) = &network_result {
         host::atomic_json(
             &directory.join("network-cleanup-error.json"),

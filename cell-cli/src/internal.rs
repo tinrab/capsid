@@ -2,12 +2,12 @@ use std::{ffi::OsString, io, path::Path, process::ExitCode};
 
 use cell::{
     domain::AttemptId,
-    egress, formatter,
+    formatter,
     host::{
         self, StateLayout,
         internal::{Invocation, Task},
     },
-    preparation, publication, supervisor, volume_jobs,
+    netns, preparation, publication, supervisor, volume_jobs,
 };
 
 pub(crate) fn run(args: &[OsString]) -> io::Result<ExitCode> {
@@ -26,9 +26,9 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<ExitCode> {
         Task::PrepareVolume { id } => volume_jobs::run_worker(state_dir, id),
         Task::PublishService { workload } => publication::run(state_dir, workload),
         Task::Supervise { attempt } => supervisor::run(state_dir, attempt),
-        Task::NetworkGateway { attempt } => egress::run_gateway(state_dir, attempt),
-        Task::NetworkProxy { attempt } => egress::run_proxy(state_dir, attempt),
-        Task::NetworkDns { attempt } => egress::run_dns(state_dir, attempt),
+        Task::NetworkGateway { attempt } => Ok(netns::run_gateway(state_dir, attempt)?),
+        Task::NetworkProxy { attempt } => Ok(netns::run_proxy(state_dir, attempt)?),
+        Task::NetworkDns { attempt } => Ok(netns::run_dns(state_dir, attempt)?),
         Task::KillVmm { attempt } => kill_vmm(state_dir, attempt),
     }
     .map(|()| ExitCode::SUCCESS)

@@ -36,9 +36,9 @@ use crate::{
         peers, pki,
         registry::Registry,
     },
-    egress::protection,
     error::{self, Error, Result},
     host::{ServiceTask, StateLayout},
+    netns::protection,
     reason,
     store::{Leadership, Replicated},
 };

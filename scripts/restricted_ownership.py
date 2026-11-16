@@ -36,7 +36,7 @@ def run(session, root, report, instance, execution_state, failure, replace):
     directory = execution_state / "attempts" / instance["attempt"]
     lease = json.loads((directory / "network.json").read_text())
     snapshot = json.loads((directory / "status.json").read_text())
-    context = lease["restricted"]
+    context = lease["uplink"]["restricted"]["authority"]
     handle = context["handle"]
 
     def rpc(path, payload):

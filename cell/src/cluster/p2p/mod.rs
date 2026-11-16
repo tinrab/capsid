@@ -24,9 +24,9 @@ use crate::{
     admission::{self, Reservations},
     client::Attachment,
     domain::ClusterId,
-    egress::protection,
     error::{Error, Result},
     host::{self, StateLayout},
+    netns::protection,
     node::{Destination, Ingress},
     versions,
 };

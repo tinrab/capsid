@@ -192,7 +192,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                 paths,
                 node_labels,
                 connectivity,
-                cell::egress::NetworkOptions {
+                cell::netns::NetworkOptions {
                     dns_upstream,
                     protected_addresses: egress_deny,
                 },

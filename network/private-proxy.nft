@@ -1,0 +1,3 @@
+# Appended to private.nft when a restricted instance reaches the egress proxy.
+add rule inet cell_private input iifname "guest0" ip saddr 172.30.0.2 ip daddr 172.30.0.1 tcp dport 3128 accept
+add rule inet cell_private input iifname "uplink0" ct state established,related accept

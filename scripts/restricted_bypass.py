@@ -116,7 +116,7 @@ def run(session, root, report, instance, definition):
         neighbour = session.wait(neighbour_ready, timeout=120)
         restricted_lease = lease(instance)
         neighbour_lease = lease(neighbour)
-        assert not restricted_lease.get("public_egress", True)
+        assert "restricted" in restricted_lease["uplink"]
         restricted = shell(
             instance,
             RESTRICTED,

@@ -188,7 +188,7 @@ impl Footprint<'_> {
     pub(crate) fn reserved_memory_mib(&self) -> crate::error::Result<u64> {
         Ok(self.memory_mib(
             self.supervisor_memory_mib(),
-            egress::Budget::load()?.memory_mib(),
+            crate::netns::Budget::load()?.memory_mib(),
         ))
     }
 

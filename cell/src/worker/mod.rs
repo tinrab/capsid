@@ -28,9 +28,9 @@ use crate::{
         AttemptId, Instance, InstanceId, Isolation, NetworkId, PendingReason,
         Runtime as InstanceRuntime,
     },
-    egress::{self, Budget, NetworkOptions, protection},
     error::Category,
     host::{self, StateLayout},
+    netns::{self, Budget, NetworkOptions, protection},
     node::{Capability, Capacity, Inspection, Scheduling},
     private_network::{GatewayKind, Network},
     runtime::{Docker, Firecracker, RuntimeConfig, docker},
@@ -179,7 +179,7 @@ impl Worker {
             capabilities.insert(Capability::WorkspaceData);
         }
 
-        if self.private_api.is_some() && egress::preflight_private().is_ok() {
+        if self.private_api.is_some() && netns::preflight_private().is_ok() {
             capabilities.insert(Capability::PrivateNetworks);
         }
 
@@ -187,7 +187,7 @@ impl Worker {
             capabilities.insert(Capability::SecretEnvironment);
         }
 
-        if self.egress_authority && egress::preflight().is_ok() {
+        if self.egress_authority && netns::preflight().is_ok() {
             capabilities.insert(Capability::RestrictedEgress);
         }
 
@@ -215,7 +215,7 @@ impl Worker {
             ingress: None,
             scheduling: Some(Scheduling {
                 labels: Default::default(),
-                public_egress: egress::preflight().is_ok(),
+                public_egress: netns::preflight().is_ok(),
                 overhead_mib: SUPERVISOR_MEMORY_MIB,
                 public_egress_mib: Budget::load()?.memory_mib(),
             }),

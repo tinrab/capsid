@@ -13,17 +13,14 @@ use crate::{
         AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
         Runtime,
     },
-    egress::{
-        self,
-        gateway::{self, Proxied},
-    },
+    egress::gateway::{self, Proxied},
     fault,
     host::{
         self, StateLayout,
         internal::{Invocation, Task},
         systemd,
     },
-    image,
+    image, netns,
     private_network::{GatewayKind, Network},
     runtime::{Channel, docker},
     secrets::{self, LaunchEnvironment},
@@ -46,7 +43,7 @@ impl Worker {
         }
 
         if policy != EgressPolicy::None {
-            egress::preflight()?;
+            netns::preflight()?;
         }
         Ok(())
     }
@@ -115,7 +112,7 @@ impl Worker {
         }
 
         if spec.private_network.is_some() {
-            egress::preflight_private()?;
+            netns::preflight_private()?;
         }
         self.validate_egress(spec.egress)
     }

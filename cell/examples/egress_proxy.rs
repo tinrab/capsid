@@ -8,7 +8,6 @@ use std::{
 use cell::{
     domain::{EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources},
     egress::{
-        NetworkOptions,
         access::{Definition, Destination, Limits, Operation, Permission, Policy},
         gateway::{self, Authority, Authorized},
         grants::{Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
@@ -17,6 +16,7 @@ use cell::{
         StateLayout,
         internal::{self, Invocation, Task},
     },
+    netns::{NetworkLease, NetworkOptions, NetworkPlan, Uplink},
     store::{ControllerStore, NewInstance},
 };
 use serde::Deserialize;
@@ -46,17 +46,17 @@ struct NetworkConfig {
 fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
     let config: NetworkConfig = serde_json::from_slice(&std::fs::read(path)?)?;
     let attempt = config.context.handle.scope.attempt;
-    let directory = config.root.attempt(attempt);
-    std::fs::create_dir_all(&directory)?;
-    let mut lease = cell::egress::NetworkLease::start(
-        &directory,
+    std::fs::create_dir_all(config.root.attempt(attempt))?;
+    let mut lease = NetworkLease::start(
+        &config.root,
         attempt,
         rustix::process::geteuid().as_raw(),
-        cell::egress::NetworkPlan {
+        NetworkPlan {
             options: config.network,
-            public: false,
+            uplink: Uplink::Restricted {
+                authority: config.context,
+            },
             private: None,
-            restricted: Some(config.context),
             proxy_socket: None,
         },
     )?;
@@ -86,10 +86,10 @@ fn main() -> io::Result<()> {
             let invocation = Invocation::parse(helper.iter().cloned()).map_err(io::Error::other)?;
             match invocation.task {
                 Task::NetworkDns { attempt } => {
-                    cell::egress::run_dns(&invocation.state_dir, attempt)
+                    Ok(cell::netns::run_dns(&invocation.state_dir, attempt)?)
                 }
                 Task::NetworkProxy { attempt } => {
-                    cell::egress::run_proxy(&invocation.state_dir, attempt)
+                    Ok(cell::netns::run_proxy(&invocation.state_dir, attempt)?)
                 }
                 _ => Err(io::Error::other("unknown helper")),
             }

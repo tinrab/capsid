@@ -245,8 +245,6 @@ pub struct Route {
     pub port: NonZeroU16,
 }
 
-pub(crate) mod gateway;
-
 #[cfg(test)]
 mod tests {
     use super::*;

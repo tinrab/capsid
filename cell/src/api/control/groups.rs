@@ -35,7 +35,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 if request.spec.template.launch.private_network.is_some()
                     && matches!(request.spec.template.placement, Placement::Local)
                 {
-                    crate::egress::preflight_private()?;
+                    crate::netns::preflight_private()?;
                 }
 
                 if !request.spec.template.launch.secret_environment.is_empty() {

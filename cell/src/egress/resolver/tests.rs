@@ -1,4 +1,4 @@
-use std::{error::Error, fs, net::SocketAddr, sync::Arc};
+use std::{error::Error, fs, io, net::SocketAddr, sync::Arc};
 
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode},
@@ -7,6 +7,7 @@ use hickory_resolver::proto::{
 use tokio::net::UdpSocket;
 
 use super::*;
+use crate::error::Category;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -36,7 +37,7 @@ async fn test_protected_answers_reject_the_entire_set_before_any_connection() ->
             .validate(&destination, [public, denied])
             .err()
             .ok_or("mixed set accepted")?;
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.category(), Category::PermissionDenied);
     }
     let resolved = resolver.validate(&destination, [public])?;
     assert_eq!(resolved.destination(), &destination);
@@ -113,7 +114,7 @@ async fn test_dns_rebinding_cannot_reuse_a_previously_allowed_name_for_a_protect
         .await
         .err()
         .ok_or("rebound destination accepted")?;
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(error.category(), Category::PermissionDenied);
     server.await??;
     Ok(())
 }
@@ -131,7 +132,7 @@ async fn test_a_mixed_dns_response_does_not_select_only_its_public_answer() -> R
         .await
         .err()
         .ok_or("mixed DNS response accepted")?;
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(error.category(), Category::PermissionDenied);
     server.await??;
     Ok(())
 }
@@ -164,8 +165,8 @@ async fn test_stalled_lookups_have_no_unbounded_admission_queue_and_cancellation
             .await
             .err()
             .ok_or("DNS capacity not enforced")?
-            .kind(),
-        io::ErrorKind::WouldBlock
+            .category(),
+        Category::Busy
     );
     for task in &tasks {
         task.abort();
@@ -181,26 +182,26 @@ async fn test_stalled_lookups_have_no_unbounded_admission_queue_and_cancellation
 #[tokio::test]
 async fn test_newly_protected_address_invalidates_mixed_and_already_resolved_targets() -> Result {
     let root = tempfile::tempdir()?;
-    super::super::protection::publish(root.path(), [], None)?;
+    protection::publish(root.path(), [], None)?;
     let resolver =
         Resolver::create(&NetworkOptions::default(), &[])?.with_node_protection(root.path())?;
     let public = IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4));
     let destination = destination()?;
     let resolved = resolver.validate(&destination, [public])?;
-    super::super::protection::publish(root.path(), [Ipv4Addr::new(1, 2, 3, 4)], None)?;
+    protection::publish(root.path(), [Ipv4Addr::new(1, 2, 3, 4)], None)?;
     let error = resolved
         .connect()
         .await
         .err()
         .ok_or("connected to newly protected endpoint")?;
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(error.category(), Category::PermissionDenied);
     let mixed = resolver.validate(
         &destination,
         [IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)), public],
     );
     assert_eq!(
-        mixed.err().ok_or("mixed set accepted")?.kind(),
-        io::ErrorKind::PermissionDenied
+        mixed.err().ok_or("mixed set accepted")?.category(),
+        Category::PermissionDenied
     );
     fs::remove_file(root.path().join("network-protected.json"))?;
     assert!(resolved.connect().await.is_err());

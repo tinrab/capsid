@@ -217,7 +217,7 @@ pub(crate) fn start(
     if target.is_none() {
         worker.validate_egress(run.launch.egress)?;
         if run.launch.private_network.is_some() {
-            crate::egress::preflight_private()?;
+            crate::netns::preflight_private()?;
         }
     }
 
