@@ -89,7 +89,7 @@ impl IntentStore for Enrolled<'_> {
     }
 
     fn management_busy(&self, id: InstanceId) -> io::Result<bool> {
-        self.journal.management_busy(id)
+        Ok(self.journal.management_busy(id)?)
     }
 
     fn instances(&self) -> io::Result<Vec<Instance>> {
@@ -137,8 +137,7 @@ impl Runtime {
             worker.enable_egress_authority();
         }
 
-        let mut intents =
-            WorkerJournal::open(&worker.root.worker_db()).map_err(io::Error::other)?;
+        let mut intents = WorkerJournal::open(&worker.root.worker_db())?;
         intents.check_execution_history()?;
         let known = intents.worker_volumes()?;
         let volume_root = worker.root.join("volumes");

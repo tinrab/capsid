@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, io};
+use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -20,13 +20,6 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
          CREATE INDEX IF NOT EXISTS guest_children_parent ON guest_children(parent);",
     )?;
     Ok(())
-}
-
-fn denied(message: &str) -> StoreError {
-    StoreError::Io(io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        message.to_owned(),
-    ))
 }
 
 fn workload_name(parent: InstanceId, name: &str) -> String {
@@ -84,7 +77,7 @@ fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize, Sto
         let Some(parent) = parent else { break };
         instance = parent
             .parse()
-            .map_err(|_| StoreError::Conflict("invalid child parent".into()))?;
+            .map_err(|_| StoreError::Corrupt("child parent"))?;
         depth += 1;
         if depth > MAX_DEPTH {
             break;
@@ -98,12 +91,16 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         .spec
         .children
         .as_ref()
-        .ok_or_else(|| denied("this sandbox declares no children budget"))?;
+        .ok_or_else(|| StoreError::Denied("this sandbox declares no children budget".into()))?;
     let Source::Image(image) = &spec.source else {
-        return Err(denied("children start from an image in the budget"));
+        return Err(StoreError::Denied(
+            "children start from an image in the budget".into(),
+        ));
     };
     if !budget.images.contains(image) {
-        return Err(denied("the children budget does not allow this image"));
+        return Err(StoreError::Denied(
+            "the children budget does not allow this image".into(),
+        ));
     }
 
     if !spec.publish.is_empty()
@@ -115,23 +112,22 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         || spec.autoscale.is_some()
         || spec.placement != Placement::Local
     {
-        return Err(denied(
-            "children cannot publish ports, mount storage, join private networks, receive secrets, autoscale, or choose placement",
-        ));
+        return Err(StoreError::Denied("children cannot publish ports, mount storage, join private networks, receive secrets, autoscale, or choose placement".into()));
     }
 
     if let Some(own) = &spec.children {
-        own.validate()
-            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+        own.validate()?;
         if !own.images.iter().all(|image| budget.images.contains(image)) {
-            return Err(denied(
-                "a child's children budget may name only its parent's images",
+            return Err(StoreError::Denied(
+                "a child's children budget may name only its parent's images".into(),
             ));
         }
     }
 
     if !parent.spec.egress.permits_child(&spec.egress) {
-        return Err(denied("a child cannot reach further than its parent"));
+        return Err(StoreError::Denied(
+            "a child cannot reach further than its parent".into(),
+        ));
     }
 
     for binding in &spec.ledgers {
@@ -140,10 +136,12 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
             .ledgers
             .iter()
             .find(|own| own.name == binding.name)
-            .ok_or_else(|| denied("a child can bind only its parent's ledgers"))?;
+            .ok_or_else(|| {
+                StoreError::Denied("a child can bind only its parent's ledgers".into())
+            })?;
         if binding.access == Access::Append && granted.access != Access::Append {
-            return Err(denied(
-                "a child cannot write a ledger its parent only reads",
+            return Err(StoreError::Denied(
+                "a child cannot write a ledger its parent only reads".into(),
             ));
         }
     }
@@ -158,7 +156,7 @@ impl ControllerStore {
         mut spec: Spec,
     ) -> Result<(String, Workload), StoreError> {
         let name = spec.name.clone();
-        validate_name(&name).map_err(|error| StoreError::Conflict(error.to_string()))?;
+        validate_name(&name)?;
         check_definition(parent, &spec)?;
         // Children follow their parent: onto its runtime and isolation, and
         // onto enrolled workers when it runs on one.
@@ -175,13 +173,13 @@ impl ControllerStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if request(&tx, request_id)?.is_none() {
-            let budget = parent
-                .spec
-                .children
-                .as_ref()
-                .ok_or_else(|| denied("this sandbox declares no children budget"))?;
+            let budget = parent.spec.children.as_ref().ok_or_else(|| {
+                StoreError::Denied("this sandbox declares no children budget".into())
+            })?;
             if depth(&tx, parent.id)? >= MAX_DEPTH {
-                return Err(denied("this tree of children is already four levels deep"));
+                return Err(StoreError::Denied(
+                    "this tree of children is already four levels deep".into(),
+                ));
             }
 
             let children = current(&tx, parent.id)?;
@@ -270,7 +268,7 @@ impl ControllerStore {
                 orphaned.insert(
                     workload
                         .parse()
-                        .map_err(|_| StoreError::Conflict("invalid child workload".into()))?,
+                        .map_err(|_| StoreError::Corrupt("child workload"))?,
                 );
             }
         }

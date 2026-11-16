@@ -98,20 +98,18 @@ impl Jobs {
             match result.and_then(|result| apply(store, &job.work, result)) {
                 Ok(()) => {}
                 Err(error) => {
-                    store
-                        .block_workspace(
-                            id,
-                            &job.work.workspace.state,
-                            job.work.attempt,
-                            error.to_string(),
-                        )
-                        .map_err(io::Error::other)?;
+                    store.block_workspace(
+                        id,
+                        &job.work.workspace.state,
+                        job.work.attempt,
+                        error.to_string(),
+                    )?;
                     self.retry.insert(id, Instant::now() + RETRY_DELAY);
                 }
             }
         }
 
-        let values = store.workspaces().map_err(io::Error::other)?;
+        let values = store.workspaces()?;
         if values.is_empty() {
             return Ok(());
         }
@@ -139,21 +137,17 @@ impl Jobs {
             }
 
             self.cursor = position + 1;
-            let instance = store
-                .get(&workspace.storage.to_string())
-                .map_err(io::Error::other)?;
+            let instance = store.get(&workspace.storage.to_string())?;
             let selected = select_route(root, store, &instance);
             let route = match selected {
                 Ok(route) => route,
                 Err(error) => {
-                    store
-                        .block_workspace(
-                            workspace.id,
-                            &workspace.state,
-                            instance.attempt,
-                            error.to_string(),
-                        )
-                        .map_err(io::Error::other)?;
+                    store.block_workspace(
+                        workspace.id,
+                        &workspace.state,
+                        instance.attempt,
+                        error.to_string(),
+                    )?;
                     self.retry
                         .insert(workspace.id, Instant::now() + RETRY_DELAY);
                     continue;
@@ -323,14 +317,10 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> io:
     };
     match (&work.workspace.state, state) {
         (State::Creating, StorageState::Ready) => {
-            store
-                .observe_workspace_ready(work.workspace.id, work.attempt)
-                .map_err(io::Error::other)?;
+            store.observe_workspace_ready(work.workspace.id, work.attempt)?;
         }
         (State::Deleting { request }, StorageState::Removed) => {
-            store
-                .observe_workspace_removed(work.workspace.id, *request, work.attempt)
-                .map_err(io::Error::other)?;
+            store.observe_workspace_removed(work.workspace.id, *request, work.attempt)?;
         }
         _ => {
             return Err(io::Error::other(

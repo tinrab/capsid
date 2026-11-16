@@ -583,9 +583,7 @@ fn at_capacity(entries: &BTreeMap<Uuid, Entry>, node: NodeId, data: bool) -> boo
 
 pub(crate) fn ready(store: &ControllerStore, target: &Target, access: Access) -> io::Result<bool> {
     if access == Access::Management {
-        let lease = store
-            .management_lease(target.attempt)
-            .map_err(io::Error::other)?;
+        let lease = store.management_lease(target.attempt)?;
         if lease.node != target.node
             || lease.intent.instance != target.instance
             || lease.intent.desired != Desired::Open
@@ -599,7 +597,7 @@ pub(crate) fn ready(store: &ControllerStore, target: &Target, access: Access) ->
         }
         return store
             .management_accepted(target.attempt)
-            .map_err(io::Error::other);
+            .map_err(io::Error::from);
     }
 
     check(store, target, access)?;
@@ -608,17 +606,13 @@ pub(crate) fn ready(store: &ControllerStore, target: &Target, access: Access) ->
 
 pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) -> io::Result<()> {
     if access == Access::Management {
-        let lease = store
-            .management_lease(target.attempt)
-            .map_err(io::Error::other)?;
+        let lease = store.management_lease(target.attempt)?;
         if lease.node != target.node
             || lease.intent.instance != target.instance
             || lease.intent.desired != Desired::Open
             || host::unix_millis()? >= lease.intent.expires_ms
             || lease.state.released()
-            || !store
-                .management_accepted(target.attempt)
-                .map_err(io::Error::other)?
+            || !store.management_accepted(target.attempt)?
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -628,9 +622,7 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
         return Ok(());
     }
 
-    let instance = store
-        .get(&target.instance.to_string())
-        .map_err(io::Error::other)?;
+    let instance = store.get(&target.instance.to_string())?;
     if let Access::WorkspaceData { attachment, grant } = access {
         crate::workspace::data::check_destination(store, target, attachment, grant)?;
     }
@@ -667,8 +659,7 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
                 ) || (access == Access::WorkspaceClient
                     && crate::workspace::client_ready(&instance)))))
         || !store
-            .execution_attempts(instance.id)
-            .map_err(io::Error::other)?
+            .execution_attempts(instance.id)?
             .iter()
             .any(|a| a.id == target.attempt)
     {

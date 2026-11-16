@@ -48,16 +48,14 @@ struct Receipt {
     result: Entry,
 }
 
-fn conflict(message: &str) -> StoreError {
-    StoreError::Conflict(message.to_owned())
-}
-
 fn revision(reference: Reference) -> Result<i64, StoreError> {
     if reference.id.is_nil() {
-        return Err(conflict("invalid network catalogue identity"));
+        return Err(StoreError::Conflict(
+            "invalid network catalogue identity".into(),
+        ));
     }
     i64::try_from(reference.revision.get())
-        .map_err(|_| conflict("invalid network catalogue revision"))
+        .map_err(|_| StoreError::Conflict("invalid network catalogue revision".into()))
 }
 
 fn resolve(connection: &Connection, reference: Reference) -> Result<Entry, StoreError> {
@@ -68,11 +66,13 @@ fn resolve(connection: &Connection, reference: Reference) -> Result<Entry, Store
             |row| row.get(0),
         )
         .optional()?
-        .ok_or_else(|| conflict("network catalogue revision unavailable"))?;
+        .ok_or_else(|| StoreError::Conflict("network catalogue revision unavailable".into()))?;
     let entry: Entry = serde_json::from_str(&record)?;
     entry.definition.validate()?;
     if entry.reference != reference {
-        return Err(conflict("network catalogue revision identity mismatch"));
+        return Err(StoreError::Conflict(
+            "network catalogue revision identity mismatch".into(),
+        ));
     }
     Ok(entry)
 }
@@ -83,8 +83,9 @@ pub(crate) fn validate_selection(
 ) -> Result<(), StoreError> {
     if let Some(reference) = selection.policy() {
         let Definition::Policy(policy) = resolve(connection, reference)?.definition else {
-            return Err(conflict(
-                "restricted and brokered egress require a policy revision, not a broker route",
+            return Err(StoreError::Conflict(
+                "restricted and brokered egress require a policy revision, not a broker route"
+                    .into(),
             ));
         };
         validate_brokers(connection, &policy)?;
@@ -98,8 +99,8 @@ fn validate_brokers(connection: &Connection, policy: &Policy) -> Result<(), Stor
             resolve(connection, *reference)?.definition,
             Definition::Broker(_)
         ) {
-            return Err(conflict(
-                "restricted broker selection must reference a broker route",
+            return Err(StoreError::Conflict(
+                "restricted broker selection must reference a broker route".into(),
             ));
         }
     }
@@ -137,7 +138,9 @@ fn replay(
     };
     let receipt: Receipt = serde_json::from_str(&record)?;
     if receipt.mutation != *mutation {
-        return Err(conflict("network request ID was used with different input"));
+        return Err(StoreError::Conflict(
+            "network request ID was used with different input".into(),
+        ));
     }
     Ok(Some(receipt.result))
 }
@@ -207,13 +210,16 @@ impl ControllerStore {
                         revision=?2)",
                     params![
                         route.secret.id.to_string(),
-                        i64::try_from(route.secret.revision.get())
-                            .map_err(|_| conflict("invalid broker secret revision"))?
+                        i64::try_from(route.secret.revision.get()).map_err(|_| {
+                            StoreError::Conflict("invalid broker secret revision".into())
+                        })?
                     ],
                     |row| row.get(0),
                 )?;
                 if !exists {
-                    return Err(conflict("broker secret revision unavailable"));
+                    return Err(StoreError::Conflict(
+                        "broker secret revision unavailable".into(),
+                    ));
                 }
             }
         }
@@ -225,21 +231,25 @@ impl ControllerStore {
             },
             (Some(entry), Some(expected)) if entry.reference == expected => {
                 if mem::discriminant(&entry.definition) != mem::discriminant(&definition) {
-                    return Err(conflict(
-                        "network catalogue kind cannot change across revisions",
+                    return Err(StoreError::Conflict(
+                        "network catalogue kind cannot change across revisions".into(),
                     ));
                 }
 
                 let next = revision(expected)?
                     .checked_add(1)
-                    .ok_or_else(|| conflict("network revision limit reached"))?;
+                    .ok_or_else(|| StoreError::Conflict("network revision limit reached".into()))?;
                 Reference {
                     id: expected.id,
                     revision: NonZeroU64::new(next as u64)
-                        .ok_or_else(|| conflict("invalid network revision"))?,
+                        .ok_or_else(|| StoreError::Conflict("invalid network revision".into()))?,
                 }
             }
-            _ => return Err(conflict("network revision precondition does not match")),
+            _ => {
+                return Err(StoreError::Conflict(
+                    "network revision precondition does not match".into(),
+                ));
+            }
         };
         let entry = Entry {
             name: name.to_owned(),
@@ -291,8 +301,8 @@ impl ControllerStore {
             params![reference.id.to_string(), revision(reference)?],
         )?;
         if changed != 1 {
-            return Err(conflict(
-                "network revision is not current or name is already removed",
+            return Err(StoreError::Conflict(
+                "network revision is not current or name is already removed".into(),
             ));
         }
 

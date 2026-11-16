@@ -18,7 +18,7 @@ use cell_raft::{
 };
 use tokio::sync::watch;
 
-use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, invalid, lock_path};
+use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, lock_path};
 
 const TIMING: Timing = Timing {
     heartbeat: Duration::from_millis(50),
@@ -80,7 +80,7 @@ pub(crate) fn wait<T: Send + 'static>(
     });
     receiver
         .recv()
-        .map_err(|_| invalid("controller consensus runtime stopped"))
+        .map_err(|_| StoreError::Authority("controller consensus runtime stopped".into()))
 }
 
 impl Group {
@@ -97,7 +97,9 @@ impl Group {
             .write(true)
             .open(lock_path(log))?;
         lock.try_lock().map_err(|_| {
-            invalid("controller state is already open by another controller process")
+            StoreError::Authority(
+                "controller state is already open by another controller process".into(),
+            )
         })?;
         let runtime = runtime()?;
         let (databases, log_path, peers) = (
@@ -172,7 +174,7 @@ impl Group {
         let runtime = self
             .runtime
             .as_ref()
-            .ok_or_else(|| invalid("controller consensus runtime stopped"))?;
+            .ok_or_else(|| StoreError::Authority("controller consensus runtime stopped".into()))?;
         wait(runtime, future)
     }
 
@@ -194,7 +196,9 @@ impl Group {
             Ok(Ok(Outcome::Rejected)) => Ok(Proposal::Rejected),
             Ok(Err(cell_raft::Error::NotLeader { .. })) => Ok(Proposal::NotLeader),
             Ok(Err(error)) => Err(error.into()),
-            Err(_) => Err(invalid("controller change was not applied in time")),
+            Err(_) => Err(StoreError::Authority(
+                "controller change was not applied in time".into(),
+            )),
         }
     }
 

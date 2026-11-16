@@ -135,8 +135,7 @@ pub(crate) fn execute(
 
     let tx = registry
         .connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(io::Error::other)?;
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
     let member = authorize_proxy(&tx, peer, now()?)?;
     if let Destination::Libp2p {
         peer: transport_peer,

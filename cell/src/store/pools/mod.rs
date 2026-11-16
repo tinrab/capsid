@@ -1,9 +1,7 @@
-use std::io::{self, ErrorKind};
-
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::{ControllerStore, StoreError, find_instance, templates};
+use super::{ControllerStore, Resource, StoreError, find_instance, templates};
 use crate::{
     domain::{
         AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, ObservedState, RequestId,
@@ -26,14 +24,6 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn missing() -> StoreError {
-    io::Error::new(ErrorKind::NotFound, "pool or claim not found").into()
-}
-
-fn conflict(message: &str) -> StoreError {
-    StoreError::Conflict(message.into())
-}
-
 fn lookup(connection: &Connection, target: &str) -> Result<Record, StoreError> {
     let value: Option<String> = connection
         .query_row(
@@ -42,7 +32,8 @@ fn lookup(connection: &Connection, target: &str) -> Result<Record, StoreError> {
             |row| row.get(0),
         )
         .optional()?;
-    serde_json::from_str(&value.ok_or_else(missing)?).map_err(Into::into)
+    let value = value.ok_or_else(|| StoreError::not_found(Resource::Pool, target))?;
+    Ok(serde_json::from_str(&value)?)
 }
 
 fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
@@ -86,7 +77,9 @@ fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Resul
         ],
     )?;
     if changed != 1 {
-        return Err(conflict("pool member observation was superseded"));
+        return Err(StoreError::Conflict(
+            "pool member observation was superseded".into(),
+        ));
     }
     Ok(())
 }
@@ -114,7 +107,7 @@ fn optional_claim(connection: &Connection, target: &str) -> Result<Option<Claim>
 }
 
 fn claim(connection: &Connection, target: &str) -> Result<Claim, StoreError> {
-    optional_claim(connection, target)?.ok_or_else(missing)
+    optional_claim(connection, target)?.ok_or_else(|| StoreError::not_found(Resource::Pool, target))
 }
 
 fn save_claim(connection: &Connection, claim: &Claim) -> Result<(), StoreError> {
@@ -154,7 +147,9 @@ fn replay(
         .optional()?;
     if let Some((pool, previous)) = old {
         if previous != input {
-            return Err(conflict("pool request ID already has different input"));
+            return Err(StoreError::Conflict(
+                "pool request ID already has different input".into(),
+            ));
         }
         return lookup(connection, &pool).map(Some);
     }
@@ -164,7 +159,9 @@ fn replay(
         [request.to_string()],
         |row| row.get::<_, bool>(0),
     )? {
-        return Err(conflict("request ID already belongs to a pool claim"));
+        return Err(StoreError::Conflict(
+            "request ID already belongs to a pool claim".into(),
+        ));
     }
     Ok(None)
 }
@@ -192,7 +189,10 @@ pub(crate) fn template_consumers(
         AND json_extract(record,'$.state')<>'removed' ORDER BY id",
         )?
         .query_map([template.to_string()], |row| row.get::<_, String>(0))?
-        .map(|row| Uuid::parse_str(&row?).map_err(|_| conflict("invalid retained pool identity")))
+        .map(|row| {
+            Uuid::parse_str(&row?)
+                .map_err(|_| StoreError::Conflict("invalid retained pool identity".into()))
+        })
         .collect()
 }
 
@@ -244,13 +244,15 @@ pub(crate) fn access(
     };
     let owned: Member = serde_json::from_str(&value)?;
     if lifecycle {
-        return Err(conflict(
-            "pool owns instance lifecycle; release its lease or remove the pool",
+        return Err(StoreError::Conflict(
+            "pool owns instance lifecycle; release its lease or remove the pool".into(),
         ));
     }
 
     let MemberState::Assigned { claim: request } = owned.state else {
-        return Err(conflict("pool member has no active caller lease"));
+        return Err(StoreError::Conflict(
+            "pool member has no active caller lease".into(),
+        ));
     };
     let selected = claim(connection, &request.to_string())?;
     if let ClaimState::Active { selection } = selected.state {
@@ -264,13 +266,15 @@ pub(crate) fn access(
                 let now = crate::host::boot_time()?;
                 if now.boot_id != selection.deadline.boot_id || selection.deadline.reached_by(&now)
                 {
-                    return Err(conflict("pool lease has expired"));
+                    return Err(StoreError::Conflict("pool lease has expired".into()));
                 }
             }
             return Ok(());
         }
     }
-    Err(conflict("pool member lease is not active for this attempt"))
+    Err(StoreError::Conflict(
+        "pool member lease is not active for this attempt".into(),
+    ))
 }
 
 fn assign(
@@ -404,7 +408,7 @@ impl ControllerStore {
             [&request.spec.name],
             |row| row.get::<_, bool>(0),
         )? {
-            return Err(conflict("pool name is already owned"));
+            return Err(StoreError::Conflict("pool name is already owned".into()));
         }
 
         let record = Record {
@@ -451,7 +455,9 @@ impl ControllerStore {
         if matches!(record.state, State::Removing | State::Removed)
             && !matches!(request.change, Change::Remove { .. })
         {
-            return Err(conflict("pool removal already fences changes"));
+            return Err(StoreError::Conflict(
+                "pool removal already fences changes".into(),
+            ));
         }
 
         match request.change {
@@ -546,8 +552,8 @@ impl ControllerStore {
     }
 
     pub(crate) fn begin_pool_member(&mut self, member: &Member) -> Result<(), StoreError> {
-        let (run, source) =
-            launch_source(&self.connection, member.run_request)?.ok_or_else(missing)?;
+        let (run, source) = launch_source(&self.connection, member.run_request)?
+            .ok_or_else(|| StoreError::not_found(Resource::Run, member.run_request.to_string()))?;
         self.begin_run(member.run_request, run, source)?;
         Ok(())
     }
@@ -636,7 +642,7 @@ impl ControllerStore {
                 .filter(|claim| matches!(claim.state, ClaimState::Waiting { .. }))
                 .count(),
         )
-        .map_err(|_| conflict("pool waiter count exceeds supported bounds"))?;
+        .map_err(|_| StoreError::Conflict("pool waiter count exceeds supported bounds".into()))?;
         Ok(pool::Inspection {
             over_limit: counts.total > u32::from(record.spec.max_total),
             counts,
@@ -673,8 +679,8 @@ impl ControllerStore {
             if old.request != request
                 || (target != owner.spec.name && target != owner.id.to_string())
             {
-                return Err(conflict(
-                    "claim request ID already has different input or owner",
+                return Err(StoreError::Conflict(
+                    "claim request ID already has different input or owner".into(),
                 ));
             }
             return Ok(old);
@@ -686,7 +692,9 @@ impl ControllerStore {
             [request.request_id.to_string()],
             |row| row.get::<_, bool>(0),
         )? {
-            return Err(conflict("request ID belongs to another pool action"));
+            return Err(StoreError::Conflict(
+                "request ID belongs to another pool action".into(),
+            ));
         }
 
         let record = lookup(&tx, target)?;
@@ -695,15 +703,15 @@ impl ControllerStore {
             || lease_ms == 0
             || lease_ms > record.spec.max_lease_ms
         {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
+            return Err(StoreError::invalid(
                 "claim wait or lease duration exceeds pool limits",
-            )
-            .into());
+            ));
         }
 
         if record.state != State::Active {
-            return Err(conflict("pool is paused or being removed"));
+            return Err(StoreError::Conflict(
+                "pool is paused or being removed".into(),
+            ));
         }
 
         let mut value = Claim {
@@ -781,12 +789,16 @@ impl ControllerStore {
             if owned.state != (MemberState::Assigned { claim: request })
                 || lookup(&tx, &value.pool.to_string())?.state != State::Active
             {
-                return Err(conflict("claim reservation is no longer active"));
+                return Err(StoreError::Conflict(
+                    "claim reservation is no longer active".into(),
+                ));
             }
 
             let current = find_instance(&tx, selection.instance)?;
             if current.attempt != selection.attempt || current.desired != DesiredState::Running {
-                return Err(conflict("claim attempt changed during deadline handoff"));
+                return Err(StoreError::Conflict(
+                    "claim attempt changed during deadline handoff".into(),
+                ));
             }
 
             value.state = ClaimState::Active { selection };
@@ -817,8 +829,8 @@ impl ControllerStore {
         if let Some(expected) = expected
             && captured.is_none_or(|selection| selection.attempt != expected)
         {
-            return Err(conflict(
-                "lease release does not match its captured attempt",
+            return Err(StoreError::Conflict(
+                "lease release does not match its captured attempt".into(),
             ));
         }
 
@@ -840,7 +852,9 @@ impl ControllerStore {
                         claim: value.request.request_id,
                     })
                 {
-                    return Err(conflict("lease no longer owns selected member"));
+                    return Err(StoreError::Conflict(
+                        "lease no longer owns selected member".into(),
+                    ));
                 }
 
                 owned.state = MemberState::Retiring;
@@ -885,7 +899,9 @@ impl ControllerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if serde_json::to_string(&lookup(&tx, &old.id.to_string())?)? != serde_json::to_string(old)?
         {
-            return Err(conflict("pool observation was superseded"));
+            return Err(StoreError::Conflict(
+                "pool observation was superseded".into(),
+            ));
         }
 
         save(&tx, next)?;

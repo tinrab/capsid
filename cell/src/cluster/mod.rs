@@ -332,7 +332,7 @@ fn present(path: &Path) -> io::Result<bool> {
 }
 
 pub(crate) fn check_standalone(root: &Path) -> io::Result<()> {
-    if store::cluster_worker(root).map_err(io::Error::other)?
+    if store::cluster_worker(root)?
         || present(&root.membership())?
         || present(&root.enrollment_pending())?
     {

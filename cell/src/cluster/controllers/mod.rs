@@ -135,7 +135,7 @@ pub(crate) fn check_removed(root: &Path, identity: &Identity, node: NodeId) -> i
 }
 
 pub(crate) fn remove(root: &Path, store: &ControllerStore, member: u64) -> io::Result<()> {
-    store.remove_controller(member).map_err(io::Error::other)?;
+    store.remove_controller(member)?;
     let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
     Registry::open(&root.join("cluster"), &identity)?.remove_controller(member)
 }
@@ -151,7 +151,7 @@ pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> io::Result<
     let request: JoinRequest = serde_json::from_slice(body)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid join request"))?;
     Endpoint::try_from(request.address)?;
-    let controller = Replicated::open_registry(&root.controller_db()).map_err(io::Error::other)?;
+    let controller = Replicated::open_registry(&root.controller_db())?;
     if !controller.leader() {
         return Err(Error::not_leader(None).into());
     }
@@ -165,8 +165,8 @@ pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> io::Result<
     }
 
     // Another leader could not reach instances on this controller's host.
-    let state = Replicated::open_controller(&root.controller_db()).map_err(io::Error::other)?;
-    if has_local_instances(&state).map_err(io::Error::other)? {
+    let state = Replicated::open_controller(&root.controller_db())?;
+    if has_local_instances(&state)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "remove local instances before adding a controller; run them on enrolled workers",
@@ -177,18 +177,13 @@ pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> io::Result<
     let member = registry.join_controller(&request.token, request.node, request.address, now()?)?;
     registry
         .connection
-        .add_learner(member, &request.address.to_string())
-        .map_err(io::Error::other)?;
+        .add_learner(member, &request.address.to_string())?;
     let mut joined = identity.clone();
     joined.node = request.node;
     joined.endpoint = Endpoint::try_from(request.address)?;
     serde_json::to_vec(&JoinReply {
         member,
-        epoch: registry
-            .connection
-            .epoch()
-            .map_err(io::Error::other)?
-            .to_string(),
+        epoch: registry.connection.epoch()?.to_string(),
         identity: joined,
     })
     .map_err(io::Error::other)
@@ -201,9 +196,7 @@ pub async fn join_controller(
 ) -> io::Result<u64> {
     let grant: super::Grant = private_read(enrollment_file)?;
     grant.cluster.validate()?;
-    let node = WorkerJournal::open(&root.worker_db())
-        .and_then(|journal| journal.node_id())
-        .map_err(io::Error::other)?;
+    let node = WorkerJournal::open(&root.worker_db()).and_then(|journal| journal.node_id())?;
     join_cluster(root, &grant, node, address).await
 }
 
@@ -242,12 +235,7 @@ async fn join_cluster(
     }
 
     host::private_directory(&directory)?;
-    prepare_join(
-        &root.controller_db(),
-        reply.member,
-        &reply.epoch.parse().map_err(io::Error::other)?,
-    )
-    .map_err(io::Error::other)?;
+    prepare_join(&root.controller_db(), reply.member, &reply.epoch.parse()?)?;
     host::atomic_json(&directory.join("identity.json"), &reply.identity)?;
     Ok(reply.member)
 }

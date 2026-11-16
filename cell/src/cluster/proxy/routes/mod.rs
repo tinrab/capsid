@@ -206,8 +206,7 @@ pub(crate) fn execute(
 
     let tx = registry
         .connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(io::Error::other)?;
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
     let member = super::super::registry::authorize_proxy(&tx, peer, now()?)?;
     let relay: bool = tx
         .query_row(
@@ -245,10 +244,8 @@ pub(crate) fn execute(
         return Err(invalid("invalid proxy route observation"));
     }
 
-    let workload = store.workload(&request.service).map_err(io::Error::other)?;
-    let revision = store
-        .workload_revision(workload.revision)
-        .map_err(io::Error::other)?;
+    let workload = store.workload(&request.service)?;
+    let revision = store.workload_revision(workload.revision)?;
     if revision.spec.kind != Kind::Service
         || !workload.managed_publications()
         || !matches!(revision.spec.placement, Placement::Cluster { .. })
@@ -347,9 +344,7 @@ pub(crate) fn execute(
 
     let mut ingress = Vec::new();
     for target in &route.targets {
-        let instance = store
-            .get(&target.instance.to_string())
-            .map_err(io::Error::other)?;
+        let instance = store.get(&target.instance.to_string())?;
         let config = super::super::ingress::export(root, workload.id, target, &request.ports)?;
         if instance.worker != Some(config.node)
             || instance.attempt != target.attempt
@@ -390,7 +385,7 @@ pub(crate) fn execute(
     )
     .map_err(io::Error::other)?;
     let controllers = controllers(&tx)?;
-    tx.commit().map_err(io::Error::other)?;
+    tx.commit()?;
     serde_json::to_vec(&Snapshot {
         version: versions::CLUSTER,
         cluster: member.cluster,
@@ -436,8 +431,7 @@ fn close(registry: &mut Registry<'_>, peer: &str, body: &[u8]) -> io::Result<Vec
 
     let tx = registry
         .connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(io::Error::other)?;
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(mut record) = load(&tx, certificate.member.node)? {
         if request.workload.is_some_and(|id| record.workload != id) {
             return Err(conflict("proxy close belongs to another assignment"));
@@ -468,7 +462,7 @@ fn close(registry: &mut Registry<'_>, peer: &str, body: &[u8]) -> io::Result<Vec
         .map_err(io::Error::other)?;
     }
 
-    tx.commit().map_err(io::Error::other)?;
+    tx.commit()?;
     Ok(b"{}".to_vec())
 }
 

@@ -217,8 +217,8 @@ fn serve_running(
         host::atomic_json(&file, &definition)?;
     }
 
-    let mut journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
-    let (agent, mut epoch) = journal.begin_proxy().map_err(io::Error::other)?;
+    let mut journal = WorkerJournal::open(&root.worker_db())?;
+    let (agent, mut epoch) = journal.begin_proxy()?;
     let client = super::super::ingress::Client::create()?;
     let stopping = Arc::new(AtomicBool::new(false));
     let signal_stop = Arc::clone(&stopping);
@@ -302,9 +302,7 @@ fn serve_running(
             match result {
                 Ok(snapshot) => {
                     validate(&snapshot, member, previous.as_ref(), &definition.ports)?;
-                    journal
-                        .accept_controller_epoch(snapshot.epoch)
-                        .map_err(io::Error::other)?;
+                    journal.accept_controller_epoch(snapshot.epoch)?;
                     epoch = snapshot.epoch.get();
                     status.controller_epoch = epoch;
                     status.workload = Some(snapshot.workload);

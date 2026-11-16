@@ -88,12 +88,12 @@ pub async fn serve(
     let secret_key_configured = secret_key.is_some();
     recovery::check(&root)?;
     crate::cluster::check_standalone(&root)?;
-    crate::store::check_controller_binding(&root).map_err(io::Error::other)?;
+    crate::store::check_controller_binding(&root)?;
     // Preserve the existing formatter upgrade fence before either DB migrates.
-    let store = ControllerStore::open(&root.controller_db()).map_err(io::Error::other)?;
+    let store = ControllerStore::open(&root.controller_db())?;
     let leadership = store.leadership();
     let key_checked = match &secret_key {
-        Some(key) => store.check_secret_key(key).map_err(io::Error::other)?,
+        Some(key) => store.check_secret_key(key)?,
         None => true,
     };
     let mut worker = Worker::open(root.clone(), mode, paths.clone())?;
@@ -110,7 +110,7 @@ pub async fn serve(
     );
     worker.configure_guest_gateway(guest_gateway.handle());
     worker.bind_controller(&store)?;
-    worker.configure_private_networks(store.private_networks().map_err(io::Error::other)?);
+    worker.configure_private_networks(store.private_networks()?);
     worker.configure_private_api(if socket.is_absolute() {
         socket.clone()
     } else {
@@ -138,7 +138,7 @@ pub async fn serve(
     let publishers = crate::publication::Jobs::open(&root, paths.cell.clone())?;
     let volumes = crate::volume_jobs::Jobs::open(&root, paths.cell, mode, paths.docker)?;
     let pulls = PullJobs::open(&root, options.registry)?;
-    worker.reserve_publications(store.publication_memory_mib().map_err(io::Error::other)?);
+    worker.reserve_publications(store.publication_memory_mib()?);
     let mut pruner = Pruner::open(&root)?;
     pruner.recover(&store, &mut images)?;
     if let Some(parent) = socket.parent() {

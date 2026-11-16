@@ -106,7 +106,7 @@ pub(crate) struct Pruner {
 
 impl Pruner {
     pub fn open(root: &Path) -> io::Result<Self> {
-        let connection = store::open(&root.join("cache/prunes.db")).map_err(io::Error::other)?;
+        let connection = store::open(&root.join("cache/prunes.db"))?;
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS prunes(request TEXT PRIMARY KEY,record TEXT
@@ -341,28 +341,19 @@ impl Pruner {
 
 fn roots(root: &Path, store: &ControllerStore, images: &ImageJobs, all: bool) -> io::Result<Roots> {
     let mut roots = images.cache_roots(all)?;
-    for template in store.templates().map_err(io::Error::other)? {
+    for template in store.templates()? {
         if template.state != State::Deleted {
             roots.images.insert(template.image);
         }
     }
 
-    roots
-        .images
-        .extend(store.management_images().map_err(io::Error::other)?);
-    roots
-        .images
-        .extend(store.workload_images().map_err(io::Error::other)?);
-    for instance in store.list().map_err(io::Error::other)? {
+    roots.images.extend(store.management_images()?);
+    roots.images.extend(store.workload_images()?);
+    for instance in store.list()? {
         roots.images.insert(instance.spec.image);
     }
 
-    runs::cache_roots(
-        root,
-        &store.pending_runs().map_err(io::Error::other)?,
-        images,
-        &mut roots,
-    )?;
+    runs::cache_roots(root, &store.pending_runs()?, images, &mut roots)?;
     sources::cache_roots(root, store, images, &mut roots)?;
     Ok(roots)
 }

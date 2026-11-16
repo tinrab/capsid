@@ -114,9 +114,7 @@ pub(crate) fn execute(
     match request {
         Request::Connect { session, source } => {
             authenticate(registry, peer, session)?;
-            let (service, targets) = store
-                .private_destinations(&source, Some(session.node))
-                .map_err(io::Error::other)?;
+            let (service, targets) = store.private_destinations(&source, Some(session.node))?;
             let (_, nodes) =
                 super::worker_inventory(root)?.ok_or_else(|| denied("cluster is unavailable"))?;
             let (target, target_node) = targets
@@ -177,15 +175,13 @@ pub(crate) fn execute(
                 return Err(denied("private connection authorization expired"));
             }
 
-            let target = store
-                .check_private_destination(
-                    &dial.source,
-                    dial.source_session.node,
-                    dial.service,
-                    dial.instance,
-                    dial.attempt,
-                )
-                .map_err(io::Error::other)?;
+            let target = store.check_private_destination(
+                &dial.source,
+                dial.source_session.node,
+                dial.service,
+                dial.instance,
+                dial.attempt,
+            )?;
             if target.worker != Some(session.node) {
                 return Err(denied("private backend belongs to another worker"));
             }
@@ -320,9 +316,7 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
         tokio::time::timeout(forwarding::CONNECT_TIMEOUT, read(&mut stream))
             .await
             .map_err(io::Error::other)??;
-    let instance = WorkerJournal::open(&root.worker_db())
-        .map_err(io::Error::other)?
-        .execution_instance(source.instance)?;
+    let instance = WorkerJournal::open(&root.worker_db())?.execution_instance(source.instance)?;
     if instance.worker != Some(session.node) {
         return Err(denied("private source belongs to another worker"));
     }
@@ -430,9 +424,9 @@ fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream>
         host,
         supervisor::{self, SupervisorConfig},
     };
-    let journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
+    let journal = WorkerJournal::open(&root.worker_db())?;
     let instance = journal.execution_instance(dial.instance)?;
-    if journal.node_id().map_err(io::Error::other)? != dial.destination_session.node
+    if journal.node_id()? != dial.destination_session.node
         || instance.attempt != dial.attempt
         || instance.desired != DesiredState::Running
     {

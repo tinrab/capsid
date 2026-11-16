@@ -19,9 +19,7 @@ pub(crate) fn observe(
     else {
         return Err(io::Error::other("queue policy no longer selected"));
     };
-    let state = store
-        .autoscale_queue(workload.id)
-        .map_err(io::Error::other)?;
+    let state = store.autoscale_queue(workload.id)?;
     let sample = state.observation.as_ref().ok_or_else(|| {
         io::Error::other("waiting for a registered reporter and complete queue report")
     })?;
@@ -37,12 +35,7 @@ pub(crate) fn observe(
     }
 
     let targets = ready_targets(store, workload)?;
-    if workload.desired_replicas == 0
-        && !store
-            .workload_instances(workload.id)
-            .map_err(io::Error::other)?
-            .is_empty()
-    {
+    if workload.desired_replicas == 0 && !store.workload_instances(workload.id)?.is_empty() {
         return Err(io::Error::other(
             "waiting for owned launch termination and disk cleanup before activation",
         ));
@@ -113,8 +106,7 @@ pub(crate) fn observe(
             }
             Phase::Quiescing { .. } | Phase::Idle if desired >= workload.desired_replicas => {
                 store
-                    .cancel_queue_retirement(workload.id, "demand no longer permits retirement")
-                    .map_err(io::Error::other)?;
+                    .cancel_queue_retirement(workload.id, "demand no longer permits retirement")?;
             }
             _ => {}
         }
@@ -167,9 +159,7 @@ pub(crate) fn observe(
             .iter()
             .min_by_key(|worker| worker.active)
             .ok_or_else(|| io::Error::other("no current worker is eligible for retirement"))?;
-        store
-            .begin_queue_retirement(control, workload, &worker.target, now)
-            .map_err(io::Error::other)?;
+        store.begin_queue_retirement(control, workload, &worker.target, now)?;
         control.window = None;
         control.progress = Progress::Blocked {
             reason: "waiting for selected worker to acknowledge idle".into(),

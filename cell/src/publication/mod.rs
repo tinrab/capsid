@@ -257,7 +257,7 @@ impl Jobs {
     pub fn poll(&mut self, store: &mut ControllerStore) -> io::Result<()> {
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
-        let workloads = store.workloads().map_err(io::Error::other)?;
+        let workloads = store.workloads()?;
         self.retries
             .retain(|id, _| workloads.iter().any(|w| w.id == *id));
         for workload in workloads {
@@ -265,9 +265,7 @@ impl Jobs {
                 continue;
             }
 
-            let revision = store
-                .workload_revision(workload.revision)
-                .map_err(io::Error::other)?;
+            let revision = store.workload_revision(workload.revision)?;
             if revision.spec.publish.is_empty() {
                 continue;
             }
@@ -348,7 +346,7 @@ impl Jobs {
         }
 
         if config.http.is_some() {
-            let control = store.autoscale(workload.id).map_err(io::Error::other)?;
+            let control = store.autoscale(workload.id)?;
             let policy = http::Policy {
                 generation: control.as_ref().map_or(0, |control| control.generation),
                 accepting: workload.desired_replicas > 0
@@ -373,35 +371,30 @@ impl Jobs {
             .iter()
             .filter(|replica| matches!(replica.state, State::Bound { .. }))
             .map(|replica| -> io::Result<_> {
-                Ok(store
-                    .creation(replica.run_request)
-                    .map_err(io::Error::other)?
-                    .and_then(|creation| {
-                        let instance = creation.instance;
-                        let ready = matches!(
-                            instance.observed,
-                            ObservedState::Running {
-                                application_ready: true,
-                                ..
-                            }
-                        ) || (instance.spec.process.readiness.is_none()
-                            && matches!(instance.observed, ObservedState::Running { .. }));
-                        (instance.desired == DesiredState::Running && ready).then_some(
-                            PublicationTarget {
-                                revision: replica.revision,
-                                instance: instance.id,
-                                attempt: instance.attempt,
-                            },
-                        )
-                    }))
+                Ok(store.creation(replica.run_request)?.and_then(|creation| {
+                    let instance = creation.instance;
+                    let ready = matches!(
+                        instance.observed,
+                        ObservedState::Running {
+                            application_ready: true,
+                            ..
+                        }
+                    ) || (instance.spec.process.readiness.is_none()
+                        && matches!(instance.observed, ObservedState::Running { .. }));
+                    (instance.desired == DesiredState::Running && ready).then_some(
+                        PublicationTarget {
+                            revision: replica.revision,
+                            instance: instance.id,
+                            attempt: instance.attempt,
+                        },
+                    )
+                }))
             })
             .collect::<Vec<_>>();
         let mut ready = Vec::new();
         for target in targets {
             if let Some(target) = target? {
-                let instance = store
-                    .get(&target.instance.to_string())
-                    .map_err(io::Error::other)?;
+                let instance = store.get(&target.instance.to_string())?;
                 if let Some(node) = instance.worker {
                     let Some(ingress) = nodes
                         .iter()
@@ -453,9 +446,7 @@ impl Jobs {
             self.retries.insert(workload.id, Instant::now());
         }
 
-        let route = store
-            .publish_route(workload.id, ready.clone())
-            .map_err(io::Error::other)?;
+        let route = store.publish_route(workload.id, ready.clone())?;
         mirror(&self.root, workload.id, &route)?;
         cluster::ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())

@@ -22,7 +22,7 @@ struct CaptureFailure {
 }
 
 pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) -> io::Result<()> {
-    for mut record in store.checkpoints().map_err(io::Error::other)? {
+    for mut record in store.checkpoints()? {
         let old_state = record.state.clone();
         let old_error = record.last_error.clone();
         match &record.state {
@@ -36,9 +36,7 @@ pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) ->
                 }
             }
             State::Captured => {
-                let instance = store
-                    .get(&record.instance.to_string())
-                    .map_err(io::Error::other)?;
+                let instance = store.get(&record.instance.to_string())?;
                 if instance.attempt == record.source_attempt
                     && worker.instance_terminated(&instance)?
                 {
@@ -46,9 +44,7 @@ pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) ->
                 }
             }
             State::Restoring { attempt, .. } => {
-                let instance = store
-                    .get(&record.instance.to_string())
-                    .map_err(io::Error::other)?;
+                let instance = store.get(&record.instance.to_string())?;
                 if instance.attempt != *attempt {
                     return Err(invalid(
                         "checkpoint restore attempt changed outside its lifecycle owner",
@@ -87,9 +83,7 @@ pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) ->
             State::Ready | State::Failed { .. } | State::Deleted => {}
         }
         if record.state != old_state || record.last_error != old_error {
-            store
-                .observe_checkpoint(&record)
-                .map_err(io::Error::other)?;
+            store.observe_checkpoint(&record)?;
         }
     }
     Ok(())

@@ -1,11 +1,11 @@
 mod inspection;
 
-use std::{collections::BTreeMap, io};
+use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, StoreError, conflict, resolve};
+use super::{ControllerStore, StoreError, resolve};
 use crate::{
     domain::{AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId},
     egress::{
@@ -15,6 +15,7 @@ use crate::{
             Target, Usage,
         },
     },
+    store::Resource,
 };
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
@@ -61,10 +62,12 @@ fn load(connection: &Connection, id: EgressGrantId) -> Result<Grant, StoreError>
             |row| row.get(0),
         )
         .optional()?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "network grant not found"))?;
+        .ok_or_else(|| StoreError::not_found(Resource::EgressGrant, id.to_string()))?;
     let grant: Grant = serde_json::from_str(&record)?;
     if grant.id != id {
-        return Err(conflict("network grant identity mismatch"));
+        return Err(StoreError::Conflict(
+            "network grant identity mismatch".into(),
+        ));
     }
     Ok(grant)
 }
@@ -126,8 +129,8 @@ fn replay(
     };
     let receipt: Receipt = serde_json::from_str(&record)?;
     if receipt.change != *change {
-        return Err(conflict(
-            "network grant request ID was used with different input",
+        return Err(StoreError::Conflict(
+            "network grant request ID was used with different input".into(),
         ));
     }
     // Return present authority: replaying an old receipt cannot resurrect access.
@@ -157,7 +160,9 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreEr
         |row| row.get(0),
     )?;
     if terminated {
-        return Err(conflict("network execution termination was confirmed"));
+        return Err(StoreError::Conflict(
+            "network execution termination was confirmed".into(),
+        ));
     }
 
     let record: String = connection.query_row(
@@ -176,28 +181,36 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreEr
             .worker
             .is_some_and(|node| node != scope.node || scope.cluster.is_none())
     {
-        return Err(conflict("network grant execution owner is not current"));
+        return Err(StoreError::Conflict(
+            "network grant execution owner is not current".into(),
+        ));
     }
     Ok(instance)
 }
 
 fn policy(connection: &Connection, grant: &Grant) -> Result<Policy, StoreError> {
     let Definition::Policy(policy) = resolve(connection, grant.policy)?.definition else {
-        return Err(conflict("network grant does not reference a policy"));
+        return Err(StoreError::Conflict(
+            "network grant does not reference a policy".into(),
+        ));
     };
     Ok(policy)
 }
 
 fn scope(grant: &Grant, handle: &Handle) -> Result<(), StoreError> {
     if grant.id != handle.grant || grant.scope != handle.scope {
-        return Err(conflict("network grant scope is not current"));
+        return Err(StoreError::Conflict(
+            "network grant scope is not current".into(),
+        ));
     }
     Ok(())
 }
 
 fn clock(grant: &Grant, now: i64) -> Result<(), StoreError> {
     if now < 0 || now < grant.observed_millis {
-        return Err(conflict("network authority clock moved backwards"));
+        return Err(StoreError::Conflict(
+            "network authority clock moved backwards".into(),
+        ));
     }
     Ok(())
 }
@@ -212,12 +225,14 @@ fn current(
     scope(grant, handle)?;
     clock(grant, now)?;
     if grant.state != State::Active || (require_deadline && now >= grant.deadline_millis) {
-        return Err(conflict("network grant is revoked or expired"));
+        return Err(StoreError::Conflict(
+            "network grant is revoked or expired".into(),
+        ));
     }
 
     if execution(connection, &grant.scope)?.spec.egress.policy() != Some(grant.policy) {
-        return Err(conflict(
-            "network grant policy does not match the execution",
+        return Err(StoreError::Conflict(
+            "network grant policy does not match the execution".into(),
         ));
     }
     Ok(())
@@ -225,18 +240,20 @@ fn current(
 
 fn deadline(connection: &Connection, now: i64, policy: &Policy) -> Result<i64, StoreError> {
     if now < 0 {
-        return Err(conflict("invalid network authority time"));
+        return Err(StoreError::Conflict(
+            "invalid network authority time".into(),
+        ));
     }
 
     let mut lifetime = policy.limits.lifetime_seconds;
     for reference in policy.brokers.values() {
         let Definition::Broker(route) = resolve(connection, *reference)?.definition else {
-            return Err(conflict("invalid broker revision"));
+            return Err(StoreError::Conflict("invalid broker revision".into()));
         };
         lifetime = lifetime.min(route.limits.lifetime_seconds);
     }
     now.checked_add(i64::from(lifetime) * 1000)
-        .ok_or_else(|| conflict("network grant deadline overflow"))
+        .ok_or_else(|| StoreError::Conflict("network grant deadline overflow".into()))
 }
 
 fn broker<'a>(target: &'a Target, policy: &Policy) -> Result<Option<&'a str>, StoreError> {
@@ -246,12 +263,12 @@ fn broker<'a>(target: &'a Target, policy: &Policy) -> Result<Option<&'a str>, St
             operation,
         } => {
             if !policy.permits(destination, *operation) {
-                return Err(conflict("restricted destination denied"));
+                return Err(StoreError::Conflict("restricted destination denied".into()));
             }
             Ok(None)
         }
         Target::Broker { route, .. } if policy.brokers.contains_key(route) => Ok(Some(route)),
-        Target::Broker { .. } => Err(conflict("broker route denied")),
+        Target::Broker { .. } => Err(StoreError::Conflict("broker route denied".into())),
     }
 }
 
@@ -266,15 +283,15 @@ fn target_limits(
     let reference = policy
         .brokers
         .get(name)
-        .ok_or_else(|| conflict("broker route denied"))?;
+        .ok_or_else(|| StoreError::Conflict("broker route denied".into()))?;
     let Definition::Broker(route) = resolve(connection, *reference)?.definition else {
-        return Err(conflict("invalid broker revision"));
+        return Err(StoreError::Conflict("invalid broker revision".into()));
     };
     let Target::Broker { method, path, .. } = target else {
-        return Err(conflict("invalid broker target"));
+        return Err(StoreError::Conflict("invalid broker target".into()));
     };
     if !route.methods.contains(method) || !route.paths.contains(path) {
-        return Err(conflict("broker method or path denied"));
+        return Err(StoreError::Conflict("broker method or path denied".into()));
     }
     Ok(Some(route.limits))
 }
@@ -311,10 +328,12 @@ fn owned_operation(
     id: RequestId,
     handle: &Handle,
 ) -> Result<Reservation, StoreError> {
-    let reservation =
-        operation(connection, id)?.ok_or_else(|| conflict("network operation unavailable"))?;
+    let reservation = operation(connection, id)?
+        .ok_or_else(|| StoreError::Conflict("network operation unavailable".into()))?;
     if reservation.grant != handle.grant {
-        return Err(conflict("network operation belongs to another grant"));
+        return Err(StoreError::Conflict(
+            "network operation belongs to another grant".into(),
+        ));
     }
     Ok(reservation)
 }
@@ -336,7 +355,7 @@ impl ControllerStore {
             load(
                 &self.connection,
                 id.parse()
-                    .map_err(|_| conflict("invalid network grant identity"))?,
+                    .map_err(|_| StoreError::Conflict("invalid network grant identity".into()))?,
             )
         })
         .transpose()
@@ -390,32 +409,32 @@ impl ControllerStore {
         current(&self.connection, &grant, handle, now_millis, true)?;
         let operation = owned_operation(&self.connection, id, handle)?;
         if operation.state != OperationState::Admitted || now_millis >= operation.deadline_millis {
-            return Err(conflict(
-                "broker credential requires an active undispatched operation",
+            return Err(StoreError::Conflict(
+                "broker credential requires an active undispatched operation".into(),
             ));
         }
 
         let policy = policy(&self.connection, &grant)?;
         target_limits(&self.connection, &policy, &operation.target)?;
         let Target::Broker { route, .. } = operation.target else {
-            return Err(conflict(
-                "proxy operations cannot retrieve broker credentials",
+            return Err(StoreError::Conflict(
+                "proxy operations cannot retrieve broker credentials".into(),
             ));
         };
         let reference = policy
             .brokers
             .get(&route)
-            .ok_or_else(|| conflict("broker route denied"))?;
+            .ok_or_else(|| StoreError::Conflict("broker route denied".into()))?;
         let Definition::Broker(route) = resolve(&self.connection, *reference)?.definition else {
-            return Err(conflict("invalid broker revision"));
+            return Err(StoreError::Conflict("invalid broker revision".into()));
         };
         let value = self.resolve_secret(key, route.secret)?;
         if value.expose().is_empty()
             || value.expose().len() > 4096
             || !value.expose().iter().all(|byte| (33..=126).contains(byte))
         {
-            return Err(conflict(
-                "broker credential must contain 1..4096 visible ASCII bytes",
+            return Err(StoreError::Conflict(
+                "broker credential must contain 1..4096 visible ASCII bytes".into(),
             ));
         }
         Ok(value)
@@ -447,17 +466,22 @@ impl ControllerStore {
         if let Some(old) = old
             && serde_json::from_str::<Scope>(&old)? != *owner
         {
-            return Err(conflict("terminated network grant scope mismatch"));
+            return Err(StoreError::Conflict(
+                "terminated network grant scope mismatch".into(),
+            ));
         }
 
         if let Some(id) = &id {
             let grant = load(
                 &tx,
-                id.parse()
-                    .map_err(|_| conflict("invalid retained network grant identity"))?,
+                id.parse().map_err(|_| {
+                    StoreError::Conflict("invalid retained network grant identity".into())
+                })?,
             )?;
             if &grant.scope != owner {
-                return Err(conflict("terminated network grant scope mismatch"));
+                return Err(StoreError::Conflict(
+                    "terminated network grant scope mismatch".into(),
+                ));
             }
             if already_confirmed
                 && grant.usage.active == 0
@@ -485,11 +509,14 @@ impl ControllerStore {
         };
         let mut grant = load(
             &tx,
-            id.parse()
-                .map_err(|_| conflict("invalid retained network grant identity"))?,
+            id.parse().map_err(|_| {
+                StoreError::Conflict("invalid retained network grant identity".into())
+            })?,
         )?;
         if &grant.scope != owner {
-            return Err(conflict("terminated network grant scope mismatch"));
+            return Err(StoreError::Conflict(
+                "terminated network grant scope mismatch".into(),
+            ));
         }
 
         if grant.state == State::Active {
@@ -508,7 +535,9 @@ impl ControllerStore {
                 .collect::<Result<Vec<_>, _>>()?
         };
         if records.len() > 64 {
-            return Err(conflict("network handler accounting exceeds its bound"));
+            return Err(StoreError::Conflict(
+                "network handler accounting exceeds its bound".into(),
+            ));
         }
 
         for record in records {
@@ -517,23 +546,22 @@ impl ControllerStore {
                 OperationState::Admitted => Outcome::Cancelled,
                 OperationState::Dispatched => Outcome::Uncertain,
                 OperationState::Closed { .. } => {
-                    return Err(conflict("invalid pending network handler"));
+                    return Err(StoreError::Conflict(
+                        "invalid pending network handler".into(),
+                    ));
                 }
             };
-            grant.usage.active = grant
-                .usage
-                .active
-                .checked_sub(1)
-                .ok_or_else(|| conflict("network cleanup accounting underflow"))?;
+            grant.usage.active = grant.usage.active.checked_sub(1).ok_or_else(|| {
+                StoreError::Conflict("network cleanup accounting underflow".into())
+            })?;
             if let Target::Broker { route, .. } = &operation.target {
                 let usage = grant
                     .brokers
                     .get_mut(route)
-                    .ok_or_else(|| conflict("missing broker accounting"))?;
-                usage.active = usage
-                    .active
-                    .checked_sub(1)
-                    .ok_or_else(|| conflict("broker cleanup accounting underflow"))?;
+                    .ok_or_else(|| StoreError::Conflict("missing broker accounting".into()))?;
+                usage.active = usage.active.checked_sub(1).ok_or_else(|| {
+                    StoreError::Conflict("broker cleanup accounting underflow".into())
+                })?;
             }
 
             operation.state = OperationState::Closed { outcome };
@@ -541,8 +569,8 @@ impl ControllerStore {
         }
 
         if grant.usage.active != 0 || grant.brokers.values().any(|usage| usage.active != 0) {
-            return Err(conflict(
-                "network handlers remain after termination recovery",
+            return Err(StoreError::Conflict(
+                "network handlers remain after termination recovery".into(),
             ));
         }
 
@@ -565,10 +593,9 @@ impl ControllerStore {
             )
             .optional()?;
         if let Some(id) = id {
-            let grant = self.egress_grant(
-                id.parse()
-                    .map_err(|_| conflict("invalid retained network grant identity"))?,
-            )?;
+            let grant = self.egress_grant(id.parse().map_err(|_| {
+                StoreError::Conflict("invalid retained network grant identity".into())
+            })?)?;
             let handle = Handle {
                 grant: grant.id,
                 scope,
@@ -608,7 +635,7 @@ impl ControllerStore {
         for (name, reference) in &policy.brokers {
             let Definition::Broker(route) = resolve(&self.connection, *reference)?.definition
             else {
-                return Err(conflict("invalid broker revision"));
+                return Err(StoreError::Conflict("invalid broker revision".into()));
             };
             brokers.insert(name.clone(), route);
         }
@@ -637,7 +664,9 @@ impl ControllerStore {
 
         let instance = execution(&tx, &request.scope)?;
         let Some(reference) = instance.spec.egress.policy() else {
-            return Err(conflict("execution has no restricted or brokered policy"));
+            return Err(StoreError::Conflict(
+                "execution has no restricted or brokered policy".into(),
+            ));
         };
         super::validate_selection(&tx, instance.spec.egress)?;
         let exists: bool = tx.query_row(
@@ -646,13 +675,13 @@ impl ControllerStore {
             |row| row.get(0),
         )?;
         if exists {
-            return Err(conflict(
-                "attempt already owns a network grant; renew or revoke it",
+            return Err(StoreError::Conflict(
+                "attempt already owns a network grant; renew or revoke it".into(),
             ));
         }
 
         let Definition::Policy(policy) = resolve(&tx, reference)?.definition else {
-            return Err(conflict("invalid restricted policy"));
+            return Err(StoreError::Conflict("invalid restricted policy".into()));
         };
         let grant = Grant {
             id: EgressGrantId::new(),
@@ -749,13 +778,15 @@ impl ControllerStore {
         current(&tx, &grant, handle, now_millis, true)?;
         if let Some(old) = operation(&tx, id)? {
             if old.grant != handle.grant || old.target != target {
-                return Err(conflict(
-                    "network operation ID was used with different input",
+                return Err(StoreError::Conflict(
+                    "network operation ID was used with different input".into(),
                 ));
             }
 
             if now_millis >= old.deadline_millis {
-                return Err(conflict("network operation deadline expired"));
+                return Err(StoreError::Conflict(
+                    "network operation deadline expired".into(),
+                ));
             }
             return Ok(old);
         }
@@ -769,12 +800,13 @@ impl ControllerStore {
             });
         admit(&mut grant.usage, &policy.limits)?;
         if let Some(limits) = route_limits {
-            let name = broker(&target, &policy)?.ok_or_else(|| conflict("missing broker route"))?;
+            let name = broker(&target, &policy)?
+                .ok_or_else(|| StoreError::Conflict("missing broker route".into()))?;
             admit(
                 grant
                     .brokers
                     .get_mut(name)
-                    .ok_or_else(|| conflict("missing broker accounting"))?,
+                    .ok_or_else(|| StoreError::Conflict("missing broker accounting".into()))?,
                 &limits,
             )?;
         }
@@ -830,27 +862,33 @@ impl ControllerStore {
         current(&tx, &grant, handle, now_millis, true)?;
         let mut reservation = owned_operation(&tx, id, handle)?;
         if now_millis >= reservation.deadline_millis {
-            return Err(conflict("network operation deadline expired"));
+            return Err(StoreError::Conflict(
+                "network operation deadline expired".into(),
+            ));
         }
 
         if matches!(reservation.state, OperationState::Closed { .. }) {
-            return Err(conflict("network operation is already closed"));
+            return Err(StoreError::Conflict(
+                "network operation is already closed".into(),
+            ));
         }
 
         let mut additional = through_bytes
             .checked_sub(reservation.bytes)
-            .ok_or_else(|| conflict("network byte credit cannot move backwards"))?;
+            .ok_or_else(|| {
+                StoreError::Conflict("network byte credit cannot move backwards".into())
+            })?;
         let policy = policy(&tx, &grant)?;
         let route_limits = target_limits(&tx, &policy, &reservation.target)?;
         if partial {
             additional = additional.min(policy.limits.bytes.saturating_sub(grant.usage.bytes));
             if let Some(limits) = &route_limits {
                 let name = broker(&reservation.target, &policy)?
-                    .ok_or_else(|| conflict("missing broker route"))?;
+                    .ok_or_else(|| StoreError::Conflict("missing broker route".into()))?;
                 let usage = grant
                     .brokers
                     .get(name)
-                    .ok_or_else(|| conflict("missing broker accounting"))?;
+                    .ok_or_else(|| StoreError::Conflict("missing broker accounting".into()))?;
                 additional = additional.min(limits.bytes.saturating_sub(usage.bytes));
             }
         }
@@ -858,12 +896,12 @@ impl ControllerStore {
         charge(&mut grant.usage, &policy.limits, additional)?;
         if let Some(limits) = route_limits {
             let name = broker(&reservation.target, &policy)?
-                .ok_or_else(|| conflict("missing broker route"))?;
+                .ok_or_else(|| StoreError::Conflict("missing broker route".into()))?;
             charge(
                 grant
                     .brokers
                     .get_mut(name)
-                    .ok_or_else(|| conflict("missing broker accounting"))?,
+                    .ok_or_else(|| StoreError::Conflict("missing broker accounting".into()))?,
                 &limits,
                 additional,
             )?;
@@ -873,7 +911,7 @@ impl ControllerStore {
         reservation.bytes = reservation
             .bytes
             .checked_add(additional)
-            .ok_or_else(|| conflict("network byte credit overflow"))?;
+            .ok_or_else(|| StoreError::Conflict("network byte credit overflow".into()))?;
         save(&tx, &grant)?;
         save_operation(&tx, &reservation)?;
         tx.commit()?;
@@ -893,11 +931,15 @@ impl ControllerStore {
         current(&tx, &grant, handle, now_millis, true)?;
         let mut reservation = owned_operation(&tx, id, handle)?;
         if now_millis >= reservation.deadline_millis {
-            return Err(conflict("network operation deadline expired"));
+            return Err(StoreError::Conflict(
+                "network operation deadline expired".into(),
+            ));
         }
 
         if matches!(reservation.state, OperationState::Closed { .. }) {
-            return Err(conflict("network operation is already closed"));
+            return Err(StoreError::Conflict(
+                "network operation is already closed".into(),
+            ));
         }
 
         reservation.state = OperationState::Dispatched;
@@ -920,7 +962,9 @@ impl ControllerStore {
         let mut grant = load(&tx, handle.grant)?;
         // Cleanup is allowed after expiry or VM stop, but never for another owner.
         if grant.scope != handle.scope {
-            return Err(conflict("network cleanup scope mismatch"));
+            return Err(StoreError::Conflict(
+                "network cleanup scope mismatch".into(),
+            ));
         }
 
         let mut reservation = owned_operation(&tx, id, handle)?;
@@ -930,27 +974,25 @@ impl ControllerStore {
             OperationState::Dispatched
                 if matches!(outcome, Outcome::Completed | Outcome::Uncertain) => {}
             _ => {
-                return Err(conflict(
-                    "network cleanup contradicts retained dispatch evidence",
+                return Err(StoreError::Conflict(
+                    "network cleanup contradicts retained dispatch evidence".into(),
                 ));
             }
         }
 
         scope(&grant, handle)?;
-        grant.usage.active = grant
-            .usage
-            .active
-            .checked_sub(1)
-            .ok_or_else(|| conflict("network cleanup accounting underflow"))?;
+        grant.usage.active =
+            grant.usage.active.checked_sub(1).ok_or_else(|| {
+                StoreError::Conflict("network cleanup accounting underflow".into())
+            })?;
         if let Target::Broker { route, .. } = &reservation.target {
             let usage = grant
                 .brokers
                 .get_mut(route)
-                .ok_or_else(|| conflict("missing broker accounting"))?;
-            usage.active = usage
-                .active
-                .checked_sub(1)
-                .ok_or_else(|| conflict("broker cleanup accounting underflow"))?;
+                .ok_or_else(|| StoreError::Conflict("missing broker accounting".into()))?;
+            usage.active = usage.active.checked_sub(1).ok_or_else(|| {
+                StoreError::Conflict("broker cleanup accounting underflow".into())
+            })?;
         }
 
         reservation.state = OperationState::Closed { outcome };
@@ -973,7 +1015,9 @@ impl ControllerStore {
         scope(&grant, handle)?;
         if let Some(reservation) = operation(&tx, id)? {
             if reservation.grant != handle.grant || reservation.target != target {
-                return Err(conflict("network cancellation input mismatch"));
+                return Err(StoreError::Conflict(
+                    "network cancellation input mismatch".into(),
+                ));
             }
 
             let outcome = match reservation.state {
@@ -1009,11 +1053,11 @@ impl ControllerStore {
         grant.usage.requests += 1;
         if let Some(limits) = route_limits {
             let name = broker(&reservation.target, &policy)?
-                .ok_or_else(|| conflict("missing broker route"))?;
+                .ok_or_else(|| StoreError::Conflict("missing broker route".into()))?;
             let usage = grant
                 .brokers
                 .get_mut(name)
-                .ok_or_else(|| conflict("missing broker accounting"))?;
+                .ok_or_else(|| StoreError::Conflict("missing broker accounting".into()))?;
             usage.requests = usage.requests.saturating_add(1).min(limits.requests);
         }
 

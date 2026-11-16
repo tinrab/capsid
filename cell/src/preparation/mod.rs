@@ -212,8 +212,7 @@ impl ImageJobs {
     ) -> io::Result<Self> {
         host::private_directory(&root.join("preparations"))?;
         host::private_directory(&root.join("conversions"))?;
-        let connection =
-            store::open_version(&root.join("images.db"), 3).map_err(io::Error::other)?;
+        let connection = store::open_version(&root.join("images.db"), 3)?;
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS preparations(id TEXT PRIMARY KEY, cache_key

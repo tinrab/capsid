@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, net::Ipv4Addr};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use super::{ControllerStore, StoreError};
+use super::{ControllerStore, Resource, StoreError};
 use crate::{
     domain::{
         AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, RequestId,
@@ -57,11 +57,7 @@ pub(crate) fn network(connection: &Connection, target: &str) -> Result<Network, 
         .optional()?;
     value
         .map(|s| serde_json::from_str(&s).map_err(StoreError::from))
-        .unwrap_or_else(|| {
-            Err(StoreError::Conflict(format!(
-                "private network not found: {target}"
-            )))
-        })
+        .unwrap_or_else(|| Err(StoreError::not_found(Resource::PrivateNetwork, target)))
 }
 
 pub(crate) fn validate_attachment(
@@ -69,9 +65,7 @@ pub(crate) fn validate_attachment(
     attachment: Option<&Attachment>,
 ) -> Result<(), StoreError> {
     if let Some(attachment) = attachment {
-        network(connection, &attachment.network.to_string())?
-            .validate_attachment(attachment)
-            .map_err(|e| StoreError::Conflict(e.to_string()))?;
+        network(connection, &attachment.network.to_string())?.validate_attachment(attachment)?;
     }
     Ok(())
 }
@@ -99,9 +93,9 @@ impl ControllerStore {
             return Ok(PrivateRole::default());
         }
 
-        let request: RequestId = request.parse().map_err(|error| {
-            StoreError::Conflict(format!("invalid private workload launch: {error}"))
-        })?;
+        let request: RequestId = request
+            .parse()
+            .map_err(|_| StoreError::Corrupt("private workload launch"))?;
         for replica in &workload.replicas {
             if matches!(replica.state, State::Bound { instance: id } if id == instance.id) {
                 return Ok(PrivateRole {
@@ -361,8 +355,7 @@ impl ControllerStore {
         request: RequestId,
         spec: NetworkSpec,
     ) -> Result<Network, StoreError> {
-        spec.validate()
-            .map_err(|e| StoreError::Conflict(e.to_string()))?;
+        spec.validate()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

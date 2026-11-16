@@ -21,7 +21,7 @@ pub(crate) fn poll(
     management: &management::Jobs,
 ) -> io::Result<()> {
     let now = host::boot_time()?;
-    let instances = store.list().map_err(io::Error::other)?;
+    let instances = store.list()?;
     if instances.iter().all(|instance| {
         instance.spec.restart.is_never() || instance.desired == DesiredState::Absent
     }) {
@@ -42,7 +42,7 @@ fn terminated(worker: &Worker, store: &ControllerStore, instance: &Instance) -> 
     if instance.worker.is_some() {
         store
             .remote_restart_ready(instance)
-            .map_err(io::Error::other)
+            .map_err(io::Error::from)
     } else {
         worker.instance_terminated(instance)
     }
@@ -67,7 +67,7 @@ fn admit(
             Ok(candidates)
         }
         None => {
-            worker.admit_restart(instance, &store.list().map_err(io::Error::other)?)?;
+            worker.admit_restart(instance, &store.list()?)?;
             Ok(Vec::new())
         }
     }
@@ -78,9 +78,7 @@ fn save(store: &mut ControllerStore, instance: &Instance, control: Control) -> i
         return Ok(());
     }
 
-    store
-        .observe_restart(instance.id, instance.attempt, &instance.restart, control)
-        .map_err(io::Error::other)?;
+    store.observe_restart(instance.id, instance.attempt, &instance.restart, control)?;
     Ok(())
 }
 
@@ -158,9 +156,7 @@ fn advance(
                 && instance.desired == DesiredState::Running
                 && !terminated(worker, store, instance)?
             {
-                store
-                    .quiesce_restart(instance.id, plan)
-                    .map_err(io::Error::other)?;
+                store.quiesce_restart(instance.id, plan)?;
                 return Ok(());
             }
 
@@ -176,10 +172,7 @@ fn advance(
                 return wait(store, instance, plan, Waiting::Termination);
             }
 
-            if !store
-                .history_has_capacity(instance.id)
-                .map_err(io::Error::other)?
-            {
+            if !store.history_has_capacity(instance.id)? {
                 return wait(store, instance, plan, Waiting::History);
             }
 
@@ -235,11 +228,7 @@ fn advance(
                 Err(error) => return Err(io::Error::other(error)),
             };
             if started && instance.worker.is_none() {
-                worker.reserve_attempt(
-                    &store
-                        .get(&instance.id.to_string())
-                        .map_err(io::Error::other)?,
-                )?;
+                worker.reserve_attempt(&store.get(&instance.id.to_string())?)?;
                 fault::point(root, "restart_committed", plan.start_request)?;
             }
         }

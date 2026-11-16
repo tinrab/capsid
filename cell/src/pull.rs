@@ -85,8 +85,7 @@ pub(crate) fn registry_login(
         return Ok(None);
     };
     Ok(store
-        .resolve_registry_login(key, reference.registry())
-        .map_err(io::Error::other)?
+        .resolve_registry_login(key, reference.registry())?
         .map(|(username, password)| Credentials {
             username,
             password: Zeroizing::new(password.expose().to_vec()),
@@ -147,8 +146,7 @@ pub(crate) struct PullJobs {
 
 impl PullJobs {
     pub fn open(root: &Path, options: RegistryOptions) -> io::Result<Self> {
-        let connection =
-            store::open_version(&root.join("pulls.db"), 2).map_err(io::Error::other)?;
+        let connection = store::open_version(&root.join("pulls.db"), 2)?;
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS pulls(request TEXT PRIMARY KEY, record TEXT

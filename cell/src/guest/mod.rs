@@ -12,7 +12,7 @@ use crate::{
     egress::gateway::proxy_address,
     error::Error,
     ledger::{Commits, LedgerOperation, LedgerReply},
-    store::{ControllerStore, StoreError},
+    store::ControllerStore,
     workload::{Spec, mib},
 };
 
@@ -80,15 +80,14 @@ pub struct Budget {
 impl Budget {
     pub const MAX_CHILDREN: u16 = 256;
 
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<(), Error> {
         if self.max == 0
             || self.max > Self::MAX_CHILDREN
             || self.cpu == 0
             || self.memory == 0
             || self.images.is_empty()
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "a children budget needs max between 1 and 256, cpu, memory, and at least one image",
             ));
         }
@@ -161,10 +160,9 @@ pub(crate) fn execute(
         || instance.attempt != call.attempt
         || instance.desired != DesiredState::Running
     {
-        return Err(StoreError::Conflict(
-            "guest call does not belong to the current running attempt".into(),
-        )
-        .into());
+        return Err(Error::conflict(
+            "guest call does not belong to the current running attempt",
+        ));
     }
     match &call.operation {
         GuestOperation::Ledger { ledger, operation } => Ok(GuestReply::Ledger(
@@ -224,7 +222,7 @@ fn brokers(store: &ControllerStore, instance: &Instance, now_millis: u64) -> Res
 
     let grant = store
         .egress_grant_for_attempt(instance.attempt)?
-        .ok_or_else(|| StoreError::Conflict("this attempt has no network grant yet".into()))?;
+        .ok_or_else(|| Error::conflict("this attempt has no network grant yet"))?;
     let now = i64::try_from(now_millis).map_err(io::Error::other)?;
     let inspection = store.inspect_egress_grant(grant.id, now)?;
     Ok(inspection

@@ -162,7 +162,7 @@ impl ControllerStore {
                 .filter(|value| *value <= i64::MAX as u64)
                 .ok_or_else(|| StoreError::Conflict("group dispatch order exhausted".into()))?;
             let order =
-                i64::try_from(last).map_err(|error| StoreError::Conflict(error.to_string()))?;
+                i64::try_from(last).map_err(|_| StoreError::Corrupt("group dispatch order"))?;
             tx.execute(
                 "UPDATE job_group_members SET slot_run=?1,slot_order=?2 WHERE workload=?3
                 AND slot_run IS NULL",

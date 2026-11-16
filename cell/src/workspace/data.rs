@@ -78,18 +78,10 @@ pub(crate) fn authorize(
     node: Option<NodeId>,
     opening: bool,
 ) -> io::Result<(super::Attachment, Instance)> {
-    let attachment = store
-        .workspace_attachment(source.attachment)
-        .map_err(io::Error::other)?;
-    let client = store
-        .get(&source.instance.to_string())
-        .map_err(io::Error::other)?;
-    let workspace = store
-        .workspace(&attachment.workspace.to_string())
-        .map_err(io::Error::other)?;
-    let storage = store
-        .get(&workspace.storage.to_string())
-        .map_err(io::Error::other)?;
+    let attachment = store.workspace_attachment(source.attachment)?;
+    let client = store.get(&source.instance.to_string())?;
+    let workspace = store.workspace(&attachment.workspace.to_string())?;
+    let storage = store.get(&workspace.storage.to_string())?;
     let Grant::Active { storage_attempt } = attachment.execution.grant else {
         return Err(denied());
     };
@@ -154,10 +146,8 @@ pub(crate) fn check_destination(
     id: WorkspaceAttachmentId,
     grant: WorkspaceGrantId,
 ) -> io::Result<()> {
-    let attachment = store.workspace_attachment(id).map_err(io::Error::other)?;
-    let client = store
-        .get(&attachment.instance.to_string())
-        .map_err(io::Error::other)?;
+    let attachment = store.workspace_attachment(id)?;
+    let client = store.get(&attachment.instance.to_string())?;
     let (_, storage) = authorize(
         store,
         Source {

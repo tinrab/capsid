@@ -110,8 +110,8 @@ struct ClientState {
 
 impl ClientState {
     fn open(root: &Path) -> io::Result<Self> {
-        let mut journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
-        let (tag, last_epoch) = journal.begin_agent().map_err(io::Error::other)?;
+        let mut journal = WorkerJournal::open(&root.worker_db())?;
+        let (tag, last_epoch) = journal.begin_agent()?;
         Ok(Self {
             root: root.to_owned(),
             journal,
@@ -192,8 +192,7 @@ impl ClientState {
             }
 
             self.journal
-                .accept_controller_epoch(connected.session.controller_epoch)
-                .map_err(io::Error::other)?;
+                .accept_controller_epoch(connected.session.controller_epoch)?;
             if connected.session.controller_epoch.get() != self.last_epoch {
                 self.sequence = 0;
                 self.pending = None;

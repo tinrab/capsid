@@ -197,10 +197,7 @@ impl ControllerStore {
             Action::Pause => pause(&tx, workload.id, "operator pause")?,
             Action::Resume => {
                 let revision = workloads::revision(&tx, workload.revision)?;
-                control
-                    .policy
-                    .validate(&revision.spec)
-                    .map_err(|error| StoreError::Conflict(error.to_string()))?;
+                control.policy.validate(&revision.spec)?;
                 if workload.desired_replicas < control.policy.min_replicas
                     || workload.desired_replicas > control.policy.max_replicas
                 {

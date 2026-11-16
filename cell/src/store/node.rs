@@ -21,7 +21,7 @@ pub(crate) fn read_identity(connection: &Connection) -> Result<NodeId, StoreErro
             )
         })?
         .parse()
-        .map_err(|_| StoreError::Conflict("worker node identity is invalid".into()))
+        .map_err(|_| StoreError::Corrupt("worker node identity"))
 }
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
@@ -44,8 +44,7 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
 pub(crate) fn read_role(connection: &Connection) -> Result<Role, StoreError> {
     let role: String =
         connection.query_row("SELECT role FROM node_role WHERE id=1", [], |r| r.get(0))?;
-    role.parse()
-        .map_err(|_| StoreError::Conflict("node role is invalid".into()))
+    role.parse().map_err(|_| StoreError::Corrupt("node role"))
 }
 
 pub(crate) fn read_cluster(
@@ -62,9 +61,9 @@ pub(crate) fn read_cluster(
             if ca.len() == 64 && ca.bytes().all(|v| v.is_ascii_hexdigit()) =>
         {
             Ok(Some((
-                cluster.parse().map_err(|_| {
-                    StoreError::Conflict("worker cluster identity is invalid".into())
-                })?,
+                cluster
+                    .parse()
+                    .map_err(|_| StoreError::Corrupt("worker cluster identity"))?,
                 ca,
             )))
         }

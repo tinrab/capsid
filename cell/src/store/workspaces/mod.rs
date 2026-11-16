@@ -1,8 +1,6 @@
 pub(crate) mod declarations;
 mod observations;
 
-use std::io::Error;
-
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
@@ -278,7 +276,7 @@ impl ControllerStore {
         rows.into_iter()
             .map(|id| {
                 id.parse()
-                    .map_err(|error| StoreError::Io(Error::other(error)))
+                    .map_err(|_| StoreError::Corrupt("workspace identity"))
             })
             .collect()
     }
@@ -321,8 +319,7 @@ impl ControllerStore {
         &mut self,
         input: workspace::CreateRequest,
     ) -> Result<Workspace, StoreError> {
-        crate::volume::validate_name(&input.name)
-            .map_err(|error| StoreError::Conflict(format!("invalid workspace name: {error}")))?;
+        crate::volume::validate_name(&input.name)?;
         input.quota.validate()?;
         let tx = self
             .connection
@@ -387,8 +384,10 @@ impl ControllerStore {
             json_extract(record,'$.state.kind')!='removed'", params![volume.id.to_string(), workspace::METADATA_BYTES as i64], |row| Ok((row.get(0)?,row.get(1)?)))?;
         // Leave room for the journal, per-workspace server roots, ext4 metadata,
         // and root-reserved blocks. Reserving quotas never overcommits data.
-        let reserved = u64::try_from(reserved).map_err(Error::other)?;
-        let inodes = u64::try_from(inodes).map_err(Error::other)?;
+        let reserved =
+            u64::try_from(reserved).map_err(|_| StoreError::Corrupt("workspace reservations"))?;
+        let inodes =
+            u64::try_from(inodes).map_err(|_| StoreError::Corrupt("workspace reservations"))?;
         let capacity = volume.spec.size_mib * 1024 * 1024 * 7 / 10;
         let inode_capacity = volume.spec.size_mib * 1024 * 1024 / 16384 * 7 / 10;
         if reserved.saturating_add(input.quota.bytes + workspace::METADATA_BYTES) > capacity

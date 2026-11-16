@@ -1,5 +1,3 @@
-use std::io::Error;
-
 use rusqlite::Connection;
 
 use super::{State, StoreError, attach, find};
@@ -89,7 +87,10 @@ pub(crate) fn references(
     )?;
     let runs = runs
         .query_map([id.to_string()], |row| row.get::<_, String>(0))?
-        .map(|row| Ok(row?.parse().map_err(Error::other)?))
+        .map(|row| {
+            row?.parse()
+                .map_err(|_| StoreError::Corrupt("workspace declaration owner"))
+        })
         .collect::<Result<Vec<_>, StoreError>>()?;
     let mut workloads = connection.prepare(
         "SELECT DISTINCT w.id FROM workloads w JOIN workload_revisions r ON r.workload=w.id,
@@ -98,7 +99,10 @@ pub(crate) fn references(
     )?;
     let workloads = workloads
         .query_map([id.to_string()], |row| row.get::<_, String>(0))?
-        .map(|row| Ok(row?.parse().map_err(Error::other)?))
+        .map(|row| {
+            row?.parse()
+                .map_err(|_| StoreError::Corrupt("workspace declaration owner"))
+        })
         .collect::<Result<Vec<_>, StoreError>>()?;
     Ok((runs, workloads))
 }

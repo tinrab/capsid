@@ -70,7 +70,7 @@ fn child(name: &str) -> std::result::Result<Spec, serde_json::Error> {
 }
 
 fn denied(result: std::result::Result<(String, Workload), StoreError>) -> bool {
-    matches!(result, Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
+    matches!(result, Err(StoreError::Denied(_)))
 }
 
 #[test]
@@ -361,7 +361,7 @@ fn test_children_never_reach_policies_or_brokers_their_parent_lacks() {
 #[test]
 fn test_commands_reach_only_a_parents_own_running_children_in_their_current_attempt() -> Result {
     use crate::{
-        error,
+        error::Category,
         guest::{ChildOperation, GuestCall, GuestOperation, execute},
     };
 
@@ -395,8 +395,8 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         call,
         1000,
     ) {
-        Err(error::Error::Store(StoreError::Conflict(_))) => "conflict",
-        Err(error::Error::Store(StoreError::NotFound { .. })) => "not_found",
+        Err(error) if error.category() == Category::Conflict => "conflict",
+        Err(error) if error.category() == Category::NotFound => "not_found",
         Err(_) => "other error",
         Ok(_) => "accepted",
     };

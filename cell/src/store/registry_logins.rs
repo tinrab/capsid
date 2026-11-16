@@ -29,7 +29,7 @@ impl ControllerStore {
             || login.username.len() > 256
             || login.username.contains([':', '\0', '\n'])
         {
-            return Err(StoreError::Conflict("invalid registry username".into()));
+            return Err(StoreError::invalid("invalid registry username"));
         }
 
         if self.secret(&login.secret)?.is_none() {

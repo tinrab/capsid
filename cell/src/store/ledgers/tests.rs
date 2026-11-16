@@ -1,9 +1,9 @@
-use std::{error::Error, io::ErrorKind, path::Path};
+use std::{error::Error, path::Path};
 
 use super::*;
 use crate::{
     domain::{AttemptId, Instance, InstanceSpec, NodeId, OperationKind, RequestId, Runtime},
-    error,
+    error::Category,
     guest::{GuestCall, GuestOperation, GuestReply},
     host::StateLayout,
     ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, RemoveRequest, SnapshotRequest},
@@ -11,6 +11,10 @@ use crate::{
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
+
+fn conflicted(result: std::result::Result<LedgerReply, StoreError>) -> bool {
+    result.is_err_and(|error| error.category() == Category::Conflict)
+}
 
 fn spec(name: &str) -> Spec {
     Spec {
@@ -242,8 +246,7 @@ fn execute(
     match crate::guest::execute(Path::new("/nonexistent"), store, node, call, now) {
         Ok(GuestReply::Ledger(reply)) => Ok(reply),
         Ok(_) => Err(StoreError::Conflict("unexpected reply".into())),
-        Err(error::Error::Store(error)) => Err(error),
-        Err(error) => Err(StoreError::Io(error.into())),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -291,7 +294,9 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
         }
     );
 
-    let denied = |result: std::result::Result<LedgerReply, StoreError>| matches!(result, Err(StoreError::Io(error)) if error.kind() == ErrorKind::PermissionDenied);
+    let denied = |result: std::result::Result<LedgerReply, StoreError>| {
+        matches!(result, Err(StoreError::Denied(_)))
+    };
     // A read binding cannot append, and an unbound ledger is invisible.
     assert!(denied(execute(
         &mut store,
@@ -329,7 +334,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
         LedgerReply::Page(_)
     ));
     // The local worker cannot speak for a sandbox placed on another node.
-    assert!(matches!(
+    assert!(
         execute(
             &mut store,
             Some(NodeId::new()),
@@ -342,9 +347,9 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
                 }
             ),
             5,
-        ),
-        Err(StoreError::Conflict(_))
-    ));
+        )
+        .is_err_and(|error| error.category() == Category::Conflict)
+    );
     Ok(())
 }
 
@@ -361,20 +366,17 @@ fn test_stale_and_stopped_attempts_cannot_append() -> Result {
         .instance;
     let mut stale = guest(&instance, ledger, LedgerOperation::Append(append(json!(1))));
     stale.attempt = AttemptId::new();
-    assert!(matches!(
-        execute(&mut store, None, &stale, 5),
-        Err(StoreError::Conflict(_))
-    ));
+    assert!(
+        execute(&mut store, None, &stale, 5)
+            .is_err_and(|error| error.category() == Category::Conflict)
+    );
     store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(matches!(
-        execute(
-            &mut store,
-            None,
-            &guest(&instance, ledger, LedgerOperation::Append(append(json!(2)))),
-            5
-        ),
-        Err(StoreError::Conflict(_))
-    ));
+    assert!(conflicted(execute(
+        &mut store,
+        None,
+        &guest(&instance, ledger, LedgerOperation::Append(append(json!(2)))),
+        5
+    )));
     assert!(
         store
             .read_ledger(ledger, Query::default())?
@@ -499,24 +501,18 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
         return Err("lease was not granted".into());
     };
     // Another writer cannot take the lease or append without its token.
-    assert!(matches!(
-        execute(
-            &mut store,
-            None,
-            &guest(&second, ledger, LedgerOperation::Lease(lease(1000))),
-            20
-        ),
-        Err(StoreError::Conflict(_))
-    ));
-    assert!(matches!(
-        execute(
-            &mut store,
-            None,
-            &guest(&second, ledger, LedgerOperation::Append(append(json!("x")))),
-            20
-        ),
-        Err(StoreError::Conflict(_))
-    ));
+    assert!(conflicted(execute(
+        &mut store,
+        None,
+        &guest(&second, ledger, LedgerOperation::Lease(lease(1000))),
+        20
+    )));
+    assert!(conflicted(execute(
+        &mut store,
+        None,
+        &guest(&second, ledger, LedgerOperation::Append(append(json!("x")))),
+        20
+    )));
     let mut owned = append(json!("leader write"));
     owned.lease = Some(held.token);
     execute(

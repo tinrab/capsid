@@ -1,8 +1,8 @@
-use std::{collections::BTreeMap, io};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::AttemptId;
+use crate::{domain::AttemptId, error::Error};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -66,7 +66,7 @@ pub struct HttpInspection {
 }
 
 impl Http {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<(), Error> {
         if !(1..=128).contains(&self.max_connections)
             || !(1..=128).contains(&self.max_waiting)
             || !(1..=64).contains(&self.max_active)
@@ -83,8 +83,7 @@ impl Http {
             .iter()
             .any(|value| !(1..=3_600_000).contains(value))
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "invalid HTTP admission limits, body budget, or deadlines",
             ));
         }

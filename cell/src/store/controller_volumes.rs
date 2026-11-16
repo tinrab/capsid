@@ -70,8 +70,7 @@ impl ControllerStore {
         spec: VolumeSpec,
         worker: Option<NodeId>,
     ) -> Result<Volume, StoreError> {
-        spec.validate()
-            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+        spec.validate()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;

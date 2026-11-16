@@ -218,7 +218,7 @@ impl Worker {
                 public_egress_mib: Budget::load()?.memory_mib(),
             }),
             execution_error: None,
-            id: self.journal.node_id().map_err(io::Error::other)?,
+            id: self.journal.node_id()?,
             boot_id: self.boot.clone(),
             architecture: ARCH.to_owned(),
             operating_system: OS.to_owned(),
@@ -238,8 +238,8 @@ impl Worker {
 
     pub(crate) fn bind_controller(&mut self, store: &ControllerStore) -> io::Result<()> {
         self.journal
-            .bind_authority(&store.authority_epoch().map_err(io::Error::other)?)
-            .map_err(io::Error::other)
+            .bind_authority(&store.authority_epoch()?)
+            .map_err(io::Error::from)
     }
 
     pub fn open(root: PathBuf, mode: RuntimeMode, mut paths: DriverPaths) -> io::Result<Self> {
@@ -295,7 +295,7 @@ impl Worker {
             }
         }
 
-        let journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
+        let journal = WorkerJournal::open(&root.worker_db())?;
         let peer_network = cluster::peer_memory_reservation(&root)?;
         let mut worker = Self {
             private_api: None,

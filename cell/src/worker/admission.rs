@@ -165,11 +165,7 @@ impl Worker {
     }
 
     pub(crate) fn holds_reservation(&self, instance: &Instance) -> io::Result<bool> {
-        if let Some(record) = self
-            .journal
-            .get(instance.attempt)
-            .map_err(io::Error::other)?
-        {
+        if let Some(record) = self.journal.get(instance.attempt)? {
             if record.instance != instance.id || record.attempt != instance.attempt {
                 return Err(io::Error::other(
                     "resource reservation changed instance owner",
@@ -198,11 +194,7 @@ impl Worker {
     }
 
     pub(crate) fn reserve_attempt(&mut self, instance: &Instance) -> io::Result<()> {
-        if let Some(record) = self
-            .journal
-            .get(instance.attempt)
-            .map_err(io::Error::other)?
-        {
+        if let Some(record) = self.journal.get(instance.attempt)? {
             if record.instance != instance.id
                 || record.attempt != instance.attempt
                 || record.cleanup != CleanupState::Pending
@@ -225,7 +217,7 @@ impl Worker {
                 },
                 cleanup: CleanupState::Pending,
             })
-            .map_err(io::Error::other)
+            .map_err(io::Error::from)
     }
 
     pub(crate) fn reservations(
@@ -234,7 +226,7 @@ impl Worker {
         exclude: Option<InstanceId>,
     ) -> io::Result<Reservations> {
         let mut resources = self.uploads.reservations() + self.reserved_acquisitions;
-        let local = self.journal.node_id().map_err(io::Error::other)?;
+        let local = self.journal.node_id()?;
         for instance in instances {
             if instance.worker.is_some_and(|node| node != local)
                 || Some(instance.id) == exclude
@@ -301,7 +293,7 @@ impl Worker {
         all: &[Instance],
         exclude: Option<InstanceId>,
     ) -> io::Result<u64> {
-        let local = self.journal.node_id().map_err(io::Error::other)?;
+        let local = self.journal.node_id()?;
         let mut cpus = 0u64;
         for instance in all {
             if instance.worker.is_some_and(|node| node != local)
@@ -345,7 +337,7 @@ impl Worker {
             return Ok(());
         }
 
-        let local = self.journal.node_id().map_err(io::Error::other)?;
+        let local = self.journal.node_id()?;
         let held: usize = all
             .iter()
             .filter(|instance| {
@@ -386,15 +378,11 @@ impl Worker {
     }
 
     pub(crate) fn instance_terminated(&self, instance: &Instance) -> io::Result<bool> {
-        Ok(self
-            .journal
-            .get(instance.attempt)
-            .map_err(io::Error::other)?
-            .is_some_and(|record| {
-                record.instance == instance.id
-                    && record.attempt == instance.attempt
-                    && record.cleanup != CleanupState::Pending
-            }))
+        Ok(self.journal.get(instance.attempt)?.is_some_and(|record| {
+            record.instance == instance.id
+                && record.attempt == instance.attempt
+                && record.cleanup != CleanupState::Pending
+        }))
     }
 
     pub(crate) fn restart_ready(&self, instance: &Instance) -> io::Result<bool> {

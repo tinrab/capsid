@@ -346,7 +346,7 @@ pub(crate) fn cache_roots(
     images: &ImageJobs,
     roots: &mut Roots,
 ) -> io::Result<()> {
-    for source in store.revision_sources().map_err(io::Error::other)? {
+    for source in store.revision_sources()? {
         let AcquisitionState::Acquiring { source, .. } = source.state else {
             continue;
         };

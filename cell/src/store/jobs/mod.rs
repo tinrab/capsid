@@ -1,6 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::{ControllerStore, StoreError, workloads};
+use super::{ControllerStore, Resource, StoreError, workloads};
 use crate::{
     domain::{
         DesiredState, InstanceId, JobRunId, ObservedState, Operation, OperationKind, RequestId,
@@ -19,7 +19,7 @@ pub(crate) fn read(connection: &Connection, id: JobRunId) -> Result<Run, StoreEr
             |row| row.get(0),
         )
         .optional()?
-        .ok_or_else(|| StoreError::Conflict(format!("job run not found: {id}")))?;
+        .ok_or_else(|| StoreError::not_found(Resource::JobRun, id.to_string()))?;
     Ok(serde_json::from_str(&record)?)
 }
 

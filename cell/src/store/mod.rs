@@ -33,7 +33,9 @@ mod workload_sources;
 pub(crate) mod workloads;
 mod workspaces;
 
-use std::{fmt, fs, io::ErrorKind, path::Path, str::FromStr, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow, fmt, fs, io::ErrorKind, path::Path, str::FromStr, sync::Arc, time::Duration,
+};
 
 pub(crate) use authority::{
     Connection as Replicated, FIRST_MEMBER, Leadership, NOT_LEADER, check_recovery_projection,
@@ -96,6 +98,12 @@ pub enum StoreError {
     #[error("{0}")]
     Conflict(String),
 
+    #[error("{0}")]
+    Denied(String),
+
+    #[error("corrupt state record: {0}")]
+    Corrupt(&'static str),
+
     #[error("{NOT_LEADER}")]
     NotLeader,
 
@@ -126,12 +134,17 @@ impl StoreError {
         }
     }
 
+    pub(crate) fn invalid(message: impl Into<Cow<'static, str>>) -> Self {
+        Error::invalid(message).into()
+    }
+
     pub(crate) fn category(&self) -> Category {
         match self {
             Self::NotFound { .. } => Category::NotFound,
             Self::Busy(_) | Self::NotLeader => Category::Busy,
             Self::QuotaExceeded(_) => Category::QuotaExceeded,
             Self::Conflict(_) => Category::Conflict,
+            Self::Denied(_) => Category::PermissionDenied,
             Self::Io(error) => Category::from_io(error),
             Self::Sqlite(error)
                 if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
@@ -140,9 +153,11 @@ impl StoreError {
             }
             Self::Raft(cell_raft::Error::NotLeader { .. }) => Category::Busy,
             Self::Rejected(error) => error.category(),
-            Self::Authority(_) | Self::Sqlite(_) | Self::Raft(_) | Self::Json(_) => {
-                Category::Internal
-            }
+            Self::Authority(_)
+            | Self::Corrupt(_)
+            | Self::Sqlite(_)
+            | Self::Raft(_)
+            | Self::Json(_) => Category::Internal,
         }
     }
 }
@@ -168,6 +183,20 @@ pub enum Resource {
     Ledger,
 
     Operation,
+
+    Revision,
+
+    JobRun,
+
+    JobGroup,
+
+    Pool,
+
+    PrivateNetwork,
+
+    EgressGrant,
+
+    ManagementIntent,
 }
 
 impl fmt::Display for Resource {
@@ -183,6 +212,13 @@ impl fmt::Display for Resource {
             Self::Workload => "workload",
             Self::Ledger => "ledger",
             Self::Operation => "operation",
+            Self::Revision => "workload revision",
+            Self::JobRun => "job run",
+            Self::JobGroup => "job group",
+            Self::Pool => "pool or claim",
+            Self::PrivateNetwork => "private network",
+            Self::EgressGrant => "network grant",
+            Self::ManagementIntent => "management intent",
         })
     }
 }
@@ -322,7 +358,7 @@ fn resolve_mounts(
     connection: &Connection,
     mounts: &[MountRequest],
 ) -> Result<Vec<Mount>, StoreError> {
-    MountRequest::validate_all(mounts).map_err(|error| StoreError::Conflict(error.to_string()))?;
+    MountRequest::validate_all(mounts)?;
     let mut selected = Vec::<Mount>::new();
     for mount in mounts {
         let volume = find_volume(connection, &mount.volume)?;
@@ -693,8 +729,7 @@ impl ControllerStore {
         }
 
         for log in [application, serial] {
-            log.validate()
-                .map_err(|error| StoreError::Conflict(error.to_string()))?;
+            log.validate()?;
         }
 
         instance.completion = Some(Completion {
@@ -746,8 +781,7 @@ impl ControllerStore {
         }
 
         for log in [application, serial] {
-            log.validate()
-                .map_err(|error| StoreError::Conflict(error.to_string()))?;
+            log.validate()?;
         }
 
         instance.completion = Some(Completion {
@@ -805,10 +839,9 @@ impl ControllerStore {
             .unwrap_or_default();
         let start = end
             .checked_sub(bytes.len() as u64)
-            .ok_or_else(|| StoreError::Conflict("invalid completion log offsets".into()))?;
+            .ok_or_else(|| StoreError::Corrupt("completion log offsets"))?;
         let log = RetainedLog { start, end, bytes };
-        log.validate()
-            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+        log.validate()?;
         Ok(Some(log))
     }
 

@@ -84,12 +84,11 @@ fn stored_metadata(name: String, id: String, revision: i64) -> Result<Metadata, 
     Ok(Metadata {
         name,
         reference: Reference {
-            id: Uuid::parse_str(&id)
-                .map_err(|_| StoreError::Conflict("invalid stored secret identity".into()))?,
+            id: Uuid::parse_str(&id).map_err(|_| StoreError::Corrupt("secret identity"))?,
             revision: u64::try_from(revision)
                 .ok()
                 .and_then(NonZeroU64::new)
-                .ok_or_else(|| StoreError::Conflict("invalid stored secret revision".into()))?,
+                .ok_or_else(|| StoreError::Corrupt("secret revision"))?,
         },
     })
 }
@@ -120,7 +119,7 @@ fn sql_revision(reference: Reference) -> Result<i64, StoreError> {
 }
 
 fn validate_name(name: &str) -> Result<(), StoreError> {
-    crate::secrets::validate_name(name).map_err(|error| StoreError::Conflict(error.to_string()))
+    Ok(crate::secrets::validate_name(name)?)
 }
 
 impl ControllerStore {
@@ -255,7 +254,7 @@ impl ControllerStore {
         let reference = Reference {
             id,
             revision: NonZeroU64::new(revision)
-                .ok_or_else(|| StoreError::Conflict("invalid secret revision".into()))?,
+                .ok_or_else(|| StoreError::Corrupt("secret revision"))?,
         };
         let result = Metadata {
             name: name.to_owned(),

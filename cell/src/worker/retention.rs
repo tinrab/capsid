@@ -14,36 +14,21 @@ use crate::{
 impl Worker {
     pub(crate) fn collect_history(&mut self, store: &mut ControllerStore) -> io::Result<()> {
         // Finish a crash between the controller commit and journal deletion.
-        for record in self.journal.list().map_err(io::Error::other)? {
+        for record in self.journal.list()? {
             if record.cleanup == CleanupState::ResourcesRemoved
-                && !store
-                    .retains_attempt(record.attempt)
-                    .map_err(io::Error::other)?
+                && !store.retains_attempt(record.attempt)?
             {
-                self.journal
-                    .forget_removed(record.attempt)
-                    .map_err(io::Error::other)?;
+                self.journal.forget_removed(record.attempt)?;
             }
         }
 
-        for attempt in store
-            .history_candidates(self.history_cursor)
-            .map_err(io::Error::other)?
-        {
+        for attempt in store.history_candidates(self.history_cursor)? {
             self.history_cursor = Some(attempt.instance);
-            if store
-                .checkpoint_pins_attempt(attempt.id)
-                .map_err(io::Error::other)?
-            {
+            if store.checkpoint_pins_attempt(attempt.id)? {
                 continue;
             }
 
-            if store
-                .get(&attempt.instance.to_string())
-                .map_err(io::Error::other)?
-                .worker
-                .is_some()
-            {
+            if store.get(&attempt.instance.to_string())?.worker.is_some() {
                 continue;
             }
             if let Err(error) = self.collect_attempt(store, &attempt) {
@@ -61,11 +46,11 @@ impl Worker {
         attempt: &Attempt,
     ) -> io::Result<()> {
         self.collect_attempt_files(attempt)?;
-        store.prune_attempt(attempt).map_err(io::Error::other)?;
+        store.prune_attempt(attempt)?;
         fault::point(&self.root, "history_committed", attempt.id)?;
         self.journal
             .forget_removed(attempt.id)
-            .map_err(io::Error::other)
+            .map_err(io::Error::from)
     }
 
     pub(crate) fn collect_remote_history(&mut self, intents: &mut WorkerJournal) -> io::Result<()> {
@@ -73,7 +58,7 @@ impl Worker {
             self.history_cursor = Some(attempt.instance);
             match self
                 .collect_attempt_files(&attempt)
-                .and_then(|record| intents.collected_execution(&record))
+                .and_then(|record| Ok(intents.collected_execution(&record)?))
             {
                 Ok(()) => {}
                 Err(error) => eprintln!("remote attempt history {}: {error}", attempt.id),
@@ -85,8 +70,7 @@ impl Worker {
     fn collect_attempt_files(&mut self, attempt: &Attempt) -> io::Result<WorkerRecord> {
         let mut record = self
             .journal
-            .get(attempt.id)
-            .map_err(io::Error::other)?
+            .get(attempt.id)?
             .filter(|record| {
                 record.instance == attempt.instance && record.cleanup != CleanupState::Pending
             })
@@ -137,7 +121,7 @@ impl Worker {
         }
 
         record.cleanup = CleanupState::ResourcesRemoved;
-        self.journal.save(&record).map_err(io::Error::other)?;
+        self.journal.save(&record)?;
         fault::point(&self.root, "history_files_removed", attempt.id)?;
         Ok(record)
     }

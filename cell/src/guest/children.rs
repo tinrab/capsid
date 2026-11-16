@@ -11,7 +11,7 @@ use crate::{
     domain::{AttemptId, Instance, RequestId},
     error::Error,
     logs::local,
-    store::{ControllerStore, StoreError},
+    store::ControllerStore,
     workload::{Workload, runtime::inspect},
 };
 
@@ -103,7 +103,7 @@ pub(crate) fn execute(
                         ..
                     }
             ) {
-                return Err(StoreError::Conflict("child replica is not running".into()).into());
+                return Err(Error::conflict("child replica is not running"));
             }
 
             let request_id = request.to_string();

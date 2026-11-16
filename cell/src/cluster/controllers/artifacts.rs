@@ -95,10 +95,8 @@ async fn replicate(root: &Path) -> io::Result<()> {
     let (missing, peers) = {
         let root = root.to_owned();
         tokio::task::spawn_blocking(move || -> io::Result<_> {
-            let controller =
-                Replicated::open_controller(&root.controller_db()).map_err(io::Error::other)?;
-            let missing: Vec<_> = referenced_images(&controller)
-                .map_err(io::Error::other)?
+            let controller = Replicated::open_controller(&root.controller_db())?;
+            let missing: Vec<_> = referenced_images(&controller)?
                 .into_iter()
                 .filter(|image| {
                     !root

@@ -35,7 +35,7 @@ impl Worker {
             }
         });
         let instances = store.instances()?;
-        let node = self.journal.node_id().map_err(io::Error::other)?;
+        let node = self.journal.node_id()?;
         if let Some(gateway) = &self.workspace_gateway {
             gateway.update(&instances, node);
         }
@@ -127,10 +127,7 @@ impl Worker {
         } else {
             snapshot
         };
-        let mut journal = self
-            .journal
-            .get(instance.attempt)
-            .map_err(io::Error::other)?;
+        let mut journal = self.journal.get(instance.attempt)?;
         if journal
             .as_ref()
             .is_some_and(|record| record.cleanup == CleanupState::TerminationConfirmed)
@@ -144,7 +141,7 @@ impl Worker {
             // Processes from a previous host boot cannot still execute. Keep
             // this proof even if their supervisor metadata was never published.
             record.cleanup = CleanupState::TerminationConfirmed;
-            self.journal.save(record).map_err(io::Error::other)?;
+            self.journal.save(record)?;
             let observation = ObservedState::Stopped { outcome: None };
             if instance.desired == DesiredState::Running {
                 store.observe(
@@ -183,7 +180,7 @@ impl Worker {
             fault::point(&self.root, "worker_deleting", instance.attempt)?;
             for attempt in store.attempts(instance.id)? {
                 if attempt.id != instance.attempt {
-                    let previous = self.journal.get(attempt.id).map_err(io::Error::other)?;
+                    let previous = self.journal.get(attempt.id)?;
                     if previous.is_none_or(|record| {
                         record.instance != instance.id || record.cleanup == CleanupState::Pending
                     }) {
@@ -212,11 +209,9 @@ impl Worker {
                             host::sync_directory(parent)?;
                         }
                     }
-                    if let Some(mut previous) =
-                        self.journal.get(attempt.id).map_err(io::Error::other)?
-                    {
+                    if let Some(mut previous) = self.journal.get(attempt.id)? {
                         previous.cleanup = CleanupState::ResourcesRemoved;
-                        self.journal.save(&previous).map_err(io::Error::other)?;
+                        self.journal.save(&previous)?;
                     }
                 }
             }
@@ -243,7 +238,7 @@ impl Worker {
 
             record.observed = ObservedState::Removed;
             record.cleanup = CleanupState::ResourcesRemoved;
-            self.journal.save(&record).map_err(io::Error::other)?;
+            self.journal.save(&record)?;
             store.observe(instance.id, instance.attempt, ObservedState::Removed)?;
             return Ok(());
         }
@@ -278,18 +273,16 @@ impl Worker {
                     };
                 }
 
-                self.journal
-                    .save(&WorkerRecord {
-                        instance: instance.id,
-                        attempt: instance.attempt,
-                        host_boot_id: self.boot.clone(),
-                        supervisor: Some(snapshot.supervisor.clone()),
-                        observed: observed.clone(),
-                        cleanup: journal
-                            .as_ref()
-                            .map_or(CleanupState::Pending, |record| record.cleanup),
-                    })
-                    .map_err(io::Error::other)?;
+                self.journal.save(&WorkerRecord {
+                    instance: instance.id,
+                    attempt: instance.attempt,
+                    host_boot_id: self.boot.clone(),
+                    supervisor: Some(snapshot.supervisor.clone()),
+                    observed: observed.clone(),
+                    cleanup: journal
+                        .as_ref()
+                        .map_or(CleanupState::Pending, |record| record.cleanup),
+                })?;
                 store.observe(instance.id, instance.attempt, observed)?;
             }
         }
@@ -315,10 +308,7 @@ impl Worker {
         {
             self.confirm_stopped(instance, &snapshot)?;
             self.finish_egress(instance, store)?;
-            journal = self
-                .journal
-                .get(instance.attempt)
-                .map_err(io::Error::other)?;
+            journal = self.journal.get(instance.attempt)?;
         }
 
         if (instance.spec.auto_remove || instance.worker.is_some())
@@ -544,14 +534,11 @@ impl Worker {
         if instance.spec.egress.policy().is_some() {
             let scope = Scope {
                 cluster: None,
-                node: self.journal.node_id().map_err(io::Error::other)?,
+                node: self.journal.node_id()?,
                 instance: instance.id,
                 attempt: instance.attempt,
             };
-            let proof = self
-                .journal
-                .get(instance.attempt)
-                .map_err(io::Error::other)?;
+            let proof = self.journal.get(instance.attempt)?;
             store.finish_egress(scope, proof)?;
         }
         Ok(())
@@ -563,13 +550,9 @@ impl Worker {
         snapshot: &Option<Snapshot>,
     ) -> io::Result<()> {
         if snapshot.is_none()
-            && self
-                .journal
-                .get(instance.attempt)
-                .map_err(io::Error::other)?
-                .is_some_and(|record| {
-                    record.cleanup == CleanupState::Pending && record.supervisor.is_some()
-                })
+            && self.journal.get(instance.attempt)?.is_some_and(|record| {
+                record.cleanup == CleanupState::Pending && record.supervisor.is_some()
+            })
         {
             return Err(io::Error::other(
                 "supervisor metadata missing; recorded execution termination remains unconfirmed",
@@ -628,8 +611,7 @@ impl Worker {
 
         let mut record = self
             .journal
-            .get(instance.attempt)
-            .map_err(io::Error::other)?
+            .get(instance.attempt)?
             .unwrap_or_else(|| WorkerRecord {
                 instance: instance.id,
                 attempt: instance.attempt,
@@ -641,7 +623,7 @@ impl Worker {
                 cleanup: CleanupState::Pending,
             });
         record.cleanup = CleanupState::TerminationConfirmed;
-        self.journal.save(&record).map_err(io::Error::other)?;
+        self.journal.save(&record)?;
         Ok(())
     }
 

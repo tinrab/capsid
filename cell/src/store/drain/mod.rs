@@ -198,10 +198,10 @@ impl ControllerStore {
             let blocker = if let Some((owner, launch)) = owner {
                 let launch: RequestId = launch
                     .parse()
-                    .map_err(|e| StoreError::Conflict(format!("invalid launch owner: {e}")))?;
+                    .map_err(|_| StoreError::Corrupt("launch owner"))?;
                 let id: WorkloadId = owner
                     .parse()
-                    .map_err(|e| StoreError::Conflict(format!("invalid workload owner: {e}")))?;
+                    .map_err(|_| StoreError::Corrupt("workload owner"))?;
                 let workload = self.workload(&id.to_string())?;
                 if let Some(job) = workload.job {
                     let run = self.job_run(&workload.id.to_string(), job)?;

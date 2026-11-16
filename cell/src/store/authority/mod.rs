@@ -38,10 +38,6 @@ const SNAPSHOT_ENTRIES: u64 = 128;
 
 pub(crate) const NOT_LEADER: &str = "this controller is not the leader; retry against the leader";
 
-fn invalid(reason: impl Into<String>) -> StoreError {
-    StoreError::Authority(reason.into())
-}
-
 pub(crate) fn log_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".raft");
@@ -58,9 +54,9 @@ fn regular(path: &Path) -> Result<bool, StoreError> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.into()),
-        Ok(metadata) if !metadata.file_type().is_file() => {
-            Err(invalid("controller log must be a regular file"))
-        }
+        Ok(metadata) if !metadata.file_type().is_file() => Err(StoreError::Authority(
+            "controller log must be a regular file".into(),
+        )),
         Ok(_) => Ok(true),
     }
 }
@@ -68,7 +64,7 @@ fn regular(path: &Path) -> Result<bool, StoreError> {
 fn label(path: &Path) -> Result<AuthorityEpoch, StoreError> {
     let value = LogStore::open(path)?
         .label(EPOCH_LABEL)?
-        .ok_or_else(|| invalid("controller log has no history identity"))?;
+        .ok_or_else(|| StoreError::Authority("controller log has no history identity".into()))?;
     AuthorityEpoch::from_record(&value)
 }
 
@@ -78,14 +74,12 @@ pub(crate) fn check_bound_epoch(
 ) -> Result<(), StoreError> {
     let path = log_path(controller);
     if !regular(&path)? {
-        return Err(invalid(
-            "bound controller log is missing; restore its accepted history before starting this node",
-        ));
+        return Err(StoreError::Authority("bound controller log is missing; restore its accepted history before starting this node".into()));
     }
 
     if label(&path)? != *expected {
-        return Err(invalid(
-            "bound controller history differs from worker journal",
+        return Err(StoreError::Authority(
+            "bound controller history differs from worker journal".into(),
         ));
     }
     Ok(())
@@ -99,9 +93,7 @@ pub(crate) fn check_recovery_projection(
     crate::recovery::regular(&path)?;
     // A single controller's logged entries are all committed when it starts.
     if !caught_up(&path, CONTROLLER, source)? {
-        return Err(invalid(
-            "controller database has not applied the accepted history; start the controller before offline recovery inspection",
-        ));
+        return Err(StoreError::Authority("controller database has not applied the accepted history; start the controller before offline recovery inspection".into()));
     }
     Ok(())
 }
@@ -113,8 +105,8 @@ pub(crate) fn prepare_join(
 ) -> Result<(), StoreError> {
     let log = log_path(controller);
     if regular(&log)? || regular(controller)? {
-        return Err(invalid(
-            "joining requires a controller with no retained state",
+        return Err(StoreError::Authority(
+            "joining requires a controller with no retained state".into(),
         ));
     }
 
@@ -252,8 +244,8 @@ fn prepare(
 ) -> Result<Sqlite, StoreError> {
     let projection = super::open_version(path, versions::STATE)?;
     if fresh && applied_index(&projection)?.is_some() {
-        return Err(invalid(
-            "controller log is missing; refusing to replace accepted history",
+        return Err(StoreError::Authority(
+            "controller log is missing; refusing to replace accepted history".into(),
         ));
     }
 
@@ -261,8 +253,8 @@ fn prepare(
     migrate(&projection)?;
     let schema: u32 = projection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if schema != versions::STATE {
-        return Err(invalid(
-            "migration did not produce the target controller schema",
+        return Err(StoreError::Authority(
+            "migration did not produce the target controller schema".into(),
         ));
     }
     Ok(projection)
@@ -279,7 +271,7 @@ fn start(path: &Path, ephemeral: Option<tempfile::TempDir>) -> Result<Shared, St
             .label(MEMBER_LABEL)?
             .map(|value| value.parse::<NodeId>())
             .transpose()
-            .map_err(|_| invalid("invalid controller member label"))?
+            .map_err(|_| StoreError::Authority("invalid controller member label".into()))?
             .unwrap_or(FIRST_MEMBER);
         (member, labels.label(JOINING_LABEL)?.is_some())
     };
@@ -303,8 +295,8 @@ fn start(path: &Path, ephemeral: Option<tempfile::TempDir>) -> Result<Shared, St
         label(&log)?
     };
     if history(&projection)?.is_some_and(|recorded| recorded != epoch) {
-        return Err(invalid(
-            "controller database and log belong to different histories",
+        return Err(StoreError::Authority(
+            "controller database and log belong to different histories".into(),
         ));
     }
 

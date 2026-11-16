@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError, conflict, execution, load, operation, policy, resolve};
+use super::{ControllerStore, StoreError, execution, load, operation, policy, resolve};
 use crate::{
     domain::{EgressGrantId, RequestId},
     egress::{
@@ -30,10 +30,10 @@ fn page(
 ) -> Result<OperationPage, StoreError> {
     if let Some(id) = after {
         let cursor = operation(connection, id)?
-            .ok_or_else(|| conflict("network operation cursor not found"))?;
+            .ok_or_else(|| StoreError::Conflict("network operation cursor not found".into()))?;
         if cursor.grant != grant {
-            return Err(conflict(
-                "network operation cursor belongs to another grant",
+            return Err(StoreError::Conflict(
+                "network operation cursor belongs to another grant".into(),
             ));
         }
     }
@@ -91,7 +91,9 @@ impl ControllerStore {
         now_millis: i64,
     ) -> Result<Inspection, StoreError> {
         if now_millis < 0 {
-            return Err(conflict("invalid network inspection time"));
+            return Err(StoreError::Conflict(
+                "invalid network inspection time".into(),
+            ));
         }
 
         let tx = self.connection.unchecked_transaction()?;
@@ -118,7 +120,7 @@ impl ControllerStore {
         let mut brokers = BTreeMap::new();
         for (name, reference) in &policy.brokers {
             let Definition::Broker(route) = resolve(&tx, *reference)?.definition else {
-                return Err(conflict("invalid broker revision"));
+                return Err(StoreError::Conflict("invalid broker revision".into()));
             };
             let usage = grant.brokers.get(name).cloned().unwrap_or_default();
             let available = balances(&route.limits, &usage);
@@ -139,7 +141,9 @@ impl ControllerStore {
 
         let open = page(&tx, id, OperationFilter::Open, None)?;
         if open.next.is_some() || usize::from(grant.usage.active) != open.operations.len() {
-            return Err(conflict("network cleanup accounting is inconsistent"));
+            return Err(StoreError::Conflict(
+                "network cleanup accounting is inconsistent".into(),
+            ));
         }
 
         tx.commit()?;

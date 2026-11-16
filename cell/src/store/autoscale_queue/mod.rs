@@ -11,10 +11,6 @@ use crate::{
     workload::{Lifecycle, MAX_REPLICAS, PublicationTarget, Workload},
 };
 
-fn conflict(message: &str) -> StoreError {
-    StoreError::Conflict(message.into())
-}
-
 fn read(connection: &Connection, id: WorkloadId) -> Result<State, StoreError> {
     connection
         .query_row(
@@ -56,11 +52,11 @@ pub(crate) fn supersede(
 
 fn queue_control(connection: &Connection, workload: &Workload) -> Result<Control, StoreError> {
     let control = autoscale::read(connection, workload.id)?
-        .ok_or_else(|| conflict("service has no autoscale policy"))?;
+        .ok_or_else(|| StoreError::Conflict("service has no autoscale policy".into()))?;
     if workload.state != Lifecycle::Active || !matches!(control.policy.source, Source::Queue { .. })
     {
-        return Err(conflict(
-            "queue reporting requires an active local queue service",
+        return Err(StoreError::Conflict(
+            "queue reporting requires an active local queue service".into(),
         ));
     }
     Ok(control)
@@ -72,8 +68,8 @@ fn no_barrier(state: &State) -> Result<(), StoreError> {
         .as_ref()
         .is_some_and(|retirement| !retirement.phase.terminal())
     {
-        return Err(conflict(
-            "resolve the outstanding worker retirement before changing reporter authority",
+        return Err(StoreError::Conflict(
+            "resolve the outstanding worker retirement before changing reporter authority".into(),
         ));
     }
     Ok(())
@@ -107,10 +103,10 @@ fn selected<'a>(
     let retirement = state
         .retirement
         .as_mut()
-        .ok_or_else(|| conflict("no worker retirement is retained"))?;
+        .ok_or_else(|| StoreError::Conflict("no worker retirement is retained".into()))?;
     if retirement.id != id || retirement.authority != *authority || retirement.target != *target {
-        return Err(conflict(
-            "worker acknowledgement does not own the selected retirement attempt",
+        return Err(StoreError::Conflict(
+            "worker acknowledgement does not own the selected retirement attempt".into(),
         ));
     }
     Ok(retirement)
@@ -173,8 +169,8 @@ impl ControllerStore {
                 {
                     Ok(*result)
                 }
-                _ => Err(conflict(
-                    "request ID already belongs to a different queue operation or target",
+                _ => Err(StoreError::Conflict(
+                    "request ID already belongs to a different queue operation or target".into(),
                 )),
             };
         }
@@ -187,14 +183,16 @@ impl ControllerStore {
                 no_barrier(&state)?;
                 match &mutation.operation {
                     Operation::Register { .. } if state.authority.is_some() => {
-                        return Err(conflict(
-                            "reporter already registered; explicitly replace its authority",
+                        return Err(StoreError::Conflict(
+                            "reporter already registered; explicitly replace its authority".into(),
                         ));
                     }
                     Operation::Replace { expected, .. }
                         if state.authority.as_ref() != Some(expected) =>
                     {
-                        return Err(conflict("reporter replacement has stale authority"));
+                        return Err(StoreError::Conflict(
+                            "reporter replacement has stale authority".into(),
+                        ));
                     }
                     _ => {}
                 }
@@ -209,7 +207,9 @@ impl ControllerStore {
             Operation::Revoke { expected } => {
                 no_barrier(&state)?;
                 if state.authority.as_ref() != Some(expected) {
-                    return Err(conflict("reporter revocation has stale authority"));
+                    return Err(StoreError::Conflict(
+                        "reporter revocation has stale authority".into(),
+                    ));
                 }
 
                 state.authority = None;
@@ -226,8 +226,8 @@ impl ControllerStore {
                     || state.authority.as_ref() != Some(authority)
                     || !current_target(&tx, &workload, target)?
                 {
-                    return Err(conflict(
-                        "idle acknowledgement has stale policy or worker authority",
+                    return Err(StoreError::Conflict(
+                        "idle acknowledgement has stale policy or worker authority".into(),
                     ));
                 }
 
@@ -235,8 +235,8 @@ impl ControllerStore {
                 if operation.workload_generation != workload.generation
                     || operation.policy_generation != control.generation
                 {
-                    return Err(conflict(
-                        "idle acknowledgement was superseded by workload changes",
+                    return Err(StoreError::Conflict(
+                        "idle acknowledgement was superseded by workload changes".into(),
                     ));
                 }
                 match &operation.phase {
@@ -247,8 +247,8 @@ impl ControllerStore {
                     }
                     Phase::Idle => {}
                     _ => {
-                        return Err(conflict(
-                            "retirement no longer accepts an idle acknowledgement",
+                        return Err(StoreError::Conflict(
+                            "retirement no longer accepts an idle acknowledgement".into(),
                         ));
                     }
                 }
@@ -258,7 +258,9 @@ impl ControllerStore {
                     .retirement
                     .as_mut()
                     .filter(|operation| operation.id == *retirement)
-                    .ok_or_else(|| conflict("retirement identity is not current"))?;
+                    .ok_or_else(|| {
+                        StoreError::Conflict("retirement identity is not current".into())
+                    })?;
                 match operation.phase {
                     Phase::Quiescing { .. } | Phase::Idle => {
                         operation.phase = Phase::Cancelling {
@@ -266,7 +268,11 @@ impl ControllerStore {
                         }
                     }
                     Phase::Cancelling { .. } | Phase::Cancelled => {}
-                    _ => return Err(conflict("accepted worker termination cannot be cancelled")),
+                    _ => {
+                        return Err(StoreError::Conflict(
+                            "accepted worker termination cannot be cancelled".into(),
+                        ));
+                    }
                 }
             }
             Operation::AcknowledgeCancellation {
@@ -279,8 +285,8 @@ impl ControllerStore {
                     Phase::Cancelling { .. } => operation.phase = Phase::Cancelled,
                     Phase::Cancelled => {}
                     _ => {
-                        return Err(conflict(
-                            "retirement is not awaiting cancellation acknowledgement",
+                        return Err(StoreError::Conflict(
+                            "retirement is not awaiting cancellation acknowledgement".into(),
                         ));
                     }
                 }
@@ -320,8 +326,8 @@ impl ControllerStore {
             || report.authority.policy_generation != control.generation
             || control.mode != Mode::Active
         {
-            return Err(conflict(
-                "queue report has stale or paused policy authority",
+            return Err(StoreError::Conflict(
+                "queue report has stale or paused policy authority".into(),
             ));
         }
 
@@ -330,8 +336,9 @@ impl ControllerStore {
                 return Ok(state);
             }
             if report.sequence <= old.report.sequence {
-                return Err(conflict(
-                    "queue report sequence is reordered or conflicts with its original payload",
+                return Err(StoreError::Conflict(
+                    "queue report sequence is reordered or conflicts with its original payload"
+                        .into(),
                 ));
             }
         }
@@ -341,15 +348,17 @@ impl ControllerStore {
             ..
         } = control.policy.source
         else {
-            return Err(conflict("queue demand source is no longer selected"));
+            return Err(StoreError::Conflict(
+                "queue demand source is no longer selected".into(),
+            ));
         };
         if report.sequence == 0
             || report.queued > 1_000_000_000_000
             || report.workers.len() > usize::from(MAX_REPLICAS)
             || (report.queued == 0) != report.oldest_waiting_ms.is_none()
         {
-            return Err(conflict(
-                "invalid queue sequence, count, worker bound, or oldest waiting age",
+            return Err(StoreError::Conflict(
+                "invalid queue sequence, count, worker bound, or oldest waiting age".into(),
             ));
         }
 
@@ -360,15 +369,13 @@ impl ControllerStore {
                     .iter()
                     .any(|old| old.target.instance == worker.target.instance)
             {
-                return Err(conflict(
-                    "queue report includes duplicate or over-capacity worker activity",
+                return Err(StoreError::Conflict(
+                    "queue report includes duplicate or over-capacity worker activity".into(),
                 ));
             }
 
             if !current_target(&tx, &workload, &worker.target)? {
-                return Err(conflict(
-                    "queue report includes a stale worker attempt; inspect current workers before reporting again",
-                ));
+                return Err(StoreError::Conflict("queue report includes a stale worker attempt; inspect current workers before reporting again".into()));
             }
 
             active += u64::from(worker.active);
@@ -378,21 +385,21 @@ impl ControllerStore {
                         && matches!(operation.phase, Phase::Idle | Phase::Retiring { .. })
                 })
             {
-                return Err(conflict(
-                    "idle-acknowledged worker cannot hold or claim more tasks",
+                return Err(StoreError::Conflict(
+                    "idle-acknowledged worker cannot hold or claim more tasks".into(),
                 ));
             }
         }
 
         if active != report.active {
-            return Err(conflict(
-                "queue active count does not equal current worker activity",
+            return Err(StoreError::Conflict(
+                "queue active count does not equal current worker activity".into(),
             ));
         }
 
-        let observer = control
-            .observer
-            .ok_or_else(|| conflict("controller has not started observing this policy"))?;
+        let observer = control.observer.ok_or_else(|| {
+            StoreError::Conflict("controller has not started observing this policy".into())
+        })?;
         state.observation = Some(Observation {
             report: report.clone(),
             received_at: now.clone(),
@@ -421,14 +428,16 @@ impl ControllerStore {
             || current.desired_replicas <= owner.policy.min_replicas
             || !current_target(&tx, &current, target)?
         {
-            return Err(conflict("retirement proposal has stale ownership"));
+            return Err(StoreError::Conflict(
+                "retirement proposal has stale ownership".into(),
+            ));
         }
 
         let Source::Queue {
             idle_timeout_ms, ..
         } = owner.policy.source
         else {
-            return Err(conflict("queue policy changed"));
+            return Err(StoreError::Conflict("queue policy changed".into()));
         };
         let mut state = read(&tx, current.id)?;
         no_barrier(&state)?;
@@ -436,7 +445,7 @@ impl ControllerStore {
             .authority
             .clone()
             .filter(|authority| authority.policy_generation == owner.generation)
-            .ok_or_else(|| conflict("retirement has no current reporter"))?;
+            .ok_or_else(|| StoreError::Conflict("retirement has no current reporter".into()))?;
         state.retirement = Some(Retirement {
             id: RequestId::new(),
             target: target.clone(),
@@ -532,14 +541,14 @@ pub(crate) fn commit_retirement(
     let operation = state
         .retirement
         .as_mut()
-        .ok_or_else(|| conflict("queue scale-down has no idle retirement"))?;
+        .ok_or_else(|| StoreError::Conflict("queue scale-down has no idle retirement".into()))?;
     if operation.phase != Phase::Idle
         || operation.policy_generation != control.generation
         || operation.workload_generation != workload.generation
         || state.authority.as_ref() != Some(&operation.authority)
     {
-        return Err(conflict(
-            "queue scale-down has no current acknowledged idle attempt",
+        return Err(StoreError::Conflict(
+            "queue scale-down has no current acknowledged idle attempt".into(),
         ));
     }
 

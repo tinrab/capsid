@@ -518,8 +518,7 @@ impl Registry<'_> {
         let hash = digest(&serde_json::to_vec(&(replace, &encoded)).map_err(io::Error::other)?);
         let tx = self
             .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(io::Error::other)?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Recheck enrollment after taking the write transaction. Revocation can race
         // the cryptographic preflight, but must never race binding acceptance.
         let actual = match member.role {

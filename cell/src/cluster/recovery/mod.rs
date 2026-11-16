@@ -166,8 +166,7 @@ impl Registry<'_> {
 
         let tx = self
             .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(io::Error::other)?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let role: Option<String> = tx
             .query_row(
                 "SELECT role FROM nodes WHERE id=?1 AND revoked=0",

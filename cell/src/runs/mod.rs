@@ -122,19 +122,16 @@ pub(crate) fn start(
 ) -> Result<RunResponse, Error> {
     if let Some(creation) = store.creation_for_run(request, &run)? {
         if creation.instance.worker != target {
-            return Err(
-                StoreError::Conflict("run request belongs to another worker".into()).into(),
-            );
+            return Err(Error::conflict("run request belongs to another worker"));
         }
         return Ok(RunResponse::Created(Box::new(creation)));
     }
 
     if let Some(intent) = store.run_intent(request)? {
         if intent.run != run || intent.worker != target {
-            return Err(StoreError::Conflict(
-                "run request was already accepted with different creation input".into(),
-            )
-            .into());
+            return Err(Error::conflict(
+                "run request was already accepted with different creation input",
+            ));
         }
         return Ok(RunResponse::Pending(Box::new(intent)));
     }

@@ -87,7 +87,7 @@ pub(crate) fn refresh_admission(
         + volume_jobs::reservations(root, store)?
         + files::reservations(root, store)?;
     let resources = images.reservations()? + helpers;
-    worker.reserve_publications(store.publication_memory_mib().map_err(io::Error::other)?);
+    worker.reserve_publications(store.publication_memory_mib()?);
     worker.reserve_auxiliary(Some(resources));
     Ok(helpers)
 }

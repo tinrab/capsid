@@ -1,4 +1,4 @@
-use std::{io::Error, num::NonZeroU64};
+use std::num::NonZeroU64;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -19,13 +19,14 @@ pub(crate) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), S
             Some(AgentTag {
                 id: id
                     .parse()
-                    .map_err(|_| StoreError::Conflict("invalid worker agent identity".into()))?,
-                generation: NonZeroU64::new(u64::try_from(generation).map_err(Error::other)?)
-                    .ok_or_else(|| {
-                        StoreError::Conflict("invalid worker agent generation".into())
-                    })?,
+                    .map_err(|_| StoreError::Corrupt("worker agent identity"))?,
+                generation: NonZeroU64::new(
+                    u64::try_from(generation)
+                        .map_err(|_| StoreError::Corrupt("worker agent generation"))?,
+                )
+                .ok_or_else(|| StoreError::Corrupt("worker agent generation"))?,
             }),
-            u64::try_from(epoch).map_err(Error::other)?,
+            u64::try_from(epoch).map_err(|_| StoreError::Corrupt("controller epoch"))?,
         )),
         _ => Err(StoreError::Conflict(
             "worker agent history is missing or invalid".into(),
@@ -84,7 +85,9 @@ impl WorkerJournal {
             "UPDATE agent_state SET agent=?1,generation=?2 WHERE id=1",
             params![
                 tag.id.to_string(),
-                i64::try_from(generation.get()).map_err(Error::other)?
+                i64::try_from(generation.get()).map_err(|_| StoreError::Conflict(
+                    "worker agent generation exhausted".into()
+                ))?
             ],
         )?;
         tx.commit()?;
@@ -102,7 +105,7 @@ impl WorkerJournal {
 
         tx.execute(
             "UPDATE agent_state SET controller_epoch=?1 WHERE id=1",
-            [i64::try_from(epoch.get()).map_err(Error::other)?],
+            [i64::try_from(epoch.get()).map_err(|_| StoreError::Corrupt("controller epoch"))?],
         )?;
         tx.commit()?;
         Ok(())

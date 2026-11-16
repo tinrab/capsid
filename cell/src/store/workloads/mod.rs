@@ -125,7 +125,7 @@ pub(crate) fn revision(connection: &Connection, id: RevisionId) -> Result<Revisi
             |row| row.get(0),
         )
         .optional()?
-        .ok_or_else(|| StoreError::Conflict(format!("workload revision not found: {id}")))?;
+        .ok_or_else(|| StoreError::not_found(Resource::Revision, id.to_string()))?;
     Ok(serde_json::from_str(&record)?)
 }
 
@@ -537,8 +537,7 @@ pub(crate) fn deploy_with_source(
     spec: Spec,
     source: Option<&RunSource>,
 ) -> Result<Workload, StoreError> {
-    spec.validate()
-        .map_err(|error| StoreError::Conflict(error.to_string()))?;
+    spec.validate()?;
     if let Some(old) = request(tx, id)? {
         return match old {
             Request::Deploy {

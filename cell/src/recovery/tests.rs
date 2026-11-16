@@ -75,9 +75,8 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> io::Resu
         observed: crate::domain::ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
     };
-    let mut worker =
-        crate::store::WorkerJournal::open(&root.path().worker_db()).map_err(io::Error::other)?;
-    worker.save(&record).map_err(io::Error::other)?;
+    let mut worker = crate::store::WorkerJournal::open(&root.path().worker_db())?;
+    worker.save(&record)?;
     let database_before = fs::read(root.path().worker_db())?;
     let wal_before = fs::read(root.path().join("worker.db-wal"))?;
     assert!(check_worker_history(root.path()).is_err());
@@ -147,29 +146,24 @@ fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> io::Resu
 #[test]
 fn test_the_current_attempt_need_not_already_be_in_history() -> io::Result<()> {
     let root = node()?;
-    let mut controller = crate::store::ControllerStore::open(&root.path().controller_db())
-        .map_err(io::Error::other)?;
+    let mut controller = crate::store::ControllerStore::open(&root.path().controller_db())?;
     let spec: crate::domain::InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"example","image":"image","argv":["/app"],"env":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))
     .map_err(io::Error::other)?;
     let instance = controller
-        .create(crate::domain::RequestId::new(), spec)
-        .map_err(io::Error::other)?
+        .create(crate::domain::RequestId::new(), spec)?
         .instance;
-    let mut worker =
-        crate::store::WorkerJournal::open(&root.path().worker_db()).map_err(io::Error::other)?;
-    worker
-        .save(&WorkerRecord {
-            instance: instance.id,
-            attempt: instance.attempt,
-            host_boot_id: host::boot_id()?,
-            supervisor: None,
-            observed: crate::domain::ObservedState::Stopped { outcome: None },
-            cleanup: CleanupState::TerminationConfirmed,
-        })
-        .map_err(io::Error::other)?;
+    let mut worker = crate::store::WorkerJournal::open(&root.path().worker_db())?;
+    worker.save(&WorkerRecord {
+        instance: instance.id,
+        attempt: instance.attempt,
+        host_boot_id: host::boot_id()?,
+        supervisor: None,
+        observed: crate::domain::ObservedState::Stopped { outcome: None },
+        cleanup: CleanupState::TerminationConfirmed,
+    })?;
     assert!(inspect(root.path())?.quiescent);
     check_worker_history(root.path())?;
     Ok(())
@@ -178,7 +172,7 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> io::Result<()> {
 #[test]
 fn test_a_new_node_does_not_require_an_existing_worker_database() -> io::Result<()> {
     let root = tempfile::tempdir()?;
-    crate::store::ControllerStore::open(&root.path().controller_db()).map_err(io::Error::other)?;
+    crate::store::ControllerStore::open(&root.path().controller_db())?;
     check_worker_history(root.path())?;
     assert!(!root.path().worker_db().exists());
     Ok(())

@@ -120,7 +120,7 @@ impl Actor {
                     &self.management,
                 )
                 .and_then(|_| {
-                    let all = self.store.list().map_err(io::Error::other)?;
+                    let all = self.store.list()?;
                     self.worker.configure_peer_profile(&config, &all)
                 });
                 let _ = reply.send(result);
@@ -318,7 +318,7 @@ impl Actor {
                 "image reconciliation",
                 store
                     .list()
-                    .map_err(io::Error::other)
+                    .map_err(io::Error::from)
                     .and_then(|instances| worker.reservations(&instances, None))
                     .and_then(|applications| {
                         images.reconcile(

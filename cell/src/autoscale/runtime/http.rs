@@ -17,12 +17,7 @@ pub(crate) fn observe(
     now: &BootTime,
 ) -> io::Result<Option<u16>> {
     let targets = super::ready_targets(store, workload)?;
-    if workload.desired_replicas == 0
-        && !store
-            .workload_instances(workload.id)
-            .map_err(io::Error::other)?
-            .is_empty()
-    {
+    if workload.desired_replicas == 0 && !store.workload_instances(workload.id)?.is_empty() {
         return Err(io::Error::other(
             "waiting for owned HTTP worker termination and disk cleanup",
         ));

@@ -89,8 +89,7 @@ pub(crate) fn load_membership_as(root: &Path, role: Role) -> io::Result<Membersh
         member.cluster.id,
         &digest(member.cluster.ca_certificate.as_bytes()),
         role,
-    )
-    .map_err(io::Error::other)?;
+    )?;
     Ok(member)
 }
 
@@ -254,14 +253,13 @@ fn prepare_enrollment(
         }
     }
 
-    crate::store::check_controller_binding(root).map_err(io::Error::other)?;
+    crate::store::check_controller_binding(root)?;
     crate::store::check_enrollment_state(
         root,
         grant.cluster.id,
         &digest(grant.cluster.ca_certificate.as_bytes()),
         role,
-    )
-    .map_err(io::Error::other)?;
+    )?;
 
     let pending_path = root.enrollment_pending();
     if present(&pending_path)? {
@@ -364,20 +362,18 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
         }
     }
 
-    crate::store::check_controller_binding(&root).map_err(io::Error::other)?;
-    let mut journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
-    if !journal.list().map_err(io::Error::other)?.is_empty() {
+    crate::store::check_controller_binding(&root)?;
+    let mut journal = WorkerJournal::open(&root.worker_db())?;
+    if !journal.list()?.is_empty() {
         return Err(io::Error::other("worker execution journal is not empty"));
     }
 
-    let node = journal.node_id().map_err(io::Error::other)?;
-    journal
-        .join_cluster(
-            grant.cluster.id,
-            &digest(grant.cluster.ca_certificate.as_bytes()),
-            role,
-        )
-        .map_err(io::Error::other)?;
+    let node = journal.node_id()?;
+    journal.join_cluster(
+        grant.cluster.id,
+        &digest(grant.cluster.ca_certificate.as_bytes()),
+        role,
+    )?;
     drop(journal);
     let pending_path = root.enrollment_pending();
     let mut pending = if present(&pending_path)? {

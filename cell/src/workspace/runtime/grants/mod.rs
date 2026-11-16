@@ -110,14 +110,12 @@ impl Jobs {
             job.task.abort();
             let result = result.and_then(|result| apply(store, &job.work, result));
             if let Err(error) = &result {
-                store
-                    .block_workspace_attachment(
-                        id,
-                        job.work.attachment.execution.id,
-                        job.work.attachment.execution.grant,
-                        error.to_string(),
-                    )
-                    .map_err(io::Error::other)?;
+                store.block_workspace_attachment(
+                    id,
+                    job.work.attachment.execution.id,
+                    job.work.attachment.execution.grant,
+                    error.to_string(),
+                )?;
             }
 
             self.next.insert(
@@ -131,16 +129,12 @@ impl Jobs {
             );
         }
 
-        let values = store
-            .reconciling_workspace_attachments()
-            .map_err(io::Error::other)?;
+        let values = store.reconciling_workspace_attachments()?;
         // Old attempts remain pinned until these facts are captured. Guest exit
         // status and lost worker contact never substitute for this proof.
         let mut checked = BTreeSet::new();
         for value in &values {
-            let workspace = store
-                .workspace(&value.workspace.to_string())
-                .map_err(io::Error::other)?;
+            let workspace = store.workspace(&value.workspace.to_string())?;
             let mut endpoints = Vec::new();
             if value.execution.mount != MountState::Detached {
                 endpoints.push((value.instance, value.execution.attempt));
@@ -154,29 +148,19 @@ impl Jobs {
                     continue;
                 }
 
-                let mut instance = store.get(&id.to_string()).map_err(io::Error::other)?;
+                let mut instance = store.get(&id.to_string())?;
                 if instance.worker.is_none() {
                     instance.attempt = attempt;
                     if worker.instance_terminated(&instance)? {
-                        store
-                            .observe_workspace_termination(id, attempt)
-                            .map_err(io::Error::other)?;
+                        store.observe_workspace_termination(id, attempt)?;
                     }
-                } else if instance.attempt == attempt
-                    && store
-                        .remote_restart_ready(&instance)
-                        .map_err(io::Error::other)?
-                {
-                    store
-                        .observe_workspace_termination(id, attempt)
-                        .map_err(io::Error::other)?;
+                } else if instance.attempt == attempt && store.remote_restart_ready(&instance)? {
+                    store.observe_workspace_termination(id, attempt)?;
                 }
             }
         }
 
-        let values = store
-            .reconciling_workspace_attachments()
-            .map_err(io::Error::other)?;
+        let values = store.reconciling_workspace_attachments()?;
         let retained: BTreeSet<_> = values.iter().map(|value| value.id).collect();
         self.next.retain(|id, _| retained.contains(id));
         if values.is_empty() {
@@ -192,18 +176,10 @@ impl Jobs {
                 }
 
                 let position = (start + index) % values.len();
-                let mut value = store
-                    .workspace_attachment(values[position].id)
-                    .map_err(io::Error::other)?;
-                let workspace = store
-                    .workspace(&value.workspace.to_string())
-                    .map_err(io::Error::other)?;
-                let client = store
-                    .get(&value.instance.to_string())
-                    .map_err(io::Error::other)?;
-                let storage = store
-                    .get(&workspace.storage.to_string())
-                    .map_err(io::Error::other)?;
+                let mut value = store.workspace_attachment(values[position].id)?;
+                let workspace = store.workspace(&value.workspace.to_string())?;
+                let client = store.get(&value.instance.to_string())?;
+                let storage = store.get(&workspace.storage.to_string())?;
                 let changed = client.attempt != value.execution.attempt
                     || client.desired != DesiredState::Running
                     || matches!(
@@ -237,13 +213,9 @@ impl Jobs {
                         Grant::Revoked | Grant::Revoking { .. }
                     )
                 {
-                    store
-                        .begin_workspace_revocation(value.id, value.execution.id)
-                        .map_err(io::Error::other)?;
+                    store.begin_workspace_revocation(value.id, value.execution.id)?;
                     self.next.remove(&value.id);
-                    value = store
-                        .workspace_attachment(value.id)
-                        .map_err(io::Error::other)?;
+                    value = store.workspace_attachment(value.id)?;
                 }
 
                 if value.execution.grant == Grant::Revoked
@@ -251,23 +223,20 @@ impl Jobs {
                     && value.intent == Intent::Attached
                     && running(&client)
                 {
-                    if store
-                        .renew_workspace_execution(value.id, value.execution.id, client.attempt)
-                        .map_err(io::Error::other)?
-                    {
+                    if store.renew_workspace_execution(
+                        value.id,
+                        value.execution.id,
+                        client.attempt,
+                    )? {
                         self.next.remove(&value.id);
-                        value = store
-                            .workspace_attachment(value.id)
-                            .map_err(io::Error::other)?;
+                        value = store.workspace_attachment(value.id)?;
                     } else {
-                        store
-                            .block_workspace_attachment(
-                                value.id,
-                                value.execution.id,
-                                Grant::Revoked,
-                                "waiting for workspace writer admission".into(),
-                            )
-                            .map_err(io::Error::other)?;
+                        store.block_workspace_attachment(
+                            value.id,
+                            value.execution.id,
+                            Grant::Revoked,
+                            "waiting for workspace writer admission".into(),
+                        )?;
                     }
                 }
 
@@ -295,29 +264,26 @@ impl Jobs {
                 let route = match select_route(root, store, &storage) {
                     Ok(route) => route,
                     Err(error) => {
-                        store
-                            .block_workspace_attachment(
-                                value.id,
-                                value.execution.id,
-                                value.execution.grant,
-                                error.to_string(),
-                            )
-                            .map_err(io::Error::other)?;
+                        store.block_workspace_attachment(
+                            value.id,
+                            value.execution.id,
+                            value.execution.grant,
+                            error.to_string(),
+                        )?;
                         self.next.insert(value.id, Instant::now() + RETRY_DELAY);
                         continue;
                     }
                 };
                 if value.execution.grant == Grant::Reserved {
-                    if !store
-                        .begin_workspace_grant(value.id, value.execution.id, storage.attempt)
-                        .map_err(io::Error::other)?
-                    {
+                    if !store.begin_workspace_grant(
+                        value.id,
+                        value.execution.id,
+                        storage.attempt,
+                    )? {
                         continue;
                     }
 
-                    value = store
-                        .workspace_attachment(value.id)
-                        .map_err(io::Error::other)?;
+                    value = store.workspace_attachment(value.id)?;
                 }
 
                 let Some(issued_storage_attempt) = issued(value.execution.grant) else {
@@ -416,29 +382,23 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> io:
     };
     match grant.state {
         StorageGrantState::Revoked => {
-            store
-                .observe_workspace_grant(
-                    work.attachment.id,
-                    work.attachment.execution.id,
-                    work.issued_storage_attempt,
-                    true,
-                )
-                .map_err(io::Error::other)?;
+            store.observe_workspace_grant(
+                work.attachment.id,
+                work.attachment.execution.id,
+                work.issued_storage_attempt,
+                true,
+            )?;
         }
         StorageGrantState::Revoking => {
-            store
-                .begin_workspace_revocation(work.attachment.id, work.attachment.execution.id)
-                .map_err(io::Error::other)?;
+            store.begin_workspace_revocation(work.attachment.id, work.attachment.execution.id)?;
         }
         StorageGrantState::Active if matches!(work.action, Action::Grant) => {
-            store
-                .observe_workspace_grant(
-                    work.attachment.id,
-                    work.attachment.execution.id,
-                    work.issued_storage_attempt,
-                    false,
-                )
-                .map_err(io::Error::other)?;
+            store.observe_workspace_grant(
+                work.attachment.id,
+                work.attachment.execution.id,
+                work.issued_storage_attempt,
+                false,
+            )?;
         }
         StorageGrantState::Active if matches!(work.action, Action::Inspect) => {}
         _ => {

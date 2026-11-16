@@ -177,9 +177,8 @@ impl Source {
         let root = self.root.clone();
         let selected = instance.clone();
         let (command, membership) = tokio::task::spawn_blocking(move || {
-            let command = WorkerJournal::open(&root.worker_db())
-                .map_err(io::Error::other)?
-                .accepted_execution_command(&selected)?;
+            let command =
+                WorkerJournal::open(&root.worker_db())?.accepted_execution_command(&selected)?;
             let membership = super::worker::load_membership(&root)?;
             Ok::<_, io::Error>((command, membership))
         })
@@ -210,9 +209,7 @@ impl Source {
         let root = self.root.clone();
         let selected = instance.clone();
         let current = tokio::task::spawn_blocking(move || {
-            WorkerJournal::open(&root.worker_db())
-                .map_err(io::Error::other)?
-                .accepted_execution_command(&selected)
+            WorkerJournal::open(&root.worker_db())?.accepted_execution_command(&selected)
         })
         .await
         .map_err(io::Error::other)??;

@@ -42,10 +42,8 @@ impl Runtime {
 
         self.last_poll = Some(Instant::now());
         let now = host::boot_time()?;
-        store
-            .reconcile_queue_retirements(&now)
-            .map_err(io::Error::other)?;
-        for control in store.autoscale_controls().map_err(io::Error::other)? {
+        store.reconcile_queue_retirements(&now)?;
+        for control in store.autoscale_controls()? {
             if let Err(error) = self.one(root, store, control, &now) {
                 eprintln!("service autoscaling: {error}");
             }
@@ -60,9 +58,7 @@ impl Runtime {
         mut control: Control,
         now: &BootTime,
     ) -> io::Result<()> {
-        let workload = store
-            .workload(&control.workload.to_string())
-            .map_err(io::Error::other)?;
+        let workload = store.workload(&control.workload.to_string())?;
         if control.observer != Some(self.observer) {
             control.observer = Some(self.observer);
             control.observer_started = Some(now.clone());
@@ -110,9 +106,7 @@ impl Runtime {
                 }
             }
         };
-        store
-            .observe_autoscale(workload.generation, control, target, now)
-            .map_err(io::Error::other)?;
+        store.observe_autoscale(workload.generation, control, target, now)?;
         Ok(())
     }
 }
@@ -195,18 +189,13 @@ fn ready_targets(
                     .map_or(String::new(), |reason| format!(": {reason}"))
             )));
         };
-        let instance = store.get(&instance.to_string()).map_err(io::Error::other)?;
+        let instance = store.get(&instance.to_string())?;
         if instance.desired != DesiredState::Running {
-            return Err(io::Error::other(
-                if store
-                    .manually_stopped(&instance)
-                    .map_err(io::Error::other)?
-                {
-                    "replica is manually suspended; explicit start is required"
-                } else {
-                    "waiting for replica execution ownership"
-                },
-            ));
+            return Err(io::Error::other(if store.manually_stopped(&instance)? {
+                "replica is manually suspended; explicit start is required"
+            } else {
+                "waiting for replica execution ownership"
+            }));
         }
 
         if !matches!(instance.observed, ObservedState::Running { application_ready, .. } if application_ready || instance.spec.process.readiness.is_none())

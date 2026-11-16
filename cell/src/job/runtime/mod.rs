@@ -209,7 +209,7 @@ fn poll_at(
             next.attempts = next
                 .attempts
                 .checked_add(1)
-                .ok_or_else(|| StoreError::Conflict("job attempt counter exhausted".into()))?;
+                .ok_or_else(|| Error::conflict("job attempt counter exhausted"))?;
             next.state = if let Some(loss) = loss {
                 next.unavailability = Some(Uncertainty {
                     attempt: *attempt,

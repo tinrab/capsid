@@ -640,9 +640,9 @@ where
 }
 
 fn guest(root: &Path, grant: &Grant) -> io::Result<UnixStream> {
-    let journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
+    let journal = WorkerJournal::open(&root.worker_db())?;
     let instance = journal.execution_instance(grant.instance)?;
-    if journal.node_id().map_err(io::Error::other)? != grant.node
+    if journal.node_id()? != grant.node
         || instance.attempt != grant.attempt
         || instance.publisher != Some(grant.workload)
         || instance.desired != DesiredState::Running

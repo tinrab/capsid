@@ -1,4 +1,4 @@
-use std::{collections::HashSet, io, num::NonZeroU64};
+use std::{collections::HashSet, num::NonZeroU64};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -524,40 +524,36 @@ pub(crate) struct Local {
 pub(crate) fn locals(
     connection: &Connection,
     instance: Option<InstanceId>,
-) -> io::Result<Vec<Local>> {
+) -> Result<Vec<Local>, StoreError> {
     connection
         .prepare(
             "SELECT record FROM execution_management WHERE ?1 IS NULL OR instance=?1
         ORDER BY rowid",
-        )
-        .map_err(io::Error::other)?
+        )?
         .query_map([instance.map(|id| id.to_string())], |row| {
             row.get::<_, String>(0)
-        })
-        .map_err(io::Error::other)?
-        .map(|row| serde_json::from_str(&row.map_err(io::Error::other)?).map_err(io::Error::from))
+        })?
+        .map(|row| serde_json::from_str(&row?).map_err(StoreError::from))
         .collect()
 }
 
-pub(crate) fn save_local(connection: &Connection, value: &Local) -> io::Result<()> {
-    connection
-        .execute(
-            "INSERT INTO execution_management VALUES(?1,?2,?3) ON CONFLICT(id) DO
+pub(crate) fn save_local(connection: &Connection, value: &Local) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO execution_management VALUES(?1,?2,?3) ON CONFLICT(id) DO
         UPDATE SET record=excluded.record",
-            params![
-                value.intent.id.to_string(),
-                value.intent.instance.to_string(),
-                serde_json::to_string(value)?
-            ],
-        )
-        .map_err(io::Error::other)?;
+        params![
+            value.intent.id.to_string(),
+            value.intent.instance.to_string(),
+            serde_json::to_string(value)?
+        ],
+    )?;
     Ok(())
 }
 
 pub(crate) fn worker_observations(
     connection: &Connection,
     instance: InstanceId,
-) -> io::Result<Vec<Observation>> {
+) -> Result<Vec<Observation>, StoreError> {
     Ok(locals(connection, Some(instance))?
         .into_iter()
         .map(|value| Observation {
@@ -567,9 +563,9 @@ pub(crate) fn worker_observations(
         .collect())
 }
 
-pub(crate) fn accept(connection: &Connection, command: &Command) -> io::Result<()> {
+pub(crate) fn accept(connection: &Connection, command: &Command) -> Result<(), StoreError> {
     let parent = &command.instance;
-    let fail = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message);
+    let fail = |message: &'static str| StoreError::invalid(message);
     let previous = locals(connection, Some(parent.id))?;
     let mut ids = HashSet::new();
     if command.management.len() > protocol::CAPACITY {
@@ -598,15 +594,14 @@ pub(crate) fn accept(connection: &Connection, command: &Command) -> io::Result<(
         } else {
             let collision:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM execution_attempts WHERE attempt=?1)
                 OR EXISTS(SELECT 1 FROM attempts WHERE id=?1) OR EXISTS(SELECT 1 FROM execution_retired_attempts WHERE attempt=?1)
-                OR EXISTS(SELECT 1 FROM execution_management WHERE id=?1)", [incoming.id.to_string()],|row|row.get(0)).map_err(io::Error::other)?;
+                OR EXISTS(SELECT 1 FROM execution_management WHERE id=?1)", [incoming.id.to_string()],|row|row.get(0))?;
             let proof: Option<String> = connection
                 .query_row(
                     "SELECT record FROM attempts WHERE id=?1",
                     [incoming.source_attempt.to_string()],
                     |row| row.get(0),
                 )
-                .optional()
-                .map_err(io::Error::other)?;
+                .optional()?;
             let proof: Option<WorkerRecord> =
                 proof.map(|row| serde_json::from_str(&row)).transpose()?;
             if collision
@@ -646,10 +641,7 @@ pub(crate) fn accept(connection: &Connection, command: &Command) -> io::Result<(
         .saturating_add(added)
         > protocol::CAPACITY
     {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "worker management capacity is full",
-        ));
+        return Err(StoreError::Busy("worker management capacity is full"));
     }
 
     let live = command
@@ -674,18 +666,14 @@ pub(crate) fn accept(connection: &Connection, command: &Command) -> io::Result<(
                 ));
             }
 
-            connection
-                .execute(
-                    "INSERT OR IGNORE INTO execution_retired_attempts VALUES(?1,?2)",
-                    params![old.intent.id.to_string(), parent.id.to_string()],
-                )
-                .map_err(io::Error::other)?;
-            connection
-                .execute(
-                    "DELETE FROM execution_management WHERE id=?1",
-                    [old.intent.id.to_string()],
-                )
-                .map_err(io::Error::other)?;
+            connection.execute(
+                "INSERT OR IGNORE INTO execution_retired_attempts VALUES(?1,?2)",
+                params![old.intent.id.to_string(), parent.id.to_string()],
+            )?;
+            connection.execute(
+                "DELETE FROM execution_management WHERE id=?1",
+                [old.intent.id.to_string()],
+            )?;
         }
     }
 
@@ -707,7 +695,7 @@ pub(crate) fn accept(connection: &Connection, command: &Command) -> io::Result<(
     Ok(())
 }
 
-pub(crate) fn confirmed(connection: &Connection, instance: InstanceId) -> io::Result<()> {
+pub(crate) fn confirmed(connection: &Connection, instance: InstanceId) -> Result<(), StoreError> {
     for mut value in locals(connection, Some(instance))? {
         value.confirmed = true;
         save_local(connection, &value)?;
@@ -716,20 +704,17 @@ pub(crate) fn confirmed(connection: &Connection, instance: InstanceId) -> io::Re
 }
 
 impl WorkerJournal {
-    pub(crate) fn start_management(&mut self, id: AttemptId) -> io::Result<()> {
+    pub(crate) fn start_management(&mut self, id: AttemptId) -> Result<(), StoreError> {
         let tx = self
             .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(io::Error::other)?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut local = locals(&tx, None)?
             .into_iter()
             .find(|local| local.intent.id == id)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "management intent not found")
-            })?;
+            .ok_or_else(|| StoreError::not_found(Resource::ManagementIntent, id.to_string()))?;
         if local.state.terminated() {
-            return Err(io::Error::other(
-                "terminated management identity cannot launch",
+            return Err(StoreError::Conflict(
+                "terminated management identity cannot launch".into(),
             ));
         }
 
@@ -739,29 +724,29 @@ impl WorkerJournal {
 
         local.started = true;
         save_local(&tx, &local)?;
-        tx.commit().map_err(io::Error::other)
+        Ok(tx.commit()?)
     }
 
-    pub(crate) fn management_started(&self, id: AttemptId) -> io::Result<bool> {
+    pub(crate) fn management_started(&self, id: AttemptId) -> Result<bool, StoreError> {
         locals(&self.connection, None)?
             .into_iter()
             .find(|local| local.intent.id == id)
             .map(|local| local.started)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "management intent not found"))
+            .ok_or_else(|| StoreError::not_found(Resource::ManagementIntent, id.to_string()))
     }
 
     pub(crate) fn management_receipt(
         &self,
         id: AttemptId,
-    ) -> io::Result<Option<cell_protocol::copy::Receipt>> {
+    ) -> Result<Option<cell_protocol::copy::Receipt>, StoreError> {
         locals(&self.connection, None)?
             .into_iter()
             .find(|local| local.intent.id == id)
             .map(|local| local.receipt)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "management intent not found"))
+            .ok_or_else(|| StoreError::not_found(Resource::ManagementIntent, id.to_string()))
     }
 
-    pub fn management_intents(&self) -> io::Result<Vec<Intent>> {
+    pub fn management_intents(&self) -> Result<Vec<Intent>, StoreError> {
         Ok(locals(&self.connection, None)?
             .into_iter()
             .map(|local| local.intent)
@@ -772,17 +757,14 @@ impl WorkerJournal {
         &mut self,
         id: AttemptId,
         receipt: &cell_protocol::copy::Receipt,
-    ) -> io::Result<()> {
+    ) -> Result<(), StoreError> {
         let tx = self
             .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(io::Error::other)?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut local = locals(&tx, None)?
             .into_iter()
             .find(|local| local.intent.id == id)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "management intent not found")
-            })?;
+            .ok_or_else(|| StoreError::not_found(Resource::ManagementIntent, id.to_string()))?;
         Observation {
             id,
             state: State::Terminated {
@@ -801,35 +783,32 @@ impl WorkerJournal {
                 .as_ref()
                 .is_some_and(|original| original != receipt)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
+            return Err(StoreError::invalid(
                 "management receipt is already final or differs",
             ));
         }
 
         local.receipt = Some(receipt.clone());
         save_local(&tx, &local)?;
-        tx.commit().map_err(io::Error::other)
+        Ok(tx.commit()?)
     }
 
-    pub fn observe_management(&mut self, observation: &Observation) -> io::Result<()> {
+    pub fn observe_management(&mut self, observation: &Observation) -> Result<(), StoreError> {
         let tx = self
             .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(io::Error::other)?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut local = locals(&tx, None)?
             .into_iter()
             .find(|local| local.intent.id == observation.id)
             .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "management intent not found")
+                StoreError::not_found(Resource::ManagementIntent, observation.id.to_string())
             })?;
         observation.validate(&local.intent)?;
         if !local.state.advances(&observation.state)
             || observation.state.terminated()
                 && observation.state.receipt() != local.receipt.as_ref()
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
+            return Err(StoreError::invalid(
                 "management fact regresses or changes the saved receipt",
             ));
         }
@@ -844,21 +823,24 @@ impl WorkerJournal {
         let mut parent = super::execution::intent(&tx, local.intent.instance)?;
         parent.observation = super::execution::next(parent.observation)?;
         super::execution::save(&tx, &parent)?;
-        tx.commit().map_err(io::Error::other)
+        Ok(tx.commit()?)
     }
 
-    pub fn management_confirmed(&self, id: AttemptId) -> io::Result<bool> {
+    pub fn management_confirmed(&self, id: AttemptId) -> Result<bool, StoreError> {
         Ok(locals(&self.connection, None)?
             .into_iter()
             .find(|local| local.intent.id == id)
             .is_some_and(|local| local.confirmed && local.state.terminated()))
     }
 
-    pub fn management_observations(&self, instance: InstanceId) -> io::Result<Vec<Observation>> {
+    pub fn management_observations(
+        &self,
+        instance: InstanceId,
+    ) -> Result<Vec<Observation>, StoreError> {
         worker_observations(&self.connection, instance)
     }
 
-    pub fn management_busy(&self, instance: InstanceId) -> io::Result<bool> {
+    pub fn management_busy(&self, instance: InstanceId) -> Result<bool, StoreError> {
         Ok(locals(&self.connection, Some(instance))?
             .iter()
             .any(|value| !value.state.terminated()))

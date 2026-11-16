@@ -230,10 +230,7 @@ impl Worker {
                         .ok_or_else(|| {
                             io::Error::other("restricted gateway authority endpoint is unavailable")
                         })?,
-                    handle: store.launch_egress_grant(
-                        instance,
-                        self.journal.node_id().map_err(io::Error::other)?,
-                    )?,
+                    handle: store.launch_egress_grant(instance, self.journal.node_id()?)?,
                 })
             } else {
                 None

@@ -85,23 +85,19 @@ impl Jobs {
                 .and_then(|status| apply(store, &job.work, status));
             job.task.abort();
             if let Err(error) = result {
-                store
-                    .block_workspace_attachment(
-                        id,
-                        job.work.attachment.execution.id,
-                        job.work.attachment.execution.grant,
-                        error.to_string(),
-                    )
-                    .map_err(io::Error::other)?;
+                store.block_workspace_attachment(
+                    id,
+                    job.work.attachment.execution.id,
+                    job.work.attachment.execution.grant,
+                    error.to_string(),
+                )?;
             }
 
             self.next
                 .insert(id, Instant::now() + Duration::from_millis(500));
         }
 
-        let values = store
-            .reconciling_workspace_attachments()
-            .map_err(io::Error::other)?;
+        let values = store.reconciling_workspace_attachments()?;
         self.next
             .retain(|id, _| values.iter().any(|value| value.id == *id));
         if values.is_empty() {
@@ -115,9 +111,7 @@ impl Jobs {
             }
 
             let position = (start + index) % values.len();
-            let value = store
-                .workspace_attachment(values[position].id)
-                .map_err(io::Error::other)?;
+            let value = store.workspace_attachment(values[position].id)?;
             if self.pending.contains_key(&value.id)
                 || self
                     .next
@@ -132,9 +126,7 @@ impl Jobs {
                 continue;
             }
 
-            let instance = store
-                .get(&value.instance.to_string())
-                .map_err(io::Error::other)?;
+            let instance = store.get(&value.instance.to_string())?;
             if instance.attempt != value.execution.attempt
                 || instance.desired != DesiredState::Running
                 || !crate::workspace::client_ready(&instance)
@@ -144,15 +136,13 @@ impl Jobs {
 
             let action = if value.execution.grant == Grant::Revoked {
                 if value.execution.mount == MountState::Pending {
-                    store
-                        .observe_workspace_mount(
-                            value.id,
-                            value.execution.id,
-                            value.execution.attempt,
-                            MountState::Detached,
-                            None,
-                        )
-                        .map_err(io::Error::other)?;
+                    store.observe_workspace_mount(
+                        value.id,
+                        value.execution.id,
+                        value.execution.attempt,
+                        MountState::Detached,
+                        None,
+                    )?;
                     continue;
                 }
                 Action::Unmount { force: true }
@@ -164,15 +154,13 @@ impl Jobs {
                 }
             ) {
                 if value.execution.mount == MountState::Pending {
-                    store
-                        .observe_workspace_mount(
-                            value.id,
-                            value.execution.id,
-                            value.execution.attempt,
-                            MountState::Detached,
-                            None,
-                        )
-                        .map_err(io::Error::other)?;
+                    store.observe_workspace_mount(
+                        value.id,
+                        value.execution.id,
+                        value.execution.attempt,
+                        MountState::Detached,
+                        None,
+                    )?;
                     continue;
                 }
                 Action::Unmount { force: false }
@@ -197,14 +185,12 @@ impl Jobs {
                     attachments::check(store, &target, attachments::Access::WorkspaceClient)
                         .and_then(|()| data::require_worker(root, node))
                 {
-                    store
-                        .block_workspace_attachment(
-                            value.id,
-                            value.execution.id,
-                            value.execution.grant,
-                            error.to_string(),
-                        )
-                        .map_err(io::Error::other)?;
+                    store.block_workspace_attachment(
+                        value.id,
+                        value.execution.id,
+                        value.execution.grant,
+                        error.to_string(),
+                    )?;
                     continue;
                 }
                 Route::Remote(target)
@@ -212,14 +198,12 @@ impl Jobs {
                 match storage::execution_endpoint(root, &instance) {
                     Ok((socket, _)) => Route::Local(socket),
                     Err(error) => {
-                        store
-                            .block_workspace_attachment(
-                                value.id,
-                                value.execution.id,
-                                value.execution.grant,
-                                error.to_string(),
-                            )
-                            .map_err(io::Error::other)?;
+                        store.block_workspace_attachment(
+                            value.id,
+                            value.execution.id,
+                            value.execution.grant,
+                            error.to_string(),
+                        )?;
                         continue;
                     }
                 }
@@ -405,9 +389,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
 fn apply(store: &mut ControllerStore, work: &Work, observation: Observation) -> io::Result<()> {
     let status = match observation {
         Observation::Capable => {
-            store
-                .begin_workspace_mount(work.attachment.id, work.attachment.execution.id)
-                .map_err(io::Error::other)?;
+            store.begin_workspace_mount(work.attachment.id, work.attachment.execution.id)?;
             return Ok(());
         }
         Observation::Mount(status) => status,
@@ -426,14 +408,12 @@ fn apply(store: &mut ControllerStore, work: &Work, observation: Observation) -> 
         workspace::MountState::Failed => MountState::Failed,
         workspace::MountState::Detached => MountState::Detached,
     };
-    store
-        .observe_workspace_mount(
-            work.attachment.id,
-            work.attachment.execution.id,
-            work.attachment.execution.attempt,
-            state,
-            status.message,
-        )
-        .map_err(io::Error::other)?;
+    store.observe_workspace_mount(
+        work.attachment.id,
+        work.attachment.execution.id,
+        work.attachment.execution.attempt,
+        state,
+        status.message,
+    )?;
     Ok(())
 }

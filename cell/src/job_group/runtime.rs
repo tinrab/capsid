@@ -2,7 +2,7 @@ use crate::{
     domain::ObservedState,
     error::Error,
     host,
-    store::{ControllerStore, StoreError, job_groups::Observation},
+    store::{ControllerStore, job_groups::Observation},
     worker::Worker,
     workload::Lifecycle,
 };
@@ -21,11 +21,11 @@ pub(crate) fn poll(worker: &Worker, store: &mut ControllerStore) -> Result<(), E
             &workload.id.to_string(),
             workload
                 .job
-                .ok_or_else(|| StoreError::Conflict("group member is not a finite job".into()))?,
+                .ok_or_else(|| Error::conflict("group member is not a finite job"))?,
         )?;
         let replica = workload
             .job_replica()
-            .ok_or_else(|| StoreError::Conflict("group member lost its allocation".into()))?;
+            .ok_or_else(|| Error::conflict("group member lost its allocation"))?;
         let instance = store
             .creation(replica.run_request)?
             .map(|creation| creation.instance);

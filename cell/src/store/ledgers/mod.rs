@@ -1,5 +1,3 @@
-use std::io::{self, ErrorKind};
-
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,7 +22,7 @@ pub(crate) fn events_name(workload: &str) -> String {
 }
 
 pub(crate) fn ensure_events(connection: &Connection, name: &str) -> Result<(), StoreError> {
-    validate_name(name).map_err(|error| StoreError::Conflict(error.to_string()))?;
+    validate_name(name)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name=?1)",
         [name],
@@ -193,10 +191,6 @@ fn save_receipt(
     Ok(())
 }
 
-fn denied(message: &str) -> StoreError {
-    StoreError::Io(io::Error::new(ErrorKind::PermissionDenied, message))
-}
-
 fn reused() -> StoreError {
     StoreError::Conflict("ledger request ID was already used with different input".into())
 }
@@ -242,8 +236,7 @@ fn input_digest(request: &AppendRequest, data: &[u8]) -> String {
 
 impl ControllerStore {
     pub fn create_ledger(&mut self, request: RequestId, spec: Spec) -> Result<Ledger, StoreError> {
-        spec.validate()
-            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+        spec.validate()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -471,7 +464,7 @@ impl ControllerStore {
             .ledgers
             .iter()
             .find(|binding| binding.ledger == Some(ledger))
-            .ok_or_else(|| denied("sandbox does not bind this ledger"))?;
+            .ok_or_else(|| StoreError::Denied("sandbox does not bind this ledger".into()))?;
         let writer = Writer::Attempt {
             instance: instance.id,
             attempt: instance.attempt,
@@ -479,7 +472,7 @@ impl ControllerStore {
         match operation {
             LedgerOperation::Append(append) => {
                 if binding.access != Access::Append {
-                    return Err(denied("ledger binding is read-only"));
+                    return Err(StoreError::Denied("ledger binding is read-only".into()));
                 }
                 self.append_ledger(ledger, writer, append, now_millis)
                     .map(LedgerReply::Appended)
@@ -489,14 +482,14 @@ impl ControllerStore {
             }
             LedgerOperation::Snapshot(snapshot) => {
                 if binding.access != Access::Append {
-                    return Err(denied("ledger binding is read-only"));
+                    return Err(StoreError::Denied("ledger binding is read-only".into()));
                 }
                 self.snapshot_ledger(ledger, writer, snapshot, now_millis)
                     .map(LedgerReply::Snapshot)
             }
             LedgerOperation::Lease(lease) => {
                 if binding.access != Access::Append {
-                    return Err(denied("ledger binding is read-only"));
+                    return Err(StoreError::Denied("ledger binding is read-only".into()));
                 }
                 self.lease_ledger(ledger, writer, *lease, now_millis)
                     .map(LedgerReply::Lease)
@@ -731,7 +724,7 @@ fn holds(connection: &Connection, holder: Writer) -> Result<bool, StoreError> {
 }
 
 pub(crate) fn pin(connection: &Connection, bindings: &mut [Binding]) -> Result<(), StoreError> {
-    validate_bindings(bindings).map_err(|error| StoreError::Conflict(error.to_string()))?;
+    validate_bindings(bindings)?;
     for binding in bindings {
         let ledger = find(connection, &binding.name)?;
         if binding.ledger.is_some_and(|pinned| pinned != ledger.id) {

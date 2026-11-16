@@ -15,8 +15,7 @@ pub(crate) fn history_count(
         [id.to_string()],
         |row| row.get(0),
     )?;
-    usize::try_from(count)
-        .map_err(|_| StoreError::Conflict("invalid historical attempt count".into()))
+    usize::try_from(count).map_err(|_| StoreError::Corrupt("historical attempt count"))
 }
 
 pub(crate) fn remote_candidates(
@@ -43,7 +42,7 @@ pub(crate) fn remote_candidates(
         )?
         .map(|r| {
             r?.parse()
-                .map_err(|error: uuid::Error| StoreError::Conflict(error.to_string()))
+                .map_err(|_| StoreError::Corrupt("historical attempt identity"))
         })
         .collect()
 }

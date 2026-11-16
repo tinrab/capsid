@@ -40,17 +40,17 @@ impl Catalogue for ControllerStore {
     }
 
     fn observe(&mut self, id: VolumeId, state: VolumeState) -> io::Result<bool> {
-        self.observe_volume(id, state).map_err(io::Error::other)
+        self.observe_volume(id, state).map_err(io::Error::from)
     }
 }
 
 impl Catalogue for WorkerJournal {
     fn volumes(&self) -> io::Result<Vec<Volume>> {
-        self.worker_volumes()
+        Ok(self.worker_volumes()?)
     }
 
     fn observe(&mut self, id: VolumeId, state: VolumeState) -> io::Result<bool> {
-        self.observe_worker_volume(id, state)
+        Ok(self.observe_worker_volume(id, state)?)
     }
 
     fn removable(&self, id: VolumeId) -> io::Result<bool> {
@@ -125,8 +125,7 @@ pub(crate) fn reserves_resources(root: &Path, volume: &Volume) -> io::Result<boo
 
 fn local_volumes(store: &ControllerStore) -> io::Result<Vec<Volume>> {
     Ok(store
-        .volumes()
-        .map_err(io::Error::other)?
+        .volumes()?
         .into_iter()
         .filter(|volume| volume.worker.is_none())
         .collect())

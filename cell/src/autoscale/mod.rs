@@ -2,13 +2,12 @@ mod inspection;
 pub mod queue;
 pub(crate) mod runtime;
 
-use std::io;
-
 pub use inspection::ExecutionLifecycle;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{ProcessIdentity, RequestId, WorkloadId},
+    error::Error,
     restart::BootTime,
     workload::{Kind, MAX_REPLICAS, Placement, PublicationTarget, Template},
 };
@@ -45,28 +44,25 @@ impl Default for Policy {
 }
 
 impl Policy {
-    pub fn validate(&self, template: &Template) -> io::Result<()> {
+    pub fn validate(&self, template: &Template) -> Result<(), Error> {
         if self.max_replicas == 0
             || self.min_replicas > self.max_replicas
             || self.max_replicas > MAX_REPLICAS
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "autoscale replica bounds require 0 <= min_replicas <= max_replicas and 1 <= max_replicas <= 16",
             ));
         }
 
         self.source.validate()?;
         if matches!(self.source, Source::Http { .. }) != template.http.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "HTTP autoscaling requires HTTP publications; HTTP publications cannot use TCP or application queue demand",
             ));
         }
 
         if self.min_replicas == 0 && matches!(self.source, Source::Connections { .. }) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "connection policies require min_replicas >= 1; scale-to-zero requires an independent queue reporter or HTTP publications",
             ));
         }
@@ -80,8 +76,7 @@ impl Policy {
         .any(|value| *value == 0 || *value > 86_400_000)
             || self.scale_down_window_ms <= self.scale_up_window_ms
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "autoscale timings must be 1..86400000 milliseconds with a longer scale-down window",
             ));
         }
@@ -91,8 +86,7 @@ impl Policy {
             || matches!(self.source, Source::Connections { .. }) && template.publish.is_empty()
             || template.has_exclusive_storage()
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "autoscaling requires a local service without exclusive storage; connection policies also require managed TCP publications",
             ));
         }
@@ -132,7 +126,7 @@ impl Default for Source {
 }
 
 impl Source {
-    fn validate(&self) -> io::Result<()> {
+    fn validate(&self) -> Result<(), Error> {
         match self {
             Self::Http {
                 concurrency_per_replica,
@@ -151,8 +145,7 @@ impl Source {
             {
                 Ok(())
             }
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            _ => Err(Error::invalid(
                 "invalid autoscale demand thresholds, capacity, or deadlines",
             )),
         }
@@ -370,6 +363,7 @@ pub struct Mutation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Category;
 
     #[test]
     fn test_queue_zero_is_opt_in_and_connection_policies_keep_a_positive_minimum()
@@ -416,7 +410,7 @@ mod tests {
                 .validate(&spec.template)
                 .err()
                 .ok_or("accepted invalid policy")?;
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{patch}");
+            assert_eq!(error.category(), Category::InvalidInput, "{patch}");
         }
         let mut job = spec.clone();
         job.kind = Kind::Job;

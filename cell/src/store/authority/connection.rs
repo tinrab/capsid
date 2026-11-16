@@ -18,8 +18,7 @@ use rusqlite::{
 };
 
 use super::{
-    AuthorityEpoch, CONTROLLER, HISTORY_TABLE, Leadership, REGISTRY, Shared, StoreError, invalid,
-    shared,
+    AuthorityEpoch, CONTROLLER, HISTORY_TABLE, Leadership, REGISTRY, Shared, StoreError, shared,
 };
 use crate::{
     controllers::Status,
@@ -123,7 +122,9 @@ impl Connection {
             .group
             .run(async move { raft.change_membership(change, true).await })?
             .map(|_| ())
-            .map_err(|error| invalid(format!("controller membership change failed: {error}")))
+            .map_err(|error| {
+                StoreError::Authority(format!("controller membership change failed: {error}"))
+            })
     }
 
     pub(crate) fn set_address(&self, address: &str) -> Result<(), StoreError> {

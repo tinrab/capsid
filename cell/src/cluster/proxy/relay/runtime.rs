@@ -304,8 +304,8 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
                 .peer_id()?,
         },
     };
-    let mut journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
-    let (agent, mut epoch) = journal.begin_proxy().map_err(io::Error::other)?;
+    let mut journal = WorkerJournal::open(&root.worker_db())?;
+    let (agent, mut epoch) = journal.begin_proxy()?;
     let listener = match connectivity {
         Connectivity::Tcp { listen, .. } => Some(TcpListener::bind(listen).await?),
         Connectivity::Libp2p => None,
@@ -384,7 +384,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
                                 return Err(io::Error::other("relay response changed identity or moved backwards"));
                             }
                             for ingress in snapshot.workers.values() { ingress.validate()?; }
-                            journal.accept_controller_epoch(snapshot.epoch).map_err(io::Error::other)?;
+                            journal.accept_controller_epoch(snapshot.epoch)?;
                             epoch=snapshot.epoch.get(); status.controller_epoch=epoch;
                             if snapshot.workers.len()>1024 {return Err(io::Error::other("attachment worker map exceeds capacity"));}
                             acknowledged=snapshot.workers.clone();

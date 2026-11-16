@@ -5,7 +5,7 @@ pub(crate) use dispatch::Observation;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, StoreError, workloads};
+use super::{ControllerStore, Resource, StoreError, workloads};
 use crate::{
     domain::{Instance, JobGroupId, JobRunId, ObservedState, RequestId, RunSource, WorkloadId},
     job_group::{self, Group, State},
@@ -140,7 +140,7 @@ pub(crate) fn find(connection: &Connection, target: &str) -> Result<Group, Store
     let record: String = connection
         .query_row(query, [target], |row| row.get(0))
         .optional()?
-        .ok_or_else(|| StoreError::Conflict(format!("job group not found: {target}")))?;
+        .ok_or_else(|| StoreError::not_found(Resource::JobGroup, target))?;
     Ok(serde_json::from_str(&record)?)
 }
 
@@ -190,8 +190,7 @@ fn read_members(
     })?;
     rows.map(|row| {
         let (group, workload, submission, queue_order, slot, slot_order, cancel, remove) = row?;
-        let parse =
-            |error| StoreError::Conflict(format!("invalid persisted group identity: {error}"));
+        let parse = |_| StoreError::Corrupt("group membership identity");
         Ok(Membership {
             group: group.parse().map_err(parse)?,
             workload: workload.parse().map_err(parse)?,
@@ -262,7 +261,7 @@ pub(crate) fn group_for_launch(
         .map(|group| {
             group
                 .parse()
-                .map_err(|error| StoreError::Conflict(format!("invalid group identity: {error}")))
+                .map_err(|_| StoreError::Corrupt("group identity"))
         })
         .transpose()
 }
@@ -369,8 +368,7 @@ pub(crate) fn admit_member_removal(
 }
 
 fn ordinal(value: i64) -> Result<u64, StoreError> {
-    u64::try_from(value)
-        .map_err(|_| StoreError::Conflict("invalid persisted group queue ordinal".into()))
+    u64::try_from(value).map_err(|_| StoreError::Corrupt("group queue ordinal"))
 }
 
 fn next_order(connection: &Connection) -> Result<i64, StoreError> {
@@ -433,8 +431,7 @@ impl ControllerStore {
         id: RequestId,
         spec: job_group::Spec,
     ) -> Result<Group, StoreError> {
-        spec.validate()
-            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+        spec.validate()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -509,8 +506,7 @@ impl ControllerStore {
         spec: Spec,
         source: Option<RunSource>,
     ) -> Result<Workload, StoreError> {
-        spec.validate()
-            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+        spec.validate()?;
         if spec.kind != Kind::Job {
             return Err(StoreError::Conflict(
                 "job groups accept finite jobs only".into(),

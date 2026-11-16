@@ -7,7 +7,6 @@ use crate::{
     api::{Action, Error, encode},
     domain::{DesiredState, ObservedState},
     storage::ArtifactCache,
-    store::StoreError,
     template::{State, files},
     worker::IntentStore,
 };
@@ -32,11 +31,9 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 || instance.desired != DesiredState::Stopped
                 || !matches!(instance.observed, ObservedState::Stopped { .. })
             {
-                return Err(StoreError::Conflict(
-                    "template capture requires an explicitly stopped local standalone source"
-                        .into(),
-                )
-                .into());
+                return Err(Error::conflict(
+                    "template capture requires an explicitly stopped local standalone source",
+                ));
             }
 
             if management.busy(instance.id) || store.management_busy(instance.id)? {

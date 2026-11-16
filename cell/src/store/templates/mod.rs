@@ -32,10 +32,6 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn conflict(message: &str) -> StoreError {
-    StoreError::Conflict(message.into())
-}
-
 fn lookup(connection: &Connection, target: &str) -> Result<Record, StoreError> {
     let record: Option<String> = connection
         .query_row(
@@ -106,7 +102,9 @@ pub(crate) fn admit_source(connection: &Connection, source: &RunSource) -> Resul
     if let RunSource::Template { template, spec, .. } = source {
         let record = lookup(connection, &template.to_string())?;
         if record.state != State::Ready || spec.image != record.image {
-            return Err(conflict("template no longer admits new consumers"));
+            return Err(StoreError::Conflict(
+                "template no longer admits new consumers".into(),
+            ));
         }
     }
     Ok(())
@@ -137,8 +135,9 @@ fn consumers(connection: &Connection, template: Uuid) -> Result<Vec<RequestId>, 
         )?
         .query_map([template.to_string()], |row| row.get::<_, String>(0))?
         .map(|row| {
-            row?.parse()
-                .map_err(|_| conflict("invalid retained template consumer identity"))
+            row?.parse().map_err(|_| {
+                StoreError::Conflict("invalid retained template consumer identity".into())
+            })
         })
         .collect()
 }
@@ -169,17 +168,18 @@ fn revision_consumers(
                 )?
                 .query_map([&revision], |row| row.get::<_, String>(0))?
                 .map(|row| {
-                    row?.parse()
-                        .map_err(|_| conflict("invalid retained template instance identity"))
+                    row?.parse().map_err(|_| {
+                        StoreError::Conflict("invalid retained template instance identity".into())
+                    })
                 })
                 .collect::<Result<_, _>>()?;
             Ok(RevisionConsumer {
-                workload: workload
-                    .parse()
-                    .map_err(|_| conflict("invalid template workload identity"))?,
-                revision: revision
-                    .parse()
-                    .map_err(|_| conflict("invalid template revision identity"))?,
+                workload: workload.parse().map_err(|_| {
+                    StoreError::Conflict("invalid template workload identity".into())
+                })?,
+                revision: revision.parse().map_err(|_| {
+                    StoreError::Conflict("invalid template revision identity".into())
+                })?,
                 instances,
             })
         })
@@ -247,8 +247,8 @@ impl ControllerStore {
             }) if selector == request.instance && name == request.name => {
                 self.template(&template.to_string()).map(Some)
             }
-            _ => Err(conflict(
-                "request ID belongs to another template mutation or capture input",
+            _ => Err(StoreError::Conflict(
+                "request ID belongs to another template mutation or capture input".into(),
             )),
         }
     }
@@ -262,21 +262,19 @@ impl ControllerStore {
             return Ok(record);
         }
 
-        crate::domain::validate_instance_selector(&request.instance)
-            .map_err(|error| conflict(&error.to_string()))?;
+        crate::domain::validate_instance_selector(&request.instance)?;
         if let Some(name) = &request.name {
-            crate::domain::validate_instance_name(name)
-                .map_err(|error| conflict(&error.to_string()))?;
+            crate::domain::validate_instance_name(name)?;
             if name.parse::<Uuid>().is_ok() {
-                return Err(conflict(
-                    "template names cannot be UUIDs; use a descriptive name or omit it",
+                return Err(StoreError::Conflict(
+                    "template names cannot be UUIDs; use a descriptive name or omit it".into(),
                 ));
             }
         }
 
         if request.request_id.is_internal() {
-            return Err(conflict(
-                "template capture requires an operator request identity",
+            return Err(StoreError::Conflict(
+                "template capture requires an operator request identity".into(),
             ));
         }
 
@@ -290,7 +288,9 @@ impl ControllerStore {
                 |row| row.get::<_, bool>(0),
             )?
         {
-            return Err(conflict("template name is already in use"));
+            return Err(StoreError::Conflict(
+                "template name is already in use".into(),
+            ));
         }
 
         let value: String = tx
@@ -302,8 +302,7 @@ impl ControllerStore {
             .optional()?
             .ok_or_else(|| StoreError::not_found(Resource::Instance, request.instance.clone()))?;
         let instance: crate::domain::Instance = serde_json::from_str(&value)?;
-        crate::template::validate_source(&instance.spec)
-            .map_err(|error| conflict(&error.to_string()))?;
+        crate::template::validate_source(&instance.spec)?;
         if instance.worker.is_some()
             || instance.desired != DesiredState::Stopped
             || !matches!(instance.observed, ObservedState::Stopped { .. })
@@ -313,8 +312,8 @@ impl ControllerStore {
             || super::workspaces::protects_instance(&tx, instance.id)?
             || workloads::owner(&tx, instance.id)?.is_some()
         {
-            return Err(conflict(
-                "template source must be an explicitly stopped local standalone sandbox",
+            return Err(StoreError::Conflict(
+                "template source must be an explicitly stopped local standalone sandbox".into(),
             ));
         }
 
@@ -322,8 +321,8 @@ impl ControllerStore {
             || super::checkpoints::operation_busy(&tx, instance.id)?
             || super::management::busy(&tx, instance.id)?
         {
-            return Err(conflict(
-                "template source is owned by another lifecycle or file-management operation",
+            return Err(StoreError::Conflict(
+                "template source is owned by another lifecycle or file-management operation".into(),
             ));
         }
 
@@ -407,16 +406,16 @@ impl ControllerStore {
                 {
                     lookup(&tx, &template.to_string())
                 }
-                _ => Err(conflict(
-                    "request ID belongs to another template mutation or target",
+                _ => Err(StoreError::Conflict(
+                    "request ID belongs to another template mutation or target".into(),
                 )),
             };
         }
 
         let mut record = lookup(&tx, target)?;
         if record.deletion_request.is_some() {
-            return Err(conflict(
-                "template deletion already accepted; retry its retained deletion request ID",
+            return Err(StoreError::Conflict(
+                "template deletion already accepted; retry its retained deletion request ID".into(),
             ));
         }
 
@@ -452,7 +451,9 @@ impl ControllerStore {
             || next.image != expected.image
             || next.deletion_request != expected.deletion_request
         {
-            return Err(conflict("template observation changed accepted ownership"));
+            return Err(StoreError::Conflict(
+                "template observation changed accepted ownership".into(),
+            ));
         }
 
         save(&tx, next)?;
@@ -470,9 +471,9 @@ impl ControllerStore {
             [instance.id.to_string()],
             |row| row.get(0),
         )?;
-        let request = request
-            .parse()
-            .map_err(|_| conflict("invalid template instance creation identity"))?;
+        let request = request.parse().map_err(|_| {
+            StoreError::Conflict("invalid template instance creation identity".into())
+        })?;
         if let Some(intent) = super::find_intent(&self.connection, request)? {
             return Ok(match intent.source {
                 RunSource::Template { template, .. } => Some(template),
@@ -491,11 +492,9 @@ impl ControllerStore {
         let Some(revision) = revision else {
             return Ok(None);
         };
-        let source = self.revision_source(
-            revision
-                .parse()
-                .map_err(|_| conflict("invalid template workload revision identity"))?,
-        )?;
+        let source = self.revision_source(revision.parse().map_err(|_| {
+            StoreError::Conflict("invalid template workload revision identity".into())
+        })?)?;
         Ok(match source.state {
             AcquisitionState::Ready { template, .. } => template,
             _ => None,

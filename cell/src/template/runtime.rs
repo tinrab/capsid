@@ -45,9 +45,7 @@ impl Jobs {
                 .handle
                 .join()
                 .map_err(|_| io::Error::other("template capture thread panicked"))?;
-            let current = store
-                .template(&work.record.id.to_string())
-                .map_err(io::Error::other)?;
+            let current = store.template(&work.record.id.to_string())?;
             if current.state == State::Creating {
                 let mut next = current.clone();
                 match outcome {
@@ -67,13 +65,11 @@ impl Jobs {
                     }
                 }
 
-                store
-                    .observe_template(&current, &next)
-                    .map_err(io::Error::other)?;
+                store.observe_template(&current, &next)?;
             }
         }
 
-        for record in store.template_operations().map_err(io::Error::other)? {
+        for record in store.template_operations()? {
             if self
                 .active
                 .as_ref()
@@ -89,9 +85,7 @@ impl Jobs {
                             .is_none_or(|last| last.elapsed() >= Duration::from_secs(1)) =>
                 {
                     self.last_start = Some(Instant::now());
-                    let instance = store
-                        .get(&record.instance.to_string())
-                        .map_err(io::Error::other)?;
+                    let instance = store.get(&record.instance.to_string())?;
                     if instance.attempt != record.source_attempt
                         || !worker.instance_terminated(&instance)?
                     {
@@ -106,9 +100,7 @@ impl Jobs {
                     });
                 }
                 State::Deleting => {
-                    let inspection = store
-                        .inspect_template(&record.id.to_string())
-                        .map_err(io::Error::other)?;
+                    let inspection = store.inspect_template(&record.id.to_string())?;
                     let mut next = record.clone();
                     if inspection.consumers.is_empty()
                         && inspection.workload_consumers.is_empty()
@@ -129,9 +121,7 @@ impl Jobs {
                         );
                     }
                     if next != record {
-                        store
-                            .observe_template(&record, &next)
-                            .map_err(io::Error::other)?;
+                        store.observe_template(&record, &next)?;
                     }
                 }
                 _ => {}

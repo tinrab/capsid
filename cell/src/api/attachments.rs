@@ -16,7 +16,7 @@ use crate::{
     host::{self, StateLayout},
     reason,
     runtime::Channel,
-    store::{ControllerStore, StoreError},
+    store::ControllerStore,
     supervisor::SupervisorConfig,
 };
 
@@ -128,18 +128,16 @@ fn select_command(
     expected: Option<AttemptId>,
 ) -> Result<Selection, Error> {
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
-        return Err(StoreError::Conflict(
-            "selected VM attempt changed; command was not rerun".into(),
-        )
-        .into());
+        return Err(Error::conflict(
+            "selected VM attempt changed; command was not rerun",
+        ));
     }
 
     if let Some(node) = instance.worker {
         if expected.is_none() {
-            return Err(StoreError::Conflict(
-                "remote exec requires expected_attempt, so a retry never runs in a new VM".into(),
-            )
-            .into());
+            return Err(Error::conflict(
+                "remote exec requires expected_attempt, so a retry never runs in a new VM",
+            ));
         }
 
         let target = Target {
@@ -153,10 +151,9 @@ fn select_command(
     }
 
     if store.checkpoint_busy(instance.id)? || store.template_busy(instance.id)? {
-        return Err(StoreError::Conflict(
-            "instance is owned by an active checkpoint or template capture".into(),
-        )
-        .into());
+        return Err(Error::conflict(
+            "instance is owned by an active checkpoint or template capture",
+        ));
     }
 
     let channel =

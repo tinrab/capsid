@@ -176,10 +176,8 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         validate_workspace_action(action)?;
     }
 
-    let journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
-    if journal.node_id().map_err(io::Error::other)? != ticket.target.node
-        || ticket.target.node != session.node
-    {
+    let journal = WorkerJournal::open(&root.worker_db())?;
+    if journal.node_id()? != ticket.target.node || ticket.target.node != session.node {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "attachment belongs to another node",
@@ -549,7 +547,7 @@ fn wait_management_image(
     id: AttemptId,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> io::Result<()> {
-    let journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
+    let journal = WorkerJournal::open(&root.worker_db())?;
     loop {
         if cancel.is_cancelled() {
             return Err(io::ErrorKind::ConnectionAborted.into());
