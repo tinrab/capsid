@@ -105,133 +105,191 @@ fn advance(
 ) -> Result<()> {
     match &instance.restart.phase {
         Phase::Watching { running_since } => {
-            let mut control = instance.restart.clone();
-            match decision(instance.spec.restart, &instance.observed) {
-                Decision::Retry => {
-                    control.consecutive = control.consecutive.saturating_add(1);
-                    let delay_ms = fault::restart_delay(root, delay_ms(control.consecutive));
-                    control.phase = Phase::Backoff { plan: Box::new(Plan {
-                        attempt: instance.attempt, previous: instance.observed.clone(),
-                        stop_request: RequestId::internal(), start_request: RequestId::internal(), delay_ms,
-                        not_before: now.after(delay_ms),
-                    }), waiting: None };
-                }
-                Decision::BlockUnknown => control.phase = Phase::Blocked { reason: "application outcome is unknown; on-failure does not retry uncertain side effects; explicitly stop and start, or remove this instance".into() },
-                Decision::Finish => control.phase = Phase::Finished,
-                Decision::Keep if matches!(instance.observed, ObservedState::Running { .. }) => {
-                    if let Some(since) = running_since {
-                        if since.boot_id == now.boot_id && now.millis.saturating_sub(since.millis) >= RESET_AFTER_MS {
-                            control.consecutive = 0;
-                        } else if since.boot_id != now.boot_id {
-                            control.phase = Phase::Watching { running_since: Some(now.clone()) };
-                        }
-                    } else {
-                        control.phase = Phase::Watching { running_since: Some(now.clone()) };
-                    }
-                }
-                Decision::Keep => {},
-            }
+            let control = watch(root, instance, running_since.as_ref(), now);
             if control != instance.restart {
                 save(store, instance, control)?;
             }
+            Ok(())
         }
         Phase::Backoff { plan, .. } => {
-            if fault::run_blocked(root, "restart_scheduled", plan.start_request)? {
-                return Ok(());
-            }
+            let restart = Restart {
+                root,
+                instance,
+                plan,
+                now,
+            };
+            back_off(&restart, worker, store, management)
+        }
+        Phase::Disabled | Phase::Suspended | Phase::Finished | Phase::Blocked { .. } => Ok(()),
+    }
+}
 
-            if plan.not_before.boot_id != now.boot_id {
-                let mut control = instance.restart.clone();
-                let mut rebased = plan.clone();
-                rebased.not_before = now.after(plan.delay_ms);
-                control.phase = Phase::Backoff {
-                    plan: rebased,
-                    waiting: None,
-                };
-                return save(store, instance, control);
-            }
+const UNKNOWN_OUTCOME: &str = "application outcome is unknown; on-failure does not retry uncertain side effects; explicitly stop and start, or remove this instance";
 
-            if matches!(instance.observed, ObservedState::Unknown { .. })
-                && instance.desired == DesiredState::Running
-                && !terminated(worker, store, instance)?
-            {
-                store.quiesce_restart(instance.id, plan)?;
-                return Ok(());
-            }
-
-            if !plan.not_before.reached_by(now) {
-                return Ok(());
-            }
-
-            if management.busy(instance.id) {
-                return wait(store, instance, plan, Waiting::Management);
-            }
-
-            if !terminated(worker, store, instance)? {
-                return wait(store, instance, plan, Waiting::Termination);
-            }
-
-            if !store.history_has_capacity(instance.id)? {
-                return wait(store, instance, plan, Waiting::History);
-            }
-
-            let candidates = match admit(root, worker, store, instance) {
-                Ok(candidates) => candidates,
-                Err(error) => {
-                    return wait(
-                        store,
-                        instance,
-                        plan,
-                        Waiting::Capacity {
-                            reason: reason::of(&error),
-                        },
-                    );
+fn watch(
+    root: &Path,
+    instance: &Instance,
+    running_since: Option<&BootTime>,
+    now: &BootTime,
+) -> Control {
+    let mut control = instance.restart.clone();
+    match decision(instance.spec.restart, &instance.observed) {
+        Decision::Retry => {
+            control.consecutive = control.consecutive.saturating_add(1);
+            let delay_ms = fault::restart_delay(root, delay_ms(control.consecutive));
+            let plan = Plan {
+                attempt: instance.attempt,
+                previous: instance.observed.clone(),
+                stop_request: RequestId::internal(),
+                start_request: RequestId::internal(),
+                delay_ms,
+                not_before: now.after(delay_ms),
+            };
+            control.phase = Phase::Backoff {
+                plan: Box::new(plan),
+                waiting: None,
+            };
+        }
+        Decision::BlockUnknown => {
+            control.phase = Phase::Blocked {
+                reason: UNKNOWN_OUTCOME.into(),
+            };
+        }
+        Decision::Finish => control.phase = Phase::Finished,
+        Decision::Keep if matches!(instance.observed, ObservedState::Running { .. }) => {
+            match running_since {
+                Some(since)
+                    if since.boot_id == now.boot_id
+                        && now.millis.saturating_sub(since.millis) >= RESET_AFTER_MS =>
+                {
+                    control.consecutive = 0;
                 }
-            };
-            // A remote worker checks its own retained disk when it launches.
-            let ready = if instance.worker.is_some() {
-                Ok(true)
-            } else {
-                worker.restart_ready(instance)
-            };
-            match ready {
-                Ok(false) => return Ok(()),
-                Ok(true) => {}
-                Err(error) if error.category() == Category::Busy => return Ok(()),
-                Err(error) => {
-                    let mut control = instance.restart.clone();
-                    control.phase = Phase::Blocked {
-                        reason: reason::of(&error),
+                Some(since) if since.boot_id == now.boot_id => {}
+                _ => {
+                    control.phase = Phase::Watching {
+                        running_since: Some(now.clone()),
                     };
-                    return save(store, instance, control);
                 }
-            }
-
-            if fault::run_blocked(root, "restart_ready", plan.start_request)? {
-                return Ok(());
-            }
-
-            let started = match store.start_restart(instance.id, plan, now, &candidates) {
-                Ok(started) => started,
-                // Placement on the instance's worker can be full, or the worker draining.
-                Err(error @ (StoreError::Busy(_) | StoreError::Conflict(_))) => {
-                    return wait(
-                        store,
-                        instance,
-                        plan,
-                        Waiting::Capacity {
-                            reason: reason::of(&error),
-                        },
-                    );
-                }
-                Err(error) => return Err(error.into()),
-            };
-            if started && instance.worker.is_none() {
-                worker.reserve_attempt(&store.find_instance(instance.id)?)?;
-                fault::point(root, "restart_committed", plan.start_request)?;
             }
         }
-        Phase::Disabled | Phase::Suspended | Phase::Finished | Phase::Blocked { .. } => {}
+        Decision::Keep => {}
+    }
+    control
+}
+
+struct Restart<'a> {
+    root: &'a Path,
+    instance: &'a Instance,
+    plan: &'a Plan,
+    now: &'a BootTime,
+}
+
+fn back_off(
+    restart: &Restart<'_>,
+    worker: &mut Worker,
+    store: &mut ControllerStore,
+    management: &management::Controller,
+) -> Result<()> {
+    let Restart {
+        root,
+        instance,
+        plan,
+        now,
+    } = *restart;
+    if fault::run_blocked(root, "restart_scheduled", plan.start_request)? {
+        return Ok(());
+    }
+
+    if plan.not_before.boot_id != now.boot_id {
+        let mut control = instance.restart.clone();
+        let mut rebased = Box::new(plan.clone());
+        rebased.not_before = now.after(plan.delay_ms);
+        control.phase = Phase::Backoff {
+            plan: rebased,
+            waiting: None,
+        };
+        return save(store, instance, control);
+    }
+
+    if matches!(instance.observed, ObservedState::Unknown { .. })
+        && instance.desired == DesiredState::Running
+        && !terminated(worker, store, instance)?
+    {
+        store.quiesce_restart(instance.id, plan)?;
+        return Ok(());
+    }
+
+    if !plan.not_before.reached_by(now) {
+        return Ok(());
+    }
+
+    if let Some(waiting) = waiting(restart, worker, store, management)? {
+        return wait(store, instance, plan, waiting);
+    }
+
+    let candidates = match admit(root, worker, store, instance) {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            let reason = reason::of(&error);
+            return wait(store, instance, plan, Waiting::Capacity { reason });
+        }
+    };
+    // A remote worker checks its own retained disk when it launches.
+    let ready = if instance.worker.is_some() {
+        Ok(true)
+    } else {
+        worker.restart_ready(instance)
+    };
+    match ready {
+        Ok(true) => {}
+        Ok(false) => return Ok(()),
+        Err(error) if error.category() == Category::Busy => return Ok(()),
+        Err(error) => {
+            let mut control = instance.restart.clone();
+            control.phase = Phase::Blocked {
+                reason: reason::of(&error),
+            };
+            return save(store, instance, control);
+        }
+    }
+
+    if fault::run_blocked(root, "restart_ready", plan.start_request)? {
+        return Ok(());
+    }
+
+    let started = match store.start_restart(instance.id, plan, now, &candidates) {
+        Ok(started) => started,
+        // Placement on the instance's worker can be full, or the worker draining.
+        Err(error @ (StoreError::Busy(_) | StoreError::Conflict(_))) => {
+            let reason = reason::of(&error);
+            return wait(store, instance, plan, Waiting::Capacity { reason });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if started && instance.worker.is_none() {
+        worker.reserve_attempt(&store.find_instance(instance.id)?)?;
+        fault::point(root, "restart_committed", plan.start_request)?;
     }
     Ok(())
+}
+
+fn waiting(
+    restart: &Restart<'_>,
+    worker: &Worker,
+    store: &ControllerStore,
+    management: &management::Controller,
+) -> Result<Option<Waiting>> {
+    let instance = restart.instance;
+    if management.busy(instance.id) {
+        return Ok(Some(Waiting::Management));
+    }
+
+    if !terminated(worker, store, instance)? {
+        return Ok(Some(Waiting::Termination));
+    }
+
+    if !store.history_has_capacity(instance.id)? {
+        return Ok(Some(Waiting::History));
+    }
+    Ok(None)
 }

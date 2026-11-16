@@ -1,5 +1,6 @@
 use std::{io, path::Path};
 
+use cell_protocol::image::ImageFailure;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -187,23 +188,138 @@ pub(crate) fn start(
     run: RunSpec,
     target: Option<NodeId>,
 ) -> Result<RunResponse, Error> {
-    if let Some(creation) = store.replay_create_run(request, &run)? {
-        if creation.instance.worker != target {
-            return Err(Error::conflict("run request belongs to another worker"));
+    if let Some(response) = replay(store, request, &run, target)? {
+        return Ok(response);
+    }
+
+    let _guard = ArtifactCache::open(root).try_lock()?;
+    let storage = admit(root, worker, store, &run, target)?;
+    let image = match &run.launch.source {
+        Source::Image(image) => image.clone(),
+        Source::Template(template) => {
+            if target.is_some() {
+                return Err(io::Error::other(
+                    "filesystem templates currently support local standalone runs only",
+                )
+                .into());
+            }
+
+            let record = store.find_template(template)?;
+            let (manifest, mut spec) = files::select(root, &record, &run)?;
+            (spec.mounts, spec.workspaces) = storage;
+            worker.validate(&spec)?;
+            let source = RunSource::Template {
+                template: record.id,
+                manifest,
+                spec: Box::new(spec),
+            };
+            return Ok(RunResponse::Pending(Box::new(
+                store.begin_run(request, run, source)?,
+            )));
         }
+    };
+    let entry = match images.lookup(&image, Some(run.launch.runtime)) {
+        Ok(entry) => entry,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if run.launch.pull_policy == PullPolicy::Never {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "image is not cached and pull policy is never; use cell pull or --pull missing",
+                )
+                .into());
+            }
+
+            images.require_assets()?;
+            let source = RunSource::Registry {
+                reference: image.parse().map_err(io::Error::other)?,
+                pull_request: RequestId::new(),
+            };
+            return Ok(RunResponse::Pending(Box::new(
+                store.begin_run_on(request, run, source, target)?,
+            )));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let preparation = entry.preparation.id;
+    let image = match entry.preparation.state {
+        PreparationState::Ready { image, .. }
+            if entry.preparation.availability == Availability::Available =>
+        {
+            image
+        }
+        PreparationState::Queued | PreparationState::Preparing { .. } => {
+            let source = RunSource::Preparation { preparation };
+            return Ok(RunResponse::Pending(Box::new(
+                store.begin_run_on(request, run, source, target)?,
+            )));
+        }
+        PreparationState::Failed { reason, category } => {
+            return Err(io::Error::other(ImageFailure { reason, category }).into());
+        }
+        PreparationState::Unknown { reason } => {
+            return Err(io::Error::other(format!(
+                "selected image preparation is unavailable: {reason}"
+            ))
+            .into());
+        }
+        PreparationState::Ready { .. } => {
+            return Err(io::Error::other(
+                "selected image cache was evicted; use a fresh pull or import request",
+            )
+            .into());
+        }
+    };
+    let mut spec =
+        image::resolve_run(&run, &image.id, &image.defaults).map_err(io::Error::other)?;
+    (spec.mounts, spec.workspaces) = storage;
+    let input = NamedCreation {
+        run: run.clone(),
+        manifest: image.manifest,
+    };
+    if let Some(creation) = try_create(root, worker, store, request, input, spec, target)? {
         return Ok(RunResponse::Created(Box::new(creation)));
     }
 
+    store.begin_run_on(request, run, RunSource::Preparation { preparation }, target)?;
+    let capacity = RunState::Pending {
+        stage: RunStage::Capacity,
+    };
+    let intent = store.advance_run(request, capacity)?;
+    Ok(RunResponse::Pending(Box::new(intent)))
+}
+
+fn replay(
+    store: &ControllerStore,
+    request: RequestId,
+    run: &RunSpec,
+    target: Option<NodeId>,
+) -> Result<Option<RunResponse>, Error> {
+    if let Some(creation) = store.replay_create_run(request, run)? {
+        if creation.instance.worker != target {
+            return Err(Error::conflict("run request belongs to another worker"));
+        }
+        return Ok(Some(RunResponse::Created(Box::new(creation))));
+    }
+
     if let Some(intent) = store.get_run_intent(request)? {
-        if intent.run != run || intent.worker != target {
+        if intent.run != *run || intent.worker != target {
             return Err(Error::conflict(
                 "run request was already accepted with different creation input",
             ));
         }
-        return Ok(RunResponse::Pending(Box::new(intent)));
+        return Ok(Some(RunResponse::Pending(Box::new(intent))));
     }
+    Ok(None)
+}
 
-    let _guard = ArtifactCache::open(root).try_lock()?;
+// Validates a new run and resolves its volume and workspace mounts.
+fn admit(
+    root: &Path,
+    worker: &Worker,
+    store: &ControllerStore,
+    run: &RunSpec,
+    target: Option<NodeId>,
+) -> Result<(Vec<VolumeMount>, Vec<WorkspaceMount>), Error> {
     run.validate()?;
     store.validate_private_attachment(run.launch.private_network.as_ref())?;
     if run.launch.private_network.is_some()
@@ -220,119 +336,7 @@ pub(crate) fn start(
             crate::netns::preflight_private()?;
         }
     }
-
-    let image = match &run.launch.source {
-        Source::Image(image) => image.clone(),
-        Source::Template(template) => {
-            if target.is_some() {
-                return Err(io::Error::other(
-                    "filesystem templates currently support local standalone runs only",
-                )
-                .into());
-            }
-
-            let record = store.find_template(template)?;
-            let (manifest, mut spec) = files::select(root, &record, &run)?;
-            spec.mounts = mounts;
-            spec.workspaces = workspaces;
-            worker.validate(&spec)?;
-            let source = RunSource::Template {
-                template: record.id,
-                manifest,
-                spec: Box::new(spec),
-            };
-            return Ok(RunResponse::Pending(Box::new(
-                store.begin_run(request, run, source)?,
-            )));
-        }
-    };
-
-    let source = match images.lookup(&image, Some(run.launch.runtime)) {
-        Ok(entry) => match entry.preparation.state {
-            PreparationState::Ready { image, .. }
-                if entry.preparation.availability == Availability::Available =>
-            {
-                let mut spec = image::resolve_run(&run, &image.id, &image.defaults)
-                    .map_err(io::Error::other)?;
-                spec.mounts = mounts;
-                spec.workspaces = workspaces;
-                let creation = try_create(
-                    root,
-                    worker,
-                    store,
-                    request,
-                    NamedCreation {
-                        run: run.clone(),
-                        manifest: image.manifest,
-                    },
-                    spec,
-                    target,
-                )?;
-                if let Some(creation) = creation {
-                    return Ok(RunResponse::Created(Box::new(creation)));
-                }
-
-                store.begin_run_on(
-                    request,
-                    run,
-                    RunSource::Preparation {
-                        preparation: entry.preparation.id,
-                    },
-                    target,
-                )?;
-                let intent = store.advance_run(
-                    request,
-                    RunState::Pending {
-                        stage: RunStage::Capacity,
-                    },
-                )?;
-                return Ok(RunResponse::Pending(Box::new(intent)));
-            }
-            PreparationState::Queued | PreparationState::Preparing { .. } => {
-                RunSource::Preparation {
-                    preparation: entry.preparation.id,
-                }
-            }
-            PreparationState::Failed { reason, category } => {
-                return Err(io::Error::other(cell_protocol::image::ImageFailure {
-                    reason,
-                    category,
-                })
-                .into());
-            }
-            PreparationState::Unknown { reason } => {
-                return Err(io::Error::other(format!(
-                    "selected image preparation is unavailable: {reason}"
-                ))
-                .into());
-            }
-            PreparationState::Ready { .. } => {
-                return Err(io::Error::other(
-                    "selected image cache was evicted; use a fresh pull or import request",
-                )
-                .into());
-            }
-        },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if run.launch.pull_policy == PullPolicy::Never {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "image is not cached and pull policy is never; use cell pull or --pull missing",
-                )
-                .into());
-            }
-
-            images.require_assets()?;
-            RunSource::Registry {
-                reference: image.parse().map_err(io::Error::other)?,
-                pull_request: RequestId::new(),
-            }
-        }
-        Err(error) => return Err(error.into()),
-    };
-    Ok(RunResponse::Pending(Box::new(
-        store.begin_run_on(request, run, source, target)?,
-    )))
+    Ok((mounts, workspaces))
 }
 
 pub(crate) fn poll(

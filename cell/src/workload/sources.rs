@@ -4,14 +4,14 @@ use super::{Acquisition, AcquisitionState, Lifecycle, Revision, infrastructure};
 use crate::{
     cluster,
     controller::Context,
-    domain::{NamedCreation, PullPolicy, RequestId, RevisionId, VolumeMountRequest},
+    domain::{NamedCreation, PreparationId, PullPolicy, RequestId, RevisionId, VolumeMountRequest},
     error::{Category, Error, Result},
     fault,
     host::IgnoreNotFound,
     image,
     preparation::{Availability, Images, PreparationState, PreparedRecord},
     pruning::Roots,
-    pull::{self, PullRequest, PullState},
+    pull::{self, PullOperation, PullRequest, PullState},
     reason,
     runs::{RunSource, RunStage},
     storage::ArtifactCache,
@@ -112,65 +112,7 @@ fn advance(
     source: &Acquisition,
 ) -> Result<()> {
     let selected = match &source.state {
-        AcquisitionState::Queued => {
-            let _guard = ArtifactCache::open(root).try_lock()?;
-            let super::Source::Image(image) = &revision.spec.launch.source else {
-                return Err(Error::internal(
-                    "template workload was accepted without its pinned source",
-                ));
-            };
-            let selection = match images.lookup(image, Some(revision.spec.launch.runtime)) {
-                Ok(entry) => match entry.preparation.state {
-                    PreparationState::Ready { image, .. }
-                        if entry.preparation.availability == Availability::Available =>
-                    {
-                        return pin(store, revision, source, *image);
-                    }
-                    PreparationState::Queued | PreparationState::Preparing { .. } => {
-                        RunSource::Preparation {
-                            preparation: entry.preparation.id,
-                        }
-                    }
-                    PreparationState::Failed { reason, category } => {
-                        return Err(Error::internal(
-                            category.diagnostic("image preparation", &reason),
-                        ));
-                    }
-                    PreparationState::Unknown { reason } => {
-                        return Err(Error::internal(format!(
-                            "selected image preparation is unavailable: {reason}"
-                        )));
-                    }
-                    PreparationState::Ready { .. } => {
-                        return Err(Error::conflict(
-                            "selected image cache was evicted; use a fresh pull or import request",
-                        ));
-                    }
-                },
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    if revision.spec.launch.pull_policy == PullPolicy::Never {
-                        return Err(Error::conflict(
-                            "image is not cached and pull policy is never; use cell pull or --pull missing",
-                        ));
-                    }
-
-                    images.require_assets()?;
-                    RunSource::Registry {
-                        reference: image.parse()?,
-                        pull_request: source.request_id,
-                    }
-                }
-                Err(error) => return Err(error.into()),
-            };
-            store.observe_revision_source(
-                source,
-                AcquisitionState::Acquiring {
-                    source: selection,
-                    stage: RunStage::Queued,
-                },
-            )?;
-            return Ok(());
-        }
+        AcquisitionState::Queued => return select(root, store, images, revision, source),
         AcquisitionState::Acquiring { source, .. } => source,
         _ => return Ok(()),
     };
@@ -185,39 +127,22 @@ fn advance(
             reference,
             pull_request,
         } => {
-            let pull = pulls.start(
-                PullRequest {
-                    request_id: *pull_request,
-                    reference: reference.clone(),
-                    runtime: revision.spec.launch.runtime,
-                },
-                images,
-            )?;
-            let stage = match pull.state {
-                PullState::Queued { .. } => Some(RunStage::Queued),
-                PullState::Resolving => Some(RunStage::Resolving),
-                PullState::Transferring => Some(RunStage::Transferring),
-                PullState::Preparing => Some(RunStage::Preparing),
-                PullState::Ready => None,
-                PullState::Failed { reason, category } => {
-                    return Err(Error::internal(
-                        category.diagnostic("image acquisition", &reason),
-                    ));
-                }
+            let request = PullRequest {
+                request_id: *pull_request,
+                reference: reference.clone(),
+                runtime: revision.spec.launch.runtime,
             };
-            if let Some(stage) = stage {
-                store.observe_revision_source(
-                    source,
-                    AcquisitionState::Acquiring {
-                        source: selected.clone(),
-                        stage,
-                    },
-                )?;
+            let pull = pulls.start(request, images)?;
+            let Some(preparation) = pulled(&pull)? else {
+                let stage = pull_stage(&pull.state).unwrap_or(RunStage::Preparing);
+                let acquiring = AcquisitionState::Acquiring {
+                    source: selected.clone(),
+                    stage,
+                };
+                store.observe_revision_source(source, acquiring)?;
                 return Ok(());
-            }
-            pull.preparation.ok_or_else(|| {
-                Error::internal("completed revision pull has no preparation identity")
-            })?
+            };
+            preparation
         }
     };
     let _guard = ArtifactCache::open(root).try_lock()?;
@@ -248,6 +173,98 @@ fn advance(
             Err(Error::conflict("pinned revision preparation was evicted"))
         }
     }
+}
+
+fn pull_stage(state: &PullState) -> Option<RunStage> {
+    match state {
+        PullState::Queued { .. } => Some(RunStage::Queued),
+        PullState::Resolving => Some(RunStage::Resolving),
+        PullState::Transferring => Some(RunStage::Transferring),
+        PullState::Preparing => Some(RunStage::Preparing),
+        PullState::Ready | PullState::Failed { .. } => None,
+    }
+}
+
+// Returns the preparation of a completed pull, or None while it runs.
+fn pulled(pull: &PullOperation) -> Result<Option<PreparationId>> {
+    match &pull.state {
+        PullState::Ready => pull
+            .preparation
+            .map(Some)
+            .ok_or_else(|| Error::internal("completed revision pull has no preparation identity")),
+        PullState::Failed { reason, category } => Err(Error::internal(
+            category.diagnostic("image acquisition", reason),
+        )),
+        _ => Ok(None),
+    }
+}
+
+// Picks where a queued revision's image comes from: the local cache, a running
+// preparation, or a registry pull.
+fn select(
+    root: &Path,
+    store: &mut ControllerStore,
+    images: &Images,
+    revision: &Revision,
+    source: &Acquisition,
+) -> Result<()> {
+    let _guard = ArtifactCache::open(root).try_lock()?;
+    let super::Source::Image(image) = &revision.spec.launch.source else {
+        return Err(Error::internal(
+            "template workload was accepted without its pinned source",
+        ));
+    };
+    let selection = match images.lookup(image, Some(revision.spec.launch.runtime)) {
+        Ok(entry) => match entry.preparation.state {
+            PreparationState::Ready { image, .. }
+                if entry.preparation.availability == Availability::Available =>
+            {
+                return pin(store, revision, source, *image);
+            }
+            PreparationState::Queued | PreparationState::Preparing { .. } => {
+                RunSource::Preparation {
+                    preparation: entry.preparation.id,
+                }
+            }
+            PreparationState::Failed { reason, category } => {
+                return Err(Error::internal(
+                    category.diagnostic("image preparation", &reason),
+                ));
+            }
+            PreparationState::Unknown { reason } => {
+                return Err(Error::internal(format!(
+                    "selected image preparation is unavailable: {reason}"
+                )));
+            }
+            PreparationState::Ready { .. } => {
+                return Err(Error::conflict(
+                    "selected image cache was evicted; use a fresh pull or import request",
+                ));
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if revision.spec.launch.pull_policy == PullPolicy::Never {
+                return Err(Error::conflict(
+                    "image is not cached and pull policy is never; use cell pull or --pull missing",
+                ));
+            }
+
+            images.require_assets()?;
+            RunSource::Registry {
+                reference: image.parse()?,
+                pull_request: source.request_id,
+            }
+        }
+        Err(error) => return Err(error.into()),
+    };
+    store.observe_revision_source(
+        source,
+        AcquisitionState::Acquiring {
+            source: selection,
+            stage: RunStage::Queued,
+        },
+    )?;
+    Ok(())
 }
 
 pub(crate) fn launch(

@@ -1,9 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    io,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, io, path::Path, sync::Arc, time::Instant};
 
 use cell_protocol::{
     GuestAction, GuestResult,
@@ -11,15 +6,16 @@ use cell_protocol::{
 };
 use tokio::sync::oneshot;
 
-use super::RETRY_DELAY;
+use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
 use crate::{
     cluster::attachments::{self, Broker, Operation, Target},
     controller::Context,
-    domain::{DesiredState, WorkspaceAttachmentId},
+    domain::{DesiredState, Instance, WorkspaceAttachmentId},
     error::Result,
+    fault,
     runtime::Channel,
     store::ControllerStore,
-    workspace::{Attachment, DetachMode, Grant, Intent, MountState, data, storage},
+    workspace::{Attachment, DetachMode, Grant, Intent, MountState, client_ready, data, storage},
 };
 
 const MAX_PENDING: usize = 4;
@@ -72,8 +68,58 @@ impl Controller {
     }
 
     pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
-        let (root, now) = (context.root, context.now);
-        let store = &mut *context.store;
+        self.collect(context)?;
+        let values = context.store.list_reconciling_workspace_attachments()?;
+        self.next
+            .retain(|id, _| values.iter().any(|value| value.id == *id));
+        if values.is_empty() {
+            return Ok(());
+        }
+
+        let start = self.cursor % values.len();
+        for index in 0..values.len() {
+            if self.pending.len() >= MAX_PENDING {
+                break;
+            }
+
+            let position = (start + index) % values.len();
+            let value = context
+                .store
+                .find_workspace_attachment(values[position].id)?;
+            if !self.due(context, &value) {
+                continue;
+            }
+
+            let instance = context.store.find_instance(value.instance)?;
+            if instance.attempt != value.execution.attempt
+                || instance.desired != DesiredState::Running
+                || !client_ready(&instance)
+            {
+                continue;
+            }
+
+            let Some(action) = action(context, &value)? else {
+                continue;
+            };
+            let route = match route(context, &instance) {
+                Ok(route) => route,
+                Err(error) => {
+                    context.store.block_workspace_attachment(
+                        value.id,
+                        value.execution.id,
+                        value.execution.grant,
+                        error.to_string(),
+                    )?;
+                    continue;
+                }
+            };
+            self.start(context, value, &instance, route, action);
+            self.cursor = position + 1;
+        }
+        Ok(())
+    }
+
+    fn collect(&mut self, context: &mut Context<'_>) -> Result<()> {
         let finished: Vec<_> = self
             .pending
             .iter()
@@ -88,10 +134,10 @@ impl Controller {
                 .try_recv()
                 .map_err(io::Error::other)
                 .and_then(|value| value)
-                .and_then(|status| apply(store, &job.work, status));
+                .and_then(|status| apply(context.store, &job.work, status));
             job.task.abort();
             if let Err(error) = result {
-                store.block_workspace_attachment(
+                context.store.block_workspace_attachment(
                     id,
                     job.work.attachment.execution.id,
                     job.work.attachment.execution.grant,
@@ -99,153 +145,52 @@ impl Controller {
                 )?;
             }
 
-            self.next.insert(id, now + RETRY_DELAY);
+            self.next.insert(id, context.now + RETRY_DELAY);
         }
+        Ok(())
+    }
 
-        let values = store.list_reconciling_workspace_attachments()?;
-        self.next
-            .retain(|id, _| values.iter().any(|value| value.id == *id));
-        if values.is_empty() {
-            return Ok(());
-        }
+    fn due(&self, context: &Context<'_>, value: &Attachment) -> bool {
+        !self.pending.contains_key(&value.id)
+            && self
+                .next
+                .get(&value.id)
+                .is_none_or(|next| *next <= context.now)
+            && !self
+                .pending
+                .values()
+                .any(|job| job.work.attachment.instance == value.instance)
+            && value.execution.mount != MountState::Detached
+    }
 
-        let start = self.cursor % values.len();
-        for index in 0..values.len() {
-            if self.pending.len() >= MAX_PENDING {
-                break;
-            }
-
-            let position = (start + index) % values.len();
-            let value = store.find_workspace_attachment(values[position].id)?;
-            if self.pending.contains_key(&value.id)
-                || self.next.get(&value.id).is_some_and(|next| *next > now)
-                || self
-                    .pending
-                    .values()
-                    .any(|job| job.work.attachment.instance == value.instance)
-                || value.execution.mount == MountState::Detached
-            {
-                continue;
-            }
-
-            let instance = store.find_instance(value.instance)?;
-            if instance.attempt != value.execution.attempt
-                || instance.desired != DesiredState::Running
-                || !crate::workspace::client_ready(&instance)
-            {
-                continue;
-            }
-
-            let action = if value.execution.grant == Grant::Revoked {
-                if value.execution.mount == MountState::Pending {
-                    store.observe_workspace_mount(
-                        value.id,
-                        value.execution.id,
-                        value.execution.attempt,
-                        MountState::Detached,
-                        None,
-                    )?;
-                    continue;
-                }
-                Action::Unmount { force: true }
-            } else if matches!(
-                value.intent,
-                Intent::Detached {
-                    mode: DetachMode::Graceful,
-                    ..
-                }
-            ) {
-                if value.execution.mount == MountState::Pending {
-                    store.observe_workspace_mount(
-                        value.id,
-                        value.execution.id,
-                        value.execution.attempt,
-                        MountState::Detached,
-                        None,
-                    )?;
-                    continue;
-                }
-                Action::Unmount { force: false }
-            } else if value.intent == Intent::Attached
-                && matches!(value.execution.grant, Grant::Active { .. })
-            {
-                match value.execution.mount {
-                    MountState::Pending => Action::Probe,
-                    MountState::Mounting => Action::Mount,
-                    _ => Action::Inspect,
-                }
-            } else {
-                continue;
-            };
-            let route = if let Some(node) = instance.worker {
-                let target = Target {
-                    node,
-                    instance: instance.id,
-                    attempt: instance.attempt,
-                };
-                if let Err(error) =
-                    attachments::check(store, &target, attachments::Access::WorkspaceClient)
-                        .and_then(|()| Ok(data::require_worker(root, node)?))
-                {
-                    store.block_workspace_attachment(
-                        value.id,
-                        value.execution.id,
-                        value.execution.grant,
-                        error.to_string(),
-                    )?;
-                    continue;
-                }
-                Route::Remote(target)
-            } else {
-                match storage::execution_endpoint(root, &instance) {
-                    Ok((socket, _)) => Route::Local(socket),
-                    Err(error) => {
-                        store.block_workspace_attachment(
-                            value.id,
-                            value.execution.id,
-                            value.execution.grant,
-                            error.to_string(),
-                        )?;
-                        continue;
-                    }
-                }
-            };
-            let binding = workspace::Mount {
-                attachment: value.id.to_string(),
-                grant: value.execution.id.to_string(),
-                generation: value.execution.generation,
-                target: value.target.clone(),
-                access: value.access,
-                user: instance.spec.process.user.clone(),
-            };
-            let work = Work {
-                attachment: value,
-                binding,
-                route,
-                action,
-            };
-            let (reply, result) = oneshot::channel();
-            let selected = work.clone();
-            let broker = Arc::clone(&self.broker);
-            let directory = root.to_owned();
-            let task = self.handle.spawn(async move {
-                let result = tokio::time::timeout(Duration::from_secs(9), async {
-                    let result = perform(&selected, broker).await?;
-                    let name = match selected.action {
-                        Action::Mount => Some("workspace_mount_reply"),
-                        Action::Unmount { .. } => Some("workspace_unmount_reply"),
-                        Action::Probe | Action::Inspect => None,
-                    };
-                    if let Some(name) = name {
-                        crate::fault::reply(
-                            &directory,
-                            name,
-                            &selected.attachment.execution.id.to_string(),
-                        )
-                        .await?;
-                    }
-                    Ok(result)
-                })
+    fn start(
+        &mut self,
+        context: &Context<'_>,
+        value: Attachment,
+        instance: &Instance,
+        route: Route,
+        action: Action,
+    ) {
+        let binding = workspace::Mount {
+            attachment: value.id.to_string(),
+            grant: value.execution.id.to_string(),
+            generation: value.execution.generation,
+            target: value.target.clone(),
+            access: value.access,
+            user: instance.spec.process.user.clone(),
+        };
+        let work = Work {
+            attachment: value,
+            binding,
+            route,
+            action,
+        };
+        let (reply, result) = oneshot::channel();
+        let selected = work.clone();
+        let broker = Arc::clone(&self.broker);
+        let directory = context.root.to_owned();
+        let task = self.handle.spawn(async move {
+            let result = tokio::time::timeout(RESPONSE_TIMEOUT, run(&selected, broker, &directory))
                 .await
                 .map_err(|_| {
                     io::Error::new(
@@ -254,14 +199,76 @@ impl Controller {
                     )
                 })
                 .and_then(|value| value);
-                let _ = reply.send(result);
-            });
-            self.cursor = position + 1;
-            self.pending
-                .insert(work.attachment.id, Pending { work, result, task });
-        }
-        Ok(())
+            let _ = reply.send(result);
+        });
+        self.pending
+            .insert(work.attachment.id, Pending { work, result, task });
     }
+}
+
+// Chooses the guest operation for an attachment. A pending mount that must
+// detach settles without a guest call.
+fn action(context: &mut Context<'_>, value: &Attachment) -> Result<Option<Action>> {
+    let detaching = value.execution.grant == Grant::Revoked
+        || matches!(
+            value.intent,
+            Intent::Detached {
+                mode: DetachMode::Graceful,
+                ..
+            }
+        );
+    if detaching {
+        if value.execution.mount == MountState::Pending {
+            context.store.observe_workspace_mount(
+                value.id,
+                value.execution.id,
+                value.execution.attempt,
+                MountState::Detached,
+                None,
+            )?;
+            return Ok(None);
+        }
+
+        let force = value.execution.grant == Grant::Revoked;
+        return Ok(Some(Action::Unmount { force }));
+    }
+
+    if value.intent == Intent::Attached && matches!(value.execution.grant, Grant::Active { .. }) {
+        return Ok(Some(match value.execution.mount {
+            MountState::Pending => Action::Probe,
+            MountState::Mounting => Action::Mount,
+            _ => Action::Inspect,
+        }));
+    }
+    Ok(None)
+}
+
+fn route(context: &Context<'_>, instance: &Instance) -> Result<Route> {
+    let Some(node) = instance.worker else {
+        let (socket, _) = storage::execution_endpoint(context.root, instance)?;
+        return Ok(Route::Local(socket));
+    };
+    let target = Target {
+        node,
+        instance: instance.id,
+        attempt: instance.attempt,
+    };
+    attachments::check(context.store, &target, attachments::Access::WorkspaceClient)?;
+    data::require_worker(context.root, node)?;
+    Ok(Route::Remote(target))
+}
+
+async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> io::Result<Observation> {
+    let result = perform(work, broker).await?;
+    let name = match work.action {
+        Action::Mount => Some("workspace_mount_reply"),
+        Action::Unmount { .. } => Some("workspace_unmount_reply"),
+        Action::Probe | Action::Inspect => None,
+    };
+    if let Some(name) = name {
+        fault::reply(root, name, &work.attachment.execution.id.to_string()).await?;
+    }
+    Ok(result)
 }
 
 impl Drop for Controller {
