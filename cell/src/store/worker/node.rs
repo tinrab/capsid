@@ -197,12 +197,13 @@ pub(crate) fn check_enrollment_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{
-        ControllerStore, check_controller_binding,
-        worker::agent::{self, AgentState},
+    use crate::{
+        store::{
+            ControllerStore, check_controller_binding,
+            worker::agent::{self, AgentState},
+        },
+        testing::Result,
     };
-
-    type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
     #[test]
     fn test_worker_identity_survives_reopen_and_controller_rebuild() -> Result {

@@ -13,12 +13,11 @@ use crate::{
     image,
     job::{self, Outcome},
     recovery,
-    runtime::Firecracker,
     store::NewInstance,
     supervisor,
     supervisor::{ProcessState, Snapshot},
     versions,
-    worker::{CleanupState, WorkerConfig, WorkerRecord},
+    worker::{CleanupState, WorkerRecord},
 };
 
 #[test]
@@ -242,14 +241,9 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
         worker.reservations(&queued, None)?.memory_mib,
         admission::reserved_memory_mib(&first.spec)?
     );
-    let paths = worker.paths.clone();
     let state = worker.root.clone();
     drop(worker);
-    let worker = Worker::open(WorkerConfig::new(
-        state,
-        RuntimeMode::DiagnosticUnjailed,
-        paths,
-    ))?;
+    let worker = crate::testing::worker(&state)?;
     assert_eq!(
         worker.reservations(&queued, None)?.memory_mib,
         admission::reserved_memory_mib(&first.spec)?
@@ -486,13 +480,8 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     assert_eq!(worker.peer_network, Some(expected));
     assert_eq!(fs::read(worker.root.join("peer/config.json"))?, retained);
     let root = worker.root.clone();
-    let paths = worker.paths.clone();
     drop(worker);
-    let reopened = Worker::open(WorkerConfig::new(
-        root,
-        RuntimeMode::DiagnosticUnjailed,
-        paths,
-    ))?;
+    let reopened = crate::testing::worker(&root)?;
     assert_eq!(reopened.inspect_node()?.peer_network, Some(expected));
     assert_eq!(
         reopened
@@ -660,18 +649,7 @@ fn uncreated_attempt(
 ) -> Result<(tempfile::TempDir, Worker, Instance, Snapshot), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
-    let worker = Worker::open(WorkerConfig::new(
-        root.clone(),
-        RuntimeMode::DiagnosticUnjailed,
-        DriverPaths {
-            cell: "/unused/cell".into(),
-            firecracker: Some(Firecracker {
-                firecracker: "/unused/firecracker".into(),
-                jailer: "/unused/jailer".into(),
-            }),
-            docker: None,
-        },
-    ))?;
+    let worker = crate::testing::worker(&root)?;
     let mut store = ControllerStore::open(&root.controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(
@@ -1055,19 +1033,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
 -> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
-    let paths = || DriverPaths {
-        cell: PathBuf::from("/unused/cell"),
-        firecracker: Some(Firecracker {
-            firecracker: PathBuf::from("/unused/firecracker"),
-            jailer: PathBuf::from("/unused/jailer"),
-        }),
-        docker: None,
-    };
-    let mut worker = Worker::open(WorkerConfig::new(
-        root.clone(),
-        RuntimeMode::DiagnosticUnjailed,
-        paths(),
-    ))?;
+    let mut worker = crate::testing::worker(&root)?;
     let mut store = ControllerStore::open(&root.controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(
@@ -1125,11 +1091,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
         cleanup: CleanupState::TerminationConfirmed,
     })?;
     drop(worker);
-    let mut reopened = Worker::open(WorkerConfig::new(
-        root.clone(),
-        RuntimeMode::DiagnosticUnjailed,
-        paths(),
-    ))?;
+    let mut reopened = crate::testing::worker(&root)?;
     reopened.reconcile(&mut store)?;
     assert!(store.list_instances()?.is_empty());
     assert!(!directory.exists());
@@ -1147,19 +1109,7 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
 -> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
-    let paths = DriverPaths {
-        cell: "/unused/cell".into(),
-        firecracker: Some(Firecracker {
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
-        }),
-        docker: None,
-    };
-    let mut worker = Worker::open(WorkerConfig::new(
-        root.clone(),
-        RuntimeMode::DiagnosticUnjailed,
-        paths,
-    ))?;
+    let mut worker = crate::testing::worker(&root)?;
     let mut store = ControllerStore::open(&root.controller_db())?;
     let spec: InstanceSpec = serde_json::from_value(
         serde_json::json!({"name":"completed","image":"a".repeat(64),"argv":["/app"],"environment":{},"resources":Resources::default()}),

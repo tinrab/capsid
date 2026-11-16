@@ -1,4 +1,4 @@
-use std::{error::Error, path::Path};
+use std::path::Path;
 
 use super::*;
 use crate::{
@@ -11,9 +11,8 @@ use crate::{
     host::StateLayout,
     ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, SnapshotRequest},
     store::{ControllerStore, NewInstance, StoreError},
+    testing::Result,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn conflicted(result: std::result::Result<LedgerReply, StoreError>) -> bool {
     result.is_err_and(|error| error.category() == Category::Conflict)

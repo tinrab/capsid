@@ -1,15 +1,12 @@
-use std::error::Error;
-
 use super::*;
 use crate::{
     autoscale::{Action, Demand, queue::Activity},
     domain::{AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, RequestId},
     host::StateLayout,
     store::NewInstance,
+    testing::Result,
     workload::{Spec, State as ReplicaState},
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 fn time(millis: u64) -> BootTime {
     BootTime {
@@ -53,10 +50,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
     let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{}", replica.run_request);
-    let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},
-        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
-    }))?;
+    let spec: InstanceSpec = crate::testing::small_spec(run.name.as_str());
     let instance = store
         .create_instance(
             NewInstance::new(replica.run_request, spec).run(NamedCreation {

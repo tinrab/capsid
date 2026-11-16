@@ -1,14 +1,11 @@
-use std::error::Error;
-
 use super::*;
 use crate::{
     domain::{RequestId, WorkspaceGrantId},
     runtime::Channel,
     store::NewInstance,
+    testing::Result,
     workspace::{Access, AttachRequest},
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
     let (root, mut store, allocation, storage) = super::super::tests::fixture()?;

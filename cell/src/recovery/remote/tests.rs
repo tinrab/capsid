@@ -1,25 +1,17 @@
-use std::{error::Error, fs, num::NonZeroU64};
+use std::{fs, num::NonZeroU64};
 
 use super::*;
 use crate::{
     disk::{Disk, DiskClaims},
-    domain::{InstanceSpec, ObservedState, OperationKind, RequestId},
+    domain::{ObservedState, OperationKind, RequestId},
     execution::{Observation, command_receipt},
     host::StateLayout,
     recovery::{self, Blocker, tests},
     store::{ControllerStore, NewInstance},
+    testing::{Result, small_spec},
     volume::{Filesystem, VolumeSpec, VolumeState},
     worker::{CleanupState, WorkerRecord},
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
-
-fn spec() -> std::result::Result<InstanceSpec, serde_json::Error> {
-    serde_json::from_value(serde_json::json!({
-        "name":"remote", "image":"a".repeat(64), "argv":["/bin/true"], "environment":{},
-        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
-    }))
-}
 
 #[test]
 fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dependency() -> Result
@@ -28,7 +20,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec()?).on(node))?
+        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let first = recovery::inspect(root.path())?;
     assert!(!first.quiescent);
@@ -79,7 +71,9 @@ fn test_rolled_back_projection_cannot_hide_new_remote_execution() -> Result {
     let old = fs::read(&path)?;
     {
         let mut store = ControllerStore::open(&path)?;
-        store.create_instance(NewInstance::new(RequestId::new(), spec()?).on(NodeId::new()))?;
+        store.create_instance(
+            NewInstance::new(RequestId::new(), small_spec("remote")).on(NodeId::new()),
+        )?;
     }
     fs::write(&path, &old)?;
     let error = recovery::inspect(root.path())

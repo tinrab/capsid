@@ -4,10 +4,9 @@ use crate::{
     host::StateLayout,
     node::Capability,
     store::{NewInstance, Placement},
+    testing::Result,
     workload::Spec,
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn capacity(node: crate::domain::NodeId, cpu: usize, memory: u64) -> Result<Vec<Candidate>> {
     Ok(vec![Candidate {
@@ -199,9 +198,7 @@ fn setup_on(
     };
     let revision = store.find_workload_revision(workload.revision)?;
     let run = revision.spec.run(revision.id);
-    let resolved = serde_json::from_value(
-        serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
-    )?;
+    let resolved = crate::testing::small_spec(run.name.as_str());
     let instance = store
         .create_instance(NewInstance {
             placement: Placement::from_worker(worker),

@@ -1,4 +1,4 @@
-use std::{error::Error, path::PathBuf};
+use std::path::PathBuf;
 
 use super::*;
 use crate::{
@@ -6,10 +6,9 @@ use crate::{
     host::StateLayout,
     runtime::Channel,
     store::NewInstance,
+    testing::Result,
     volume::{Filesystem, VolumeSpec, VolumeState},
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
     let root = tempfile::tempdir()?;

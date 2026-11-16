@@ -8,11 +8,10 @@ use crate::{
     },
     execution::Command,
     store::{ControllerStore, NewInstance, check_controller_binding},
+    testing::Result,
     versions,
     worker::WorkerRecord,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
 fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Result {

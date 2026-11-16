@@ -1,5 +1,3 @@
-use std::io::{Error, Result};
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -7,6 +5,7 @@ use crate::{
         AttemptId, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId,
         WorkloadId, restart::BootTime,
     },
+    error::{Error, Result},
     failure::Uncertainty,
     reason,
 };
@@ -52,7 +51,7 @@ impl Settings {
                 .is_some_and(|timeout| !(100..=86_400_000).contains(&timeout))
             || self.retry == RetryPolicy::Never && self.max_attempts != 1
         {
-            return Err(Error::other(
+            return Err(Error::invalid(
                 "job max_attempts must be 1..16, backoff_ms 100..60000, timeout_ms 100..86400000; retry='never' requires one attempt",
             ));
         }

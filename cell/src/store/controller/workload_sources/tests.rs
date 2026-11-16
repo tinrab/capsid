@@ -11,9 +11,9 @@ fn ready(revision: &Revision) -> Result<AcquisitionState, Box<dyn std::error::Er
     Ok(AcquisitionState::Ready {
         template: None,
         manifest: cell_protocol::ContentDigest::read(b"pinned manifest".as_slice())?,
-        resolved: Box::new(serde_json::from_value(
-            serde_json::json!({"name":revision.spec.run(revision.id).name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
-        )?),
+        resolved: Box::new(crate::testing::small_spec(
+            revision.spec.run(revision.id).name,
+        )),
     })
 }
 

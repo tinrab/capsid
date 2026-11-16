@@ -2,11 +2,10 @@ use super::*;
 use crate::{
     domain::{InstanceSpec, ObservedState, OperationKind},
     host::StateLayout,
-    runtime::Firecracker,
     supervisor::RuntimeMode,
     template::{CreateRequest, Manifest, State},
     versions,
-    worker::{DriverPaths, WorkerConfig, admission::Reservations},
+    worker::admission::Reservations,
 };
 
 fn prepared_metadata(root: &Path, image: &str) -> io::Result<()> {
@@ -31,19 +30,8 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
         let temporary = tempfile::tempdir()?;
         let state = temporary.path().join("node");
         let root = state.as_path();
-        let paths = DriverPaths {
-            cell: "/unused/cell".into(),
-            firecracker: Some(Firecracker {
-                firecracker: "/unused/firecracker".into(),
-                jailer: "/unused/jailer".into(),
-            }),
-            docker: None,
-        };
-        let mut worker = Worker::open(WorkerConfig::new(
-            root.to_owned(),
-            RuntimeMode::DiagnosticUnjailed,
-            paths.clone(),
-        ))?;
+        let paths = crate::testing::driver_paths();
+        let mut worker = crate::testing::worker(root)?;
         let images = Images::open(
             root.to_owned(),
             None,
@@ -193,19 +181,8 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
 -> Result<(), Box<dyn std::error::Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let paths = DriverPaths {
-        cell: "/unused/cell".into(),
-        firecracker: Some(Firecracker {
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
-        }),
-        docker: None,
-    };
-    let mut worker = Worker::open(WorkerConfig::new(
-        root.as_path().to_owned(),
-        RuntimeMode::DiagnosticUnjailed,
-        paths.clone(),
-    ))?;
+    let paths = crate::testing::driver_paths();
+    let mut worker = crate::testing::worker(root.as_path())?;
     let images = Images::open(
         root.as_path().to_owned(),
         None,

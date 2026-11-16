@@ -8,10 +8,9 @@ use crate::{
     node::{Capability, Capacity, Scheduling},
     placement::{self, Candidate},
     store::{NewInstance, WorkerJournal, worker::execution},
+    testing::Result,
     worker::{CleanupState, WorkerRecord},
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 struct Fixture {
     root: tempfile::TempDir,

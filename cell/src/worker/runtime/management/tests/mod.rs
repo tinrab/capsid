@@ -6,23 +6,14 @@ use crate::{
     domain::{ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId},
     execution::Delivery,
     host::StateLayout,
-    runtime::Firecracker,
     store::{ControllerStore, NewInstance},
     supervisor::RuntimeMode,
+    testing::Result,
     worker::{CleanupState, DriverPaths, Runtime, WorkerConfig, WorkerRecord},
 };
 
-type Result = std::result::Result<(), Box<dyn Error>>;
-
 fn paths() -> DriverPaths {
-    DriverPaths {
-        cell: "/unused/cell".into(),
-        firecracker: Some(Firecracker {
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
-        }),
-        docker: None,
-    }
+    crate::testing::driver_paths()
 }
 
 fn stopped(

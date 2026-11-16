@@ -1,4 +1,4 @@
-use std::{error::Error, fs, io, net::SocketAddr, sync::Arc};
+use std::{fs, io, net::SocketAddr, sync::Arc};
 
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode},
@@ -7,9 +7,7 @@ use hickory_resolver::proto::{
 use tokio::net::UdpSocket;
 
 use super::*;
-use crate::error::Category;
-
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+use crate::{error::Category, testing::Result};
 
 fn destination() -> crate::error::Result<Destination> {
     Destination::authority("api.example.com:443", None)

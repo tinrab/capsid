@@ -1,4 +1,4 @@
-use std::{error::Error, fs, path::Path};
+use std::{fs, path::Path};
 
 use super::*;
 use crate::{
@@ -6,10 +6,9 @@ use crate::{
     egress::access::{Destination, Limits, Operation, Permission, Policy},
     host::StateLayout,
     store::NewInstance,
+    testing::Result,
     workload::{AcquisitionState, Spec},
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn policy(host: &str) -> std::io::Result<Definition> {
     Ok(Definition::Policy(Policy {

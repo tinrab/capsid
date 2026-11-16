@@ -1053,7 +1053,6 @@ fn check_name_owner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::Firecracker;
 
     #[test]
     fn test_import_retries_and_shared_aliases_keep_one_durable_preparation()
@@ -1082,14 +1081,7 @@ mod tests {
             root.join("artifacts").join(archive.hex()),
             b"opaque archive",
         )?;
-        let paths = || DriverPaths {
-            cell: "/unused/cell".into(),
-            firecracker: Some(Firecracker {
-                firecracker: "/unused/firecracker".into(),
-                jailer: "/unused/jailer".into(),
-            }),
-            docker: None,
-        };
+        let paths = || crate::testing::driver_paths();
         let mut store = Images::open(
             root.clone(),
             Some(&path),

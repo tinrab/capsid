@@ -1,4 +1,4 @@
-use std::{error::Error, path::Path, sync::atomic::AtomicUsize};
+use std::{path::Path, sync::atomic::AtomicUsize};
 
 use super::{
     Action, Arc, AtomicBool, Authority, Duration, Grant, Instant, Mutex, Ordering, Pending,
@@ -12,9 +12,8 @@ use crate::{
         grants::{Handle, Issue, Scope, State, Usage},
     },
     store::{ControllerStore, NewInstance},
+    testing::Result,
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 struct AuthorityStore {
     store: Mutex<ControllerStore>,

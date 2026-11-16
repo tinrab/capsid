@@ -1,7 +1,5 @@
 use super::*;
-use crate::{host::StateLayout, store::NewInstance, workload::Kind};
-
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+use crate::{host::StateLayout, store::NewInstance, testing::Result, workload::Kind};
 
 fn spec(name: &str) -> Result<group::Spec> {
     Ok(group::Spec {
@@ -394,9 +392,7 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
     let run = revision.spec.run(revision.id);
     let launch = workload.job_replica().ok_or("missing replica")?.run_request;
     store.cancel_job_group("batch", RequestId::new())?;
-    let resolved = serde_json::from_value(
-        serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
-    )?;
+    let resolved = crate::testing::small_spec(run.name.as_str());
     assert!(
         store
             .create_instance(

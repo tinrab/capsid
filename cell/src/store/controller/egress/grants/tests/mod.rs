@@ -1,4 +1,6 @@
-use std::{error::Error, fs, path::Path};
+mod inspection;
+
+use std::{fs, path::Path};
 
 use super::*;
 use crate::{
@@ -9,11 +11,8 @@ use crate::{
     },
     host::StateLayout,
     store::NewInstance,
+    testing::Result,
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
-
-mod inspection;
 
 struct Fixture {
     store: ControllerStore,

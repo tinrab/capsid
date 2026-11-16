@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeSet,
-    error::Error,
     io,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     time::Duration,
@@ -19,7 +18,7 @@ use tokio::{
 
 use super::*;
 
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+use crate::testing::Result;
 
 async fn dns(answer: Ipv4Addr) -> io::Result<(SocketAddrV4, JoinHandle<io::Result<()>>)> {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;

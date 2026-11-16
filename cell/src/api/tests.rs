@@ -8,9 +8,7 @@ use crate::{
     host::StateLayout,
     preparation::Images,
     pruning, pull,
-    runtime::Firecracker,
     store::{ControllerStore, Creation, NewInstance},
-    worker::{DriverPaths, Worker, WorkerConfig},
 };
 
 #[test]
@@ -18,19 +16,8 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
 -> Result<(), Box<dyn std::error::Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let paths = DriverPaths {
-        cell: "/unused/cell".into(),
-        firecracker: Some(Firecracker {
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
-        }),
-        docker: None,
-    };
-    let mut worker = Worker::open(WorkerConfig::new(
-        root.clone(),
-        RuntimeMode::DiagnosticUnjailed,
-        paths.clone(),
-    ))?;
+    let paths = crate::testing::driver_paths();
+    let mut worker = crate::testing::worker(&root)?;
     let mut images = Images::open(
         root.clone(),
         None,

@@ -6,9 +6,9 @@ use std::error::Error;
 use super::*;
 use crate::{
     domain::{
-        AttemptId, DesiredState, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState,
-        OperationKind, OperationState, PreparationId, RequestId, RunSpec, Runtime, Source,
-        StartupStage, VolumeMount, VolumeMountRequest,
+        AttemptId, DesiredState, Launch, NamedCreation, NodeId, ObservedState, OperationKind,
+        OperationState, PreparationId, RequestId, RunSpec, Source, StartupStage, VolumeMount,
+        VolumeMountRequest,
     },
     host::StateLayout,
     logs::{COMPLETION_RETENTION, LOG_CAPACITY, LogStream, RetainedLog},
@@ -190,7 +190,7 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
     Ok(())
 }
 
-use crate::domain::Resources;
+use crate::testing::spec;
 
 #[test]
 fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation()
@@ -437,7 +437,7 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes()
     let mut app = RetainedLog::default();
     app.append(0, &vec![240; LOG_CAPACITY + 4])?;
     for index in 0..=COMPLETION_RETENTION {
-        let mut input = spec(&format!("bounded-{index}"));
+        let mut input = spec(format!("bounded-{index}"));
         input.auto_remove = true;
         let instance = store
             .create_instance(NewInstance::new(RequestId::new(), input))?
@@ -482,29 +482,6 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes()
         }
     ));
     Ok(())
-}
-
-fn spec(name: &str) -> InstanceSpec {
-    InstanceSpec {
-        isolation: Default::default(),
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secret_environment: Default::default(),
-        ledgers: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        name: name.to_owned(),
-        image: "image".to_owned(),
-        argv: vec!["/app/hello".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Resources::default(),
-    }
 }
 
 fn named(name: &str) -> Result<NamedCreation, Box<dyn Error>> {

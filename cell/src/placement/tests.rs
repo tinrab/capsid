@@ -12,11 +12,10 @@ use crate::{
     node::{Capability, Capacity, Ingress, Scheduling},
     runs::RunSource,
     store::{ControllerStore, NewInstance, Resource},
+    testing::Result,
     versions,
     workload::Placement,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
 fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacity() -> Result {
@@ -635,9 +634,7 @@ fn candidate(cpu: usize) -> Candidate {
 }
 
 fn input(name: &str) -> std::result::Result<(NamedCreation, InstanceSpec), Box<dyn Error>> {
-    let spec: InstanceSpec = serde_json::from_value(
-        serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
-    )?;
+    let spec: InstanceSpec = crate::testing::small_spec(name);
     let run: RunSpec = serde_json::from_value(
         serde_json::json!({"name":name,"image":"test","resources":spec.resources}),
     )?;

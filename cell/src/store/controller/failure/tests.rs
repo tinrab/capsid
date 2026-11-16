@@ -6,10 +6,9 @@ use crate::{
     domain::{DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind},
     host::{StateLayout, unix_millis},
     store::NewInstance,
+    testing::Result,
     workload::{FailoverPolicy, MAX_OWNED_REPLICAS, Spec, State, Workload},
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn node(id: NodeId, availability: Availability) -> std::result::Result<Node, serde_json::Error> {
     serde_json::from_value(

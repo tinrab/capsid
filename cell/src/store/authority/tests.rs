@@ -1,5 +1,4 @@
 use std::{
-    error::Error,
     fs::File,
     mem,
     os::unix::process::ExitStatusExt,
@@ -12,37 +11,11 @@ use rusqlite::backup::Backup;
 
 use super::*;
 use crate::{
-    domain::{
-        DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, Resources, Runtime,
-    },
+    domain::{DesiredState, ObservedState, OperationKind, RequestId},
     host::StateLayout,
     store::{ControllerStore, NewInstance, WorkerJournal, check_controller_binding, schema},
+    testing::{Result, spec},
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
-
-fn spec(name: &str) -> InstanceSpec {
-    InstanceSpec {
-        isolation: Default::default(),
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secret_environment: Default::default(),
-        ledgers: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        name: name.to_owned(),
-        image: "image".to_owned(),
-        argv: vec!["/app/hello".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Resources::default(),
-    }
-}
 
 fn save_database(source: &Sqlite, path: &Path) -> Result {
     let mut destination = Sqlite::open(path)?;

@@ -3,10 +3,9 @@ use crate::{
     domain::{DesiredState, NamedCreation, ObservedState, OperationKind},
     host::{StateLayout, unix_millis},
     store::{ControllerStore, NewInstance},
+    testing::Result,
     workload::{Spec, UpdatePhase},
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn spec(count: u16) -> Result<Spec> {
     Ok(serde_json::from_value(serde_json::json!({
@@ -23,10 +22,7 @@ fn bind(
     let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{}", replica.run_request);
-    let mut resolved: crate::domain::InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},
-        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
-    }))?;
+    let mut resolved: crate::domain::InstanceSpec = crate::testing::small_spec(run.name.as_str());
     resolved.restart = revision.spec.launch.restart;
     let created = store
         .create_instance(

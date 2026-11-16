@@ -14,7 +14,6 @@ use crate::{
     storage::{ObjectSpec, WriterKind},
     store::NewInstance,
     supervisor::{self, RuntimeMode},
-    worker::DriverPaths,
 };
 
 fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {
@@ -59,14 +58,7 @@ fn catalog(root: &Path) -> io::Result<Images> {
         root.to_owned(),
         None,
         RuntimeMode::DiagnosticUnjailed,
-        DriverPaths {
-            cell: "/unused/cell".into(),
-            firecracker: Some(Firecracker {
-                firecracker: "/unused/firecracker".into(),
-                jailer: "/unused/jailer".into(),
-            }),
-            docker: None,
-        },
+        crate::testing::driver_paths(),
         crate::preparation::BuilderConcurrency::default(),
     )
 }

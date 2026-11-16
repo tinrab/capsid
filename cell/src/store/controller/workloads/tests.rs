@@ -175,9 +175,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance, Bo
     let request = launch(store, revision.id)?;
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{request}");
-    let resolved: InstanceSpec = serde_json::from_value(
-        serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
-    )?;
+    let resolved: InstanceSpec = crate::testing::small_spec(run.name.as_str());
     let source = store.request_revision_source(revision.id)?;
     store.observe_revision_source(
         &source,

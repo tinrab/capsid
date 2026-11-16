@@ -1,12 +1,9 @@
-use std::error::Error;
-
 use super::*;
 use crate::{
     domain::{AttemptId, InstanceId, RevisionId},
     host::StateLayout,
+    testing::Result,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn target() -> PublicationTarget {
     PublicationTarget {

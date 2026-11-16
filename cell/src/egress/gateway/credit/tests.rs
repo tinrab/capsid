@@ -1,5 +1,4 @@
 use std::{
-    error::Error,
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -17,9 +16,8 @@ use crate::{
         grants::{Response, Target},
     },
     error::Category,
+    testing::Result,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 struct Fixture {
     reservation: Reservation,
@@ -40,10 +38,10 @@ impl Authority for Fixture {
             .into());
         }
         let Action::Credit { id, through_bytes } = action else {
-            return Err(crate::error::Error::internal("unexpected fixture action"));
+            return Err(Error::internal("unexpected fixture action"));
         };
         if id != self.reservation.id {
-            return Err(crate::error::Error::internal("wrong operation"));
+            return Err(Error::internal("wrong operation"));
         }
         let mut charged = crate::host::lock(&self.charged);
         *charged = (*charged).max(through_bytes.min(self.limit));

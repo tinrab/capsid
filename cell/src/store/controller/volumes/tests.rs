@@ -6,10 +6,9 @@ use crate::{
     domain::{ClusterId, RequestId},
     host::StateLayout,
     store::WorkerJournal,
+    testing::Result,
     volume::{VolumeSpec, VolumeState, remote as protocol, remote::Snapshot},
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 struct Fixture {
     root: tempfile::TempDir,

@@ -1,5 +1,4 @@
 use std::{
-    io,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -7,7 +6,7 @@ use std::{
 use super::{Manifest, State, Template, files};
 use crate::{
     controller::Context,
-    error::{Error, Result},
+    error::{Category, Error, Result},
     reason,
 };
 
@@ -15,7 +14,7 @@ const CAPTURE_INTERVAL: Duration = Duration::from_secs(1);
 
 struct Work {
     record: Template,
-    handle: JoinHandle<io::Result<Manifest>>,
+    handle: JoinHandle<Result<Manifest>>,
 }
 
 pub(crate) struct Controller {
@@ -85,7 +84,7 @@ impl Controller {
                 next.state = State::Ready;
                 next.blocked = None;
             }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            Err(error) if error.category() == Category::Busy => {
                 next.blocked = Some(reason::of(&error));
             }
             Err(error) => {

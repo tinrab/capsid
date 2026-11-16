@@ -1,22 +1,15 @@
-use std::{error::Error, fs, num::NonZeroU64, path::Path};
+use std::{fs, num::NonZeroU64, path::Path};
 
 use super::*;
 use crate::{
-    domain::{InstanceSpec, NodeId, ObservedState, OperationKind, RequestId},
+    domain::{NodeId, ObservedState, OperationKind, RequestId},
     execution::{Observation, command_receipt},
     host::StateLayout,
     logs::{COMPLETION_RETENTION, LogStream},
     store::NewInstance,
+    testing::{Result, small_spec},
     worker::{CleanupState, WorkerRecord},
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
-
-fn spec(name: &str) -> std::result::Result<InstanceSpec, serde_json::Error> {
-    serde_json::from_value(
-        serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
-    )
-}
 
 fn completion(text: &str) -> std::io::Result<Completion> {
     let mut application = RetainedLog::default();
@@ -35,7 +28,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     let mut store = ControllerStore::open(&path)?;
     let node = NodeId::new();
     let first = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("remote")?).on(node))?
+        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     let receipt = command_receipt(&command)?;
@@ -150,10 +143,10 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
 fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let first = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("one")?).on(NodeId::new()))?
+        .create_instance(NewInstance::new(RequestId::new(), small_spec("one")).on(NodeId::new()))?
         .instance;
     let other = store
-        .create_instance(NewInstance::new(RequestId::new(), spec("two")?).on(NodeId::new()))?
+        .create_instance(NewInstance::new(RequestId::new(), small_spec("two")).on(NodeId::new()))?
         .instance;
     let output = completion("retained")?;
     store.retain_remote_completion(first.id, first.attempt, &output)?;

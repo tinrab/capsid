@@ -1,4 +1,4 @@
-use std::{error::Error, fs, mem, num::NonZeroU64};
+use std::{fs, mem, num::NonZeroU64};
 
 use super::*;
 use crate::{
@@ -7,14 +7,11 @@ use crate::{
         OperationKind, RequestId, Resources,
     },
     execution::{Command, Delivery},
-    runtime::Firecracker,
     store::WorkerJournal,
-    supervisor::RuntimeMode,
+    testing::Result,
     versions,
-    worker::{CleanupState, DriverPaths, HISTORY_CAPACITY, Worker, WorkerConfig, WorkerRecord},
+    worker::{CleanupState, HISTORY_CAPACITY, Worker, WorkerRecord},
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -31,18 +28,7 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let worker = Worker::open(WorkerConfig::new(
-            root.path().join("worker"),
-            RuntimeMode::DiagnosticUnjailed,
-            DriverPaths {
-                cell: "/unused/cell".into(),
-                firecracker: Some(Firecracker {
-                    firecracker: "/unused/firecracker".into(),
-                    jailer: "/unused/jailer".into(),
-                }),
-                docker: None,
-            },
-        ))?;
+        let worker = crate::testing::worker(&root.path().join("worker"))?;
         let mut journal = WorkerJournal::open(&root.path().join("worker/worker.db"))?;
         let cluster = ClusterId::new();
         journal.join_cluster(cluster, &"b".repeat(64), crate::cluster::Role::Worker)?;

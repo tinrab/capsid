@@ -2,21 +2,20 @@ use std::{error::Error, fs, path::Path};
 
 use super::*;
 use crate::{
-    domain::{AttemptId, DesiredState, InstanceSpec, OperationKind, RequestId, SecretReference},
+    domain::{AttemptId, DesiredState, OperationKind, RequestId, SecretReference},
     execution::{ACTIVE_CAPACITY, Completion},
     host::StateLayout,
     logs::{LogStream, RetainedLog},
     store::{Database, NewInstance, schema},
+    testing::{Result, small_spec},
     worker::WorkerRecord,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
 fn test_secret_release_requires_current_assignment_acknowledgement_and_running_attempt() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
-    let mut selected = spec()?;
+    let mut selected = small_spec("remote");
     selected.secret_environment.insert(
         "TOKEN".into(),
         SecretReference {
@@ -76,7 +75,7 @@ fn test_secret_release_requires_current_assignment_acknowledgement_and_running_a
     let ordinary = store
         .create_instance(
             NewInstance::new(RequestId::new(), {
-                let mut spec = spec()?;
+                let mut spec = small_spec("remote");
                 spec.name = "ordinary".into();
                 spec
             })
@@ -97,7 +96,7 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec()?).on(node))?
+        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     let proof = observation(
@@ -158,12 +157,6 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
     Ok(())
 }
 
-fn spec() -> std::result::Result<InstanceSpec, serde_json::Error> {
-    serde_json::from_value(
-        serde_json::json!({"name":"remote","image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
-    )
-}
-
 fn observation(
     command: &Command,
     sequence: u64,
@@ -198,10 +191,11 @@ fn test_command_retries_and_controller_recovery_preserve_the_original_pending_pa
     let mut store = ControllerStore::open(&path)?;
     let node = NodeId::new();
     let request = RequestId::new();
-    let created = store.create_instance(NewInstance::new(request, spec()?).on(node))?;
+    let created =
+        store.create_instance(NewInstance::new(request, small_spec("remote")).on(node))?;
     assert!(
         store
-            .create_instance(NewInstance::new(request, spec()?).on(NodeId::new()))
+            .create_instance(NewInstance::new(request, small_spec("remote")).on(NodeId::new()))
             .is_err()
     );
     let first = store.worker_command(node, None)?.ok_or("no command")?;
@@ -239,7 +233,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let instance = store
-        .create_instance(NewInstance::new(RequestId::new(), spec()?).on(node))?
+        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     let running = observation(
@@ -324,7 +318,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
 fn test_completion_logs_cause_authoritative_removal_only_after_termination_proof() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
-    let mut spec = spec()?;
+    let mut spec = small_spec("remote");
     spec.auto_remove = true;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
@@ -373,7 +367,7 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     let node = NodeId::new();
     let mut first = None;
     for index in 0..ACTIVE_CAPACITY {
-        let mut value = spec()?;
+        let mut value = small_spec("remote");
         value.name = format!("assigned-{index}");
         let request = RequestId::new();
         let created = store.create_instance(NewInstance::new(request, value.clone()).on(node))?;
@@ -383,7 +377,7 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     }
     let request = RequestId::new();
     assert!(matches!(
-        store.create_instance(NewInstance::new(request, spec()?).on(node)),
+        store.create_instance(NewInstance::new(request, small_spec("remote")).on(node)),
         Err(StoreError::Busy(_))
     ));
     assert!(store.get_creation(request)?.is_none());
@@ -403,10 +397,10 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     )?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     assert!(matches!(
-        store.create_instance(NewInstance::new(request, spec()?).on(node)),
+        store.create_instance(NewInstance::new(request, small_spec("remote")).on(node)),
         Err(StoreError::Busy(_))
     ));
     store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
-    store.create_instance(NewInstance::new(request, spec()?).on(node))?;
+    store.create_instance(NewInstance::new(request, small_spec("remote")).on(node))?;
     Ok(())
 }

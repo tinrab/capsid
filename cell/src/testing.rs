@@ -1,8 +1,16 @@
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener},
+    path::Path,
     process,
     sync::atomic::{AtomicU16, Ordering},
+};
+
+use crate::{
+    domain::{InstanceSpec, Resources, Runtime},
+    runtime::Firecracker,
+    supervisor::RuntimeMode,
+    worker::{DriverPaths, Worker, WorkerConfig},
 };
 
 pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
@@ -50,4 +58,62 @@ pub(crate) fn accept_forwarding(
 
     stream.write_all(b"OK 1026\n")?;
     cell_protocol::read_frame(stream)
+}
+
+pub(crate) fn spec(name: impl Into<String>) -> InstanceSpec {
+    InstanceSpec {
+        isolation: Default::default(),
+        runtime: Runtime::Firecracker,
+        workspaces: Vec::new(),
+        private_network: None,
+        secret_environment: Default::default(),
+        ledgers: Default::default(),
+        children: None,
+        restart: Default::default(),
+        auto_remove: false,
+        mounts: Vec::new(),
+        egress: Default::default(),
+        published_ports: Vec::new(),
+        name: name.into(),
+        image: "image".to_owned(),
+        argv: vec!["/app/hello".to_owned()],
+        environment: Default::default(),
+        process: Default::default(),
+        resources: Resources::default(),
+    }
+}
+
+// A small instance whose image is a well-formed content identity.
+pub(crate) fn small_spec(name: impl Into<String>) -> InstanceSpec {
+    InstanceSpec {
+        image: "a".repeat(64),
+        argv: vec!["/bin/true".to_owned()],
+        resources: Resources {
+            vcpus: 1,
+            memory_mib: 128,
+            writable_mib: 32,
+            gpus: 0,
+        },
+        ..spec(name)
+    }
+}
+
+// Driver paths that are never executed.
+pub(crate) fn driver_paths() -> DriverPaths {
+    DriverPaths {
+        cell: "/unused/cell".into(),
+        firecracker: Some(Firecracker {
+            firecracker: "/unused/firecracker".into(),
+            jailer: "/unused/jailer".into(),
+        }),
+        docker: None,
+    }
+}
+
+pub(crate) fn worker(state: &Path) -> crate::error::Result<Worker> {
+    Worker::open(WorkerConfig::new(
+        state.to_owned(),
+        RuntimeMode::DiagnosticUnjailed,
+        driver_paths(),
+    ))
 }

@@ -2,22 +2,15 @@ use std::{error::Error, fs};
 
 use super::*;
 use crate::{
-    domain::{DesiredState, Instance, InstanceSpec, NamedCreation, OperationKind, RunSpec},
+    domain::{DesiredState, Instance, NamedCreation, OperationKind, RunSpec},
     host::{StateLayout, boot_time, unix_millis},
     job::{Outcome, RetryRequest},
     runs::RunSource,
     store::NewInstance,
+    testing::{Result, small_spec},
     volume::{VolumeSpec, VolumeState},
     workload::{Spec, State, UpdatePhase, Workload},
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
-
-fn instance_spec(name: &str) -> std::result::Result<InstanceSpec, serde_json::Error> {
-    serde_json::from_value(
-        serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
-    )
-}
 
 #[test]
 fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_loss() -> Result {
@@ -88,7 +81,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
     let request = RequestId::new();
-    let spec = instance_spec("accepted")?;
+    let spec = small_spec("accepted");
     let first = store.create_instance(NewInstance::new(request, spec.clone()).on(node))?;
     let volume_request = RequestId::new();
     let volume_spec = VolumeSpec {
@@ -123,7 +116,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         volume.id
     );
     assert!(matches!(
-        store.create_instance(NewInstance::new(RequestId::new(), instance_spec("new")?).on(node)),
+        store.create_instance(NewInstance::new(RequestId::new(), small_spec("new")).on(node)),
         Err(StoreError::Busy(_))
     ));
     assert!(matches!(
@@ -138,7 +131,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         Err(StoreError::Busy(_))
     ));
     let run: RunSpec = serde_json::from_value(
-        serde_json::json!({"name":"pending","image":"hello","resources":instance_spec("pending")?.resources}),
+        serde_json::json!({"name":"pending","image":"hello","resources":small_spec("pending").resources}),
     )?;
     assert!(matches!(
         store.begin_run_on(
@@ -190,7 +183,7 @@ fn bound_workload(
     let revision = store.find_workload_revision(workload.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = "serving".into();
-    let mut resolved = instance_spec("serving")?;
+    let mut resolved = small_spec("serving");
     resolved.resources = run.launch.resources.clone();
     let instance = store
         .create_instance(

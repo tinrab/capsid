@@ -11,19 +11,18 @@ use crate::{
     },
     error::Category,
     host::StateLayout,
-    runtime::Firecracker,
     store::{NewInstance, Placement},
     supervisor::RuntimeMode,
-    worker::{DriverPaths, Worker, WorkerConfig},
+    worker::{Worker, WorkerConfig},
 };
 
 #[cfg(feature = "fault-injection")]
 use crate::domain::PendingReason;
 #[cfg(feature = "fault-injection")]
 use std::fs;
-use std::{error::Error, path::PathBuf, slice, time::Instant};
+use std::{path::PathBuf, slice, time::Instant};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+use crate::testing::Result;
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -50,14 +49,7 @@ impl Fixture {
     fn on(node: Option<NodeId>) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let state = root.path().join("node");
-        let paths = DriverPaths {
-            cell: "/unused/cell".into(),
-            firecracker: Some(Firecracker {
-                firecracker: "/unused/firecracker".into(),
-                jailer: "/unused/jailer".into(),
-            }),
-            docker: None,
-        };
+        let paths = crate::testing::driver_paths();
         let mode = RuntimeMode::DiagnosticUnjailed;
         let worker = Worker::open(WorkerConfig::new(state.clone(), mode, paths.clone()))?;
         let management =

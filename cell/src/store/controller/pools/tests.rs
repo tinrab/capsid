@@ -1,5 +1,3 @@
-use std::error::Error;
-
 use super::*;
 use crate::{
     checkpoint::Artifact,
@@ -11,10 +9,9 @@ use crate::{
     runs::RunSource,
     store::{ControllerStore, NewInstance},
     template::{CreateRequest, Manifest, State},
+    testing::Result,
     versions,
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 struct Fixture {
     _directory: tempfile::TempDir,

@@ -1,17 +1,16 @@
 mod declarations;
 
-use std::{error::Error, fs};
+use std::fs;
 
 use super::*;
 use crate::{
-    domain::{InstanceSpec, NodeId, Resources, Runtime, VolumeMount, WorkspaceGrantId},
+    domain::{NodeId, VolumeMount, WorkspaceGrantId},
     host::StateLayout,
     store::NewInstance,
+    testing::{Result, spec},
     volume::{Filesystem, VolumeSpec, VolumeState},
     workspace::{Access, Grant, MountState},
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 #[test]
 fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
@@ -53,29 +52,6 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
         current.startup_workspaces
     );
     Ok(())
-}
-
-fn spec(name: &str) -> InstanceSpec {
-    InstanceSpec {
-        isolation: Default::default(),
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        name: name.into(),
-        image: "image".into(),
-        argv: vec!["/app/hello".into()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Resources::default(),
-        private_network: None,
-        secret_environment: Default::default(),
-        ledgers: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-    }
 }
 
 struct Fixture {

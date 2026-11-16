@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, error::Error};
+use std::collections::BTreeMap;
 
 use super::*;
 use crate::egress::gateway::PROXY_ADDRESS;
@@ -114,7 +114,7 @@ fn test_broker_denies_encoded_paths_unknown_routes_methods_and_authority_overrid
     Ok(())
 }
 
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+use crate::testing::Result;
 
 #[test]
 fn test_proxy_target_uses_a_canonical_origin_authority_and_strips_proxy_and_forwarding_headers()

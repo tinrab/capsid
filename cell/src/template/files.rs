@@ -13,6 +13,7 @@ use crate::{
     checkpoint::{Artifact, open_file},
     disk::{Disk, DiskLease},
     domain::{InstanceSpec, RunSpec, TemplateId},
+    error::{Error, Result},
     fault,
     host::{self, IgnoreNotFound},
     image::PreparedImage,
@@ -28,12 +29,9 @@ pub(crate) fn select(
     root: &Path,
     record: &Template,
     run: &RunSpec,
-) -> io::Result<(cell_protocol::ContentDigest, InstanceSpec)> {
+) -> Result<(cell_protocol::ContentDigest, InstanceSpec)> {
     if record.state != super::State::Ready {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "template is not ready or is being deleted",
-        ));
+        return Err(Error::conflict("template is not ready or is being deleted"));
     }
 
     let image = image(root, &record.image)?;
@@ -51,15 +49,15 @@ pub(crate) fn directory(root: &Path, id: TemplateId) -> PathBuf {
 pub(crate) struct Lock(File);
 
 impl Lock {
-    pub(crate) fn acquire(root: &Path, id: TemplateId) -> io::Result<Self> {
+    pub(crate) fn acquire(root: &Path, id: TemplateId) -> Result<Self> {
         Self::open(root, id, false)
     }
 
-    fn read(root: &Path, id: TemplateId) -> io::Result<Self> {
+    fn read(root: &Path, id: TemplateId) -> Result<Self> {
         Self::open(root, id, true)
     }
 
-    fn open(root: &Path, id: TemplateId, shared: bool) -> io::Result<Self> {
+    fn open(root: &Path, id: TemplateId, shared: bool) -> Result<Self> {
         let locks = root.join("template-locks");
         host::private_directory(&locks)?;
         let file = OpenOptions::new()
@@ -76,11 +74,10 @@ impl Lock {
             file.try_lock()
         };
         result.map_err(|error| match error {
-            fs::TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "template artifacts are owned by another operation",
-            ),
-            fs::TryLockError::Error(error) => error,
+            fs::TryLockError::WouldBlock => {
+                Error::busy("template artifacts are owned by another operation")
+            }
+            fs::TryLockError::Error(error) => error.into(),
         })?;
         Ok(Self(file))
     }
@@ -92,22 +89,23 @@ impl Drop for Lock {
     }
 }
 
-pub(crate) fn image(root: &Path, id: &str) -> io::Result<PreparedImage> {
+pub(crate) fn image(root: &Path, id: &str) -> Result<PreparedImage> {
     if !crate::image::valid_content_id(id) {
-        return Err(io::Error::other("invalid template image content identity"));
+        return Err(Error::internal("invalid template image content identity"));
     }
-    PreparedImage::load(&root.join("images").join(id).join("prepared.json"))
-        .map_err(io::Error::other)
+    Ok(PreparedImage::load(
+        &root.join("images").join(id).join("prepared.json"),
+    )?)
 }
 
-fn artifact(path: &Path, sha256: &str) -> io::Result<Artifact> {
+fn artifact(path: &Path, sha256: &str) -> Result<Artifact> {
     Ok(Artifact {
         size_bytes: open_file(path)?.metadata()?.len(),
         sha256: sha256.into(),
     })
 }
 
-pub(crate) fn reservation(root: &Path, spec: &InstanceSpec) -> io::Result<u64> {
+pub(crate) fn reservation(root: &Path, spec: &InstanceSpec) -> Result<u64> {
     let image = image(root, &spec.image)?;
     Ok(2 * u64::from(spec.resources.writable_mib) * 1024 * 1024
         + open_file(image.kernel.path())?.metadata()?.len()
@@ -115,7 +113,7 @@ pub(crate) fn reservation(root: &Path, spec: &InstanceSpec) -> io::Result<u64> {
         + open_file(image.application.path())?.metadata()?.len())
 }
 
-pub(crate) fn headroom(root: &Path, bytes: u64) -> io::Result<()> {
+pub(crate) fn headroom(root: &Path, bytes: u64) -> Result<()> {
     let space = rustix::fs::statvfs(root)?;
     if space
         .f_bavail
@@ -123,15 +121,14 @@ pub(crate) fn headroom(root: &Path, bytes: u64) -> io::Result<()> {
         .saturating_sub(bytes)
         < DISK_HEADROOM
     {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
+        return Err(Error::busy(
             "template capture is waiting for host disk headroom",
         ));
     }
     Ok(())
 }
 
-pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> io::Result<Reservations> {
+pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> Result<Reservations> {
     let mut disk_bytes = 0_u64;
     for record in store.list_template_operations()? {
         if record.state != super::State::Creating
@@ -146,9 +143,9 @@ pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> io::Result<R
                 Ok(metadata) if metadata.is_file() => {
                     allocated = allocated.saturating_add(metadata.blocks().saturating_mul(512))
                 }
-                Ok(_) => return Err(io::Error::other("template staging is not a regular file")),
+                Ok(_) => return Err(Error::internal("template staging is not a regular file")),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
 
@@ -162,7 +159,7 @@ pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> io::Result<R
     })
 }
 
-pub(crate) fn capture(root: &Path, record: &Template) -> io::Result<Manifest> {
+pub(crate) fn capture(root: &Path, record: &Template) -> Result<Manifest> {
     let _lock = Lock::acquire(root, record.id)?;
     let _cache = ArtifactCache::open(root).try_lock()?;
     let mut source =
@@ -178,7 +175,7 @@ pub(crate) fn capture(root: &Path, record: &Template) -> io::Result<Manifest> {
             if manifest.image != record.image
                 || manifest.private_disk.size_bytes != u64::from(record.writable_mib) * 1024 * 1024
             {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "published template differs from accepted capture ownership",
                 ));
             }
@@ -194,7 +191,7 @@ pub(crate) fn capture(root: &Path, record: &Template) -> io::Result<Manifest> {
             .join("private.ext4");
         let input = open_file(&path)?;
         if input.metadata()?.len() != u64::from(record.writable_mib) * 1024 * 1024 {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "template source private disk does not match accepted capacity",
             ));
         }
@@ -229,9 +226,9 @@ pub(crate) fn capture(root: &Path, record: &Template) -> io::Result<Manifest> {
     result
 }
 
-pub(crate) fn verify(root: &Path, id: TemplateId, manifest: &Manifest) -> io::Result<()> {
+pub(crate) fn verify(root: &Path, id: TemplateId, manifest: &Manifest) -> Result<()> {
     if manifest.version != versions::STATE_RECORD || manifest.id != id {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "template manifest identity or version mismatch",
         ));
     }
@@ -240,9 +237,9 @@ pub(crate) fn verify(root: &Path, id: TemplateId, manifest: &Manifest) -> io::Re
     manifest.kernel.verify(image.kernel.path())?;
     manifest.runtime.verify(image.runtime.path())?;
     manifest.application.verify(image.application.path())?;
-    Ok(manifest
+    manifest
         .private_disk
-        .verify(&directory(root, id).join("private.ext4"))?)
+        .verify(&directory(root, id).join("private.ext4"))
 }
 
 pub(crate) fn instantiate(
@@ -250,14 +247,14 @@ pub(crate) fn instantiate(
     id: TemplateId,
     spec: &InstanceSpec,
     destination: &Path,
-) -> io::Result<()> {
+) -> Result<()> {
     let _lock = Lock::read(root, id)?;
     let manifest: Manifest = host::read_json(&directory(root, id).join("manifest.json"))?;
     verify(root, id, &manifest)?;
     if manifest.image != spec.image
         || manifest.private_disk.size_bytes != u64::from(spec.resources.writable_mib) * 1024 * 1024
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "template clone configuration differs from its accepted image or private disk",
         ));
     }
@@ -276,7 +273,7 @@ fn copy(
     staging: &Path,
     destination: &Path,
     expected: Option<&Artifact>,
-) -> io::Result<Artifact> {
+) -> Result<Artifact> {
     fs::remove_file(staging).ignore_not_found()?;
 
     let size = source.metadata()?.len();
@@ -293,10 +290,7 @@ fn copy(
     let mut buffer = [0; 64 * 1024];
     loop {
         if started.elapsed() > TIMEOUT {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "template disk copy deadline expired",
-            ));
+            return Err(Error::timed_out("template disk copy deadline expired"));
         }
 
         let count = source.read(&mut buffer)?;
@@ -306,9 +300,9 @@ fn copy(
 
         total = total
             .checked_add(count as u64)
-            .ok_or_else(|| io::Error::other("template disk size overflow"))?;
+            .ok_or_else(|| Error::internal("template disk size overflow"))?;
         if total > size {
-            return Err(io::Error::other("template source grew during copy"));
+            return Err(Error::internal("template source grew during copy"));
         }
 
         output.write_all(&buffer[..count])?;
@@ -316,7 +310,7 @@ fn copy(
     }
 
     if total != size {
-        return Err(io::Error::other("template source changed during copy"));
+        return Err(Error::internal("template source changed during copy"));
     }
 
     let actual = Artifact {
@@ -324,7 +318,7 @@ fn copy(
         sha256: format!("{:x}", hash.finalize()),
     };
     if expected.is_some_and(|expected| *expected != actual) {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "template disk changed during clone preparation",
         ));
     }
@@ -334,7 +328,7 @@ fn copy(
     Ok(actual)
 }
 
-pub(crate) fn remove(root: &Path, id: TemplateId) -> io::Result<()> {
+pub(crate) fn remove(root: &Path, id: TemplateId) -> Result<()> {
     let _lock = Lock::acquire(root, id)?;
     fs::remove_dir_all(directory(root, id)).ignore_not_found()?;
 
@@ -349,7 +343,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_template_copy_never_publishes_a_digest_mismatch() -> io::Result<()> {
+    fn test_template_copy_never_publishes_a_digest_mismatch() -> crate::testing::Result {
         let root = tempfile::tempdir()?;
         let source = root.path().join("source");
         fs::write(&source, b"opaque guest disk bytes")?;
@@ -372,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn test_template_copy_is_independent_and_locks_fence_collection() -> io::Result<()> {
+    fn test_template_copy_is_independent_and_locks_fence_collection() -> crate::testing::Result {
         let root = tempfile::tempdir()?;
         let source = root.path().join("source");
         fs::write(&source, b"immutable environment")?;

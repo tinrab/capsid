@@ -127,9 +127,7 @@ impl WorkerJournal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{host::StateLayout, store::check_controller_binding};
-
-    type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+    use crate::{host::StateLayout, store::check_controller_binding, testing::Result};
 
     #[test]
     fn test_generation_and_controller_fence_survive_reopen() -> Result {

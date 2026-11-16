@@ -10,10 +10,9 @@ use crate::{
     },
     host::StateLayout,
     store::NewInstance,
+    testing::Result,
     workload::AcquisitionState,
 };
-
-type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn parent(
     store: &mut ControllerStore,

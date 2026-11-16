@@ -2,14 +2,11 @@ use super::*;
 use crate::{
     domain::{Instance, InstanceSpec, OperationKind, RunSpec},
     host::StateLayout,
-    runtime::Firecracker,
     store::NewInstance,
     template::Manifest,
+    testing::Result,
     versions,
-    worker::WorkerConfig,
 };
-
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn stopped(store: &mut ControllerStore) -> Result<Instance> {
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -410,19 +407,7 @@ fn test_template_jobs_and_services_wait_for_capacity_without_allocating_attempts
 fn capacity_wait(kind: crate::workload::Kind) -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let paths = crate::worker::DriverPaths {
-        cell: "/unused/cell".into(),
-        firecracker: Some(Firecracker {
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
-        }),
-        docker: None,
-    };
-    let mut worker = crate::worker::Worker::open(WorkerConfig::new(
-        root.clone(),
-        crate::supervisor::RuntimeMode::DiagnosticUnjailed,
-        paths,
-    ))?;
+    let mut worker = crate::testing::worker(&root)?;
     let path = root.controller_db();
     crate::storage::ArtifactCache::configure(&root, None)?;
     let mut store = ControllerStore::open(&path)?;
