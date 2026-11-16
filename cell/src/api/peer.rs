@@ -10,6 +10,7 @@ use crate::{
     client::PEER_DATA_UPGRADE,
     domain::NodeId,
     error::{Error, Result},
+    net::hop,
 };
 
 pub(crate) async fn data(
@@ -17,20 +18,7 @@ pub(crate) async fn data(
     Path((node, peer)): Path<(NodeId, cell_p2p::PeerId)>,
     mut request: axum::extract::Request,
 ) -> Result<Response, Error> {
-    if request
-        .headers()
-        .get("upgrade")
-        .is_none_or(|value| value != PEER_DATA_UPGRADE)
-        || !request
-            .headers()
-            .get("connection")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(',')
-                    .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
-            })
-    {
+    if !hop::requests_upgrade(request.headers(), PEER_DATA_UPGRADE) {
         return Err(Error::invalid(
             "peer data requires its versioned HTTP upgrade",
         ));

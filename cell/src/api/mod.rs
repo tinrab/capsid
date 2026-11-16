@@ -183,8 +183,7 @@ pub struct CopyRequest {
 #[derive(Serialize, Deserialize)]
 struct GuestEndpoint {
     channel: Channel,
-    attempt: String,
-    request_id: String,
+    attempt: AttemptId,
 }
 
 #[derive(Serialize, Deserialize)]

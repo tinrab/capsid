@@ -24,6 +24,20 @@ const FRAMING: [&str; 5] = [
     "upgrade",
 ];
 
+pub(crate) fn requests_upgrade(headers: &HeaderMap, protocol: &str) -> bool {
+    headers
+        .get(header::UPGRADE)
+        .is_some_and(|value| value == protocol)
+        && headers
+            .get(header::CONNECTION)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(',')
+                    .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+            })
+}
+
 pub(crate) fn is_hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP.contains(&name)
 }

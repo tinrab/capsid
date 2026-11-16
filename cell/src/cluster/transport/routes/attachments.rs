@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     body::Bytes,
-    http::{HeaderMap, Request, Response, StatusCode},
+    http::{Request, Response, StatusCode},
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Incoming, upgrade::OnUpgrade};
@@ -22,7 +22,7 @@ use crate::{
     },
     error::{Error, Result},
     host,
-    net::read_frame,
+    net::{hop, read_frame},
 };
 
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -38,7 +38,7 @@ pub(crate) async fn serve(
     context: Context,
 ) -> Result<Response<Full<Bytes>>> {
     let upgrade = hyper::upgrade::on(&mut request);
-    let upgrading = upgrades(request.headers());
+    let upgrading = hop::requests_upgrade(request.headers(), PROTOCOL);
     let bytes = Limited::new(request.into_body(), route.request_limit())
         .collect()
         .await
@@ -94,20 +94,6 @@ pub(crate) async fn serve(
         .header("upgrade", PROTOCOL)
         .body(Full::new(Bytes::new()))
         .map_err(HttpError::from)?)
-}
-
-fn upgrades(headers: &HeaderMap) -> bool {
-    headers
-        .get("upgrade")
-        .is_some_and(|value| value == PROTOCOL)
-        && headers
-            .get("connection")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(',')
-                    .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
-            })
 }
 
 struct Attachment {

@@ -1,63 +1,62 @@
-use std::{fs, path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, header},
     routing::{get, post, put},
 };
 use cell_image::MAX_SOURCE_BYTES;
-use futures_util::StreamExt;
+use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use tokio::{io::AsyncWriteExt, sync::oneshot};
+use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
 use super::{Action, ApiState, ImageAction, InstanceAction, transfer};
 use crate::{
     domain::{PreparationId, RequestId, TransferId},
     error::{Error, Result},
-    fault, image,
+    image,
     preparation::ImportRequest,
     pruning::PruneRequest,
     pull::PullRequest,
-    storage::{ObjectSpec, WriterKind},
+    storage::{ObjectSpec, Upload, WriterKind},
 };
+
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) async fn upload(
     State(state): State<ApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Json<Value>, Error> {
-    tokio::time::timeout(
-        Duration::from_secs(120),
-        receive_artifact(state, id, headers, body),
-    )
-    .await
-    .map_err(|_| Error::timed_out("artifact upload deadline expired"))?
+) -> Result<Json<ArtifactReceipt>, Error> {
+    tokio::time::timeout(UPLOAD_TIMEOUT, receive_artifact(state, id, headers, body))
+        .await
+        .map_err(|_| Error::timed_out("artifact upload deadline expired"))?
 }
 
-pub(crate) enum ArtifactDestination {
-    Cached,
-    Staged {
-        file: tokio::fs::File,
-        temporary: PathBuf,
-    },
+#[derive(Serialize)]
+pub(crate) struct ArtifactReceipt {
+    artifact: String,
+
+    transfer: TransferId,
+
+    expires_ms: u64,
 }
 
-pub(crate) async fn receive_artifact(
-    s: ApiState,
+async fn receive_artifact(
+    state: ApiState,
     id: String,
     headers: HeaderMap,
     body: Body,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<ArtifactReceipt>, Error> {
     if !image::valid_content_id(&id) {
         return Err(Error::invalid("invalid artifact content ID"));
     }
 
     let length: u64 = headers
-        .get("content-length")
+        .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse().ok())
         .ok_or_else(|| Error::invalid("artifact uploads require Content-Length"))?;
@@ -65,7 +64,7 @@ pub(crate) async fn receive_artifact(
         return Err(Error::invalid("artifact must contain 1 byte to 4 GiB"));
     }
 
-    let permit = Arc::clone(&s.uploads)
+    let permit = Arc::clone(&state.uploads)
         .try_acquire_owned()
         .map_err(|_| Error::busy("artifact upload limit reached"))?;
     let transfer = transfer(&headers)?.unwrap_or_else(TransferId::new);
@@ -73,97 +72,50 @@ pub(crate) async fn receive_artifact(
         digest: format!("sha256:{id}").parse()?,
         bytes: length,
     };
-    let cache = s.cache.clone();
-    let reused_object = object.clone();
-    let (cached, permit) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let cached = cache.reuse(transfer, &reused_object)?;
-        Ok((cached, permit))
+    let cache = state.cache.clone();
+    let reused = object.clone();
+    let (upload, permit) = tokio::task::spawn_blocking(move || {
+        Upload::reuse(&cache, transfer, &reused).map(|upload| (upload, permit))
     })
     .await??;
-    let (writer, mut destination, permit) = if let Some(writer) = cached {
-        (writer, ArtifactDestination::Cached, permit)
-    } else {
-        let (reply, allocation) = oneshot::channel();
-        let _ = s
-            .call(Action::Instance(InstanceAction::ReserveUpload {
-                bytes: length,
-                reply,
-            }))
-            .await?;
-        let allocation = allocation
-            .await
-            .map_err(|_| Error::internal("upload admission ended before allocation"))?;
-        let cache = s.cache.clone();
-        let root = Arc::clone(&s.root);
-        let reserved = object.clone();
-        let artifact_id = id.clone();
-        let (writer, file, permit) = tokio::task::spawn_blocking(move || -> Result<_> {
-            // The promise follows this task even if its async caller cancels.
-            let writer = cache.reserve(transfer, vec![reserved], None, WriterKind::Transfer)?;
-            fault::point(&root, "upload_reserved", transfer)?;
-            let temporary = writer.staging()?.join(format!("{artifact_id}.tmp"));
-            let file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?;
-            allocation.preallocate(&file)?;
-            Ok((writer, file, permit))
-        })
-        .await??;
-        let temporary = writer
-            .staging()?
-            .join(format!("{}.tmp", object.digest.hex()));
-        (
-            writer,
-            ArtifactDestination::Staged {
-                file: tokio::fs::File::from_std(file),
-                temporary,
-            },
-            permit,
-        )
+    let (upload, permit) = match upload {
+        Some(upload) => (upload, permit),
+        None => stage(&state, transfer, object, permit).await?,
     };
-    let mut stream = body.into_data_stream();
-    let mut hash = Sha256::new();
-    let mut count = 0u64;
-    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(10), stream.next())
+    let receipt = upload.receive(body.into_data_stream(), permit).await?;
+    Ok(Json(ArtifactReceipt {
+        artifact: id,
+        transfer: receipt.transfer,
+        expires_ms: receipt.expires_ms,
+    }))
+}
+
+async fn stage(
+    state: &ApiState,
+    transfer: TransferId,
+    object: ObjectSpec,
+    permit: OwnedSemaphorePermit,
+) -> Result<(Upload, OwnedSemaphorePermit)> {
+    let (reply, allocation) = oneshot::channel();
+    let _ = state
+        .call(Action::Instance(InstanceAction::ReserveUpload {
+            bytes: object.bytes,
+            reply,
+        }))
+        .await?;
+    let allocation = allocation
         .await
-        .map_err(|_| Error::timed_out("artifact upload stalled"))?
-    {
-        let chunk = chunk?;
-        count += chunk.len() as u64;
-        if count > length {
-            return Err(Error::invalid("artifact exceeds declared length"));
-        }
-
-        hash.update(&chunk);
-        if let ArtifactDestination::Staged { file, .. } = &mut destination {
-            file.write_all(&chunk).await?;
-        }
-    }
-
-    if count != length || format!("{:x}", hash.finalize()) != id {
-        return Err(Error::invalid("artifact size or checksum mismatch"));
-    }
-
-    let temporary = match destination {
-        ArtifactDestination::Cached => None,
-        ArtifactDestination::Staged { file, temporary } => {
-            file.sync_all().await?;
-            drop(file);
-            Some(temporary)
-        }
-    };
-    let receipt = tokio::task::spawn_blocking(move || -> Result<_> {
-        let _permit = permit;
-        if let Some(temporary) = temporary {
-            writer.publish(&object, &temporary)?;
-        }
-        writer.finish()
+        .map_err(|_| Error::internal("upload admission ended before allocation"))?;
+    let cache = state.cache.clone();
+    let root = Arc::clone(&state.root);
+    // The promise follows this task even if its async caller cancels.
+    tokio::task::spawn_blocking(move || {
+        let upload = Upload::stage(&cache, &root, transfer, &object, |file| {
+            allocation.preallocate(file)
+        })?;
+        Ok((upload, permit))
     })
-    .await??;
-    Ok(Json(
-        serde_json::json!({"artifact":id,"transfer":receipt.transfer,"expires_ms":receipt.expires_ms}),
-    ))
+    .await?
 }
 
 pub(crate) async fn pull_image(

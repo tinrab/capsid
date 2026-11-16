@@ -112,8 +112,7 @@ fn tcp_attach(
     encode(tcp::Selection::Local {
         endpoint: GuestEndpoint {
             channel: Channel::of(root, &config),
-            attempt: instance.attempt.to_string(),
-            request_id: String::new(),
+            attempt: instance.attempt,
         },
     })
 }
@@ -458,8 +457,7 @@ fn copy_endpoint(
     encode(CopyTarget::Running {
         endpoint: GuestEndpoint {
             channel,
-            attempt: instance.attempt.to_string(),
-            request_id: id.to_string(),
+            attempt: instance.attempt,
         },
     })
 }

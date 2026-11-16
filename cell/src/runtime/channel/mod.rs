@@ -1,3 +1,5 @@
+mod streams;
+
 use std::{
     io::{self, Read, Write},
     net::Shutdown,
@@ -14,6 +16,7 @@ use cell_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
+pub(crate) use streams::{CopyOpening, attached};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{

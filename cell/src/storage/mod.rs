@@ -1,3 +1,5 @@
+mod upload;
+
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions, TryLockError},
@@ -9,6 +11,7 @@ use std::{
 
 use cell_protocol::{ContentDigest, builder::MAX_OUTPUT_BYTES};
 use serde::{Deserialize, Serialize};
+pub(crate) use upload::Upload;
 use uuid::Uuid;
 
 use crate::{

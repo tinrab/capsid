@@ -1,18 +1,10 @@
-use std::{
-    io,
-    num::NonZeroU16,
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{io, num::NonZeroU16, sync::Arc};
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Request, State},
     response::Response,
 };
+use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -21,15 +13,8 @@ use super::{
 use crate::{
     cluster::attachments::{Operation, Target},
     error::{Error, Result},
+    net::{self, hop},
 };
-
-struct Cancel(Arc<AtomicBool>);
-
-impl Drop for Cancel {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -41,21 +26,9 @@ pub(crate) enum Selection {
 pub(crate) async fn attach(
     State(state): State<ApiState>,
     Path((target, port)): Path<(String, NonZeroU16)>,
-    mut request: axum::extract::Request,
+    mut request: Request,
 ) -> Result<Response, Error> {
-    let headers = request.headers();
-    if headers
-        .get("upgrade")
-        .is_none_or(|value| value != "cell-tcp-v1")
-        || !headers
-            .get("connection")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(',')
-                    .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
-            })
-    {
+    if !hop::requests_upgrade(request.headers(), TCP_PROTOCOL) {
         return Err(Error::invalid(
             "TCP attachment requires a cell-tcp-v1 HTTP upgrade",
         ));
@@ -73,75 +46,37 @@ pub(crate) async fn attach(
     let endpoint = match selection {
         Selection::Local { endpoint } => endpoint,
         Selection::Remote { target } => {
-            if !attachments::accepts_proxy(request.headers()) {
+            let proxy = attachments::accepts_proxy(request.headers());
+            if !proxy {
                 return Err(Error::invalid(
                     "remote TCP requires a client supporting delegated attachments",
                 ));
             }
 
-            let plan = state
-                .cluster
-                .attachment_plan((*state.root).clone(), target.node)
-                .await?
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        "remote TCP requires an enrolled attachment relay",
-                    )
-                })?;
-            let delegation = state
-                .cluster
-                .delegate_attachment(
-                    (*state.root).clone(),
-                    plan,
-                    target,
-                    Operation::Tcp { port },
-                    Box::new(permit),
+            let plan = state.relay_plan(target.node, proxy).await?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "remote TCP requires an enrolled attachment relay",
                 )
-                .await?;
-            return Ok(attachments::delegated(delegation));
+            })?;
+            return state
+                .delegate(plan, target, Operation::Tcp { port }, Box::new(permit))
+                .await;
         }
     };
-    let socket = tokio::task::spawn_blocking(move || -> Result<_> {
-        use cell_protocol::{forwarding, read_frame, write_frame};
-        let mut wire = endpoint.channel.connect(
-            cell_protocol::ports::FORWARDING,
-            forwarding::CONNECT_TIMEOUT,
-        )?;
-        write_frame(
-            &mut wire,
-            &forwarding::Request::new(endpoint.attempt.clone(), port),
-        )?;
-        let response: forwarding::Response = read_frame(&mut wire)?;
-        response.verify(&endpoint.attempt)?;
-
-        let (raw, relay) = UnixStream::pair()?;
-        raw.set_nonblocking(true)?;
-        let relay = OwnedFd::from(relay).into();
-        Ok((raw, relay, wire.into_socket()))
-    })
-    .await??;
-    let (socket, relay, framed) = socket;
-    let mut guest = tokio::net::UnixStream::from_std(socket)?;
+    let mut guest = endpoint
+        .channel
+        .connect_forwarding(endpoint.attempt, port)
+        .await?;
     let upgrade = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
         let _permit = permit;
-        if let Ok(Ok(upgraded)) = tokio::time::timeout(Duration::from_secs(5), upgrade).await {
-            let cancel = Cancel(Arc::new(AtomicBool::new(false)));
-            let stopped = Arc::clone(&cancel.0);
+        if let Ok(Ok(upgraded)) = tokio::time::timeout(attachments::UPGRADE_TIMEOUT, upgrade).await
+        {
             // The guest's transport is framed, including FIN and completion
             // receipts. Keep HTTP attachment bytes on the raw side of the codec.
-            let codec =
-                tokio::task::spawn_blocking(move || cell_relay::relay(relay, framed, stopped));
-            let mut stream = hyper_util::rt::TokioIo::new(upgraded);
-            if tokio::io::copy_bidirectional(&mut stream, &mut guest)
-                .await
-                .is_err()
-            {
-                cancel.0.store(true, Ordering::Release);
-            }
-
-            let _ = codec.await;
+            let mut stream = TokioIo::new(upgraded);
+            let _ = net::relay_framed(&mut stream, &mut guest).await;
         }
     });
     Ok(switching_protocols(TCP_PROTOCOL))

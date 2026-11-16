@@ -19,6 +19,7 @@ use crate::{
         WorkspaceGrantId,
     },
     error::Error,
+    net::hop,
     node::Capability,
     runtime::Channel,
     store::ControllerStore,
@@ -279,16 +280,7 @@ where
 }
 
 pub(crate) fn require_upgrade(headers: &axum::http::HeaderMap) -> io::Result<()> {
-    if headers.get("upgrade").is_none_or(|value| value != PROTOCOL)
-        || !headers
-            .get("connection")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
-                    .split(',')
-                    .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
-            })
-    {
+    if !hop::requests_upgrade(headers, PROTOCOL) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "workspace data requires its HTTP upgrade protocol",
