@@ -24,16 +24,16 @@ from test_guest import Guest, exact, finish, launch
 from test_workspace_backend import execute
 
 REPO = Path(__file__).resolve().parent.parent
-CONTRACT = (REPO / "cell-protocol/src/workspace.rs").read_text()
 
 
-def constant(name):
-    return int(re.search(rf"pub const {name}: u32 = (\d+);", CONTRACT)[1])
+def constant(source, name):
+    contract = (REPO / "cell-protocol/src" / source).read_text()
+    return int(re.search(rf"pub const {name}: u32 = (\d+);", contract)[1])
 
 
-VERSION = constant("VERSION")
-CONTROL_PORT = constant("CONTROL_PORT")
-DATA_PORT = constant("DATA_PORT")
+VERSION = constant("lib.rs", "VERSION")
+CONTROL_PORT = constant("ports.rs", "WORKSPACE_CONTROL")
+DATA_PORT = constant("ports.rs", "WORKSPACE_DATA")
 
 
 def identity():
@@ -476,6 +476,8 @@ def main():
     sources = [
         Path("Cargo.lock"),
         Path("cell-workspace/Cargo.toml"),
+        Path("cell-protocol/src/lib.rs"),
+        Path("cell-protocol/src/ports.rs"),
         Path("cell-protocol/src/workspace.rs"),
         Path("scripts/test_guest.py"),
         Path("scripts/test_workspace_backend.py"),

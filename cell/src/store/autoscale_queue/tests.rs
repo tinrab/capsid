@@ -60,7 +60,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
             replica.run_request,
             NamedCreation {
                 run,
-                manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
+                manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
             },
             spec,
         )?

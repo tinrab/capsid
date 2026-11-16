@@ -7,10 +7,10 @@ use std::{
     thread,
 };
 
-use cell_image::{
+use cell_image::MAX_SOURCE_BYTES;
+use cell_protocol::{
     ContentDigest,
-    builder::MAX_SOURCE_BYTES,
-    failure::{FailureCategory, ImageFailure},
+    image::{FailureCategory, ImageFailure},
 };
 use cell_registry::{
     Credentials, RegistryClient, RegistryOptions, RegistryReference, ResolvedImage,
@@ -548,27 +548,16 @@ impl Drop for PullJobs {
 }
 
 fn acquisition_failure(error: &io::Error) -> ImageFailure {
-    let Some(registry) = error
+    match error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<cell_registry::Error>())
-    else {
-        return ImageFailure::from_io(error, FailureCategory::Unclassified);
-    };
-    let category = match registry {
-        cell_registry::Error::Invalid(_) | cell_registry::Error::Integrity => {
-            FailureCategory::InvalidInput
+    {
+        Some(cell_registry::Error::Io(inner)) => {
+            ImageFailure::from_io(inner, FailureCategory::Unclassified)
         }
-        cell_registry::Error::UnsupportedPlatform(_) => FailureCategory::GuestIncompatible,
-        cell_registry::Error::Limit(_) => FailureCategory::ResourceLimit,
-        cell_registry::Error::Timeout => FailureCategory::DeadlineExceeded,
-        cell_registry::Error::Transport | cell_registry::Error::Status(_) => {
-            FailureCategory::ContentUnavailable
-        }
-        cell_registry::Error::Io(inner) => {
-            return ImageFailure::from_io(inner, FailureCategory::Unclassified);
-        }
-    };
-    ImageFailure::new(category, registry)
+        Some(registry) => ImageFailure::new(registry.category(), registry),
+        None => ImageFailure::from_io(error, FailureCategory::Unclassified),
+    }
 }
 
 pub(crate) fn get(connection: &Connection, id: RequestId) -> io::Result<PullOperation> {

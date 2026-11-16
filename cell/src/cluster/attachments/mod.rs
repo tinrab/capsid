@@ -725,7 +725,7 @@ pub(crate) async fn read<T: serde::de::DeserializeOwned>(channel: &mut Channel) 
 
 pub(crate) async fn result(channel: &mut Channel) -> io::Result<cell_protocol::GuestResult> {
     let result: cell_protocol::GuestResult = read(channel).await?;
-    result.validate_output()?;
+    result.validate()?;
     Ok(result)
 }
 

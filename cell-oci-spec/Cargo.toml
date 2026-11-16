@@ -4,23 +4,21 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Cell-owned OCI image, distribution, and runtime data models"
+description = "Cell-owned OCI image and distribution data models"
 license = "Apache-2.0"
 publish = false
 
 [features]
-default = ["image", "distribution", "runtime"]
-image = ["dep:fluent-uri"]
+default = ["image", "distribution"]
+image = ["dep:fluent-uri", "dep:time"]
 distribution = []
-runtime = []
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 serde_path_to_error.workspace = true
-semver.workspace = true
-time = { workspace = true, features = ["parsing"] }
+time = { workspace = true, features = ["parsing"], optional = true }
 base64.workspace = true
 fluent-uri = { workspace = true, optional = true }
 

@@ -236,7 +236,7 @@ pub(crate) fn start(
                 }
             }
             PreparationState::Failed { reason, category } => {
-                return Err(io::Error::other(cell_image::failure::ImageFailure {
+                return Err(io::Error::other(cell_protocol::image::ImageFailure {
                     reason,
                     category,
                 })

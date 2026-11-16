@@ -774,7 +774,7 @@ pub enum RunSource {
     Template {
         template: Uuid,
 
-        manifest: cell_image::ContentDigest,
+        manifest: cell_protocol::ContentDigest,
 
         spec: Box<InstanceSpec>,
     },
@@ -894,12 +894,14 @@ impl RunSpec {
         {
             return Err(io::Error::other("invalid entrypoint override"));
         }
+
         cell_protocol::ExecOverrides {
             user: self.user.clone(),
             working_directory: self.working_directory.clone(),
             environment: Default::default(),
         }
-        .validate()
+        .validate()?;
+        Ok(())
     }
 }
 
@@ -976,7 +978,7 @@ pub(crate) fn validate_application_input(
 pub struct NamedCreation {
     pub run: RunSpec,
 
-    pub manifest: cell_image::ContentDigest,
+    pub manifest: cell_protocol::ContentDigest,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

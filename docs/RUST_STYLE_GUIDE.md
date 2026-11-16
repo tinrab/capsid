@@ -101,12 +101,13 @@ Keep responsibilities in the existing workspace packages:
 | `cell-cli`       | CLI parsing, output, executable entry points, and startup wiring.                                                   |
 | `cell`           | Host control API, persistence, reconciliation, workers, supervision, storage, networking, and cluster coordination. |
 | `cell-protocol`  | Bounded, versioned messages shared by the host and guests.                                                          |
+| `cell-relay`     | Thread-based relays for forwarded TCP streams, shared by the host and the guest agent.                              |
 | `cell-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                |
 | `cell-builder`   | Guest-side OCI materialization.                                                                                     |
-| `cell-image`     | OCI content identities and image validation shared by the host and builder.                                         |
+| `cell-image`     | OCI image selection and validation shared by the host and builder.                                                  |
 | `cell-registry`  | Bounded registry acquisition, without layer extraction.                                                             |
 | `cell-files`     | Bounded file snapshots and descriptor-rooted file publication.                                                      |
-| `cell-oci-spec`  | Cell-owned OCI image, distribution, and runtime data models.                                                        |
+| `cell-oci-spec`  | Cell-owned OCI image and distribution data models.                                                                  |
 | `cell-raft`      | The replicated, durable command log behind the controllers.                                                         |
 | `cell-p2p`       | Peer networking between hosts, independent of the workload runtime.                                                 |
 | `cell-workspace` | Guest-side shared-workspace storage and confined SFTP sessions.                                                     |

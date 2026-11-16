@@ -7,7 +7,7 @@ use std::{
     process, thread,
 };
 
-use cell_image::{ContentDigest, builder::MAX_OBJECT_BYTES};
+use cell_protocol::{ContentDigest, builder::MAX_OUTPUT_BYTES};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -290,7 +290,7 @@ impl CacheLock {
         if objects.len() > maximum_objects
             || objects
                 .iter()
-                .any(|object| object.bytes == 0 || object.bytes > MAX_OBJECT_BYTES)
+                .any(|object| object.bytes == 0 || object.bytes > MAX_OUTPUT_BYTES)
             || manifest
                 .as_ref()
                 .is_some_and(|manifest| manifest.bytes == 0 || manifest.bytes > 64 * 1024)

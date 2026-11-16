@@ -96,7 +96,7 @@ impl Fixture {
                 workload.replicas[0].run_request,
                 NamedCreation {
                     run,
-                    manifest: cell_image::ContentDigest::read(b"fixture".as_slice())?,
+                    manifest: cell_protocol::ContentDigest::read(b"fixture".as_slice())?,
                 },
                 resolved,
                 node,

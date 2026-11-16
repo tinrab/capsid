@@ -11,7 +11,7 @@ use std::{
 };
 
 use axum::http::{HeaderValue, Response, StatusCode};
-use cell_protocol::guest::PORT;
+use cell_protocol::ports;
 use http_body_util::Full;
 use hyper::{body::Bytes, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -139,7 +139,7 @@ impl Service {
                     let Ok(Ok((channel, process))) = located else {
                         continue;
                     };
-                    let path = channel.listener(PORT);
+                    let path = channel.listener(ports::GUEST_API);
                     let uid = if mode == RuntimeMode::Jailed {
                         65534
                     } else {

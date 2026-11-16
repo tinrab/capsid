@@ -6,16 +6,18 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use cell_protocol::ContentDigest;
+
 use crate::{
-    ContentDigest, ImageError, ImageLimits,
-    layout::{input_error, invalid},
+    Error, ImageLimits,
+    error::{input_error, invalid},
 };
 
 pub fn unpack_transport(
     source: impl Read,
     destination: &Path,
     limits: &ImageLimits,
-) -> Result<(), ImageError> {
+) -> Result<(), Error> {
     fs::create_dir(destination)?;
     let maximum = limits.source_bytes.saturating_add(1);
     let mut source = source.take(maximum);
@@ -23,7 +25,7 @@ pub fn unpack_transport(
     crate::archive::visit(&mut source, |entry, body| {
         files += 1;
         if files > limits.files {
-            return Err(invalid("transport entry limit exceeded"));
+            return Err(Error::Limit("the transport entry limit"));
         }
 
         let path = normalized(Path::new(OsStr::from_bytes(&entry.path)))?;
@@ -51,17 +53,15 @@ pub fn unpack_transport(
                 .strip_prefix("blobs/sha256")
                 .ok()
                 .and_then(|path| path.to_str())
-                .is_some_and(|hash| format!("sha256:{hash}").parse::<ContentDigest>().is_ok());
+                .is_some_and(|hash| ContentDigest::from_hex(hash).is_ok());
         if !valid {
             return Err(invalid("unexpected OCI transport path"));
         }
 
         total = total
             .checked_add(entry.size)
-            .ok_or_else(|| invalid("transport size overflow"))?;
-        if total > limits.source_bytes {
-            return Err(invalid("transport byte limit exceeded"));
-        }
+            .filter(|total| *total <= limits.source_bytes)
+            .ok_or(Error::Limit("the transport byte limit"))?;
 
         let target = destination.join(path);
         if let Some(parent) = target.parent() {
@@ -85,12 +85,12 @@ pub fn unpack_transport(
     })?;
     std::io::copy(&mut source, &mut std::io::sink()).map_err(input_error)?;
     if maximum - source.limit() > limits.source_bytes {
-        return Err(invalid("transport byte limit exceeded"));
+        return Err(Error::Limit("the transport byte limit"));
     }
     Ok(())
 }
 
-fn normalized(path: &Path) -> Result<PathBuf, ImageError> {
+fn normalized(path: &Path) -> Result<PathBuf, Error> {
     let mut result = PathBuf::new();
     for component in path.components() {
         match component {
@@ -149,7 +149,7 @@ mod tests {
         let error = unpack_transport(&bytes[..], &root.path().join("layout"), &limits)
             .err()
             .ok_or("over-budget transport unexpectedly succeeded")?;
-        assert!(matches!(error, ImageError::Invalid(_)));
+        assert!(matches!(error, Error::Limit(_)));
         assert!(error.to_string().contains("byte limit"));
         Ok(())
     }
@@ -165,7 +165,7 @@ mod tests {
         ) else {
             return Err("invalid archive reader unexpectedly succeeded".into());
         };
-        assert!(matches!(error, ImageError::Invalid(_)), "{error}");
+        assert!(matches!(error, Error::Archive(_)), "{error}");
         Ok(())
     }
 
@@ -187,7 +187,7 @@ mod tests {
         ) else {
             return Err("invalid archive reader unexpectedly succeeded".into());
         };
-        assert!(matches!(error, ImageError::Io(_)), "{error}");
+        assert!(matches!(error, Error::Io(_)), "{error}");
         Ok(())
     }
 }

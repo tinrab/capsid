@@ -374,7 +374,7 @@ impl ControllerStore {
         &mut self,
         request: pool::CreateRequest,
         template: Uuid,
-        manifest: cell_image::ContentDigest,
+        manifest: cell_protocol::ContentDigest,
         sandbox: InstanceSpec,
     ) -> Result<Record, StoreError> {
         request.spec.validate()?;

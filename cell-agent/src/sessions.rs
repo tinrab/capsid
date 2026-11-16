@@ -14,12 +14,11 @@ use std::{
 };
 
 use cell_protocol::{
-    ExitOutcome,
-    forwarding::{Connections, Handshake},
-    read_frame,
-    session::{self, Attach, BUFFER_BYTES, CHUNK, Decoder, Event, Input, Options, Rejection, Size},
+    ExitOutcome, FrameDecoder, ports, read_frame,
+    session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
     write_frame,
 };
+use cell_relay::{Connections, Handshake};
 use nix::{
     sys::signal::{Signal, killpg},
     unistd::{Pid, chdir, chroot, setgid, setgroups, setsid, setuid},
@@ -446,7 +445,7 @@ fn attach(
     attempt: &str,
     stop: &AtomicBool,
 ) -> io::Result<()> {
-    let state = if request.version == session::VERSION && request.attempt_id == attempt {
+    let state = if request.version == cell_protocol::VERSION && request.attempt_id == attempt {
         registry
             .lock()
             .map_err(|_| io::Error::other("session state lock poisoned"))?
@@ -488,7 +487,7 @@ fn attach(
     socket.set_read_timeout(None)?;
     socket.set_write_timeout(None)?;
     socket.set_nonblocking(true)?;
-    let mut decoder = Decoder::default();
+    let mut decoder = FrameDecoder::default();
     let mut offset = request.offset;
     let mut pending: Option<Pending> = None;
     let mut terminal_sent = false;
@@ -616,7 +615,7 @@ pub(crate) struct Service {
 
 impl Service {
     pub fn start(transport: &Transport, registry: Registry, attempt: String) -> io::Result<Self> {
-        let listener = transport.listen(session::PORT)?;
+        let listener = transport.listen(ports::SESSION)?;
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);

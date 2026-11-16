@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cell_image::ContentDigest;
+use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{host, image};
@@ -46,14 +46,14 @@ impl Assets {
             .ok_or_else(|| io::Error::other("guest asset manifest has no directory"))?;
         let manifest: Manifest = host::read_json(&path)?;
         if manifest.guest_protocol_version != cell_protocol::VERSION
-            || manifest.schema_version != cell_image::builder::BUNDLE_SCHEMA_VERSION
-            || manifest.builder_protocol_version != cell_image::builder::BUILDER_PROTOCOL_VERSION
-            || manifest.preparer.as_deref() != Some(cell_image::builder::PREPARER)
-            || manifest.architecture != cell_image::ARCHITECTURE
-            || manifest.firecracker_version != cell_image::FIRECRACKER_VERSION
+            || manifest.schema_version != cell_protocol::builder::BUNDLE_SCHEMA_VERSION
+            || manifest.builder_protocol_version != cell_protocol::builder::VERSION
+            || manifest.preparer.as_deref() != Some(cell_protocol::builder::PREPARER)
+            || manifest.architecture != image::ARCHITECTURE
+            || manifest.firecracker_version != image::FIRECRACKER_VERSION
         {
-            return Err(io::Error::other(cell_image::failure::ImageFailure::new(
-                cell_image::failure::FailureCategory::GuestIncompatible,
+            return Err(io::Error::other(cell_protocol::image::ImageFailure::new(
+                cell_protocol::image::FailureCategory::GuestIncompatible,
                 "incompatible guest asset bundle; rebuild it with scripts/build_builder.py",
             )));
         }

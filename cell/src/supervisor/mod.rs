@@ -14,7 +14,6 @@ use std::{
     process::{self, Stdio},
 };
 
-use cell_protocol::boot;
 pub(crate) use monitor::capture;
 use monitor::*;
 use serde::{Deserialize, Serialize};
@@ -412,43 +411,44 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     let root = runtime_dir(state, &config);
     let public_egress = config.spec.egress.public();
     let container = matches!(config.runtime, RuntimeConfig::Docker(_));
-    let mut network =
-        if public_egress || config.private_context.is_some() || config.restricted_context.is_some()
-        {
-            let tap_uid = if config.mode == RuntimeMode::Jailed {
-                65534
-            } else {
-                rustix::process::geteuid().as_raw()
-            };
-            let setup = NetworkLease::start(
-                &directory,
-                attempt,
-                tap_uid,
-                NetworkPlan {
-                    options: config.network.clone(),
-                    public: public_egress,
-                    private: config.private_context.clone(),
-                    restricted: config.restricted_context.clone(),
-                    proxy_socket: container
-                        .then(|| Channel::of(state, &config).listener(boot::EGRESS_PORT)),
-                },
-            );
-            match setup {
-                Ok(network) => Some(network),
-                Err(error) => {
-                    drop(publications);
-                    snapshot.observed = ObservedState::Failed {
-                        code: None,
-                        stage: StartupStage::Preparation,
-                        reason: error.to_string(),
-                    };
-                    snapshot.runtime = ProcessState::Exited { code: None };
-                    return host::atomic_json(&status_path, &snapshot);
-                }
-            }
+    let mut network = if public_egress
+        || config.private_context.is_some()
+        || config.restricted_context.is_some()
+    {
+        let tap_uid = if config.mode == RuntimeMode::Jailed {
+            65534
         } else {
-            None
+            rustix::process::geteuid().as_raw()
         };
+        let setup = NetworkLease::start(
+            &directory,
+            attempt,
+            tap_uid,
+            NetworkPlan {
+                options: config.network.clone(),
+                public: public_egress,
+                private: config.private_context.clone(),
+                restricted: config.restricted_context.clone(),
+                proxy_socket: container
+                    .then(|| Channel::of(state, &config).listener(cell_protocol::ports::EGRESS)),
+            },
+        );
+        match setup {
+            Ok(network) => Some(network),
+            Err(error) => {
+                drop(publications);
+                snapshot.observed = ObservedState::Failed {
+                    code: None,
+                    stage: StartupStage::Preparation,
+                    reason: error.to_string(),
+                };
+                snapshot.runtime = ProcessState::Exited { code: None };
+                return host::atomic_json(&status_path, &snapshot);
+            }
+        }
+    } else {
+        None
+    };
     if directory.join("stop.json").exists() {
         drop(publications);
         if let Some(network) = &mut network {

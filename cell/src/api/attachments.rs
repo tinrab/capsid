@@ -382,7 +382,7 @@ pub(crate) async fn copy(
         let _permit = permit;
         if let Ok(Ok(upgraded)) = tokio::time::timeout(Duration::from_secs(5), upgrade).await {
             let _ = tokio::time::timeout(
-                Duration::from_secs(cell_protocol::copy::DEADLINE_SECS),
+                cell_protocol::copy::DEADLINE,
                 proxy_session(upgraded, channel, peer),
             )
             .await;
@@ -494,7 +494,7 @@ pub(crate) fn managed_copy(
                     )
                     .await?;
                 let response: cell_protocol::copy::Response = tokio::time::timeout(
-                    Duration::from_secs(cell_protocol::copy::DEADLINE_SECS),
+                    cell_protocol::copy::DEADLINE,
                     transport::read(&mut channel),
                 )
                 .await
@@ -519,7 +519,7 @@ pub(crate) fn managed_copy(
             match backend {
                 Ok(channel) => {
                     let _ = tokio::time::timeout(
-                        Duration::from_secs(cell_protocol::copy::DEADLINE_SECS),
+                        cell_protocol::copy::DEADLINE,
                         proxy_session(upgraded, channel, peer),
                     )
                     .await;

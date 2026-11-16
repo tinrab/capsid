@@ -14,7 +14,7 @@ use crate::client::Client;
 
 pub(crate) fn run(context: Context) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::new(172, 30, 0, 1), 1054))?;
-    let mut connections = forwarding::Connections::default();
+    let mut connections = cell_relay::Connections::default();
     for stream in listener.incoming() {
         let stream = stream?;
         let context = context.clone();
@@ -57,16 +57,11 @@ fn forward(context: Context, stream: TcpStream, stop: Arc<AtomicBool>) -> io::Re
         worker.set_write_timeout(Some(forwarding::CONNECT_TIMEOUT))?;
         write_frame(&mut worker, &request)?;
         let response: forwarding::Response = read_frame(&mut worker)?;
-        if response.version != forwarding::VERSION
-            || response.attempt != request.attempt.to_string()
-            || !response.accepted
-        {
-            return Err(io::Error::other("worker denied private service connection"));
-        }
+        response.verify(&request.attempt.to_string())?;
 
         worker.set_read_timeout(None)?;
         worker.set_write_timeout(None)?;
-        return forwarding::relay(stream.into(), worker.into(), stop);
+        return cell_relay::relay(stream.into(), worker.into(), stop);
     }
 
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -91,23 +86,15 @@ fn forward(context: Context, stream: TcpStream, stop: Arc<AtomicBool>) -> io::Re
         ));
     }
 
-    let mut guest = route
-        .channel
-        .connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
+    let mut guest = route.channel.connect(
+        cell_protocol::ports::FORWARDING,
+        forwarding::CONNECT_TIMEOUT,
+    )?;
     write_frame(
         &mut guest,
-        &forwarding::Request {
-            version: forwarding::VERSION,
-            attempt: route.attempt.to_string(),
-            port,
-        },
+        &forwarding::Request::new(route.attempt.to_string(), port),
     )?;
     let reply: forwarding::Response = read_frame(&mut guest)?;
-    if reply.version != forwarding::VERSION
-        || reply.attempt != route.attempt.to_string()
-        || !reply.accepted
-    {
-        return Err(io::Error::other("private service backend is unavailable"));
-    }
-    forwarding::relay(stream.into(), guest.into_socket(), stop)
+    reply.verify(&route.attempt.to_string())?;
+    cell_relay::relay(stream.into(), guest.into_socket(), stop)
 }

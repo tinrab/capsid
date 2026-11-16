@@ -1,9 +1,9 @@
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result};
 
 pub const KERNEL_ARGUMENT: &str = "cell.boot";
 
@@ -11,17 +11,13 @@ pub const CONTAINER_CHANNEL: &str = "/.cell/channel";
 
 pub const CONTAINER_DATA: &str = "/.cell/data";
 
-pub const EGRESS_PORT: u32 = 1035;
-
-pub const PROBE_PORT: u32 = 1037;
-
 pub const CONTAINER_PROXY: &str = "127.0.0.1:3128";
 
 pub const BOOT_FILE: &str = "boot.json";
 
-const MAX_ATTEMPT: usize = 128;
+const MAX_ATTEMPT_BYTES: usize = 128;
 
-const MAX_BYTES: usize = 4096;
+const MAX_CONFIG_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,56 +72,49 @@ pub struct BootConfig {
 }
 
 impl BootConfig {
-    pub fn kernel_argument(&self) -> io::Result<String> {
-        let json = serde_json::to_vec(self).map_err(io::Error::other)?;
-        let mut argument = format!("{KERNEL_ARGUMENT}=");
-        for byte in json {
-            argument.push_str(&format!("{byte:02x}"));
-        }
-        Ok(argument)
+    pub fn kernel_argument(&self) -> Result<String> {
+        let json = serde_json::to_vec(self)?;
+        Ok(format!(
+            "{KERNEL_ARGUMENT}={}",
+            URL_SAFE_NO_PAD.encode(json)
+        ))
     }
 
-    pub fn from_kernel_command_line(cmdline: &str) -> io::Result<Self> {
+    pub fn from_kernel_command_line(cmdline: &str) -> Result<Self> {
         let prefix = format!("{KERNEL_ARGUMENT}=");
         let encoded = cmdline
             .split_whitespace()
             .find_map(|argument| argument.strip_prefix(&prefix))
-            .ok_or_else(|| io::Error::other("missing boot configuration"))?;
-        if encoded.len() % 2 != 0 || encoded.len() > 2 * MAX_BYTES {
-            return Err(io::Error::other("invalid boot configuration encoding"));
+            .ok_or(Error::Invalid("missing boot configuration"))?;
+        if encoded.len() > MAX_CONFIG_BYTES.div_ceil(3) * 4 {
+            return Err(Error::Invalid("boot configuration is too large"));
         }
-
-        let bytes = (0..encoded.len())
-            .step_by(2)
-            .map(|index| u8::from_str_radix(&encoded[index..index + 2], 16))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(io::Error::other)?;
-        Self::decode(&bytes)
+        Self::decode(&URL_SAFE_NO_PAD.decode(encoded)?)
     }
 
-    pub fn decode(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() > MAX_BYTES {
-            return Err(io::Error::other("boot configuration is too large"));
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_CONFIG_BYTES {
+            return Err(Error::Invalid("boot configuration is too large"));
         }
 
-        let config: Self = serde_json::from_slice(bytes).map_err(io::Error::other)?;
+        let config: Self = serde_json::from_slice(bytes)?;
         config.validate()?;
         Ok(config)
     }
 
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.attempt.is_empty()
-            || self.attempt.len() > MAX_ATTEMPT
+            || self.attempt.len() > MAX_ATTEMPT_BYTES
             || !self
                 .attempt
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
         {
-            return Err(io::Error::other("invalid boot attempt identity"));
+            return Err(Error::Invalid("invalid boot attempt identity"));
         }
 
         if self.tcp_ports.contains(&0) {
-            return Err(io::Error::other("invalid boot TCP port"));
+            return Err(Error::Invalid("invalid boot TCP port"));
         }
         Ok(())
     }

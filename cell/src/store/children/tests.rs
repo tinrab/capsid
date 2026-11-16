@@ -233,7 +233,7 @@ fn bind(
         "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
     }))?;
     resolved.children = children;
-    let manifest = cell_image::ContentDigest::read(b"fixed manifest".as_slice())?;
+    let manifest = cell_protocol::ContentDigest::read(b"fixed manifest".as_slice())?;
     let source = store.request_revision_source(revision.id)?;
     store.observe_revision_source(
         &source,

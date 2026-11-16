@@ -36,7 +36,7 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
 ) -> io::Result<()> {
     let mut wire = SyncIoBridge::new(DeadlineIo {
         inner,
-        deadline: Box::pin(tokio::time::sleep(Duration::from_secs(copy::DEADLINE_SECS))),
+        deadline: Box::pin(tokio::time::sleep(copy::DEADLINE)),
         cancel: Box::pin(cancel.cancelled_owned()),
     });
     let mut may_have_written = false;
@@ -54,7 +54,7 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
             CopyAction::Download { .. } => None,
         };
         let channel = control.ready()?;
-        let mut guest = channel.connect(copy::PORT, Duration::from_secs(copy::DEADLINE_SECS))?;
+        let mut guest = channel.connect(cell_protocol::ports::COPY, copy::DEADLINE)?;
         write_frame(&mut guest, &request)?;
         let first: Response = read_frame(&mut guest)?;
         match (&request.action, upload, first) {

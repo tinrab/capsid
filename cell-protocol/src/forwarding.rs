@@ -1,32 +1,18 @@
-use std::{
-    io::{self, Read, Write},
-    mem,
-    net::Shutdown,
-    num::NonZeroU16,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
-    thread::{self, JoinHandle},
-    time::{Duration, Instant},
-};
+use std::{num::NonZeroU16, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use socket2::Socket;
 
-pub const VERSION: u32 = crate::VERSION;
-
-pub const PORT: u32 = 1026;
+use crate::{Error, Result, VERSION};
 
 pub const MAX_PORTS: usize = 16;
 
 pub const MAX_CONNECTIONS: usize = 16;
 
+pub const MAX_DATA_BYTES: usize = 16 * 1024;
+
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-const POLL: Duration = Duration::from_millis(200);
-const IDLE: Duration = Duration::from_secs(300);
-const STACK: usize = 256 * 1024;
+pub const RECEIPT: &[u8; 4] = b"DONE";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +22,20 @@ pub struct Request {
     pub attempt: String,
 
     pub port: NonZeroU16,
+}
+
+impl Request {
+    pub fn new(attempt: impl Into<String>, port: NonZeroU16) -> Self {
+        Self {
+            version: VERSION,
+            attempt: attempt.into(),
+            port,
+        }
+    }
+
+    pub fn is_for(&self, attempt: &str) -> bool {
+        self.version == VERSION && self.attempt == attempt
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -48,363 +48,34 @@ pub struct Response {
     pub accepted: bool,
 }
 
-pub struct Handshake {
-    socket: Socket,
-    deadline: Instant,
-}
-
-impl Handshake {
-    pub fn new(socket: Socket) -> Self {
+impl Response {
+    pub fn new(attempt: impl Into<String>, accepted: bool) -> Self {
         Self {
-            socket,
-            deadline: Instant::now() + CONNECT_TIMEOUT,
+            version: VERSION,
+            attempt: attempt.into(),
+            accepted,
         }
     }
 
-    pub fn into_socket(self) -> Socket {
-        self.socket
-    }
-
-    pub fn remaining(&self) -> io::Result<Duration> {
-        let duration = self.deadline.saturating_duration_since(Instant::now());
-        if duration.is_zero() {
-            Err(io::ErrorKind::TimedOut.into())
-        } else {
-            Ok(duration)
+    pub fn verify(&self, attempt: &str) -> Result<()> {
+        if self.version != VERSION || self.attempt != attempt || !self.accepted {
+            return Err(Error::Rejected);
         }
-    }
-}
-
-impl Read for Handshake {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        self.socket.set_read_timeout(Some(self.remaining()?))?;
-        self.socket.read(bytes)
-    }
-}
-
-impl Write for Handshake {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.socket.set_write_timeout(Some(self.remaining()?))?;
-        self.socket.write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.socket.flush()
-    }
-}
-
-#[derive(Default)]
-pub struct Connections {
-    stop: Arc<AtomicBool>,
-    jobs: Vec<JoinHandle<()>>,
-}
-
-impl Connections {
-    pub fn spawn(
-        &mut self,
-        work: impl FnOnce(Arc<AtomicBool>) -> io::Result<()> + Send + 'static,
-    ) -> io::Result<bool> {
-        for job in mem::take(&mut self.jobs) {
-            if job.is_finished() {
-                let _ = job.join();
-            } else {
-                self.jobs.push(job);
-            }
-        }
-
-        if self.stop.load(Ordering::Acquire) || self.jobs.len() >= MAX_CONNECTIONS {
-            return Ok(false);
-        }
-
-        let stop = Arc::clone(&self.stop);
-        self.jobs.push(
-            thread::Builder::new()
-                .name("tcp-forward".into())
-                .stack_size(STACK)
-                .spawn(move || {
-                    let _ = work(stop);
-                })?,
-        );
-        Ok(true)
-    }
-}
-
-impl Drop for Connections {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        for job in self.jobs.drain(..) {
-            let _ = job.join();
-        }
-    }
-}
-
-struct Activity {
-    origin: Instant,
-    last: AtomicU64,
-    failed: AtomicBool,
-    stop: Arc<AtomicBool>,
-}
-
-impl Activity {
-    fn touch(&self) {
-        self.last
-            .fetch_max(self.origin.elapsed().as_millis() as u64, Ordering::Relaxed);
-    }
-
-    fn cancelled(&self) -> bool {
-        if self
-            .origin
-            .elapsed()
-            .saturating_sub(Duration::from_millis(self.last.load(Ordering::Relaxed)))
-            >= IDLE
-        {
-            self.failed.store(true, Ordering::Release);
-        }
-        self.stop.load(Ordering::Acquire) || self.failed.load(Ordering::Acquire)
-    }
-}
-
-pub const DATA_LIMIT: usize = 16 * 1024;
-
-fn retry(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
-    )
-}
-
-fn receive(source: &mut Socket, bytes: &mut [u8], activity: &Activity) -> io::Result<usize> {
-    while !activity.cancelled() {
-        match source.read(bytes) {
-            Ok(count) => {
-                if count > 0 {
-                    activity.touch();
-                }
-                return Ok(count);
-            }
-            Err(error) if retry(&error) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::ErrorKind::ConnectionAborted.into())
-}
-
-fn receive_exact(source: &mut Socket, bytes: &mut [u8], activity: &Activity) -> io::Result<()> {
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let count = receive(source, &mut bytes[offset..], activity)?;
-        if count == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-
-        offset += count;
-    }
-    Ok(())
-}
-
-fn send(target: &mut Socket, bytes: &[u8], activity: &Activity) -> io::Result<()> {
-    let mut offset = 0;
-    while offset < bytes.len() && !activity.cancelled() {
-        match target.write(&bytes[offset..]) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(count) => {
-                offset += count;
-                activity.touch();
-            }
-            Err(error) if retry(&error) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    if offset == bytes.len() {
         Ok(())
-    } else {
-        Err(io::ErrorKind::ConnectionAborted.into())
     }
-}
-
-fn encode(mut tcp: Socket, mut transport: Socket, activity: &Activity) -> io::Result<()> {
-    let mut bytes = [0; DATA_LIMIT];
-    loop {
-        let count = receive(&mut tcp, &mut bytes, activity)?;
-        send(&mut transport, &(count as u32).to_be_bytes(), activity)?;
-        if count == 0 {
-            return Ok(());
-        }
-
-        send(&mut transport, &bytes[..count], activity)?;
-    }
-}
-
-fn decode(mut transport: Socket, tcp: &mut Socket, activity: &Activity) -> io::Result<()> {
-    let mut bytes = [0; DATA_LIMIT];
-    loop {
-        let mut header = [0; 4];
-        receive_exact(&mut transport, &mut header, activity)?;
-        let count = u32::from_be_bytes(header) as usize;
-        if count == 0 {
-            tcp.shutdown(Shutdown::Write)?;
-            return Ok(());
-        }
-
-        if count > DATA_LIMIT {
-            return Err(io::Error::other("oversized TCP data frame"));
-        }
-
-        receive_exact(&mut transport, &mut bytes[..count], activity)?;
-        send(tcp, &bytes[..count], activity)?;
-    }
-}
-
-pub fn relay(tcp: Socket, mut transport: Socket, stop: Arc<AtomicBool>) -> io::Result<()> {
-    tcp.set_recv_buffer_size(64 * 1024)?;
-    tcp.set_send_buffer_size(64 * 1024)?;
-    for socket in [&tcp, &transport] {
-        socket.set_read_timeout(Some(POLL))?;
-        socket.set_write_timeout(Some(POLL))?;
-    }
-
-    let mut tcp_copy = tcp.try_clone()?;
-    let wire_read = transport.try_clone()?;
-    let wire_write = transport.try_clone()?;
-    let activity = Arc::new(Activity {
-        origin: Instant::now(),
-        last: AtomicU64::new(0),
-        failed: AtomicBool::new(false),
-        stop,
-    });
-    let other = Arc::clone(&activity);
-    let worker = thread::Builder::new()
-        .name("tcp-return".into())
-        .stack_size(STACK)
-        .spawn(move || {
-            let result = decode(wire_read, &mut tcp_copy, &other);
-            if result.is_err() {
-                other.failed.store(true, Ordering::Release);
-            }
-            result
-        })?;
-    let result = encode(tcp, wire_write, &activity);
-    if result.is_err() {
-        activity.failed.store(true, Ordering::Release);
-    }
-
-    let returned = worker
-        .join()
-        .map_err(|_| io::Error::other("TCP relay worker panicked"))?;
-    result.and(returned)?;
-    send(&mut transport, b"DONE", &activity)?;
-    let mut receipt = [0; 4];
-    receive_exact(&mut transport, &mut receipt, &activity)?;
-    if &receipt != b"DONE" {
-        return Err(io::Error::other("invalid TCP completion receipt"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::{fd::OwnedFd, unix::net::UnixStream};
-
     use super::*;
 
-    fn socket(stream: UnixStream) -> Socket {
-        OwnedFd::from(stream).into()
-    }
-
     #[test]
-    fn test_half_close_preserves_full_request_and_reverse_response() -> io::Result<()> {
-        let (mut client, left) = UnixStream::pair()?;
-        let (right, mut server) = UnixStream::pair()?;
-        let (host_wire, guest_wire) = UnixStream::pair()?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let guest_stop = Arc::clone(&stop);
-        let relay = thread::spawn(move || relay(socket(left), socket(host_wire), stop));
-        let guest =
-            thread::spawn(move || super::relay(socket(right), socket(guest_wire), guest_stop));
-        let producer = thread::spawn(move || -> io::Result<Vec<u8>> {
-            client.write_all(&vec![17; 256 * 1024])?;
-            client.shutdown(Shutdown::Write)?;
-            let mut response = Vec::new();
-            client.read_to_end(&mut response)?;
-            Ok(response)
-        });
-        let mut request = Vec::new();
-        server.read_to_end(&mut request)?;
-        assert_eq!(request, vec![17; 256 * 1024]);
-        server.write_all(b"response after request EOF")?;
-        server.shutdown(Shutdown::Write)?;
-        assert_eq!(
-            producer
-                .join()
-                .map_err(|_| io::Error::other("producer panicked"))??,
-            b"response after request EOF"
-        );
-        relay
-            .join()
-            .map_err(|_| io::Error::other("relay panicked"))??;
-        guest
-            .join()
-            .map_err(|_| io::Error::other("guest relay panicked"))??;
-        Ok(())
-    }
-
-    #[test]
-    fn test_cancellation_interrupts_two_idle_directions() -> io::Result<()> {
-        let (_client, left) = UnixStream::pair()?;
-        let (right, _server) = UnixStream::pair()?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
-        let worker = thread::spawn(move || relay(socket(left), socket(right), flag));
-        thread::sleep(Duration::from_millis(50));
-        assert!(!worker.is_finished());
-        let started = Instant::now();
-        stop.store(true, Ordering::Release);
-        let result = worker
-            .join()
-            .map_err(|_| io::Error::other("relay panicked"))?;
-        assert!(result.is_err());
-        assert!(started.elapsed() < Duration::from_secs(2));
-        Ok(())
-    }
-
-    #[test]
-    fn test_partial_handshake_bytes_do_not_extend_absolute_deadline() -> io::Result<()> {
-        let (source, mut client) = UnixStream::pair()?;
-        let writer = thread::spawn(move || {
-            for _ in 0..20 {
-                if client.write_all(&[0]).is_err() {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(200));
-            }
-        });
-        let mut handshake = Handshake::new(socket(source));
-        let started = Instant::now();
-        let result = handshake.read_exact(&mut [0; 20]);
-        assert!(result.is_err());
-        assert!(started.elapsed() < Duration::from_secs(3));
-        drop(handshake);
-        writer
-            .join()
-            .map_err(|_| io::Error::other("writer panicked"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn test_connection_limit_includes_workers_that_are_waiting_for_input() -> io::Result<()> {
-        let mut pool = Connections::default();
-        for _ in 0..MAX_CONNECTIONS {
-            assert!(pool.spawn(|stop| {
-                while !stop.load(Ordering::Acquire) {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Ok(())
-            })?);
-        }
-        assert!(!pool.spawn(|_| Ok(()))?);
-        let started = Instant::now();
-        drop(pool);
-        assert!(started.elapsed() < Duration::from_secs(2));
-        Ok(())
+    fn test_responses_verify_version_attempt_and_acceptance() {
+        assert!(Response::new("a", true).verify("a").is_ok());
+        assert!(Response::new("a", false).verify("a").is_err());
+        assert!(Response::new("b", true).verify("a").is_err());
+        let mut stale = Response::new("a", true);
+        stale.version = VERSION - 1;
+        assert!(stale.verify("a").is_err());
     }
 }

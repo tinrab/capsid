@@ -13,9 +13,10 @@ use std::{
 };
 
 use cell_protocol::{
-    forwarding::{self, Connections, Handshake, Request, Response},
-    read_frame, write_frame,
+    forwarding::{self, Request, Response},
+    ports, read_frame, write_frame,
 };
+use cell_relay::{Connections, Handshake};
 
 use crate::transport::Transport;
 
@@ -49,7 +50,7 @@ impl Forwarding {
             return Ok(service);
         }
 
-        let listener = transport.listen(forwarding::PORT)?;
+        let listener = transport.listen(ports::FORWARDING)?;
         listener.set_nonblocking(true)?;
         let ports = Arc::new(ports);
         service.worker = Some(
@@ -69,8 +70,7 @@ impl Forwarding {
                                     let mut stream =
                                         Handshake::new(stream.as_fd().try_clone_to_owned()?.into());
                                     let request: Request = read_frame(&mut stream)?;
-                                    let permitted = request.version == forwarding::VERSION
-                                        && request.attempt == attempt
+                                    let permitted = request.is_for(&attempt)
                                         && ports.contains(&request.port)
                                         && enabled.load(Ordering::Acquire)
                                         && ready.load(Ordering::Acquire)
@@ -91,17 +91,10 @@ impl Forwarding {
                                         && enabled.load(Ordering::Acquire)
                                         && ready.load(Ordering::Acquire)
                                         && !stop.load(Ordering::Acquire);
-                                    write_frame(
-                                        &mut stream,
-                                        &Response {
-                                            version: forwarding::VERSION,
-                                            attempt,
-                                            accepted,
-                                        },
-                                    )?;
+                                    write_frame(&mut stream, &Response::new(attempt, accepted))?;
                                     if let Some(target) = target.filter(|_| accepted) {
                                         target.set_nodelay(true)?;
-                                        forwarding::relay(
+                                        cell_relay::relay(
                                             target.into(),
                                             stream.into_socket(),
                                             stop,

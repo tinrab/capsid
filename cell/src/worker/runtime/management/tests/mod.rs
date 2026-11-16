@@ -102,7 +102,7 @@ fn grant(
 
 fn request(intent: &Intent) -> cell_protocol::copy::Request {
     cell_protocol::copy::Request {
-        version: cell_protocol::copy::VERSION,
+        version: cell_protocol::VERSION,
         attempt_id: intent.id.to_string(),
         request_id: intent.request.to_string(),
         action: cell_protocol::copy::Action::Download {

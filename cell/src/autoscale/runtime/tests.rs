@@ -143,7 +143,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
                 replica.run_request,
                 NamedCreation {
                     run,
-                    manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
+                    manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
                 },
                 resolved,
             )?

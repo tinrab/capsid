@@ -23,10 +23,8 @@ def main():
         cwd=REPO,
         check=True,
     )
-    for count in range(4):
-        for features in itertools.combinations(
-            ("image", "distribution", "runtime"), count
-        ):
+    for count in range(3):
+        for features in itertools.combinations(("image", "distribution"), count):
             flags = ["-p", "cell-oci-spec", "--locked", "--no-default-features"]
             if args.offline:
                 flags.append("--offline")

@@ -125,13 +125,13 @@ impl Guest {
         let release = Arc::new(AtomicBool::new(!paused));
         let (stopped, gate) = (Arc::clone(&stop), Arc::clone(&release));
         let worker = thread::spawn(move || {
-            let mut connections = Connections::default();
+            let mut connections = cell_relay::Connections::default();
             while !stopped.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let (sender, gate) = (sender.clone(), Arc::clone(&gate));
                         connections.spawn(move |stop| {
-                            let mut wire = forwarding::Handshake::new(
+                            let mut wire = cell_relay::Handshake::new(
                                 std::os::fd::OwnedFd::from(stream).into(),
                             );
                             let mut line = Vec::new();
@@ -140,7 +140,10 @@ impl Guest {
                                 wire.read_exact(&mut byte)?;
                                 line.push(byte[0]);
                             }
-                            if line != format!("CONNECT {}\n", forwarding::PORT).as_bytes() {
+                            if line
+                                != format!("CONNECT {}\n", cell_protocol::ports::FORWARDING)
+                                    .as_bytes()
+                            {
                                 return Err(io::Error::other("unexpected vsock request"));
                             }
                             wire.write_all(b"OK 1026\n")?;
@@ -151,14 +154,7 @@ impl Guest {
                             while !gate.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
                                 thread::sleep(Duration::from_millis(1));
                             }
-                            write_frame(
-                                &mut wire,
-                                &Response {
-                                    version: forwarding::VERSION,
-                                    attempt: attempt.to_string(),
-                                    accepted,
-                                },
-                            )?;
+                            write_frame(&mut wire, &Response::new(attempt.to_string(), accepted))?;
                             let (mut application, raw) = UnixStream::pair()?;
                             let app = thread::spawn(move || -> io::Result<()> {
                                 let mut request = Vec::new();
@@ -167,7 +163,7 @@ impl Guest {
                                 application.write_all(&request)?;
                                 application.shutdown(Shutdown::Write)
                             });
-                            let result = forwarding::relay(
+                            let result = cell_relay::relay(
                                 std::os::fd::OwnedFd::from(raw).into(),
                                 wire.into_socket(),
                                 stop,

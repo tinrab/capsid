@@ -315,9 +315,9 @@ impl Coordinator {
             let intent = Self::intent(journal, message.id)?;
             match message.operation {
                 Operation::Begin { request, owner } => {
-                    cell_files::validate_copy_action(&request.action)?;
+                    request.action.validate()?;
                     if owner.closing()
-                        || request.version != cell_protocol::copy::VERSION
+                        || request.version != cell_protocol::VERSION
                         || request.attempt_id != intent.id.to_string()
                         || request.request_id != intent.request.to_string()
                         || protocol::action_digest(&request.action)? != intent.action_digest

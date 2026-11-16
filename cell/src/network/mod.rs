@@ -12,7 +12,7 @@ use std::{
 };
 
 use cell_protocol::{
-    forwarding::{self, Connections, Request, Response},
+    forwarding::{self, Request, Response},
     read_frame, write_frame,
 };
 
@@ -196,7 +196,7 @@ impl Publications {
                 .name("tcp-publications".into())
                 .stack_size(256 * 1024)
                 .spawn(move || {
-                    let mut connections = Connections::default();
+                    let mut connections = cell_relay::Connections::default();
                     let mut cursors = vec![0usize; listeners.len()];
                     while !stop.load(Ordering::Acquire) {
                         for ((listener, binding), cursor) in listeners.iter().zip(&mut cursors) {
@@ -227,30 +227,19 @@ impl Publications {
                                             }
                                             Destination::Local(channel) => {
                                                 let mut guest = channel.connect(
-                                                    forwarding::PORT,
+                                                    cell_protocol::ports::FORWARDING,
                                                     forwarding::CONNECT_TIMEOUT,
                                                 )?;
                                                 write_frame(
                                                     &mut guest,
-                                                    &Request {
-                                                        version: forwarding::VERSION,
-                                                        attempt: attempt.to_string(),
-                                                        port,
-                                                    },
+                                                    &Request::new(attempt.to_string(), port),
                                                 )?;
                                                 let response: Response = read_frame(&mut guest)?;
-                                                if response.version != forwarding::VERSION
-                                                    || response.attempt != attempt.to_string()
-                                                    || !response.accepted
-                                                {
-                                                    return Err(io::Error::other(
-                                                        "guest TCP forwarding was rejected",
-                                                    ));
-                                                }
+                                                response.verify(&attempt.to_string())?;
                                                 guest.into_socket()
                                             }
                                         };
-                                        forwarding::relay(stream.into(), guest, stop)
+                                        cell_relay::relay(stream.into(), guest, stop)
                                     })?;
                                 }
                                 Err(error)

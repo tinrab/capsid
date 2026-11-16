@@ -13,11 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_image::FIRECRACKER_VERSION;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::runtime::docker;
+use crate::{image::FIRECRACKER_VERSION, runtime::docker};
 
 #[derive(Debug)]
 pub struct DoctorOptions {

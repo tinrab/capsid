@@ -1,5 +1,7 @@
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
+use cell_oci_spec::image::MediaType;
 use futures_util::StreamExt;
 use reqwest::{Client, Response, StatusCode, Url, header, redirect};
 use serde::Deserialize;
@@ -8,9 +10,42 @@ use zeroize::Zeroizing;
 
 use crate::{Error, RegistryReference, Result};
 
-pub(crate) const JSON_LIMIT: u64 = 1024 * 1024;
-const TOKEN_LIMIT: u64 = 64 * 1024;
-pub(crate) const ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
+const MAX_TOKEN_RESPONSE_BYTES: u64 = 64 * 1024;
+
+const MAX_TOKEN_BYTES: usize = 16 * 1024;
+
+const MAX_REDIRECTS: usize = 5;
+
+const MAX_REDIRECT_LOCATION_BYTES: usize = 8 * 1024;
+
+const MAX_RETRIES: u32 = 2;
+
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(2);
+
+const RETRY_BACKOFF: Duration = Duration::from_millis(200);
+
+const MAX_POLICY_ENTRIES: usize = 16;
+
+const MAX_DEADLINE: Duration = Duration::from_secs(180);
+
+const MAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+const MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
+const MAX_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+const USER_AGENT: &str = "cell-registry/0.1.0";
+
+const MAX_CERTIFICATE_BYTES: usize = 64 * 1024;
+
+const MANIFEST_TYPES: [MediaType; 4] = [
+    MediaType::ImageIndex,
+    MediaType::DockerManifestList,
+    MediaType::ImageManifest,
+    MediaType::DockerManifest,
+];
+
+const BLOB_ACCEPT: &str = "application/octet-stream, application/json";
 
 #[derive(Clone)]
 pub struct RegistryOptions {
@@ -32,10 +67,10 @@ impl Default for RegistryOptions {
         Self {
             insecure_registries: HashSet::new(),
             root_certificates: Vec::new(),
-            deadline: Duration::from_secs(180),
-            request_timeout: Duration::from_secs(60),
-            idle_timeout: Duration::from_secs(10),
-            connect_timeout: Duration::from_secs(5),
+            deadline: MAX_DEADLINE,
+            request_timeout: MAX_REQUEST_TIMEOUT,
+            idle_timeout: MAX_IDLE_TIMEOUT,
+            connect_timeout: MAX_CONNECT_TIMEOUT,
         }
     }
 }
@@ -61,32 +96,11 @@ impl Credentials {
         let mut pair = Zeroizing::new(self.username.as_bytes().to_vec());
         pair.push(b':');
         pair.extend_from_slice(&self.password);
-        let encoded = Zeroizing::new(format!("Basic {}", base64(&pair)));
-        let mut value = header::HeaderValue::from_str(&encoded)
-            .map_err(|_| Error::Invalid("invalid registry credentials"))?;
+        let encoded = Zeroizing::new(format!("Basic {}", STANDARD.encode(&pair)));
+        let mut value = header::HeaderValue::from_str(&encoded)?;
         value.set_sensitive(true);
         Ok(value)
     }
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let value = chunk.iter().enumerate().fold(0u32, |value, (index, byte)| {
-            value | u32::from(*byte) << (16 - 8 * index)
-        });
-        for index in 0..4 {
-            if index <= chunk.len() {
-                output.push(char::from(
-                    ALPHABET[(value >> (18 - 6 * index) & 0x3f) as usize],
-                ));
-            } else {
-                output.push('=');
-            }
-        }
-    }
-    output
 }
 
 pub struct RegistrySession {
@@ -108,24 +122,25 @@ enum Authorization {
 impl RegistryClient {
     pub fn create(mut options: RegistryOptions) -> Result<Self> {
         for (duration, maximum) in [
-            (options.deadline, 180),
-            (options.request_timeout, 60),
-            (options.idle_timeout, 10),
-            (options.connect_timeout, 5),
+            (options.deadline, MAX_DEADLINE),
+            (options.request_timeout, MAX_REQUEST_TIMEOUT),
+            (options.idle_timeout, MAX_IDLE_TIMEOUT),
+            (options.connect_timeout, MAX_CONNECT_TIMEOUT),
         ] {
-            if duration.is_zero() || duration > Duration::from_secs(maximum) {
+            if duration.is_zero() || duration > maximum {
                 return Err(Error::Invalid("unsupported registry deadline"));
             }
         }
 
-        if options.insecure_registries.len() > 16 || options.root_certificates.len() > 16 {
+        if options.insecure_registries.len() > MAX_POLICY_ENTRIES
+            || options.root_certificates.len() > MAX_POLICY_ENTRIES
+        {
             return Err(Error::Limit("host registry policy limit"));
         }
 
         let mut insecure = HashSet::new();
         for authority in &options.insecure_registries {
-            let url = Url::parse(&format!("http://{authority}/"))
-                .map_err(|_| Error::Invalid("invalid loopback registry authority"))?;
+            let url = Url::parse(&format!("http://{authority}/"))?;
             let loopback = match url.host() {
                 Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
                 Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
@@ -154,18 +169,17 @@ impl RegistryClient {
             .timeout(options.request_timeout)
             .read_timeout(options.idle_timeout)
             .connect_timeout(options.connect_timeout)
-            .user_agent("cell-registry/0.1.0");
+            .user_agent(USER_AGENT);
         for pem in &options.root_certificates {
-            if pem.len() > 64 * 1024 {
+            if pem.len() > MAX_CERTIFICATE_BYTES {
                 return Err(Error::Limit("root certificate byte limit"));
             }
 
-            let certificate = reqwest::Certificate::from_pem(pem)
-                .map_err(|_| Error::Invalid("invalid root certificate"))?;
+            let certificate = reqwest::Certificate::from_pem(pem).map_err(Error::Certificate)?;
             builder = builder.tls_certs_merge([certificate]);
         }
         Ok(Self {
-            client: builder.build().map_err(|_| Error::Transport)?,
+            client: builder.build().map_err(Error::Transport)?,
             options: Arc::new(options),
         })
     }
@@ -175,13 +189,11 @@ impl RegistryClient {
         reference: RegistryReference,
         credentials: Option<&Credentials>,
     ) -> Result<RegistrySession> {
-        let http = Url::parse(&format!("http://{}/", reference.host()))
-            .map_err(|_| Error::Invalid("invalid registry authority"))?;
+        let http = Url::parse(&format!("http://{}/", reference.host()))?;
         let origin = if self.check_url(&http).is_ok() {
             http
         } else {
-            Url::parse(&format!("https://{}/", reference.host()))
-                .map_err(|_| Error::Invalid("invalid registry authority"))?
+            Url::parse(&format!("https://{}/", reference.host()))?
         };
         self.check_url(&origin)?;
         Ok(RegistrySession {
@@ -217,72 +229,73 @@ impl RegistryClient {
 
 impl RegistrySession {
     pub(crate) async fn get(&mut self, kind: &str, selector: &str) -> Result<Response> {
-        let url = self
-            .origin
-            .join(&format!(
-                "v2/{}/{kind}/{selector}",
-                self.reference.repository()
-            ))
-            .map_err(|_| Error::Invalid("invalid registry endpoint"))?;
+        let url = self.origin.join(&format!(
+            "v2/{}/{kind}/{selector}",
+            self.reference.repository()
+        ))?;
         let accept = if kind == "manifests" {
-            ACCEPT
+            MANIFEST_TYPES
+                .map(|media| media.as_str().to_owned())
+                .join(", ")
         } else {
-            "application/octet-stream, application/json"
+            BLOB_ACCEPT.to_owned()
         };
         let mut response = self
-            .request(url.clone(), Authorization::Token, accept)
+            .request(url.clone(), Authorization::Token, &accept)
             .await?;
         if response.status() == StatusCode::UNAUTHORIZED
             && response.url().origin() == self.origin.origin()
         {
-            let (realm, service) = challenge(response.headers())?;
-            let mut realm =
-                Url::parse(&realm).map_err(|_| Error::Invalid("invalid token realm"))?;
-            self.client.check_url(&realm)?;
-            let retained = realm
-                .query_pairs()
-                .filter(|(key, _)| key != "scope" && key != "service")
-                .map(|(key, value)| (key.into_owned(), value.into_owned()))
-                .collect::<Vec<_>>();
-            realm.set_query(None);
-            realm.query_pairs_mut().extend_pairs(retained).append_pair(
-                "scope",
-                &format!("repository:{}:pull", self.reference.repository()),
-            );
-            if let Some(service) = service {
-                realm.query_pairs_mut().append_pair("service", &service);
-            }
-
-            let token_response = self
-                .request(realm, Authorization::Login, "application/json")
-                .await?;
-            if !token_response.status().is_success() {
-                return Err(Error::Status(token_response.status().as_u16()));
-            }
-
-            let bytes = self.bytes(token_response, TOKEN_LIMIT).await?;
-            let token: Token = serde_json::from_slice(&bytes)
-                .map_err(|_| Error::Invalid("invalid registry token response"))?;
-            let token = token
-                .token
-                .filter(|value| !value.is_empty())
-                .or(token.access_token.filter(|value| !value.is_empty()))
-                .ok_or(Error::Invalid("token response has no token"))?;
-            if token.len() > 16 * 1024 {
-                return Err(Error::Limit("token byte limit"));
-            }
-
-            let mut header = header::HeaderValue::from_str(&format!("Bearer {token}"))
-                .map_err(|_| Error::Invalid("invalid bearer token"))?;
-            header.set_sensitive(true);
-            self.token = Some(header);
-            response = self.request(url, Authorization::Token, accept).await?;
+            self.authenticate(response.headers()).await?;
+            response = self.request(url, Authorization::Token, &accept).await?;
         }
 
         if !response.status().is_success() {
             return Err(Error::Status(response.status().as_u16()));
         }
         Ok(response)
+    }
+
+    async fn authenticate(&mut self, headers: &header::HeaderMap) -> Result<()> {
+        let (realm, service) = challenge(headers)?;
+        let mut realm = Url::parse(&realm)?;
+        self.client.check_url(&realm)?;
+        let retained = realm
+            .query_pairs()
+            .filter(|(key, _)| key != "scope" && key != "service")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect::<Vec<_>>();
+        realm.set_query(None);
+        realm.query_pairs_mut().extend_pairs(retained).append_pair(
+            "scope",
+            &format!("repository:{}:pull", self.reference.repository()),
+        );
+        if let Some(service) = service {
+            realm.query_pairs_mut().append_pair("service", &service);
+        }
+
+        let response = self
+            .request(realm, Authorization::Login, "application/json")
+            .await?;
+        if !response.status().is_success() {
+            return Err(Error::Status(response.status().as_u16()));
+        }
+
+        let token: Token =
+            serde_json::from_slice(&self.bytes(response, MAX_TOKEN_RESPONSE_BYTES).await?)?;
+        let token = token
+            .token
+            .filter(|value| !value.is_empty())
+            .or(token.access_token.filter(|value| !value.is_empty()))
+            .ok_or(Error::Invalid("token response has no token"))?;
+        if token.len() > MAX_TOKEN_BYTES {
+            return Err(Error::Limit("the token byte limit"));
+        }
+
+        let mut header = header::HeaderValue::from_str(&format!("Bearer {token}"))?;
+        header.set_sensitive(true);
+        self.token = Some(header);
+        Ok(())
     }
 
     async fn request(
@@ -292,94 +305,65 @@ impl RegistrySession {
         accept: &str,
     ) -> Result<Response> {
         let first = url.origin();
-        for hop in 0..=5 {
+        for _ in 0..=MAX_REDIRECTS {
             self.client.check_url(&url)?;
-            let mut attempt = 0;
-            let response = loop {
-                let mut request = self
-                    .client
-                    .client
-                    .get(url.clone())
-                    .header(header::ACCEPT, accept)
-                    .header(header::ACCEPT_ENCODING, "identity");
-                let credential = match authorization {
-                    Authorization::Token if url.origin() == self.origin.origin() => {
-                        self.token.as_ref()
-                    }
-                    Authorization::Login if url.origin() == first => self.login.as_ref(),
-                    _ => None,
-                };
-                if let Some(credential) = credential {
-                    request = request.header(header::AUTHORIZATION, credential.clone());
-                }
-
-                let result = tokio::time::timeout_at(self.deadline, request.send())
-                    .await
-                    .map_err(|_| Error::Timeout)?;
-                match result {
-                    Ok(response)
-                        if matches!(response.status().as_u16(), 429 | 500 | 502 | 503 | 504)
-                            && attempt < 2 =>
-                    {
-                        let delay = response
-                            .headers()
-                            .get(header::RETRY_AFTER)
-                            .and_then(|value| value.to_str().ok())
-                            .and_then(|value| value.parse::<u64>().ok());
-                        if delay.is_some_and(|delay| delay > 2) {
-                            return Err(Error::Status(response.status().as_u16()));
-                        }
-
-                        self.pause(
-                            delay
-                                .map(Duration::from_secs)
-                                .unwrap_or(Duration::from_millis(200 * (attempt + 1))),
-                        )
-                        .await?;
-                    }
-                    Ok(response) => break response,
-                    Err(error) if attempt < 2 && (error.is_connect() || error.is_timeout()) => {
-                        self.pause(Duration::from_millis(200 * (attempt + 1)))
-                            .await?
-                    }
-                    Err(error) => {
-                        return Err(if error.is_timeout() {
-                            Error::Timeout
-                        } else {
-                            Error::Transport
-                        });
-                    }
-                }
-
-                attempt += 1;
+            let credential = match authorization {
+                Authorization::Token if url.origin() == self.origin.origin() => self.token.as_ref(),
+                Authorization::Login if url.origin() == first => self.login.as_ref(),
+                _ => None,
             };
-            if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            let response = self.send(&url, credential, accept).await?;
+            if !is_redirect(response.status()) {
                 return Ok(response);
             }
 
-            if hop == 5 {
-                return Err(Error::Limit("five redirects"));
-            }
-
-            let location = response
-                .headers()
-                .get(header::LOCATION)
-                .and_then(|value| value.to_str().ok())
-                .ok_or(Error::Invalid("redirect has no location"))?;
-            if location.len() > 8 * 1024 {
-                return Err(Error::Limit("redirect location byte limit"));
-            }
-
-            let next = url
-                .join(location)
-                .map_err(|_| Error::Invalid("invalid redirect location"))?;
-            if url.scheme() == "https" && next.scheme() != "https" {
-                return Err(Error::Invalid("HTTPS redirects cannot downgrade transport"));
-            }
-
-            url = next;
+            url = redirect(&url, &response)?;
         }
         Err(Error::Limit("five redirects"))
+    }
+
+    async fn send(
+        &self,
+        url: &Url,
+        credential: Option<&header::HeaderValue>,
+        accept: &str,
+    ) -> Result<Response> {
+        let mut attempt = 0;
+        loop {
+            let mut request = self
+                .client
+                .client
+                .get(url.clone())
+                .header(header::ACCEPT, accept)
+                .header(header::ACCEPT_ENCODING, "identity");
+            if let Some(credential) = credential {
+                request = request.header(header::AUTHORIZATION, credential.clone());
+            }
+
+            let result = tokio::time::timeout_at(self.deadline, request.send())
+                .await
+                .map_err(|_| Error::Timeout)?;
+            let backoff = RETRY_BACKOFF * (attempt + 1);
+            match result {
+                Ok(response) if retryable(response.status()) && attempt < MAX_RETRIES => {
+                    let delay = retry_after(&response);
+                    if delay.is_some_and(|delay| delay > MAX_RETRY_AFTER) {
+                        return Err(Error::Status(response.status().as_u16()));
+                    }
+
+                    self.pause(delay.unwrap_or(backoff)).await?;
+                }
+                Ok(response) => return Ok(response),
+                Err(error)
+                    if attempt < MAX_RETRIES && (error.is_connect() || error.is_timeout()) =>
+                {
+                    self.pause(backoff).await?
+                }
+                Err(error) => return Err(error.into()),
+            }
+
+            attempt += 1;
+        }
     }
 
     async fn pause(&self, duration: Duration) -> Result<()> {
@@ -388,23 +372,23 @@ impl RegistrySession {
             .map_err(|_| Error::Timeout)
     }
 
+    pub(crate) async fn next_chunk<T>(
+        &self,
+        stream: &mut (impl futures_util::Stream<Item = reqwest::Result<T>> + Unpin),
+    ) -> Result<Option<T>> {
+        let chunk = tokio::time::timeout_at(self.deadline, stream.next())
+            .await
+            .map_err(|_| Error::Timeout)?;
+        Ok(chunk.transpose()?)
+    }
+
     pub(crate) async fn bytes(&self, response: Response, maximum: u64) -> Result<Vec<u8>> {
         check_length(&response, maximum)?;
         let mut body = Vec::new();
         let mut stream = response.bytes_stream();
-        while let Some(chunk) = tokio::time::timeout_at(self.deadline, stream.next())
-            .await
-            .map_err(|_| Error::Timeout)?
-        {
-            let chunk = chunk.map_err(|error| {
-                if error.is_timeout() {
-                    Error::Timeout
-                } else {
-                    Error::Transport
-                }
-            })?;
+        while let Some(chunk) = self.next_chunk(&mut stream).await? {
             if body.len() as u64 + chunk.len() as u64 > maximum {
-                return Err(Error::Limit("response body byte limit"));
+                return Err(Error::Limit("the response body byte limit"));
             }
 
             body.extend_from_slice(&chunk);
@@ -413,12 +397,60 @@ impl RegistrySession {
     }
 }
 
+fn retryable(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::INTERNAL_SERVER_ERROR
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT
+    )
+}
+
+fn is_redirect(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::MOVED_PERMANENTLY
+            | StatusCode::FOUND
+            | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT
+            | StatusCode::PERMANENT_REDIRECT
+    )
+}
+
+fn retry_after(response: &Response) -> Option<Duration> {
+    response
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_secs)
+}
+
+fn redirect(url: &Url, response: &Response) -> Result<Url> {
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .ok_or(Error::Invalid("redirect has no location"))?
+        .to_str()?;
+    if location.len() > MAX_REDIRECT_LOCATION_BYTES {
+        return Err(Error::Limit("the redirect location byte limit"));
+    }
+
+    let next = url.join(location)?;
+    if url.scheme() == "https" && next.scheme() != "https" {
+        return Err(Error::Invalid("HTTPS redirects cannot downgrade transport"));
+    }
+    Ok(next)
+}
+
 pub(crate) fn check_length(response: &Response, maximum: u64) -> Result<()> {
     if response
         .content_length()
         .is_some_and(|length| length > maximum)
     {
-        return Err(Error::Limit("declared response byte limit"));
+        return Err(Error::Limit("the declared response byte limit"));
     }
 
     if response
@@ -441,10 +473,8 @@ struct Token {
 
 fn challenge(headers: &header::HeaderMap) -> Result<(String, Option<String>)> {
     for value in headers.get_all(header::WWW_AUTHENTICATE) {
-        let value = value
-            .to_str()
-            .map_err(|_| Error::Invalid("invalid registry authentication challenge"))?;
-        for parsed in http_auth::ChallengeParser::new(value) {
+        for parsed in http_auth::ChallengeParser::new(value.to_str()?) {
+            // The parser borrows its input, so its error cannot be kept as a source.
             let parsed =
                 parsed.map_err(|_| Error::Invalid("invalid registry authentication challenge"))?;
             if !parsed.scheme.eq_ignore_ascii_case("Bearer") {

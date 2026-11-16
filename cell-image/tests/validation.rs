@@ -1,6 +1,7 @@
 use std::{fs, io::Cursor, path::Path};
 
-use cell_image::{ContentDigest, ImageLimits, VerifiedImage, unpack_transport};
+use cell_image::{ImageLimits, VerifiedImage, unpack_transport};
+use cell_protocol::ContentDigest;
 use serde_json::{Value, json};
 
 fn blob(root: &Path, bytes: &[u8], media: &str) -> Result<Value, Box<dyn std::error::Error>> {

@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use cell_image::failure::{FailureCategory, ImageFailure};
+use cell_protocol::image::{FailureCategory, ImageFailure};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use serde::{Deserialize, Serialize};
 

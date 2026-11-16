@@ -4,8 +4,8 @@ use std::{
 };
 
 use cell_protocol::{
-    GuestResult,
-    checkpoint::{Action, Phase, Status, VERSION},
+    GuestResult, VERSION,
+    checkpoint::{Action, Phase, Status},
 };
 use nix::{
     sys::signal::{Signal, kill},

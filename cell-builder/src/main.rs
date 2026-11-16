@@ -9,17 +9,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_image::{
-    ImageLimits, VerifiedImage,
+use cell_image::{ImageLimits, VerifiedImage, unpack_transport};
+use cell_protocol::{
     builder::{
-        BLOCK_SIZE, BUILDER_PORT, BUILDER_PROTOCOL_VERSION, BuildOutcome, BuilderAction,
-        BuilderDecision, BuilderFailure, BuilderResolution, BuilderResult, MIN_OUTPUT_MIB,
-        PREPARER,
+        Action, BLOCK_SIZE, Decision, FailureReport, MIN_OUTPUT_MIB, Outcome, PREPARER, Report,
+        Resolution, VERSION,
     },
-    failure::{FailureCategory, ImageFailure},
-    unpack_transport,
+    console,
+    image::{FailureCategory, ImageFailure},
+    ports, read_frame, write_frame,
 };
-use cell_protocol::{read_frame, write_frame};
 use clap::Parser;
 use thiserror::Error;
 use vsock::{VMADDR_CID_ANY, VsockListener};
@@ -27,7 +26,7 @@ use vsock::{VMADDR_CID_ANY, VsockListener};
 #[derive(Debug, Error)]
 enum BuilderError {
     #[error(transparent)]
-    Image(#[from] cell_image::ImageError),
+    Image(#[from] cell_image::Error),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -72,21 +71,21 @@ fn run(arguments: Arguments) -> Result<(), BuilderError> {
     let layout = Path::new("/work/oci");
     unpack_transport(File::open(&arguments.archive)?, layout, &limits)?;
     let image = VerifiedImage::load(layout, arguments.reference.as_deref(), &limits)?;
-    let resolution = BuilderResolution {
-        schema_version: BUILDER_PROTOCOL_VERSION,
+    let resolution = Resolution {
+        version: VERSION,
         attempt: attempt.to_owned(),
         manifest: image.manifest.clone(),
         defaults: image.defaults.clone(),
     };
     let action = decide(&resolution)?;
-    if matches!(action, BuilderAction::Reuse) {
-        return report(resolution, BuildOutcome::Reused);
+    if matches!(action, Action::Reuse) {
+        return report(resolution, Outcome::Reused);
     }
 
     image.select_for_unpack(layout)?;
     // Runtime bundle generation resolves users during conversion. Only materialize
     // files here; the application guest owns identity resolution at launch.
-    println!("CELL_BUILDER_MATERIALIZING");
+    println!("{}", console::BUILDER_MATERIALIZING);
     status(Command::new("/sbin/umoci").args([
         "raw",
         "unpack",
@@ -122,25 +121,29 @@ fn run(arguments: Arguments) -> Result<(), BuilderError> {
     File::open("/dev/vdd")?.sync_all()?;
     report(
         resolution,
-        BuildOutcome::Materialized {
+        Outcome::Materialized {
             output_bytes,
             files: count,
         },
     )
 }
 
-fn report(resolution: BuilderResolution, outcome: BuildOutcome) -> Result<(), BuilderError> {
-    let result = BuilderResult {
+fn report(resolution: Resolution, outcome: Outcome) -> Result<(), BuilderError> {
+    let result = Report {
         resolution,
         outcome,
         preparer: PREPARER.to_owned(),
     };
-    println!("CELL_BUILDER_RESULT:{}", serde_json::to_string(&result)?);
+    println!(
+        "{}{}",
+        console::BUILDER_RESULT,
+        serde_json::to_string(&result)?
+    );
     Ok(())
 }
 
-fn decide(resolution: &BuilderResolution) -> Result<BuilderAction, BuilderError> {
-    let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, BUILDER_PORT)?;
+fn decide(resolution: &Resolution) -> Result<Action, BuilderError> {
+    let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, ports::BUILDER)?;
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut stream = loop {
@@ -157,9 +160,8 @@ fn decide(resolution: &BuilderResolution) -> Result<BuilderAction, BuilderError>
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     write_frame(&mut stream, resolution)?;
-    let decision: BuilderDecision = read_frame(&mut stream)?;
-    if decision.schema_version != BUILDER_PROTOCOL_VERSION || decision.attempt != resolution.attempt
-    {
+    let decision: Decision = read_frame(&mut stream)?;
+    if decision.version != VERSION || decision.attempt != resolution.attempt {
         return Err(BuilderError::Rejected(
             "builder decision has the wrong version or attempt",
         ));
@@ -243,7 +245,7 @@ fn status(command: &mut Command) -> io::Result<()> {
         .escape_debug()
         .to_string();
     if !detail.is_empty() {
-        println!("CELL_BUILDER_TOOL_STDERR:{detail}");
+        println!("{}{detail}", console::BUILDER_TOOL_STDERR);
     }
 
     if !status.success() {
@@ -265,26 +267,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let failure = match &error {
-                BuilderError::Image(error) => {
-                    let category = match error {
-                        cell_image::ImageError::UnsupportedPlatform(_) => {
-                            FailureCategory::GuestIncompatible
-                        }
-                        cell_image::ImageError::Invalid(_)
-                        | cell_image::ImageError::Json(_)
-                        | cell_image::ImageError::Spec(_) => FailureCategory::InvalidInput,
-                        cell_image::ImageError::Io(error) => match error.kind() {
-                            io::ErrorKind::InvalidData
-                            | io::ErrorKind::InvalidInput
-                            | io::ErrorKind::UnexpectedEof => FailureCategory::InvalidInput,
-                            io::ErrorKind::StorageFull | io::ErrorKind::OutOfMemory => {
-                                FailureCategory::ResourceLimit
-                            }
-                            _ => FailureCategory::ConversionFailed,
-                        },
-                    };
-                    ImageFailure::new(category, error)
-                }
+                BuilderError::Image(error) => ImageFailure::new(error.category(), error),
                 BuilderError::Io(error) => {
                     ImageFailure::from_io(error, FailureCategory::ConversionFailed)
                 }
@@ -294,13 +277,13 @@ fn main() -> ExitCode {
                 && let Some(attempt) = command_line
                     .split_whitespace()
                     .find_map(|word| word.strip_prefix("cell.builder="))
-                && let Ok(report) = serde_json::to_string(&BuilderFailure {
-                    schema_version: 1,
+                && let Ok(report) = serde_json::to_string(&FailureReport {
+                    version: VERSION,
                     attempt: attempt.to_owned(),
                     failure,
                 })
             {
-                eprintln!("CELL_BUILDER_FAILURE:{report}");
+                eprintln!("{}{report}", console::BUILDER_FAILURE);
             }
             ExitCode::FAILURE
         }

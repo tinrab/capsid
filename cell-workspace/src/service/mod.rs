@@ -12,9 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_protocol::workspace::{
-    CONTROL_PORT, DATA_PORT, DataRequest, DataResponse, StorageAction, StorageGrantState,
-    StorageRequest, StorageResponse, StorageResult, StorageState, VERSION,
+use cell_protocol::{
+    VERSION, decode_frame, frame_length,
+    ports::{WORKSPACE_CONTROL, WORKSPACE_DATA},
+    workspace::{
+        DataRequest, DataResponse, StorageAction, StorageGrantState, StorageRequest,
+        StorageResponse, StorageResult, StorageState,
+    },
 };
 use nix::sys::{
     quota::{self, QuotaFmt, QuotaType},
@@ -283,8 +287,8 @@ impl Service {
         mask.add(Signal::SIGINT);
         mask.thread_block()?;
         let signals = SignalFd::with_flags(&mask, SfdFlags::SFD_NONBLOCK | SfdFlags::SFD_CLOEXEC)?;
-        let control = listener(CONTROL_PORT)?;
-        let data = listener(DATA_PORT)?;
+        let control = listener(WORKSPACE_CONTROL)?;
+        let data = listener(WORKSPACE_DATA)?;
         fs::write("/ready", b"workspace-service\n")?;
         let result = (|| {
             loop {
@@ -381,16 +385,11 @@ fn accept_host(listener: &VsockListener) -> io::Result<Option<VsockStream>> {
 
 fn read_request<T: DeserializeOwned>(stream: &mut VsockStream) -> io::Result<T> {
     let deadline = Instant::now() + Duration::from_secs(2);
-    let mut header = [0; 4];
+    let mut header = [0; cell_protocol::FRAME_HEADER_BYTES];
     read_before(stream, &mut header, deadline)?;
-    let length = u32::from_be_bytes(header) as usize;
-    if length == 0 || length > cell_protocol::MAX_FRAME_BYTES {
-        return Err(io::Error::other("invalid storage frame length"));
-    }
-
-    let mut bytes = vec![0; length];
+    let mut bytes = vec![0; frame_length(header)?];
     read_before(stream, &mut bytes, deadline)?;
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
+    decode_frame(&bytes)
 }
 
 fn read_before(

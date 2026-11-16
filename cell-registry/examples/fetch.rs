@@ -1,7 +1,9 @@
-use std::{collections::HashSet, io::Read, path::PathBuf, time::Duration};
+use std::{collections::HashSet, path::PathBuf, time::Duration};
 
 use cell_registry::{RegistryClient, RegistryOptions, RegistryReference, ResolvedImage};
 use clap::Parser;
+
+const MAX_PLAN_BYTES: u64 = 40 * 1024 * 1024;
 
 #[derive(Parser)]
 struct Args {
@@ -43,13 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let requested = args.reference;
     let mut session = client.session(requested.clone(), None)?;
     let image = if let Some(path) = args.plan_in {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)?
-            .take(40 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > 40 * 1024 * 1024 {
-            return Err("resolution file exceeds 40 MiB".into());
-        }
+        let bytes = cell_protocol::read_bounded(std::fs::File::open(path)?, MAX_PLAN_BYTES)?;
         serde_json::from_slice::<ResolvedImage>(&bytes)?
     } else {
         session.resolve().await?

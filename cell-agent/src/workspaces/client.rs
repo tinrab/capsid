@@ -8,7 +8,7 @@ use std::{
 
 use cell_protocol::{
     boot::BootConfig,
-    workspace::{self, ClientRequest, DataResponse},
+    workspace::{ClientRequest, DataResponse},
 };
 use rustix::{
     event::{PollFd, PollFlags, Timespec},
@@ -43,7 +43,7 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
     }
 
     let target = Path::new("/run/cell-workspaces/sessions").join(&args[0]);
-    let mut stream = Transport::Vsock.connect(workspace::CLIENT_PORT)?;
+    let mut stream = Transport::Vsock.connect(cell_protocol::ports::WORKSPACE_CLIENT)?;
     stream.set_read_timeout(Some(Duration::from_secs(8)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     cell_protocol::write_frame(

@@ -22,34 +22,10 @@ RENAMES = {
         "Manifest": "ImageManifest",
         "Index": "ImageIndex",
     },
-    "runtime": {
-        "LinuxCPU": "LinuxCpu",
-        "LinuxIDMapping": "LinuxIdMapping",
-        "LinuxIOPriority": "LinuxIoPriority",
-        "POSIXRlimit": "PosixRlimit",
-        "VM": "Vm",
-        "VMImage": "VmImage",
-        "VMKernel": "VmKernel",
-        "VMHypervisor": "VmHypervisor",
-        "CPUAffinity": "ExecCpuAffinity",
-        "HWConfig": "HardwareConfig",
-        "IOMems": "IoMemoryRange",
-    },
-    "features": {},
     "distribution": {},
 }
 # Overrides are tied to normative requirements, not implementation defaults.
-REQUIRED = {
-    ("features", "Features"): {"ociVersionMin", "ociVersionMax"},
-    ("runtime", "IOMems"): {"firstMFN", "nrMFNs"},
-    ("runtime", "WindowsCPUGroupAffinity"): {"mask", "group"},
-}
 OPTIONAL = {
-    ("runtime", "Process"): {"user"},
-    ("runtime", "User"): {"uid", "gid"},
-    ("runtime", "LinuxDevice"): {"major", "minor"},
-    ("runtime", "VMImage"): {"format"},
-    ("runtime", "LinuxMemoryPolicy"): {"nodes"},
     ("distribution", "ErrorInfo"): {"message", "detail"},
     ("image", "Descriptor"): {
         "urls",
@@ -61,14 +37,8 @@ OPTIONAL = {
 }
 FIELD_NAMES = {
     "type": "kind",
-    "final": "final_affinity",
-    "ociVersion": "version",
     "imageLayoutVersion": "version",
-    "vCPUs": "vcpus",
-    "nrMFNs": "nr_mfns",
 }
-WIRE_OVERRIDES = {("runtime", "VM", "hwconfig"): "hwConfig"}
-ALIASES = {"LinuxSeccompFlag": "LinuxSeccompFilterFlag"}
 HOOKS = {
     "image": {
         "Descriptor",
@@ -79,39 +49,6 @@ HOOKS = {
         "OciLayout",
         "History",
     },
-    "runtime": {
-        "Spec",
-        "State",
-        "Mount",
-        "Process",
-        "Root",
-        "Hook",
-        "ExecCpuAffinity",
-        "Linux",
-        "LinuxIdMapping",
-        "LinuxNamespace",
-        "LinuxResources",
-        "LinuxMemory",
-        "LinuxCpu",
-        "LinuxDevice",
-        "LinuxDeviceCgroup",
-        "LinuxSeccomp",
-        "LinuxSeccompArg",
-        "LinuxSyscall",
-        "LinuxIoPriority",
-        "VmHypervisor",
-        "VmKernel",
-        "VmImage",
-        "FreeBSDDevice",
-        "FreeBSDJail",
-        "LinuxWeightDevice",
-        "LinuxThrottleDevice",
-        "LinuxHugepageLimit",
-        "LinuxMemoryPolicy",
-        "WindowsDevice",
-        "PosixRlimit",
-    },
-    "features": {"Features"},
     "distribution": {"TagList", "RepositoryList", "ErrorResponse"},
 }
 SCALARS = {
@@ -139,7 +76,7 @@ def snake(value):
 
 
 def rust_name(group, name):
-    return RENAMES[group].get(name, ALIASES.get(name, name))
+    return RENAMES[group].get(name, name)
 
 
 def read_group(group, paths):
@@ -167,7 +104,6 @@ def read_group(group, paths):
                     wire, *options = tag[1].split(",")
                     if wire == "-":
                         continue
-                    wire = WIRE_OVERRIDES.get((group, name, wire), wire)
                     fields.append(
                         {
                             "name": FIELD_NAMES.get(
@@ -237,16 +173,6 @@ def rust_type(group, go, model, wire):
         return "serde_json::Value"
     if group == "distribution" and model == "ErrorInfo" and wire == "code":
         return "ErrorCode"
-    if (
-        group == "runtime"
-        and model in {"LinuxDevice", "LinuxDeviceCgroup"}
-        and wire == "type"
-    ):
-        return "LinuxDeviceType"
-    if group == "runtime" and model == "POSIXRlimit" and wire == "type":
-        return "PosixRlimitType"
-    if group == "runtime" and model == "Box" and wire in {"height", "width"}:
-        return "u32"
     if go == "[]byte":
         return "String"  # Go encodes []byte as RFC 4648 base64 in JSON.
     if go.startswith("[]"):
@@ -263,23 +189,18 @@ def generate(group, models, aliases):
         "use serde::{Deserialize, Serialize};",
         "use crate::{Validate, ValidationError};",
     ]
-    if group != "features":
-        lines.append("use super::*;")
-    else:
-        lines.append("use super::validate_features;")
+    lines.append("use super::*;")
     coverage = {}
     for go_name, fields in models.items():
         if go_name == "Versioned":
             continue
         name = rust_name(group, go_name)
         for field in fields:
-            if field["wire"] in REQUIRED.get((group, go_name), set()):
-                field["optional"] = False
             if field["wire"] in OPTIONAL.get((group, go_name), set()):
                 field["optional"] = True
         default = ", Default" if all(f["optional"] for f in fields) else ""
         lines += [
-            f"/// OCI {group} {go_name} data. Call `validate()` after editing.",
+            "",
             f"#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize{default})]",
             f"pub struct {name} {{",
         ]
@@ -287,19 +208,10 @@ def generate(group, models, aliases):
             typ = rust_type(group, field["go"], go_name, field["wire"])
             optional = field["optional"]
             field["rust_type"] = f"Option<{typ}>" if optional else typ
-            for doc in field["docs"] or [field["wire"] + " field."]:
-                doc = re.sub(r"<([A-Za-z0-9_-]+)>", r"&lt;\1&gt;", doc)
-                doc = re.sub(
-                    r"(?<![<(])\bhttps?://[^\s<>]+",
-                    lambda match: "<" + match[0] + ">",
-                    doc,
-                )
-                lines.append("    /// " + doc)
+            lines.append("")
             attrs = [f'rename = "{field["wire"]}"']
             if optional:
                 attrs += ["default", 'skip_serializing_if = "Option::is_none"']
-            if group == "image" and field["wire"] in {"os.version", "os.features"}:
-                attrs += [f'alias = "{field["wire"].replace(".", "_")}"']
             if (
                 group == "distribution"
                 and go_name == "TagList"
@@ -309,7 +221,7 @@ def generate(group, models, aliases):
             lines += ["    #[serde(" + ", ".join(attrs) + ")]"]
             lines += [f"    pub {field['name']}: {field['rust_type']},"]
         lines += [
-            "    /// Unrecognized properties, retained when re-encoding.",
+            "",
             "    #[serde(flatten, default)]",
             "    pub extensions: crate::Extensions,",
             "}",
@@ -317,12 +229,6 @@ def generate(group, models, aliases):
             "    fn validate(&self) -> Result<(), ValidationError> {",
         ]
         names = ", ".join(json.dumps(f["wire"]) for f in fields)
-        aliases_wire = [
-            f["wire"].replace(".", "_")
-            for f in fields
-            if group == "image" and f["wire"] in {"os.features", "os.version"}
-        ]
-        names += "".join(", " + json.dumps(n) for n in aliases_wire)
         lines += [
             f"        crate::validation::extensions(&self.extensions, &[{names}])?;"
         ]
@@ -340,38 +246,6 @@ def generate(group, models, aliases):
         ]
         coverage[name] = fields
     return "\n".join(lines), coverage, aliases
-
-
-def vocabularies(aliases):
-    source = (
-        (SPEC / "runtime-spec/specs-go/config.go").read_text()
-        + "\n"
-        + (SPEC / "runtime-spec/specs-go/state.go").read_text()
-    )
-    lines = []
-    for alias in aliases:
-        name = rust_name("runtime", alias)
-        values = re.findall(r"^\s*(\w+)\s+" + alias + r'\s*=\s*"([^"]+)"', source, re.M)
-        variants = {}
-        for _, value in values:
-            variant = "".join(
-                x[0].upper() + x[1:].lower() for x in re.findall("[A-Za-z0-9]+", value)
-            )
-            if not variant or variant[0].isdigit():
-                variant = "Value" + variant
-            variants[value] = variant
-        lines += [
-            "crate::string_enum! {",
-            f"    /// OCI runtime {alias} vocabulary.",
-            f"    {name} {{",
-            *[
-                f"        {variant} => {json.dumps(value)},"
-                for value, variant in variants.items()
-            ],
-            "    }",
-            "}",
-        ]
-    return "\n".join(lines) + "\n"
 
 
 def fixtures(manifest):
@@ -393,37 +267,19 @@ def fixtures(manifest):
             return 2
         if wire == "size" and name == "Descriptor":
             return 0
-        if wire in {"weight", "leafWeight"}:
-            return 100
         if wire == "data" and name == "Descriptor":
             return ""
         if wire == "imageLayoutVersion":
             return "1.0.0"
-        if wire in {"ociVersion", "ociVersionMin", "ociVersionMax"}:
-            return "1.3.0"
         if wire in {"created", "Created"}:
             return "2026-10-21T00:00:00Z"
-        if group == "features":
-            tokens = {
-                "capabilities": "CAP_CHOWN",
-                "namespaces": "mount",
-                "actions": "SCMP_ACT_ALLOW",
-                "operators": "SCMP_CMP_EQ",
-                "archs": "SCMP_ARCH_X86_64",
-                "knownFlags": "SECCOMP_FILTER_FLAG_TSYNC",
-                "supportedFlags": "SECCOMP_FILTER_FLAG_TSYNC",
-            }
-            if go == "string" and wire in tokens:
-                return tokens[wire]
         if go == "[]byte":
             return ""
         if go.startswith("[]"):
             return [value(group, go[2:], wire, name, stack)]
         if go.startswith("map[string]"):
             return {
-                "monotonic" if wire == "timeOffsets" else "example": value(
-                    group, go[len("map[string]") :], wire, name, stack
-                )
+                "example": value(group, go[len("map[string]") :], wire, name, stack)
             }
         if go == "struct{}":
             return {}
@@ -442,20 +298,6 @@ def fixtures(manifest):
             if model in stack:
                 raise ValueError("recursive fixture " + model)
             return build(group, model, stack)
-        if group == "runtime" and go in manifest[group]["aliases"]:
-            if go == "LinuxSeccompAction":
-                return "SCMP_ACT_ERRNO"
-            if go == "MemoryPolicyModeType":
-                return "MPOL_BIND"
-            if wire in {"host", "vnet"}:
-                return "inherit"
-            source = (
-                (SPEC / "runtime-spec/specs-go/config.go").read_text()
-                + "\n"
-                + (SPEC / "runtime-spec/specs-go/state.go").read_text()
-            )
-            found = re.search(r"\b" + go + r'\s*=\s*"([^"]+)"', source)
-            return found[1] if found else "extension"
         if wire == "architecture":
             return "amd64"
         if wire == "os":
@@ -466,43 +308,14 @@ def fixtures(manifest):
             return "application/vnd.oci.image.index.v1+json"
         if wire in {"mediaType", "artifactType"}:
             return "application/vnd.oci.image.config.v1+json"
-        if wire in {"type"}:
-            return (
-                "layers"
-                if name == "RootFs"
-                else ("RLIMIT_NOFILE" if name == "PosixRlimit" else "c")
-            )
-        if wire == "idType":
-            return "class"
-        if wire == "rootfsPropagation":
-            return "private"
-        if wire == "memBwSchema":
-            return "MB:0=100"
-        if wire == "l3CacheSchema":
-            return "L3:0=fff"
+        if wire == "type":
+            return "layers"
         if wire == "code":
             return "MANIFEST_UNKNOWN"
-        if wire in {"cpus", "mems", "nodes", "initial", "final"}:
-            return "0"
-        if wire == "format":
-            return "raw"
-        if wire in {"access"}:
-            return "rwm"
         if wire in {"env", "Env"}:
             return "KEY=value"
-        if wire == "pagesize" or wire == "pageSize":
-            return "2MB"
-        if wire in {
-            "path",
-            "cwd",
-            "bundle",
-            "destination",
-            "listenerPath",
-            "initrd",
-            "workingDir",
-            "WorkingDir",
-        }:
-            return "null" if name == "FreeBSDDevice" else "/example"
+        if wire in {"workingDir", "WorkingDir"}:
+            return "/example"
         if wire in {"os.version"}:
             return "6.1"
         if wire == "urls":
@@ -524,10 +337,7 @@ def schema_coverage(manifest):
     This checks field coverage, not equivalence of every prose constraint.
     """
     rows = []
-    for repository, groups in [
-        ("image-spec", ["image"]),
-        ("runtime-spec", ["runtime", "features"]),
-    ]:
+    for repository, groups in [("image-spec", ["image"])]:
         models = {
             group + "::" + name: {field["wire"] for field in fields}
             for group in groups
@@ -544,8 +354,6 @@ def schema_coverage(manifest):
                     ]
                     if candidates:
                         model = min(candidates, key=lambda model: len(models[model]))
-                    elif fields == {"monotonic", "boottime"}:
-                        model = "runtime::Linux"
                     else:
                         raise ValueError((repository, file, pointer, sorted(fields)))
                     group, name = model.split("::")
@@ -579,11 +387,6 @@ def main():
     args = parser.parse_args()
     groups = {
         "image": sorted((SPEC / "image-spec/specs-go/v1").glob("*.go")),
-        "runtime": [
-            SPEC / "runtime-spec/specs-go/config.go",
-            SPEC / "runtime-spec/specs-go/state.go",
-        ],
-        "features": [SPEC / "runtime-spec/specs-go/features/features.go"],
         "distribution": sorted((SPEC / "distribution-spec/specs-go/v1").glob("*.go")),
     }
     manifest = {}
@@ -592,12 +395,7 @@ def main():
     for group, paths in groups.items():
         models, aliases = read_group(group, paths)
         content, coverage, aliases = generate(group, models, aliases)
-        destination = (
-            ROOT
-            / "src"
-            / ("runtime/features" if group == "features" else group)
-            / "models.rs"
-        )
+        destination = ROOT / "src" / group / "models.rs"
         # Formatting is part of the deterministic output, using the host toolchain.
         content = subprocess.run(
             ["rustfmt", "--edition", "2024"],
@@ -608,13 +406,6 @@ def main():
         ).stdout
         outputs[destination] = content
         manifest[group] = {"models": coverage, "aliases": aliases}
-    outputs[ROOT / "src/runtime/vocabulary.rs"] = subprocess.run(
-        ["rustfmt", "--edition", "2024"],
-        input=vocabularies(manifest["runtime"]["aliases"]),
-        text=True,
-        capture_output=True,
-        check=True,
-    ).stdout
     outputs[ROOT / "tests/spec/coverage.json"] = (
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     )
@@ -625,20 +416,17 @@ def main():
         json.dumps(fixtures(manifest), indent=2, sort_keys=True) + "\n"
     )
     tests = [
-        "//! All standard binding fields must survive an owned-model round trip.",
         "// @generated by tools/generate_models.py.",
         "#![allow(clippy::unwrap_used)]",
-        '#![cfg(any(feature="image",feature="runtime",feature="distribution"))]',
+        '#![cfg(any(feature="image",feature="distribution"))]',
         "use cell_oci_spec::{Validate,json};",
         "use serde_json::Value;",
     ]
     for group, info in manifest.items():
-        module = "runtime::features" if group == "features" else group
-        feature = "runtime" if group == "features" else group
         for name in info["models"]:
-            module_name = "distribution::legacy" if name == "RepositoryList" else module
+            module_name = "distribution::legacy" if name == "RepositoryList" else group
             tests += [
-                f'#[cfg(feature="{feature}")]',
+                f'#[cfg(feature="{group}")]',
                 "#[test]",
                 f"fn {group}_{snake(name)}_all_fields() {{",
                 '    let cases:Value=serde_json::from_str(include_str!("wire-cases.json")).unwrap();',

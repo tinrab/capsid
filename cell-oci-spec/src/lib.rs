@@ -5,7 +5,7 @@ mod error;
 pub mod json;
 pub(crate) mod validation;
 
-pub use digest::{DescriptorSize, Digest, DigestAlgorithm, Sha256Digest};
+pub use digest::{DescriptorSize, Digest, DigestAlgorithm};
 pub use error::{Error, ValidationError, ValidationKind};
 
 pub type Extensions = std::collections::BTreeMap<String, serde_json::Value>;
@@ -16,7 +16,7 @@ pub trait Validate {
     fn validate(&self) -> Result<(), ValidationError>;
 }
 
-#[cfg(any(feature = "runtime", feature = "distribution"))]
+#[cfg(any(feature = "image", feature = "distribution"))]
 macro_rules! string_enum {
     (@check $value:expr;) => { crate::validation::identifier($value) };
     (@check $value:expr; $check:path) => { $check($value) };
@@ -60,12 +60,10 @@ macro_rules! string_enum {
     };
 }
 
-#[cfg(any(feature = "runtime", feature = "distribution"))]
+#[cfg(any(feature = "image", feature = "distribution"))]
 pub(crate) use string_enum;
 
 #[cfg(feature = "distribution")]
 pub mod distribution;
 #[cfg(feature = "image")]
 pub mod image;
-#[cfg(feature = "runtime")]
-pub mod runtime;

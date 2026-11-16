@@ -1,9 +1,16 @@
 use std::{fmt, str::FromStr};
 
 use cell_oci_spec::distribution::{Reference, Selector};
+use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
+
+const MAX_REFERENCE_BYTES: usize = 512;
+
+const DOCKER_HUB: &str = "docker.io";
+
+const DEFAULT_TAG: &str = "latest";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -14,7 +21,7 @@ impl RegistryReference {
         self.0
             .registry()
             .map(|registry| registry.as_str())
-            .unwrap_or("docker.io")
+            .unwrap_or(DOCKER_HUB)
     }
 
     pub fn repository(&self) -> &str {
@@ -27,7 +34,7 @@ impl RegistryReference {
 
     pub(crate) fn host(&self) -> &str {
         match self.registry() {
-            "docker.io" => "index.docker.io",
+            DOCKER_HUB => "index.docker.io",
             registry => registry,
         }
     }
@@ -35,7 +42,7 @@ impl RegistryReference {
     pub(crate) fn selector(&self) -> &str {
         self.digest()
             .or_else(|| self.0.tag().map(|tag| tag.as_str()))
-            .unwrap_or("latest")
+            .unwrap_or(DEFAULT_TAG)
     }
 }
 
@@ -60,7 +67,7 @@ impl FromStr for RegistryReference {
 
     fn from_str(value: &str) -> Result<Self> {
         if value.is_empty()
-            || value.len() > 512
+            || value.len() > MAX_REFERENCE_BYTES
             || value.contains("://")
             || value.contains(['?', '#', '\\'])
             || value
@@ -70,54 +77,37 @@ impl FromStr for RegistryReference {
             return Err(Error::Invalid("invalid registry reference"));
         }
 
-        let reference = value
-            .parse::<Reference>()
-            .map_err(|_| Error::Invalid("invalid registry reference"))?;
+        let reference = value.parse::<Reference>()?;
         if let Some(digest) = reference.digest() {
-            digest
-                .as_str()
-                .parse::<cell_image::ContentDigest>()
-                .map_err(|_| Error::Invalid("registry references require a SHA-256 digest"))?;
+            ContentDigest::try_from(digest)?;
         }
 
         let registry = reference
             .registry()
             .map(|registry| registry.as_str())
-            .unwrap_or("docker.io")
+            .unwrap_or(DOCKER_HUB)
             .to_ascii_lowercase();
         let registry = match registry.as_str() {
-            "index.docker.io" | "registry-1.docker.io" => "docker.io".to_owned(),
+            "index.docker.io" | "registry-1.docker.io" => DOCKER_HUB.to_owned(),
             _ => registry,
         };
-        let repository =
-            if registry == "docker.io" && !reference.repository().as_str().contains('/') {
-                format!("library/{}", reference.repository())
-            } else {
-                reference.repository().as_str().to_owned()
-            };
+        let repository = if registry == DOCKER_HUB && !reference.repository().as_str().contains('/')
+        {
+            format!("library/{}", reference.repository())
+        } else {
+            reference.repository().as_str().to_owned()
+        };
         let selector = match reference.digest() {
             Some(digest) => Selector::Digest(digest.clone()),
-            None => Selector::Tag(
-                reference.tag().cloned().unwrap_or(
-                    "latest"
-                        .parse()
-                        .map_err(|_| Error::Invalid("invalid default tag"))?,
-                ),
-            ),
+            None => Selector::Tag(match reference.tag() {
+                Some(tag) => tag.clone(),
+                None => DEFAULT_TAG.parse()?,
+            }),
         };
-        let normalized = Reference::from_parts(
-            Some(
-                registry
-                    .parse()
-                    .map_err(|_| Error::Invalid("invalid registry domain"))?,
-            ),
-            repository
-                .parse()
-                .map_err(|_| Error::Invalid("invalid registry repository"))?,
-            selector,
-        );
+        let normalized =
+            Reference::from_parts(Some(registry.parse()?), repository.parse()?, selector);
         let normalized = Self(normalized);
-        if normalized.to_string().len() > 512 {
+        if normalized.to_string().len() > MAX_REFERENCE_BYTES {
             return Err(Error::Invalid(
                 "normalized registry reference exceeds 512 bytes",
             ));
@@ -150,11 +140,9 @@ mod tests {
         let registry = labels.join(".");
         let maximum = format!("{registry}/{}", "b".repeat(249)).parse::<RegistryReference>()?;
         assert_eq!(maximum.to_string().len(), 512);
-        let bytes =
-            serde_json::to_vec(&maximum).map_err(|_| Error::Invalid("test serialization"))?;
+        let bytes = serde_json::to_vec(&maximum)?;
         assert_eq!(
-            serde_json::from_slice::<RegistryReference>(&bytes)
-                .map_err(|_| Error::Invalid("test deserialization"))?,
+            serde_json::from_slice::<RegistryReference>(&bytes)?,
             maximum
         );
         assert!(
@@ -187,11 +175,9 @@ mod tests {
             format!("docker.io/library/alpine@sha256:{}", "a".repeat(64))
         );
         let canonical = source.parse::<RegistryReference>()?;
-        let saved =
-            serde_json::to_string(&canonical).map_err(|_| Error::Invalid("test serialization"))?;
+        let saved = serde_json::to_string(&canonical)?;
         assert_eq!(
-            serde_json::from_str::<RegistryReference>(&saved)
-                .map_err(|_| Error::Invalid("test deserialization"))?,
+            serde_json::from_str::<RegistryReference>(&saved)?,
             canonical
         );
         assert_eq!(

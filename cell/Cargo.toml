@@ -17,6 +17,7 @@ thiserror.workspace = true
 sha2.workspace = true
 cell-protocol.workspace = true
 cell-files.workspace = true
+cell-relay.workspace = true
 cell-image.workspace = true
 cell-registry.workspace = true
 cell-raft.workspace = true

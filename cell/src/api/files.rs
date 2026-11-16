@@ -32,7 +32,7 @@ pub(crate) async fn relay(
             TokioIo::new(stream),
             staging,
             cell_protocol::copy::Request {
-                version: cell_protocol::copy::VERSION,
+                version: cell_protocol::VERSION,
                 attempt_id: id.to_string(),
                 request_id: request.request_id.to_string(),
                 action: request.action,

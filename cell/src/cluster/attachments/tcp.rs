@@ -1,6 +1,6 @@
 use std::{io, time::Duration};
 
-use cell_protocol::forwarding::DATA_LIMIT;
+use cell_protocol::forwarding::MAX_DATA_BYTES;
 use tokio::{
     io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
     sync::watch,
@@ -30,7 +30,7 @@ where
         let (mut source, mut destination) = tokio::io::split(raw);
         let (mut incoming, mut outgoing) = tokio::io::split(framed);
         let encode = async {
-            let mut buffer = [0; DATA_LIMIT];
+            let mut buffer = [0; MAX_DATA_BYTES];
             loop {
                 let count = source.read(&mut buffer).await?;
                 outgoing
@@ -47,7 +47,7 @@ where
             }
         };
         let decode = async {
-            let mut buffer = [0; DATA_LIMIT];
+            let mut buffer = [0; MAX_DATA_BYTES];
             loop {
                 let count =
                     usize::try_from(incoming.read_u32().await?).map_err(io::Error::other)?;

@@ -3,7 +3,7 @@ name = "cell-image"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "OCI content digests and image validation shared by the host and the builder."
+description = "OCI image selection and validation shared by the host and the builder."
 repository.workspace = true
 license-file.workspace = true
 
@@ -12,7 +12,6 @@ cell-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-sha2.workspace = true
 cell-oci-spec = { workspace = true, default-features = false, features = ["image"] }
 tar.workspace = true
 flate2.workspace = true

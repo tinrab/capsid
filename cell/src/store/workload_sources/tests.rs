@@ -10,7 +10,7 @@ fn definition() -> Result<Spec, serde_json::Error> {
 fn ready(revision: &Revision) -> Result<AcquisitionState, Box<dyn std::error::Error>> {
     Ok(AcquisitionState::Ready {
         template: None,
-        manifest: cell_image::ContentDigest::read(b"pinned manifest".as_slice())?,
+        manifest: cell_protocol::ContentDigest::read(b"pinned manifest".as_slice())?,
         resolved: Box::new(serde_json::from_value(
             serde_json::json!({"name":revision.spec.run(revision.id).name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
         )?),

@@ -115,7 +115,7 @@ impl Fixture {
             request: RequestId::new(),
             action: cell_protocol::copy::Action::Upload {
                 path: "/data/result".into(),
-                identity: "b".repeat(64),
+                identity: cell_protocol::ContentDigest::of(b"b"),
             },
             runtime_image: Some("d".repeat(64)),
             temporary_bytes: cell_files::MAX_BYTES,
@@ -364,7 +364,7 @@ fn test_receipt_becomes_replayable_only_with_matching_termination_proof_and_exac
     let (request, lease) = f.grant()?;
     let receipt = cell_protocol::copy::Receipt {
         request_id: request.request.to_string(),
-        identity: "b".repeat(64),
+        identity: cell_protocol::ContentDigest::of(b"b"),
         entries: 1,
         bytes: 5,
     };
@@ -385,7 +385,7 @@ fn test_receipt_becomes_replayable_only_with_matching_termination_proof_and_exac
     f.worker
         .record_management_receipt(lease.intent.id, &receipt)?;
     invalid = receipt.clone();
-    invalid.identity = "e".repeat(64);
+    invalid.identity = cell_protocol::ContentDigest::of(b"e");
     assert!(
         f.worker
             .record_management_receipt(lease.intent.id, &invalid)
@@ -542,7 +542,7 @@ fn test_failed_cleanup_never_becomes_a_successful_cached_upload() -> Result {
     let (request, lease) = f.grant()?;
     let receipt = cell_protocol::copy::Receipt {
         request_id: request.request.to_string(),
-        identity: "b".repeat(64),
+        identity: cell_protocol::ContentDigest::of(b"b"),
         entries: 1,
         bytes: 5,
     };

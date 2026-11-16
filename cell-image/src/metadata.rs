@@ -1,8 +1,9 @@
 use std::io;
 
 use crate::{
+    Error,
     archive::decimal,
-    layout::{ImageError, input_error, invalid},
+    error::{input_error, invalid},
 };
 
 const MIN_TIME_NS: i128 = -2_147_483_648_000_000_000;
@@ -10,7 +11,7 @@ const MIN_TIME_NS: i128 = -2_147_483_648_000_000_000;
 // umoci's Lutimes converts through time.Time.UnixNano. Later instants wrap.
 const MAX_TIME_NS: i128 = i64::MAX as i128;
 
-pub(crate) fn validate(entry: &crate::archive::Entry<'_>) -> Result<(), ImageError> {
+pub(crate) fn validate(entry: &crate::archive::Entry<'_>) -> Result<(), Error> {
     match entry.header.entry_type() {
         tar::EntryType::Regular
         | tar::EntryType::Directory
@@ -101,7 +102,7 @@ pub(crate) fn validate(entry: &crate::archive::Entry<'_>) -> Result<(), ImageErr
     Ok(())
 }
 
-fn header_timestamp(raw: &[u8; 12], parsed: io::Result<u64>) -> Result<(), ImageError> {
+fn header_timestamp(raw: &[u8; 12], parsed: io::Result<u64>) -> Result<(), Error> {
     let seconds = if raw[0] & 0x80 != 0 {
         // GNU timestamps use signed base-256. Header::mtime returns u64 and
         // cannot distinguish a negative timestamp from unsigned overflow.
@@ -120,7 +121,7 @@ fn header_timestamp(raw: &[u8; 12], parsed: io::Result<u64>) -> Result<(), Image
     time_range(seconds * 1_000_000_000)
 }
 
-fn header_number(raw: &[u8], parsed: io::Result<u64>) -> Result<u64, ImageError> {
+fn header_number(raw: &[u8], parsed: io::Result<u64>) -> Result<u64, Error> {
     // Go archive/tar treats an empty numeric field as zero. Preserve that
     // accepted encoding without accepting malformed nonempty numeric fields.
     if raw.iter().all(|&byte| byte == 0 || byte == b' ') {
@@ -130,14 +131,14 @@ fn header_number(raw: &[u8], parsed: io::Result<u64>) -> Result<u64, ImageError>
     }
 }
 
-fn unsupported(key: &str) -> ImageError {
+fn unsupported(key: &str) -> Error {
     invalid(format!(
         "unsupported OCI filesystem metadata: {}",
         key.escape_debug().take(128).collect::<String>()
     ))
 }
 
-fn timestamp(value: &[u8]) -> Result<(), ImageError> {
+fn timestamp(value: &[u8]) -> Result<(), Error> {
     let value = std::str::from_utf8(value).map_err(|_| invalid("invalid OCI PAX timestamp"))?;
     let (seconds, fraction) = value.split_once('.').unwrap_or((value, ""));
     let negative = seconds.starts_with('-');
@@ -168,7 +169,7 @@ fn timestamp(value: &[u8]) -> Result<(), ImageError> {
     time_range(if negative { -magnitude } else { magnitude })
 }
 
-fn time_range(nanoseconds: i128) -> Result<(), ImageError> {
+fn time_range(nanoseconds: i128) -> Result<(), Error> {
     if !(MIN_TIME_NS..=MAX_TIME_NS).contains(&nanoseconds) {
         return Err(invalid(
             "unsupported OCI timestamp range; require -2147483648 through 9223372036.854775807 seconds",

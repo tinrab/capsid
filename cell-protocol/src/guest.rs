@@ -1,5 +1,3 @@
-pub const PORT: u32 = 1033;
-
 pub const SOCKET: &str = "/run/cell/cell.sock";
 
 pub const LOOPBACK: &str = "127.0.0.1:7377";

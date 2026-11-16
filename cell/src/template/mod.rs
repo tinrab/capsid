@@ -149,7 +149,7 @@ impl Record {
             ));
         }
 
-        let defaults = cell_image::ImageDefaults {
+        let defaults = cell_protocol::image::ImageDefaults {
             entrypoint: Vec::new(),
             command: self.defaults.argv.clone(),
             environment: image.env.clone(),

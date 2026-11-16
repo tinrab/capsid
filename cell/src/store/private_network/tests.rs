@@ -26,7 +26,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
             "resources":domain::ResourceLimits::default(),"private_network":revision.spec.private_network
         }))?;
         let source = store.request_revision_source(revision.id)?;
-        let manifest = cell_image::ContentDigest::read(b"private rollout".as_slice())?;
+        let manifest = cell_protocol::ContentDigest::read(b"private rollout".as_slice())?;
         store.observe_revision_source(
             &source,
             AcquisitionState::Ready {

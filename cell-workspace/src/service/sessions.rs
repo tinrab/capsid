@@ -7,8 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_protocol::workspace::{
-    Access, DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState, VERSION,
+use cell_protocol::{
+    VERSION,
+    workspace::{Access, DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState},
 };
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 use vsock::VsockStream;

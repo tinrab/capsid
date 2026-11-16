@@ -1,25 +1,25 @@
-#[cfg(any(feature = "image", feature = "runtime", feature = "distribution"))]
+#[cfg(any(feature = "image", feature = "distribution"))]
 use crate::{Extensions, ValidationKind};
 use std::collections::BTreeMap;
 
 use crate::{Validate, ValidationError};
 
-#[cfg(any(feature = "image", feature = "runtime", feature = "distribution"))]
+#[cfg(any(feature = "image", feature = "distribution"))]
 pub(crate) fn invalid(message: &'static str) -> ValidationError {
     ValidationError::new(ValidationKind::Invalid, message)
 }
 
-#[cfg(any(feature = "runtime", feature = "distribution"))]
+#[cfg(feature = "distribution")]
 pub(crate) fn missing(message: &'static str) -> ValidationError {
     ValidationError::new(ValidationKind::Missing, message)
 }
 
-#[cfg(any(feature = "image", feature = "runtime", feature = "distribution"))]
+#[cfg(any(feature = "image", feature = "distribution"))]
 pub(crate) fn conflict(message: &'static str) -> ValidationError {
     ValidationError::new(ValidationKind::Conflict, message)
 }
 
-#[cfg(any(feature = "image", feature = "runtime", feature = "distribution"))]
+#[cfg(any(feature = "image", feature = "distribution"))]
 pub(crate) fn identifier(value: &str) -> Result<(), ValidationError> {
     if value.is_empty() || value.chars().any(char::is_control) {
         return Err(invalid(
@@ -29,24 +29,13 @@ pub(crate) fn identifier(value: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
-#[cfg(any(feature = "image", feature = "runtime", feature = "distribution"))]
+#[cfg(any(feature = "image", feature = "distribution"))]
 pub(crate) fn extensions(value: &Extensions, known: &[&str]) -> Result<(), ValidationError> {
     for name in value.keys() {
         if known.contains(&name.as_str()) {
             return Err(conflict("extension shadows a known field").at(name));
         }
     }
-    Ok(())
-}
-
-#[cfg(feature = "runtime")]
-pub(crate) fn version(value: &str) -> Result<(), ValidationError> {
-    semver::Version::parse(value).map_err(|_| {
-        ValidationError::new(
-            ValidationKind::Version,
-            "expected a semantic specification version",
-        )
-    })?;
     Ok(())
 }
 

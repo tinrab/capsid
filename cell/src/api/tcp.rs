@@ -105,26 +105,16 @@ pub(crate) async fn attach(
     };
     let socket = tokio::task::spawn_blocking(move || -> io::Result<_> {
         use cell_protocol::{forwarding, read_frame, write_frame};
-        let mut wire = endpoint
-            .channel
-            .connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
+        let mut wire = endpoint.channel.connect(
+            cell_protocol::ports::FORWARDING,
+            forwarding::CONNECT_TIMEOUT,
+        )?;
         write_frame(
             &mut wire,
-            &forwarding::Request {
-                version: forwarding::VERSION,
-                attempt: endpoint.attempt.clone(),
-                port,
-            },
+            &forwarding::Request::new(endpoint.attempt.clone(), port),
         )?;
         let response: forwarding::Response = read_frame(&mut wire)?;
-        if response.version != forwarding::VERSION
-            || response.attempt != endpoint.attempt
-            || !response.accepted
-        {
-            return Err(io::Error::other(
-                "guest TCP attachment rejected for the selected attempt and port",
-            ));
-        }
+        response.verify(&endpoint.attempt)?;
 
         let (raw, relay) = UnixStream::pair()?;
         raw.set_nonblocking(true)?;
@@ -143,9 +133,8 @@ pub(crate) async fn attach(
             let stopped = Arc::clone(&cancel.0);
             // The guest's transport is framed, including FIN and completion
             // receipts. Keep HTTP attachment bytes on the raw side of the codec.
-            let codec = tokio::task::spawn_blocking(move || {
-                cell_protocol::forwarding::relay(relay, framed, stopped)
-            });
+            let codec =
+                tokio::task::spawn_blocking(move || cell_relay::relay(relay, framed, stopped));
             let mut stream = hyper_util::rt::TokioIo::new(upgraded);
             if tokio::io::copy_bidirectional(&mut stream, &mut guest)
                 .await

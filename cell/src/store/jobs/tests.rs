@@ -189,7 +189,7 @@ fn setup_on(
             workload.replicas[0].run_request,
             crate::domain::NamedCreation {
                 run,
-                manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
+                manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
             },
             resolved,
             worker,

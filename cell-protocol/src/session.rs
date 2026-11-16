@@ -1,12 +1,6 @@
-use std::io::{self, Read};
+use serde::{Deserialize, Serialize};
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-
-use crate::{ExitOutcome, MAX_FRAME_BYTES};
-
-pub const VERSION: u32 = crate::VERSION;
-
-pub const PORT: u32 = 1027;
+use crate::{Error, ExitOutcome, Result};
 
 pub const CHUNK: usize = 4096;
 
@@ -31,12 +25,9 @@ pub struct Size {
 }
 
 impl Size {
-    pub fn validate(self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.rows == 0 || self.columns == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "terminal dimensions must be positive",
-            ));
+            return Err(Error::Invalid("terminal dimensions must be positive"));
         }
         Ok(())
     }
@@ -104,97 +95,4 @@ pub enum Event {
     Error {
         message: String,
     },
-}
-
-#[derive(Default)]
-pub struct Decoder {
-    header: [u8; 4],
-    header_read: usize,
-    body: Vec<u8>,
-    body_read: usize,
-}
-
-impl Decoder {
-    pub fn read<T: DeserializeOwned>(&mut self, reader: &mut impl Read) -> io::Result<Option<T>> {
-        loop {
-            let buffer = if self.header_read < 4 {
-                &mut self.header[self.header_read..]
-            } else {
-                &mut self.body[self.body_read..]
-            };
-            match reader.read(buffer) {
-                Ok(0) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "attachment disconnected",
-                    ));
-                }
-                Ok(count) if self.header_read < 4 => {
-                    self.header_read += count;
-                    if self.header_read == 4 {
-                        let length = u32::from_be_bytes(self.header) as usize;
-                        if length == 0 || length > MAX_FRAME_BYTES {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "invalid session frame length",
-                            ));
-                        }
-
-                        self.body.resize(length, 0);
-                    }
-                }
-                Ok(count) => {
-                    self.body_read += count;
-                    if self.body_read == self.body.len() {
-                        let value = serde_json::from_slice(&self.body).map_err(io::Error::other)?;
-                        *self = Self::default();
-                        return Ok(Some(value));
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{io::Write, os::unix::net::UnixStream};
-
-    use super::*;
-
-    #[test]
-    fn test_fragmented_frames_survive_nonblocking_reads_and_reject_oversized_headers()
-    -> io::Result<()> {
-        let (mut sender, mut receiver) = UnixStream::pair()?;
-        receiver.set_nonblocking(true)?;
-        let mut bytes = Vec::new();
-        crate::write_frame(
-            &mut bytes,
-            &Input::Data {
-                bytes: b"fragmented".to_vec(),
-            },
-        )?;
-        let mut decoder = Decoder::default();
-        for (index, byte) in bytes.iter().enumerate() {
-            sender.write_all(&[*byte])?;
-            let result = decoder.read::<Input>(&mut receiver)?;
-            if index + 1 == bytes.len() {
-                assert!(matches!(result, Some(Input::Data { bytes }) if bytes == b"fragmented"));
-            } else {
-                assert!(result.is_none());
-            }
-        }
-        sender.write_all(&((MAX_FRAME_BYTES + 1) as u32).to_be_bytes())?;
-        assert_eq!(
-            decoder
-                .read::<Input>(&mut receiver)
-                .err()
-                .map(|error| error.kind()),
-            Some(io::ErrorKind::InvalidData)
-        );
-        Ok(())
-    }
 }

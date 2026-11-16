@@ -48,7 +48,7 @@ mod tests {
             (json!({"os":"windows"}), false),
             (json!({"os.features":[]}), true),
             (json!({"os.features":["required"]}), false),
-            (json!({"os_features":["required"]}), false),
+            (json!({"os_features":["required"]}), true),
         ] {
             let mut value = json!({"os":"linux","architecture":"amd64"});
             if let (Some(value), Some(changes)) = (value.as_object_mut(), changes.as_object()) {
@@ -65,20 +65,6 @@ mod tests {
                 expected
             );
         }
-        let platform: cell_oci_spec::image::Platform = serde_json::from_value(json!({
-            "os":"linux", "architecture":"amd64", "os_features":["required"], "os_version":"6"
-        }))?;
-        let encoded = serde_json::to_value(platform)?;
-        assert_eq!(encoded["os.features"], json!(["required"]));
-        assert_eq!(encoded["os.version"], "6");
-        assert!(encoded.get("os_features").is_none());
-        assert!(encoded.get("os_version").is_none());
-        assert!(
-            serde_json::from_value::<cell_oci_spec::image::Platform>(json!({
-                "os":"linux", "architecture":"amd64", "os.features":[], "os_features":["required"]
-            }))
-            .is_err()
-        );
         Ok(())
     }
 }

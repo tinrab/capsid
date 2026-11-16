@@ -20,9 +20,13 @@ fn layer(records: &[(&str, &[u8])], kind: u8, declared: u64) -> io::Result<Vec<u
     builder.into_inner()
 }
 
-fn verify(bytes: &[u8]) -> Result<(), ImageError> {
-    let digest = ContentDigest::read(bytes)?.to_string();
-    verify_layer(bytes, &digest, &ImageLimits::default(), &mut 0, &mut 0)
+fn verify(bytes: &[u8]) -> Result<()> {
+    verify_layer(
+        bytes,
+        &ContentDigest::of(bytes),
+        &ImageLimits::default(),
+        &mut LayerBudget::default(),
+    )
 }
 
 #[test]
@@ -47,15 +51,14 @@ fn test_binary_pax_values_do_not_hide_following_size_or_owner_overrides()
 fn test_diff_id_and_expansion_budget_include_bytes_after_the_end_marker()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut bytes = layer(&[], b'0', 5)?;
-    let old_digest = ContentDigest::read(bytes.as_slice())?.to_string();
+    let old_digest = ContentDigest::of(&bytes);
     bytes.extend_from_slice(b"trailing bytes are part of the DiffID");
     assert!(
         verify_layer(
             &bytes[..],
             &old_digest,
             &ImageLimits::default(),
-            &mut 0,
-            &mut 0
+            &mut LayerBudget::default(),
         )
         .is_err()
     );
@@ -64,8 +67,8 @@ fn test_diff_id_and_expansion_budget_include_bytes_after_the_end_marker()
         expanded_bytes: bytes.len() as u64 - 1,
         ..ImageLimits::default()
     };
-    let digest = ContentDigest::read(bytes.as_slice())?.to_string();
-    assert!(verify_layer(&bytes[..], &digest, &limits, &mut 0, &mut 0).is_err());
+    let digest = ContentDigest::of(&bytes);
+    assert!(verify_layer(&bytes[..], &digest, &limits, &mut LayerBudget::default()).is_err());
     Ok(())
 }
 
@@ -88,7 +91,7 @@ fn test_unsupported_metadata_is_rejected_instead_of_silently_dropped()
         let error = verify(&layer(&[(key, b"required")], b'0', 5)?)
             .err()
             .ok_or("unsupported metadata was accepted")?;
-        assert!(matches!(error, ImageError::Invalid(_)), "{key}: {error}");
+        assert!(matches!(error, Error::Invalid(_)), "{key}: {error}");
         assert!(error.to_string().contains(key), "{key}: {error}");
     }
     Ok(())
@@ -168,7 +171,7 @@ fn test_unsupported_entry_types_fail_before_materialization()
         let error = verify(&layer(&[], kind, 0)?)
             .err()
             .ok_or("unsupported type was accepted")?;
-        assert!(matches!(error, ImageError::Invalid(_)), "{kind}: {error}");
+        assert!(matches!(error, Error::Invalid(_)), "{kind}: {error}");
     }
     Ok(())
 }

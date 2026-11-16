@@ -72,8 +72,9 @@ async fn test_upload_sender_runs_outside_runtime_threads_and_receives_a_confirme
         let (mut stream, request) = connection(&listener)?;
         let snapshot = Snapshot::receive(&mut stream, scratch.path())?;
         assert_eq!(snapshot.size_bytes(), 8 * 1024 * 1024);
+        let identity = snapshot.tree().identity()?;
         assert!(
-            matches!(request.action, Action::Upload { identity, .. } if identity == snapshot.tree().identity().unwrap_or_default())
+            matches!(&request.action, Action::Upload { identity: requested, .. } if *requested == identity)
         );
         let receipt = Receipt {
             request_id: request.request_id.to_string(),

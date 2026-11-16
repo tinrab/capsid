@@ -1,29 +1,34 @@
 pub mod boot;
+pub mod builder;
 pub mod checkpoint;
+pub mod console;
 pub mod copy;
-pub mod digest;
+mod digest;
+mod error;
 pub mod forwarding;
+mod frame;
 pub mod guest;
+pub mod image;
+pub mod ports;
 mod process;
 pub mod readiness;
 pub mod session;
 pub mod volume;
 pub mod workspace;
 
-use std::{
-    collections::BTreeMap,
-    io::{self, Read, Write},
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub use digest::{ContentDigest, DigestError, Hasher, HashingReader, HashingWriter};
+pub use error::{Error, Result};
+pub use frame::{
+    FRAME_HEADER_BYTES, FrameDecoder, MAX_FRAME_BYTES, decode_frame, encode_frame, frame_length,
+    read_bounded, read_frame, write_frame,
 };
-
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-
 pub use process::{ExecOverrides, ProcessSettings, ReadinessProbe, StopSignal};
 
 pub const VERSION: u32 = 4;
-
-pub const GUEST_PORT: u32 = 1024;
-
-pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 
 pub const MAX_EXEC_OUTPUT: usize = 4096;
 
@@ -237,7 +242,7 @@ pub enum GuestResult {
 }
 
 impl GuestResult {
-    pub fn validate_output(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         match self {
             Self::Logs {
                 offset,
@@ -247,46 +252,16 @@ impl GuestResult {
             } if bytes.len() > MAX_LOG_CHUNK
                 || offset.checked_add(bytes.len() as u64) != Some(*next_offset) =>
             {
-                Err(io::Error::other("invalid guest log bounds"))
+                Err(Error::Invalid("invalid guest log bounds"))
             }
             Self::Exec {
                 state: ExecState::Exited { stdout, stderr, .. },
-            } if stdout.len() > MAX_EXEC_OUTPUT || stderr.len() > MAX_EXEC_OUTPUT => Err(
-                io::Error::other("guest exec output exceeds retention bound"),
-            ),
+            } if stdout.len() > MAX_EXEC_OUTPUT || stderr.len() > MAX_EXEC_OUTPUT => {
+                Err(Error::Invalid("guest exec output exceeds retention bound"))
+            }
             _ => Ok(()),
         }
     }
-}
-
-pub fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<T> {
-    let mut length = [0; 4];
-    reader.read_exact(&mut length)?;
-    let length = u32::from_be_bytes(length) as usize;
-    if length == 0 || length > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid frame length",
-        ));
-    }
-
-    let mut bytes = vec![0; length];
-    reader.read_exact(&mut bytes)?;
-    serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-pub fn write_frame<T: Serialize>(writer: &mut impl Write, value: &T) -> io::Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-    if bytes.len() > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "frame exceeds protocol limit",
-        ));
-    }
-
-    writer.write_all(&(bytes.len() as u32).to_be_bytes())?;
-    writer.write_all(&bytes)?;
-    writer.flush()
 }
 
 #[cfg(test)]
@@ -307,7 +282,7 @@ mod tests {
                     bytes,
                     truncated: false
                 }
-                .validate_output()
+                .validate()
                 .is_err()
             );
         }
@@ -320,7 +295,7 @@ mod tests {
                     truncated: false
                 }
             }
-            .validate_output()
+            .validate()
             .is_err()
         );
         assert!(
@@ -330,27 +305,8 @@ mod tests {
                 bytes: vec![1],
                 truncated: true
             }
-            .validate_output()
+            .validate()
             .is_ok()
-        );
-    }
-
-    #[test]
-    fn test_rejects_an_oversized_length_before_reading_the_body() {
-        let header = (MAX_FRAME_BYTES as u32 + 1).to_be_bytes();
-        let result = read_frame::<GuestRequest>(&mut header.as_slice());
-        assert_eq!(
-            result.err().map(|e| e.kind()),
-            Some(io::ErrorKind::InvalidData)
-        );
-    }
-
-    #[test]
-    fn test_truncated_frames_are_not_treated_as_requests() {
-        let result = read_frame::<GuestRequest>(&mut [0, 0, 0, 8, b'{'].as_slice());
-        assert_eq!(
-            result.err().map(|e| e.kind()),
-            Some(io::ErrorKind::UnexpectedEof)
         );
     }
 }

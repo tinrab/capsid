@@ -16,9 +16,9 @@ use std::{
 use cell_files::{Owner, Root, Snapshot};
 use cell_protocol::{
     copy::{self, Ack, Action, Receipt, Request, Response},
-    forwarding::{Connections, Handshake},
-    read_frame, write_frame,
+    ports, read_frame, write_frame,
 };
+use cell_relay::{Connections, Handshake};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
@@ -162,7 +162,7 @@ impl Disk {
         }
 
         let record: Record = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        if record.version != copy::VERSION {
+        if record.version != cell_protocol::VERSION {
             return Err(io::Error::other("unsupported copy journal version"));
         }
         Ok(Some(record))
@@ -337,10 +337,7 @@ fn transfer(
     let owner = *owner
         .lock()
         .map_err(|_| io::Error::other("copy context lock poisoned"))?;
-    let path = match &request.action {
-        Action::Download { path } | Action::Upload { path, .. } => path,
-    };
-    let valid = request.version == copy::VERSION
+    let valid = request.version == cell_protocol::VERSION
         && request.attempt_id == attempt
         && owner.is_some()
         && !request.request_id.is_empty()
@@ -349,10 +346,7 @@ fn transfer(
             .request_id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && path.starts_with(b"/")
-        && path.len() <= cell_files::MAX_PATH
-        && !path.contains(&0)
-        && !path.split(|byte| *byte == b'/').any(|part| part == b"..");
+        && request.action.validate().is_ok();
     if !valid {
         return write_frame(
             &mut handshake,
@@ -384,7 +378,7 @@ fn transfer(
     };
     let mut wire = Wire {
         socket: handshake.into_socket(),
-        deadline: Instant::now() + Duration::from_secs(copy::DEADLINE_SECS),
+        deadline: Instant::now() + copy::DEADLINE,
         stop,
     };
     let root = Root::open(platform::application_root())?;
@@ -408,26 +402,13 @@ fn transfer(
             complete(&mut wire, receipt)
         }
         Action::Upload { path, identity } => {
-            if identity.len() != 64
-                || !identity
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            {
-                return write_frame(
-                    &mut wire,
-                    &Response::Rejected {
-                        message: "invalid copy manifest identity".into(),
-                    },
-                );
-            }
-
             let mut record = match disk.read(&request.request_id)? {
                 Some(record) if record.action != request.action => return write_frame(&mut wire, &Response::Rejected { message: "copy request ID was already used with different contents or destination".into() }),
                 Some(record) => record,
                 None => {
                     let mut live = live.lock().map_err(|_| io::Error::other("copy admission lock poisoned"))?;
                     if live.history >= copy::MAX_HISTORY { return write_frame(&mut wire, &Response::Rejected { message: "copy history limit reached for this instance disk".into() }); }
-                    let record = Record { version: copy::VERSION, action: request.action.clone(), state: State::Receiving };
+                    let record = Record { version: cell_protocol::VERSION, action: request.action.clone(), state: State::Receiving };
                     disk.save(&request.request_id, &record)?; live.history += 1;
                     record
                 },
@@ -504,7 +485,7 @@ impl Service {
         let context = Arc::clone(&owner);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
-        let listener = transport.listen(copy::PORT)?;
+        let listener = transport.listen(ports::COPY)?;
         listener.set_nonblocking(true)?;
         let worker = thread::Builder::new()
             .name("file-copy".into())

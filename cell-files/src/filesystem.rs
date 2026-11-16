@@ -1,7 +1,6 @@
 use std::{
     ffi::{CStr, CString},
     fs::File,
-    io,
     os::fd::OwnedFd,
     path::Path,
 };
@@ -11,7 +10,7 @@ use rustix::{
     io::Errno,
 };
 
-use crate::{MAX_PATH, component, invalid};
+use crate::{Error, MAX_ENTRIES, MAX_PATH, Result, component};
 
 #[derive(Debug)]
 pub struct Root {
@@ -31,7 +30,7 @@ impl std::os::fd::AsRawFd for Root {
 }
 
 impl Root {
-    pub fn open(path: &Path) -> io::Result<Self> {
+    pub fn open(path: &Path) -> Result<Self> {
         Ok(Self {
             fd: fs::open(
                 path,
@@ -41,13 +40,13 @@ impl Root {
         })
     }
 
-    pub(crate) fn duplicate(&self) -> io::Result<Self> {
+    pub(crate) fn duplicate(&self) -> Result<Self> {
         Ok(Self {
             fd: self.fd.try_clone()?,
         })
     }
 
-    pub(crate) fn selected_directory(&self, path: &[u8]) -> io::Result<Self> {
+    pub(crate) fn selected_directory(&self, path: &[u8]) -> Result<Self> {
         let path = if path.is_empty() { &b"."[..] } else { path };
         Ok(Self {
             fd: open_in_root(
@@ -58,7 +57,7 @@ impl Root {
         })
     }
 
-    pub(crate) fn pin_directory(&self, name: &CStr) -> io::Result<Self> {
+    pub(crate) fn pin_directory(&self, name: &CStr) -> Result<Self> {
         Ok(Self {
             fd: fs::openat(
                 &self.fd,
@@ -73,7 +72,7 @@ impl Root {
         })
     }
 
-    pub(crate) fn parent(&self, path: &[u8]) -> io::Result<(Self, CString)> {
+    pub(crate) fn parent(&self, path: &[u8]) -> Result<(Self, CString)> {
         let path = selection(path)?;
         if path.is_empty() {
             return Ok((self.duplicate()?, c".".to_owned()));
@@ -91,7 +90,7 @@ impl Root {
         Ok((Self { fd }, cstring(name)?))
     }
 
-    pub(crate) fn directory(&self, path: &[u8]) -> io::Result<Self> {
+    pub(crate) fn directory(&self, path: &[u8]) -> Result<Self> {
         let path = if path.is_empty() { &b"."[..] } else { path };
         let flags = OFlags::RDONLY
             | OFlags::DIRECTORY
@@ -111,7 +110,7 @@ impl Root {
         Ok(Self { fd })
     }
 
-    pub(crate) fn stat(&self, name: &CString) -> io::Result<Option<fs::Stat>> {
+    pub(crate) fn stat(&self, name: &CStr) -> Result<Option<fs::Stat>> {
         match fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => Ok(Some(stat)),
             Err(Errno::NOENT) => Ok(None),
@@ -127,14 +126,14 @@ pub struct Owner {
 }
 
 impl Owner {
-    pub fn create(uid: u32, gid: u32) -> io::Result<Self> {
+    pub fn create(uid: u32, gid: u32) -> Result<Self> {
         if uid == u32::MAX || gid == u32::MAX {
-            return Err(invalid("invalid copy ownership"));
+            return Err(Error::Invalid("invalid copy ownership"));
         }
         Ok(Self { uid, gid })
     }
 
-    pub(crate) fn apply(self, file: &File) -> io::Result<()> {
+    pub(crate) fn apply(self, file: &File) -> Result<()> {
         fs::fchown(
             file,
             Some(fs::Uid::from_raw(self.uid)),
@@ -143,7 +142,7 @@ impl Owner {
         Ok(())
     }
 
-    pub(crate) fn link(self, parent: &Root, name: &CString) -> io::Result<()> {
+    pub(crate) fn link(self, parent: &Root, name: &CString) -> Result<()> {
         fs::chownat(
             &parent.fd,
             name,
@@ -155,7 +154,7 @@ impl Owner {
     }
 }
 
-fn open_in_root(root: &OwnedFd, path: &CStr, flags: OFlags) -> io::Result<OwnedFd> {
+fn open_in_root(root: &OwnedFd, path: &CStr, flags: OFlags) -> Result<OwnedFd> {
     match fs::openat2(
         root,
         path,
@@ -170,13 +169,13 @@ fn open_in_root(root: &OwnedFd, path: &CStr, flags: OFlags) -> io::Result<OwnedF
     }
 }
 
-fn is_process_root(directory: &OwnedFd) -> io::Result<bool> {
+fn is_process_root(directory: &OwnedFd) -> Result<bool> {
     let directory = fs::fstat(directory)?;
     let root = fs::stat("/")?;
     Ok(directory.st_dev == root.st_dev && directory.st_ino == root.st_ino)
 }
 
-fn walk_beneath(base: &OwnedFd, path: &[u8], flags: OFlags) -> io::Result<OwnedFd> {
+fn walk_beneath(base: &OwnedFd, path: &[u8], flags: OFlags) -> Result<OwnedFd> {
     let device = fs::fstat(base)?.st_dev;
     let mut current = base.try_clone()?;
     for name in path
@@ -197,11 +196,11 @@ fn walk_beneath(base: &OwnedFd, path: &[u8], flags: OFlags) -> io::Result<OwnedF
     Ok(current)
 }
 
-pub(crate) fn cstring(bytes: &[u8]) -> io::Result<CString> {
-    CString::new(bytes).map_err(io::Error::other)
+pub(crate) fn cstring(bytes: &[u8]) -> Result<CString> {
+    Ok(CString::new(bytes)?)
 }
 
-pub(crate) fn reopen_pinned(file: &OwnedFd) -> io::Result<File> {
+pub(crate) fn reopen_pinned(file: &OwnedFd) -> Result<File> {
     let number = std::os::fd::AsRawFd::as_raw_fd(file);
     Ok(File::from(fs::open(
         format!("/proc/self/fd/{number}"),
@@ -210,9 +209,9 @@ pub(crate) fn reopen_pinned(file: &OwnedFd) -> io::Result<File> {
     )?))
 }
 
-pub(crate) fn selection(path: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn selection(path: &[u8]) -> Result<Vec<u8>> {
     if path.len() > MAX_PATH || path.contains(&0) {
-        return Err(invalid("invalid selected copy path"));
+        return Err(Error::Invalid("invalid selected copy path"));
     }
 
     let mut result = Vec::new();
@@ -231,7 +230,7 @@ pub(crate) fn selection(path: &[u8]) -> io::Result<Vec<u8>> {
     Ok(result)
 }
 
-pub(crate) fn names(directory: &Root) -> io::Result<Vec<Vec<u8>>> {
+pub(crate) fn names(directory: &Root) -> Result<Vec<Vec<u8>>> {
     let mut names = Vec::new();
     for entry in fs::Dir::read_from(&directory.fd)? {
         let entry = entry?;
@@ -241,8 +240,8 @@ pub(crate) fn names(directory: &Root) -> io::Result<Vec<Vec<u8>>> {
         }
 
         component(name)?;
-        if names.len() == crate::MAX_ENTRIES {
-            return Err(invalid("copy directory exceeds entry limit"));
+        if names.len() == MAX_ENTRIES {
+            return Err(Error::Invalid("copy directory exceeds entry limit"));
         }
 
         names.push(name.to_vec());
@@ -260,7 +259,7 @@ pub(crate) struct AtomicEntry {
 }
 
 impl AtomicEntry {
-    pub fn file(parent: &Root) -> io::Result<Self> {
+    pub fn file(parent: &Root) -> Result<Self> {
         let parent = parent.duplicate()?;
         let temporary = cstring(format!(".cell-copy-{}", uuid::Uuid::new_v4()).as_bytes())?;
         let file = File::from(fs::openat(
@@ -277,7 +276,7 @@ impl AtomicEntry {
         })
     }
 
-    pub fn symlink(parent: &Root, target: &[u8]) -> io::Result<Self> {
+    pub fn symlink(parent: &Root, target: &[u8]) -> Result<Self> {
         let parent = parent.duplicate()?;
         let temporary = cstring(format!(".cell-copy-{}", uuid::Uuid::new_v4()).as_bytes())?;
         fs::symlinkat(cstring(target)?, &parent.fd, &temporary)?;
@@ -289,13 +288,13 @@ impl AtomicEntry {
         })
     }
 
-    pub fn output(&mut self) -> io::Result<&mut File> {
+    pub fn output(&mut self) -> Result<&mut File> {
         self.file
             .as_mut()
-            .ok_or_else(|| invalid("not a regular-file publication"))
+            .ok_or(Error::Invalid("not a regular-file publication"))
     }
 
-    pub fn commit(mut self, name: &CString, owner: Option<Owner>, mode: u32) -> io::Result<()> {
+    pub fn commit(mut self, name: &CString, owner: Option<Owner>, mode: u32) -> Result<()> {
         if let Some(file) = &self.file {
             if let Some(owner) = owner {
                 owner.apply(file)?;
@@ -329,7 +328,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_the_component_walk_refuses_symlinks_and_parent_components() -> io::Result<()> {
+    fn test_the_component_walk_refuses_symlinks_and_parent_components() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         std::fs::create_dir_all(temporary.path().join("base/a/b"))?;
         std::fs::create_dir(temporary.path().join("outside"))?;
@@ -345,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn test_source_read_uses_the_pinned_inode_after_the_name_becomes_a_fifo() -> io::Result<()> {
+    fn test_source_read_uses_the_pinned_inode_after_the_name_becomes_a_fifo() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let path = temporary.path().join("source");
         std::fs::write(&path, b"selected contents")?;

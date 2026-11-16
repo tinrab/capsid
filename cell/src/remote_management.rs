@@ -156,7 +156,7 @@ impl Intent {
                 .expires_ms
                 .checked_sub(self.created_ms)
                 .is_none_or(|duration| {
-                    duration == 0 || duration > cell_protocol::copy::DEADLINE_SECS * 1000
+                    duration == 0 || duration > cell_protocol::copy::DEADLINE.as_millis() as u64
                 })
         {
             return Err(Error::new(
@@ -188,11 +188,6 @@ impl Observation {
                 error.as_ref().is_some_and(|s| s.chars().count() > 512)
                     || receipt.as_ref().is_some_and(|r| {
                         r.request_id != intent.request.to_string()
-                            || r.identity.len() != 64
-                            || !r
-                                .identity
-                                .bytes()
-                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                             || r.entries > cell_files::MAX_ENTRIES
                             || r.bytes > cell_files::MAX_BYTES
                     })

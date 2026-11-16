@@ -15,7 +15,10 @@ use bollard::{
         RemoveContainerOptions,
     },
 };
-use cell_protocol::boot::{CONTAINER_CHANNEL, PROBE_PORT, guest_socket, host_socket};
+use cell_protocol::{
+    boot::{CONTAINER_CHANNEL, guest_socket, host_socket},
+    ports::PROBE,
+};
 use futures_util::StreamExt;
 use tar::{Builder, EntryType, Header};
 use tokio::{
@@ -127,7 +130,7 @@ pub(crate) fn probe(
             )
             .await
             .map_err(io::Error::other)?;
-        let listener = UnixListener::bind(host_socket(&directory, PROBE_PORT))?;
+        let listener = UnixListener::bind(host_socket(&directory, PROBE))?;
         let mut result = Ok(());
         for expected in ["fresh", "kept"] {
             result = exchange(&client, &name, &listener, &directory, expected).await;
@@ -189,7 +192,7 @@ async fn exchange(
 
     let mut answer = String::new();
     let reached = time::timeout(DEADLINE, async {
-        let mut stream = UnixStream::connect(guest_socket(directory, PROBE_PORT)).await?;
+        let mut stream = UnixStream::connect(guest_socket(directory, PROBE)).await?;
         stream.read_to_string(&mut answer).await
     })
     .await;

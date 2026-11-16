@@ -6,8 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_protocol::workspace::{
-    StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState, VERSION,
+use cell_protocol::{
+    VERSION,
+    workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
 };
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 

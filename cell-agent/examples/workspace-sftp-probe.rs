@@ -175,7 +175,7 @@ fn main() -> io::Result<()> {
     if args.len() == 4 && args[1] == "assert-data-denied" {
         let mut wire = VsockStream::connect_with_cid_port(
             VMADDR_CID_HOST,
-            cell_protocol::workspace::CLIENT_PORT,
+            cell_protocol::ports::WORKSPACE_CLIENT,
         )?;
         wire.set_read_timeout(Some(Duration::from_secs(10)))?;
         cell_protocol::write_frame(

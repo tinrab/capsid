@@ -366,23 +366,16 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
 
         write(&mut remote, &dial).await?;
         let accepted: forwarding::Response = read(&mut remote).await?;
-        if !accepted.accepted
-            || accepted.version != forwarding::VERSION
-            || accepted.attempt != dial.attempt.to_string()
-        {
-            return Err(denied("private backend rejected the connection"));
-        }
+        accepted
+            .verify(&dial.attempt.to_string())
+            .map_err(|_| denied("private backend rejected the connection"))?;
         Ok::<_, io::Error>(remote)
     })
     .await
     .map_err(io::Error::other)??;
     write(
         &mut stream,
-        &forwarding::Response {
-            version: forwarding::VERSION,
-            attempt: source.attempt.to_string(),
-            accepted: true,
-        },
+        &forwarding::Response::new(source.attempt.to_string(), true),
     )
     .await?;
     super::ingress::relay(&mut stream, &mut remote).await
@@ -424,11 +417,7 @@ where
     let mut guest = UnixStream::from_std(guest)?;
     write(
         &mut stream,
-        &forwarding::Response {
-            version: forwarding::VERSION,
-            attempt: attempt.to_string(),
-            accepted: true,
-        },
+        &forwarding::Response::new(attempt.to_string(), true),
     )
     .await?;
     super::ingress::relay(&mut stream, &mut guest).await
@@ -478,23 +467,18 @@ fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream>
         ));
     }
 
-    let mut guest =
-        Channel::of(root, &config).connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
+    let mut guest = Channel::of(root, &config).connect(
+        cell_protocol::ports::FORWARDING,
+        forwarding::CONNECT_TIMEOUT,
+    )?;
     write_frame(
         &mut guest,
-        &forwarding::Request {
-            version: forwarding::VERSION,
-            attempt: dial.attempt.to_string(),
-            port: dial.source.port,
-        },
+        &forwarding::Request::new(dial.attempt.to_string(), dial.source.port),
     )?;
     let response: forwarding::Response = read_frame(&mut guest)?;
-    if !response.accepted
-        || response.version != forwarding::VERSION
-        || response.attempt != dial.attempt.to_string()
-    {
-        return Err(denied("private guest rejected the connection"));
-    }
+    response
+        .verify(&dial.attempt.to_string())
+        .map_err(|_| denied("private guest rejected the connection"))?;
 
     let stream: std::os::unix::net::UnixStream = guest.into_socket().into();
     stream.set_nonblocking(true)?;

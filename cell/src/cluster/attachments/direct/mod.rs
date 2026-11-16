@@ -287,16 +287,14 @@ impl Broker {
         let managed = matches!(delegation.ticket.operation, Operation::ManagedCopy { .. });
         let pending = Duration::from_secs(if managed { 45 } else { 10 });
         let limit = Instant::now()
-            + Duration::from_secs(
-                if matches!(
-                    delegation.ticket.operation,
-                    Operation::Copy { .. } | Operation::ManagedCopy { .. }
-                ) {
-                    cell_protocol::copy::DEADLINE_SECS
-                } else {
-                    24 * 3600
-                },
-            );
+            + if matches!(
+                delegation.ticket.operation,
+                Operation::Copy { .. } | Operation::ManagedCopy { .. }
+            ) {
+                cell_protocol::copy::DEADLINE
+            } else {
+                Duration::from_secs(24 * 3600)
+            };
         let retained = delegation.ticket.clone();
         entries.insert(
             id,

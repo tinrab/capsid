@@ -27,9 +27,7 @@ pub(crate) fn pack_layout(path: &Path, output: &mut File, limit: u64) -> io::Res
         }
 
         let name = std::str::from_utf8(name).map_err(io::Error::other)?;
-        format!("sha256:{name}")
-            .parse::<cell_image::ContentDigest>()
-            .map_err(io::Error::other)?;
+        cell_protocol::ContentDigest::from_hex(name)?;
         names.push(name.to_owned());
     }
 
@@ -135,8 +133,8 @@ mod tests {
         first.rewind()?;
         second.rewind()?;
         assert_eq!(
-            cell_image::ContentDigest::read(&mut first)?,
-            cell_image::ContentDigest::read(&mut second)?
+            cell_protocol::ContentDigest::read(&mut first)?,
+            cell_protocol::ContentDigest::read(&mut second)?
         );
         assert!(pack_layout(&root, &mut tempfile::tempfile()?, 1024).is_err());
         fs::remove_file(&blob)?;

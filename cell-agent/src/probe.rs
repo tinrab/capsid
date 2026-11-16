@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_protocol::boot::{PROBE_PORT, Platform};
+use cell_protocol::{boot::Platform, ports::PROBE};
 
 use crate::transport::Transport;
 
@@ -25,13 +25,13 @@ pub(crate) fn run(gpu: bool) -> io::Result<()> {
 
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let transport = Transport::for_platform(Platform::Container);
-    let listener = transport.listen(PROBE_PORT)?;
+    let listener = transport.listen(PROBE)?;
     let kept = Path::new(MARKER).exists();
     if !kept {
         fs::File::create(MARKER)?.sync_all()?;
     }
 
-    let mut host = transport.connect(PROBE_PORT)?;
+    let mut host = transport.connect(PROBE)?;
     host.write_all(if kept { b"kept\n" } else { b"fresh\n" })?;
     listener.set_nonblocking(true)?;
     let deadline = Instant::now() + DEADLINE;

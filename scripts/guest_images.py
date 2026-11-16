@@ -1,5 +1,6 @@
 """Image helpers for trusted development fixtures. Never mount images on the host."""
 
+import base64
 import hashlib
 import json
 import os
@@ -30,7 +31,7 @@ PROTOCOL_VERSION = int(
 
 
 def boot_argument(attempt, *, network="isolated", tcp_ports=()):
-    """The kernel argument that configures a VM guest agent, as `cell.boot=HEX`."""
+    """The kernel argument that configures a VM guest agent, as unpadded URL-safe base64."""
     config = {
         "attempt": attempt,
         "platform": "vm",
@@ -39,14 +40,17 @@ def boot_argument(attempt, *, network="isolated", tcp_ports=()):
         "network": network,
         "tcp_ports": list(tcp_ports),
     }
-    return "cell.boot=" + json.dumps(config, separators=(",", ":")).encode().hex()
+    encoded = base64.urlsafe_b64encode(
+        json.dumps(config, separators=(",", ":")).encode()
+    )
+    return "cell.boot=" + encoded.decode().rstrip("=")
 
 
 BUILDER_PROTOCOL_VERSION = int(
     re.search(
-        r"pub const BUILDER_PROTOCOL_VERSION: u32 = (\d+);",
+        r"pub const VERSION: u32 = (\d+);",
         (
-            Path(__file__).resolve().parent.parent / "cell-image/src/builder.rs"
+            Path(__file__).resolve().parent.parent / "cell-protocol/src/builder.rs"
         ).read_text(),
     )[1]
 )
@@ -54,13 +58,15 @@ BUILDER_BUNDLE_SCHEMA = int(
     re.search(
         r"pub const BUNDLE_SCHEMA_VERSION: u32 = (\d+);",
         (
-            Path(__file__).resolve().parent.parent / "cell-image/src/builder.rs"
+            Path(__file__).resolve().parent.parent / "cell-protocol/src/builder.rs"
         ).read_text(),
     )[1]
 )
 BUILDER_PREPARER = re.search(
     r'pub const PREPARER: &str = "([^"]+)";',
-    (Path(__file__).resolve().parent.parent / "cell-image/src/builder.rs").read_text(),
+    (
+        Path(__file__).resolve().parent.parent / "cell-protocol/src/builder.rs"
+    ).read_text(),
 )[1]
 
 

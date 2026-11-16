@@ -8,6 +8,7 @@ use crate::{
         WorkloadId,
     },
     execution::ACTIVE_CAPACITY,
+    image::ARCHITECTURE,
     node::{Capability, Inspection},
     store::{StoreError, drain, failure, job_groups, workloads},
 };
@@ -130,7 +131,7 @@ fn select_for<'a>(
             None => 0,
         };
         let missing = if !candidate.report.has(Capability::Execution)
-            || candidate.report.architecture != cell_image::ARCHITECTURE
+            || candidate.report.architecture != ARCHITECTURE
             || candidate.report.operating_system != "linux"
         {
             Some(Rejection::Execution)

@@ -359,32 +359,18 @@ async fn connect(endpoint: &Endpoint, port: NonZeroU16) -> io::Result<tokio::net
         return Err(io::Error::other("HTTP activation is local only"));
     };
     tokio::time::timeout(forwarding::CONNECT_TIMEOUT, async {
-        let mut stream = channel.connect_async(forwarding::PORT).await?;
-        let mut frame = Vec::new();
-        cell_protocol::write_frame(
-            &mut frame,
-            &forwarding::Request {
-                version: forwarding::VERSION,
-                attempt: endpoint.attempt.to_string(),
-                port,
-            },
-        )?;
-        stream.write_all(&frame).await?;
-        let length = stream.read_u32().await? as usize;
-        if length == 0 || length > cell_protocol::MAX_FRAME_BYTES {
-            return Err(io::Error::other("invalid forwarding frame length"));
-        }
-
+        let mut stream = channel
+            .connect_async(cell_protocol::ports::FORWARDING)
+            .await?;
+        let request = forwarding::Request::new(endpoint.attempt.to_string(), port);
+        stream
+            .write_all(&cell_protocol::encode_frame(&request)?)
+            .await?;
+        let length = cell_protocol::frame_length(stream.read_u32().await?.to_be_bytes())?;
         let mut bytes = vec![0; length];
         stream.read_exact(&mut bytes).await?;
-        let response: forwarding::Response =
-            serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        if response.version != forwarding::VERSION
-            || response.attempt != endpoint.attempt.to_string()
-            || !response.accepted
-        {
-            return Err(io::Error::other("guest rejected HTTP forwarding"));
-        }
+        cell_protocol::decode_frame::<forwarding::Response>(&bytes)?
+            .verify(&endpoint.attempt.to_string())?;
         Ok(stream)
     })
     .await

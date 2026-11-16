@@ -28,7 +28,7 @@ use tokio::{
 };
 use tokio_util::io::ReaderStream;
 
-use cell_image::builder::MAX_SOURCE_BYTES;
+use cell_image::MAX_SOURCE_BYTES;
 
 use crate::{
     domain::{InstanceId, RequestId, TransferId},
@@ -256,7 +256,7 @@ impl Client {
         })?
     }
 
-    pub async fn upload_image(&self, path: &Path) -> io::Result<cell_image::ContentDigest> {
+    pub async fn upload_image(&self, path: &Path) -> io::Result<cell_protocol::ContentDigest> {
         let path = path.to_owned();
         let (file, digest, length) = tokio::task::spawn_blocking(move || -> io::Result<_> {
             use std::io::Seek;
@@ -282,7 +282,7 @@ impl Client {
                 ));
             }
 
-            let digest = cell_image::ContentDigest::read(&mut file)?;
+            let digest = cell_protocol::ContentDigest::read(&mut file)?;
             file.rewind()?;
             Ok((file, digest, length))
         })

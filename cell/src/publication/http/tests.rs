@@ -37,20 +37,15 @@ impl TestGuest {
         assert_eq!(request.attempt, attempt.to_string());
         cell_protocol::write_frame(
             &mut socket,
-            &cell_protocol::forwarding::Response {
-                version: cell_protocol::forwarding::VERSION,
-                attempt: attempt.to_string(),
-                accepted: true,
-            },
+            &cell_protocol::forwarding::Response::new(attempt.to_string(), true),
         )?;
         let (upstream, stream) = UnixStream::pair()?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stop);
-        let relay = thread::spawn(move || {
-            cell_protocol::forwarding::relay(upstream.into(), socket.into(), cancel)
-        });
+        let relay =
+            thread::spawn(move || cell_relay::relay(upstream.into(), socket.into(), cancel));
         Ok(Self {
             stream,
             stop,

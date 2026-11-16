@@ -452,8 +452,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                     )
                     .await?;
                 match result {
-                    GuestResult::ExecSession { version }
-                        if version == cell_protocol::session::VERSION => {}
+                    GuestResult::ExecSession { version } if version == cell_protocol::VERSION => {}
                     GuestResult::Error { message } => return Err(io::Error::other(message)),
                     _ => {
                         return Err(io::Error::other(

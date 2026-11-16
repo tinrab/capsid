@@ -16,8 +16,10 @@ use std::{
 
 use assets::Assets;
 pub use cache::ConversionKey;
-use cell_image::{
-    ContentDigest, ImageDefaults, builder::MAX_SOURCE_BYTES, failure::FailureCategory,
+use cell_image::MAX_SOURCE_BYTES;
+use cell_protocol::{
+    ContentDigest,
+    image::{FailureCategory, ImageDefaults},
 };
 pub use executor::run_worker;
 use executor::{Config, ExecutionState, Snapshot};
@@ -303,7 +305,7 @@ impl ImageJobs {
         let source = self.root.join("artifacts").join(request.archive.hex());
         let metadata = source.metadata().map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
-                io::Error::other(cell_image::failure::ImageFailure::new(
+                io::Error::other(cell_protocol::image::ImageFailure::new(
                     FailureCategory::ContentUnavailable,
                     "source archive is missing",
                 ))
@@ -312,14 +314,14 @@ impl ImageJobs {
             }
         })?;
         if !metadata.is_file() {
-            return Err(io::Error::other(cell_image::failure::ImageFailure::new(
+            return Err(io::Error::other(cell_protocol::image::ImageFailure::new(
                 FailureCategory::InvalidInput,
                 "source archive is not a regular file",
             )));
         }
 
         if metadata.len() > MAX_SOURCE_BYTES {
-            return Err(io::Error::other(cell_image::failure::ImageFailure::new(
+            return Err(io::Error::other(cell_protocol::image::ImageFailure::new(
                 FailureCategory::ResourceLimit,
                 "source archive exceeds 4 GiB",
             )));
@@ -1043,7 +1045,7 @@ mod tests {
         fs::write(
             &path,
             serde_json::to_vec(
-                &serde_json::json!({"schema_version":cell_image::builder::BUNDLE_SCHEMA_VERSION,"preparer":cell_image::builder::PREPARER,"builder_protocol_version":cell_image::builder::BUILDER_PROTOCOL_VERSION,"guest_protocol_version":cell_protocol::VERSION,"architecture":"x86_64","firecracker_version":"1.17.0","artifacts":artifacts}),
+                &serde_json::json!({"schema_version":cell_protocol::builder::BUNDLE_SCHEMA_VERSION,"preparer":cell_protocol::builder::PREPARER,"builder_protocol_version":cell_protocol::builder::VERSION,"guest_protocol_version":cell_protocol::VERSION,"architecture":"x86_64","firecracker_version":"1.17.0","artifacts":artifacts}),
             )?,
         )?;
         let archive = ContentDigest::read(&b"opaque archive"[..])?;

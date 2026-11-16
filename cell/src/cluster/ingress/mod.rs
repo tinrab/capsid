@@ -691,23 +691,16 @@ fn guest(root: &Path, grant: &Grant) -> io::Result<UnixStream> {
     }
 
     // Reuse the guest's existing declared-port handshake. Payload starts only after acceptance.
-    let mut guest =
-        Channel::of(root, &config).connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
+    let mut guest = Channel::of(root, &config).connect(
+        cell_protocol::ports::FORWARDING,
+        forwarding::CONNECT_TIMEOUT,
+    )?;
     write_frame(
         &mut guest,
-        &forwarding::Request {
-            version: forwarding::VERSION,
-            attempt: grant.attempt.to_string(),
-            port: grant.port,
-        },
+        &forwarding::Request::new(grant.attempt.to_string(), grant.port),
     )?;
     let response: forwarding::Response = read_frame(&mut guest)?;
-    if response.version != forwarding::VERSION
-        || response.attempt != grant.attempt.to_string()
-        || !response.accepted
-    {
-        return Err(io::Error::other("guest rejected ingress"));
-    }
+    response.verify(&grant.attempt.to_string())?;
 
     let socket: UnixStream = guest.into_socket().into();
     socket.set_nonblocking(true)?;

@@ -1,5 +1,4 @@
 mod annotations;
-pub mod legacy;
 mod models;
 mod vocabulary;
 
@@ -8,7 +7,7 @@ pub use models::*;
 pub use vocabulary::*;
 
 use crate::{
-    Validate, ValidationError,
+    ValidationError,
     validation::{invalid, timestamp},
 };
 
@@ -125,39 +124,6 @@ impl Default for OciLayout {
     }
 }
 
-impl Validate for MediaType {
-    fn validate(&self) -> Result<(), ValidationError> {
-        let value = self.as_ref();
-        let Some((kind, sub)) = value.split_once('/') else {
-            return Err(invalid("expected a media type"));
-        };
-        let valid = |part: &str| {
-            !part.is_empty()
-                && part.len() <= 127
-                && part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"!#$&-^_.+".contains(&c))
-                && part.as_bytes()[0].is_ascii_alphanumeric()
-        };
-        if !valid(kind) || !valid(sub) {
-            return Err(invalid("invalid media type"));
-        }
-        Ok(())
-    }
-}
-
-impl Validate for Os {
-    fn validate(&self) -> Result<(), ValidationError> {
-        crate::validation::identifier(&self.to_string())
-    }
-}
-
-impl Validate for Arch {
-    fn validate(&self) -> Result<(), ValidationError> {
-        crate::validation::identifier(&self.to_string())
-    }
-}
-
 fn validate_descriptor(value: &Descriptor) -> Result<(), ValidationError> {
     if let Some(urls) = &value.urls {
         for (index, uri) in urls.iter().enumerate() {
@@ -222,11 +188,7 @@ fn validate_image_index(value: &ImageIndex) -> Result<(), ValidationError> {
     }
 
     if value.media_type.as_ref().is_some_and(|media| {
-        !matches!(
-            media.as_ref(),
-            "application/vnd.oci.image.index.v1+json"
-                | "application/vnd.docker.distribution.manifest.list.v2+json"
-        )
+        !matches!(media, MediaType::ImageIndex | MediaType::DockerManifestList)
     }) {
         return Err(invalid("unexpected index media type").at("mediaType"));
     }
@@ -242,13 +204,11 @@ fn validate_image_manifest(value: &ImageManifest) -> Result<(), ValidationError>
         return Err(invalid("schemaVersion must be 2").at("schemaVersion"));
     }
 
-    if value.media_type.as_ref().is_some_and(|media| {
-        !matches!(
-            media.as_ref(),
-            "application/vnd.oci.image.manifest.v1+json"
-                | "application/vnd.docker.distribution.manifest.v2+json"
-        )
-    }) {
+    if value
+        .media_type
+        .as_ref()
+        .is_some_and(|media| !matches!(media, MediaType::ImageManifest | MediaType::DockerManifest))
+    {
         return Err(invalid("unexpected manifest media type").at("mediaType"));
     }
 

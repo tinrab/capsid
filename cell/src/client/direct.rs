@@ -29,7 +29,7 @@ pub(crate) async fn control(client: &Client, bytes: &[u8]) -> io::Result<Vec<u8>
 
     let mut stream = connect(client, &delegation).await?;
     let result: cell_protocol::GuestResult = direct::read(&mut stream).await?;
-    result.validate_output()?;
+    result.validate()?;
     serde_json::to_vec(&result).map_err(io::Error::other)
 }
 

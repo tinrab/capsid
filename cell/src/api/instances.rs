@@ -444,11 +444,11 @@ pub(crate) async fn session_attach(
         let socket = tokio::task::spawn_blocking(move || -> io::Result<_> {
             let mut wire = endpoint
                 .channel
-                .connect(cell_protocol::session::PORT, Duration::from_secs(2))?;
+                .connect(cell_protocol::ports::SESSION, Duration::from_secs(2))?;
             cell_protocol::write_frame(
                 &mut wire,
                 &cell_protocol::session::Attach {
-                    version: cell_protocol::session::VERSION,
+                    version: cell_protocol::VERSION,
                     attempt_id: endpoint.attempt,
                     exec_id: endpoint.request_id,
                     offset: query.offset,
@@ -561,7 +561,9 @@ pub(crate) async fn copy_files(
     .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
     let request: CopyRequest = serde_json::from_slice(&bytes)
         .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
-    cell_files::validate_copy_action(&request.action)
+    request
+        .action
+        .validate()
         .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
     let mut selected = target;
     let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -668,11 +670,11 @@ pub(crate) async fn copy_files(
     let (response, socket) = tokio::task::spawn_blocking(move || -> io::Result<_> {
         let mut wire = endpoint
             .channel
-            .connect(copy::PORT, Duration::from_secs(2))?;
+            .connect(cell_protocol::ports::COPY, Duration::from_secs(2))?;
         cell_protocol::write_frame(
             &mut wire,
             &copy::Request {
-                version: copy::VERSION,
+                version: cell_protocol::VERSION,
                 attempt_id: endpoint.attempt,
                 request_id: endpoint.request_id.clone(),
                 action: request.action,
@@ -718,11 +720,8 @@ pub(crate) async fn copy_files(
     tokio::spawn(async move {
         let _permit = permit;
         if let Ok(Ok(upgraded)) = tokio::time::timeout(Duration::from_secs(5), upgrade).await {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(copy::DEADLINE_SECS),
-                proxy_session(upgraded, guest, peer),
-            )
-            .await;
+            let _ =
+                tokio::time::timeout(copy::DEADLINE, proxy_session(upgraded, guest, peer)).await;
         }
     });
     Response::builder()

@@ -93,6 +93,12 @@ pub enum StoreError {
     Conflict(String),
 }
 
+impl From<cell_protocol::Error> for StoreError {
+    fn from(error: cell_protocol::Error) -> Self {
+        Self::Io(error.into())
+    }
+}
+
 impl StoreError {
     pub(crate) fn not_found(resource: Resource, name: impl Into<String>) -> Self {
         Self::NotFound {

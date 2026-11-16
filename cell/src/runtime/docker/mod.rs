@@ -22,8 +22,10 @@ use bollard::{
         RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
     },
 };
-use cell_image::ContentDigest;
-use cell_protocol::boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Platform};
+use cell_protocol::{
+    ContentDigest,
+    boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Platform},
+};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio_util::io::ReaderStream;

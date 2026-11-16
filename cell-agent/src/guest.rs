@@ -14,8 +14,9 @@ use std::{
 };
 
 use cell_protocol::{
-    boot::{CONTAINER_PROXY, EGRESS_PORT, Platform},
-    guest::{LOOPBACK, MAX_CONNECTIONS, PORT, SOCKET},
+    boot::{CONTAINER_PROXY, Platform},
+    guest::{LOOPBACK, MAX_CONNECTIONS, SOCKET},
+    ports,
 };
 use nix::mount::{MsFlags, mount};
 
@@ -45,9 +46,9 @@ pub(crate) fn start(transport: &Transport) -> io::Result<()> {
     let active = Arc::new(AtomicUsize::new(0));
     let shared = Arc::clone(&active);
     let host = transport.clone();
-    thread::spawn(move || serve(unix.incoming(), &shared, &host, PORT));
+    thread::spawn(move || serve(unix.incoming(), &shared, &host, ports::GUEST_API));
     let host = transport.clone();
-    thread::spawn(move || serve(tcp.incoming(), &active, &host, PORT));
+    thread::spawn(move || serve(tcp.incoming(), &active, &host, ports::GUEST_API));
     Ok(())
 }
 
@@ -55,7 +56,7 @@ pub(crate) fn start_proxy(transport: &Transport) -> io::Result<()> {
     let tcp = TcpListener::bind(CONTAINER_PROXY)?;
     let active = Arc::new(AtomicUsize::new(0));
     let host = transport.clone();
-    thread::spawn(move || serve(tcp.incoming(), &active, &host, EGRESS_PORT));
+    thread::spawn(move || serve(tcp.incoming(), &active, &host, ports::EGRESS));
     Ok(())
 }
 

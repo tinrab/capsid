@@ -165,7 +165,7 @@ pub struct Record {
 
     pub template: Uuid,
 
-    pub manifest: cell_image::ContentDigest,
+    pub manifest: cell_protocol::ContentDigest,
 
     pub sandbox: InstanceSpec,
 

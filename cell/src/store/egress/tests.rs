@@ -254,7 +254,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     }))?;
     let input = NamedCreation {
         run,
-        manifest: cell_image::ContentDigest::read(b"fixed manifest".as_slice())?,
+        manifest: cell_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
     };
     let created = store.create_run(request, input.clone(), spec.clone())?;
     assert_eq!(created.instance.spec.egress, selection);
@@ -265,7 +265,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     let acquisition = store.request_revision_source(workload.revision)?;
     let state = AcquisitionState::Ready {
         template: None,
-        manifest: cell_image::ContentDigest::read(b"fixed manifest".as_slice())?,
+        manifest: cell_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
         resolved: Box::new(spec),
     };
     store.observe_revision_source(&acquisition, state)?;

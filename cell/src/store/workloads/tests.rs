@@ -184,7 +184,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance, Bo
         &source,
         AcquisitionState::Ready {
             template: None,
-            manifest: cell_image::ContentDigest::read(b"fixed manifest".as_slice())?,
+            manifest: cell_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
             resolved: Box::new(resolved.clone()),
         },
     )?;
@@ -193,7 +193,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance, Bo
             request,
             NamedCreation {
                 run,
-                manifest: cell_image::ContentDigest::read(b"fixed manifest".as_slice())?,
+                manifest: cell_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
             },
             resolved,
         )?

@@ -64,7 +64,7 @@ fn spec(run: &RunSpec) -> InstanceSpec {
 fn named(run: &RunSpec) -> Result<NamedCreation, std::io::Error> {
     Ok(NamedCreation {
         run: run.clone(),
-        manifest: cell_image::ContentDigest::read(b"source manifest".as_slice())?,
+        manifest: cell_protocol::ContentDigest::read(b"source manifest".as_slice())?,
     })
 }
 

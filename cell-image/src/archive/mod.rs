@@ -4,7 +4,10 @@ use std::{
     io::{self, Read},
 };
 
-use crate::layout::{ImageError, input_error, invalid};
+use crate::{
+    Error,
+    error::{input_error, invalid},
+};
 
 pub(crate) const MAX_HEADER_BYTES: u64 = 1024 * 1024;
 const BLOCK: u64 = 512;
@@ -36,8 +39,8 @@ impl Pending {
 
 pub(crate) fn visit(
     source: &mut impl Read,
-    mut member: impl FnMut(&Entry<'_>, &mut dyn Read) -> Result<(), ImageError>,
-) -> Result<(), ImageError> {
+    mut member: impl FnMut(&Entry<'_>, &mut dyn Read) -> Result<(), Error>,
+) -> Result<(), Error> {
     let mut pending = Pending::default();
     let mut offset = 0_u64;
     loop {
@@ -128,7 +131,7 @@ pub(crate) fn visit(
     }
 }
 
-fn next_offset(offset: u64, size: u64) -> Result<u64, ImageError> {
+fn next_offset(offset: u64, size: u64) -> Result<u64, Error> {
     let padded = size
         .checked_add(BLOCK - 1)
         .map(|value| value / BLOCK * BLOCK);
@@ -138,7 +141,7 @@ fn next_offset(offset: u64, size: u64) -> Result<u64, ImageError> {
         .ok_or_else(|| invalid("tar size overflow"))
 }
 
-fn read_header(source: &mut impl Read, bytes: &mut [u8; 512]) -> Result<bool, ImageError> {
+fn read_header(source: &mut impl Read, bytes: &mut [u8; 512]) -> Result<bool, Error> {
     loop {
         match source.read(&mut bytes[..1]) {
             Ok(0) => return Ok(false),
@@ -152,7 +155,7 @@ fn read_header(source: &mut impl Read, bytes: &mut [u8; 512]) -> Result<bool, Im
     Ok(true)
 }
 
-fn drain(source: &mut impl Read, size: u64) -> Result<(), ImageError> {
+fn drain(source: &mut impl Read, size: u64) -> Result<(), Error> {
     let copied = io::copy(&mut source.take(size), &mut io::sink()).map_err(input_error)?;
     if copied != size {
         return Err(invalid("truncated tar member or padding"));
@@ -160,7 +163,7 @@ fn drain(source: &mut impl Read, size: u64) -> Result<(), ImageError> {
     Ok(())
 }
 
-pub(crate) fn decimal(value: &[u8]) -> Result<u64, ImageError> {
+pub(crate) fn decimal(value: &[u8]) -> Result<u64, Error> {
     let value =
         std::str::from_utf8(value).map_err(|_| invalid("invalid numeric OCI PAX metadata"))?;
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -171,7 +174,7 @@ pub(crate) fn decimal(value: &[u8]) -> Result<u64, ImageError> {
         .map_err(|_| invalid("numeric OCI PAX metadata overflows"))
 }
 
-fn parse_pax(mut bytes: &[u8]) -> Result<Vec<Pax<'_>>, ImageError> {
+fn parse_pax(mut bytes: &[u8]) -> Result<Vec<Pax<'_>>, Error> {
     let mut records = Vec::new();
     let mut keys = BTreeSet::new();
     while !bytes.is_empty() {

@@ -832,7 +832,7 @@ pub enum AcquisitionState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         template: Option<uuid::Uuid>,
 
-        manifest: cell_image::ContentDigest,
+        manifest: cell_protocol::ContentDigest,
 
         resolved: Box<InstanceSpec>,
     },

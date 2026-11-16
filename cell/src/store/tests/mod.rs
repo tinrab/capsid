@@ -144,7 +144,7 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
     let original = store.create(RequestId::new(), spec("copy"))?.instance;
     let action = cell_protocol::copy::Action::Upload {
         path: b"/data".to_vec(),
-        identity: "a".repeat(64),
+        identity: cell_protocol::ContentDigest::of(b"a"),
     };
     let first = RequestId::new();
     store.bind_copy(first, original.id, &action)?;
@@ -159,7 +159,7 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
     store.bind_copy(first, original.id, &action)?;
     let changed = cell_protocol::copy::Action::Upload {
         path: b"/another".to_vec(),
-        identity: "a".repeat(64),
+        identity: cell_protocol::ContentDigest::of(b"a"),
     };
     assert!(store.bind_copy(first, original.id, &changed).is_err());
     store.observe(
@@ -498,7 +498,7 @@ fn named(name: &str) -> Result<NamedCreation, Box<dyn Error>> {
             stop_signal: None,
             resources: ResourceLimits::default(),
         },
-        manifest: cell_image::ContentDigest::read(b"original manifest".as_slice())?,
+        manifest: cell_protocol::ContentDigest::read(b"original manifest".as_slice())?,
     })
 }
 
@@ -540,7 +540,7 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal()
     let mut changed_resolution = spec("original");
     changed_resolution.image = "a different prepared image".to_owned();
     let mut changed_selection = input.clone();
-    changed_selection.manifest = cell_image::ContentDigest::read(b"new manifest".as_slice())?;
+    changed_selection.manifest = cell_protocol::ContentDigest::read(b"new manifest".as_slice())?;
     let retried = reopened.create_run(request, changed_selection, changed_resolution)?;
     assert_eq!(retried.instance.spec, original.instance.spec);
     assert_eq!(retried.instance.creation_input.as_ref(), Some(&input));

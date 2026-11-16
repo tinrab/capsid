@@ -649,6 +649,7 @@ dependencies = [
  "cell-protocol",
  "cell-raft",
  "cell-registry",
+ "cell-relay",
  "futures-util",
  "goblin",
  "hickory-resolver",
@@ -687,6 +688,7 @@ version = "0.1.0"
 dependencies = [
  "cell-files",
  "cell-protocol",
+ "cell-relay",
  "httparse",
  "nix 0.31.3",
  "rustix",
@@ -733,11 +735,12 @@ name = "cell-files"
 version = "0.1.0"
 dependencies = [
  "cell-protocol",
+ "cell-relay",
  "rustix",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
+ "thiserror 2.0.21",
  "uuid",
 ]
 
@@ -750,7 +753,6 @@ dependencies = [
  "flate2",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -764,7 +766,6 @@ dependencies = [
  "fluent-uri",
  "jsonschema",
  "quickcheck",
- "semver",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -796,9 +797,12 @@ dependencies = [
 name = "cell-protocol"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "cell-oci-spec",
  "serde",
  "serde_json",
- "socket2",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -817,20 +821,29 @@ dependencies = [
 name = "cell-registry"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cell-image",
  "cell-oci-spec",
+ "cell-protocol",
  "clap",
  "futures-util",
  "http-auth",
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "cell-relay"
+version = "0.1.0"
+dependencies = [
+ "cell-protocol",
+ "socket2",
 ]
 
 [[package]]

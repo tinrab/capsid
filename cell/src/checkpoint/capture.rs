@@ -200,13 +200,13 @@ pub(crate) fn guest(
         config.attempt,
         "checkpoint-barrier",
         GuestAction::Checkpoint {
-            version: cell_protocol::checkpoint::VERSION,
+            version: cell_protocol::VERSION,
             action,
         },
         TIMEOUT,
     )? {
         GuestResult::Checkpoint { status }
-            if status.version == cell_protocol::checkpoint::VERSION
+            if status.version == cell_protocol::VERSION
                 && status.attempt == config.attempt.to_string() =>
         {
             Ok(status)

@@ -187,7 +187,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
 
     let instance = journal.execution_instance(ticket.target.instance)?;
     if let Operation::ManagedCopy { request_id, action } = &ticket.operation {
-        cell_files::validate_copy_action(action)?;
+        action.validate()?;
         let intent = journal
             .management_intents()?
             .into_iter()
@@ -211,7 +211,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         }
         return Ok(Prepared::Managed {
             request: cell_protocol::copy::Request {
-                version: cell_protocol::copy::VERSION,
+                version: cell_protocol::VERSION,
                 attempt_id: intent.id.to_string(),
                 request_id: request_id.clone(),
                 action: action.clone(),
@@ -334,22 +334,16 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                 ));
             }
 
-            let mut wire = socket.connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
+            let mut wire = socket.connect(
+                cell_protocol::ports::FORWARDING,
+                forwarding::CONNECT_TIMEOUT,
+            )?;
             cell_protocol::write_frame(
                 &mut wire,
-                &forwarding::Request {
-                    version: forwarding::VERSION,
-                    attempt: ticket.target.attempt.to_string(),
-                    port: *port,
-                },
+                &forwarding::Request::new(ticket.target.attempt.to_string(), *port),
             )?;
             let response: forwarding::Response = cell_protocol::read_frame(&mut wire)?;
-            if !response.accepted
-                || response.version != forwarding::VERSION
-                || response.attempt != ticket.target.attempt.to_string()
-            {
-                return Err(io::Error::other("guest rejected declared TCP attachment"));
-            }
+            response.verify(&ticket.target.attempt.to_string())?;
 
             let socket: UnixStream = wire.into_socket().into();
             socket.set_read_timeout(None)?;
@@ -361,12 +355,12 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             "management attachment reached application execution",
         )),
         Operation::Copy { request_id, action } => {
-            cell_files::validate_copy_action(action)?;
-            let mut wire = socket.connect(cell_protocol::copy::PORT, Duration::from_secs(2))?;
+            action.validate()?;
+            let mut wire = socket.connect(cell_protocol::ports::COPY, Duration::from_secs(2))?;
             cell_protocol::write_frame(
                 &mut wire,
                 &cell_protocol::copy::Request {
-                    version: cell_protocol::copy::VERSION,
+                    version: cell_protocol::VERSION,
                     attempt_id: ticket.target.attempt.to_string(),
                     request_id: request_id.clone(),
                     action: action.clone(),
@@ -397,11 +391,11 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             Ok(Prepared::Result(bytes))
         }
         Operation::Attach { exec_id, offset } => {
-            let mut wire = socket.connect(cell_protocol::session::PORT, Duration::from_secs(2))?;
+            let mut wire = socket.connect(cell_protocol::ports::SESSION, Duration::from_secs(2))?;
             cell_protocol::write_frame(
                 &mut wire,
                 &cell_protocol::session::Attach {
-                    version: cell_protocol::session::VERSION,
+                    version: cell_protocol::VERSION,
                     attempt_id: ticket.target.attempt.to_string(),
                     exec_id: exec_id.clone(),
                     offset: *offset,

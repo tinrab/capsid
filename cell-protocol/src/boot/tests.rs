@@ -27,8 +27,10 @@ fn test_a_kernel_argument_round_trips_among_other_arguments() -> Result {
 #[test]
 fn test_malformed_or_hostile_configurations_are_refused() -> Result {
     assert!(BootConfig::from_kernel_command_line("console=ttyS0").is_err());
-    assert!(BootConfig::from_kernel_command_line("cell.boot=abc").is_err());
-    assert!(BootConfig::from_kernel_command_line("cell.boot=zz").is_err());
+    assert!(BootConfig::from_kernel_command_line("cell.boot=a").is_err());
+    assert!(BootConfig::from_kernel_command_line("cell.boot=!!").is_err());
+    let oversized = format!("cell.boot={}", "a".repeat(8192));
+    assert!(BootConfig::from_kernel_command_line(&oversized).is_err());
     let mut invalid = config();
     invalid.attempt = "../escape".into();
     assert!(BootConfig::decode(&serde_json::to_vec(&invalid)?).is_err());

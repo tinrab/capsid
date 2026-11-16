@@ -1,0 +1,15 @@
+[package]
+name = "cell-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Thread-based relays that carry forwarded TCP streams over guest channels on the host and in the guest."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+cell-protocol.workspace = true
+socket2.workspace = true
+
+[lints]
+workspace = true

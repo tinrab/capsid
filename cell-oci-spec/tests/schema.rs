@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-#![cfg(any(feature = "image", feature = "runtime"))]
+#![cfg(feature = "image")]
 use std::{collections::BTreeMap, path::PathBuf};
 
 use serde_json::Value;
@@ -71,7 +71,6 @@ fn validate(group: &str, file: &str, value: &Value) {
 #[test]
 fn test_emitted_documents_match_pinned_schemas_offline() {
     let cases: Value = serde_json::from_str(include_str!("wire-cases.json")).unwrap();
-    #[cfg(feature = "image")]
     for (model, file) in [
         ("ImageManifest", "image-manifest-schema.json"),
         ("ImageIndex", "image-index-schema.json"),
@@ -80,23 +79,5 @@ fn test_emitted_documents_match_pinned_schemas_offline() {
         ("OciLayout", "image-layout-schema.json"),
     ] {
         validate("image-spec", file, &cases["image"][model]);
-    }
-    #[cfg(feature = "runtime")]
-    {
-        validate(
-            "runtime-spec",
-            "config-schema.json",
-            &cases["runtime"]["Spec"],
-        );
-        validate(
-            "runtime-spec",
-            "state-schema.json",
-            &cases["runtime"]["State"],
-        );
-        validate(
-            "runtime-spec",
-            "features-schema.json",
-            &cases["features"]["Features"],
-        );
     }
 }

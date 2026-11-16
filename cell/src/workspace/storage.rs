@@ -1,6 +1,10 @@
 use std::{io, path::Path, time::Duration};
 
-use cell_protocol::workspace::{CONTROL_PORT, StorageRequest, StorageResponse, VERSION};
+use cell_protocol::{
+    VERSION,
+    ports::WORKSPACE_CONTROL,
+    workspace::{StorageRequest, StorageResponse},
+};
 
 use crate::{
     domain::{DesiredState, Instance, ObservedState, ProcessIdentity},
@@ -70,7 +74,7 @@ pub(crate) fn exchange(channel: &Channel, request: &StorageRequest) -> io::Resul
         ));
     }
 
-    let mut wire = channel.connect(CONTROL_PORT, Duration::from_secs(3))?;
+    let mut wire = channel.connect(WORKSPACE_CONTROL, Duration::from_secs(3))?;
     cell_protocol::write_frame(&mut wire, request)?;
     let response: StorageResponse = cell_protocol::read_frame(&mut wire)?;
     validate_response(request, &response)?;

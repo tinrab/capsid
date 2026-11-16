@@ -7,9 +7,9 @@ use std::{
 };
 
 use cell_protocol::{
-    GUEST_PORT, GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION,
+    GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION,
     boot::{guest_socket, host_socket},
-    read_frame, write_frame,
+    ports, read_frame, write_frame,
 };
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
@@ -163,7 +163,7 @@ impl Channel {
         action: GuestAction,
         timeout: Duration,
     ) -> io::Result<GuestResult> {
-        let mut stream = self.connect(GUEST_PORT, timeout)?;
+        let mut stream = self.connect(ports::GUEST, timeout)?;
         write_frame(
             &mut stream,
             &GuestRequest {
@@ -180,7 +180,7 @@ impl Channel {
             ));
         }
 
-        response.result.validate_output()?;
+        response.result.validate()?;
         Ok(response.result)
     }
 }

@@ -28,7 +28,7 @@ pub(crate) fn select(
     root: &Path,
     record: &Record,
     run: &RunSpec,
-) -> io::Result<(cell_image::ContentDigest, InstanceSpec)> {
+) -> io::Result<(cell_protocol::ContentDigest, InstanceSpec)> {
     if record.state != super::State::Ready {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -38,7 +38,7 @@ pub(crate) fn select(
 
     let image = image(root, &record.image)?;
     let spec = record.resolve(run, &image)?;
-    let manifest = cell_image::ContentDigest::read(open_file(
+    let manifest = cell_protocol::ContentDigest::read(open_file(
         &directory(root, record.id).join("manifest.json"),
     )?)?;
     Ok((manifest, spec))

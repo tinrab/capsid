@@ -9,12 +9,12 @@ use std::{
 };
 
 use cell_files::{Entry, MAX_BYTES, MAX_ENTRIES, Node, Root, Snapshot, Tree};
-use cell_protocol::{read_frame, write_frame};
+use cell_protocol::{ContentDigest, VERSION, read_frame, write_frame};
 
 fn round_trip(snapshot: &Snapshot, scratch: &std::path::Path) -> io::Result<Snapshot> {
     let mut bytes = Vec::new();
     snapshot.send(&mut bytes)?;
-    Snapshot::receive(&mut Cursor::new(bytes), scratch)
+    Ok(Snapshot::receive(&mut Cursor::new(bytes), scratch)?)
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets(
             node: Node::File {
                 mode: 0o4755,
                 bytes: 0,
-                sha256: "a".repeat(64)
+                digest: ContentDigest::of(b"")
             }
         }])
         .validate()
@@ -258,7 +258,7 @@ fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets(
             node: Node::File {
                 mode: 0o644,
                 bytes: MAX_BYTES + 1,
-                sha256: "a".repeat(64)
+                digest: ContentDigest::of(b"")
             }
         }])
         .validate()
@@ -268,7 +268,7 @@ fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets(
     let mut bytes = Vec::new();
     write_frame(
         &mut bytes,
-        &serde_json::json!({"kind":"header", "version":1, "name":[120], "contents":false, "count":MAX_ENTRIES+1, "identity":"a".repeat(64)}),
+        &serde_json::json!({"kind":"header", "version":VERSION, "name":[120], "contents":false, "count":MAX_ENTRIES+1, "identity":ContentDigest::of(b"")}),
     )?;
     assert!(Snapshot::receive(&mut Cursor::new(bytes), scratch.path()).is_err());
     assert_eq!(fs::read_dir(scratch.path())?.count(), 0);
@@ -399,7 +399,7 @@ fn test_maximum_depth_fits_a_connection_worker_stack() -> io::Result<()> {
     }
     fs::write(&deepest, b"deepest payload")?;
     let (sender, receiver) = std::sync::mpsc::channel();
-    let mut workers = cell_protocol::forwarding::Connections::default();
+    let mut workers = cell_relay::Connections::default();
     assert!(workers.spawn(move |_| {
         let snapshot = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())?;
         let received = round_trip(&snapshot, scratch.path())?;

@@ -228,7 +228,7 @@ impl Jobs {
             Boot {
                 id: AttemptId::new(),
                 request,
-                expires_ms: host::unix_millis()? + cell_protocol::copy::DEADLINE_SECS * 1000,
+                expires_ms: host::unix_millis()? + cell_protocol::copy::DEADLINE.as_millis() as u64,
                 runtime: self.assets.clone(),
             },
             worker,

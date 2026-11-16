@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_image::ContentDigest;
+use cell_protocol::ContentDigest;
 
 use super::*;
 use crate::{
@@ -211,7 +211,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection()
         &PreparedRecord {
             id: id.clone(),
             manifest: ContentDigest::read(b"manifest".as_slice())?,
-            defaults: cell_image::ImageDefaults {
+            defaults: cell_protocol::image::ImageDefaults {
                 entrypoint: vec!["/app".to_owned()],
                 command: vec![],
                 environment: Default::default(),

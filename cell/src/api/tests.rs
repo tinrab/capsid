@@ -159,7 +159,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         request_id,
         NamedCreation {
             run: run.clone(),
-            manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
+            manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
         },
         InstanceSpec {
             isolation: Default::default(),

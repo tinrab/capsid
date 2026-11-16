@@ -413,7 +413,7 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
                 launch,
                 crate::domain::NamedCreation {
                     run,
-                    manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
+                    manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
                 },
                 resolved
             )

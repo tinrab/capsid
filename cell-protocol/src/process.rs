@@ -1,6 +1,14 @@
-use std::{collections::BTreeMap, io, num::NonZeroU16, str::FromStr};
+use std::{collections::BTreeMap, num::NonZeroU16, str::FromStr};
 
 use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result};
+
+const MAX_PATH_BYTES: usize = 4096;
+
+const MAX_HTTP_PATH_BYTES: usize = 2048;
+
+const MAX_USER_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
@@ -19,14 +27,13 @@ impl Default for StopSignal {
 }
 
 impl TryFrom<u8> for StopSignal {
-    type Error = io::Error;
+    type Error = Error;
 
-    fn try_from(value: u8) -> io::Result<Self> {
+    fn try_from(value: u8) -> Result<Self> {
         if (1..=31).contains(&value) {
             Ok(Self(value))
         } else {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            Err(Error::Invalid(
                 "unsupported stop signal; use a Linux signal from 1 to 31",
             ))
         }
@@ -40,9 +47,9 @@ impl From<StopSignal> for u8 {
 }
 
 impl FromStr for StopSignal {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self> {
         let name = value.strip_prefix("SIG").unwrap_or(value);
         let signal = match name {
             "HUP" => 1,
@@ -76,12 +83,9 @@ impl FromStr for StopSignal {
             "IO" | "POLL" => 29,
             "PWR" => 30,
             "SYS" => 31,
-            _ => value.parse::<u8>().map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "unsupported stop signal name or number",
-                )
-            })?,
+            _ => value
+                .parse::<u8>()
+                .map_err(|_| Error::Invalid("unsupported stop signal name or number"))?,
         };
         Self::try_from(signal)
     }
@@ -130,14 +134,14 @@ fn default_failure() -> u16 {
 }
 
 impl ReadinessProbe {
-    pub fn http(input: &str) -> io::Result<Self> {
+    pub fn http(input: &str) -> Result<Self> {
         let (port, path) = input
             .split_once(':')
-            .ok_or_else(|| io::Error::other("HTTP readiness expects PORT:/path"))?;
+            .ok_or(Error::Invalid("HTTP readiness expects PORT:/path"))?;
         let probe = Self::Http {
             port: port
                 .parse()
-                .map_err(|_| io::Error::other("HTTP readiness port must be 1..65535"))?,
+                .map_err(|_| Error::Invalid("HTTP readiness port must be 1..65535"))?,
             path: path.into(),
             interval_ms: default_interval(),
             timeout_ms: default_timeout(),
@@ -148,7 +152,7 @@ impl ReadinessProbe {
         Ok(probe)
     }
 
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         match self {
             Self::File { path } => validate_path(path),
             Self::Http {
@@ -161,12 +165,12 @@ impl ReadinessProbe {
             } => {
                 if !path.starts_with('/')
                     || path.starts_with("//")
-                    || path.len() > 2048
+                    || path.len() > MAX_HTTP_PATH_BYTES
                     || path
                         .bytes()
                         .any(|byte| !byte.is_ascii_graphic() || byte == b'#')
                 {
-                    return Err(io::Error::other(
+                    return Err(Error::Invalid(
                         "HTTP readiness requires an ASCII origin-form path of at most 2048 bytes, without spaces, fragments, or control characters",
                     ));
                 }
@@ -177,7 +181,7 @@ impl ReadinessProbe {
                     || !(1..=10).contains(success_threshold)
                     || !(1..=10).contains(failure_threshold)
                 {
-                    return Err(io::Error::other(
+                    return Err(Error::Invalid(
                         "readiness requires interval 100..60000 ms, timeout 50..5000 ms no greater than interval, and thresholds 1..10",
                     ));
                 }
@@ -211,7 +215,7 @@ impl Default for ProcessSettings {
 }
 
 impl ProcessSettings {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         validate_path(&self.working_directory)?;
         validate_user(&self.user)?;
         if let Some(probe) = &self.readiness {
@@ -232,7 +236,7 @@ pub struct ExecOverrides {
 }
 
 impl ExecOverrides {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if let Some(user) = &self.user {
             validate_user(user)?;
         }
@@ -244,19 +248,18 @@ impl ExecOverrides {
     }
 }
 
-fn validate_path(path: &str) -> io::Result<()> {
-    if !path.starts_with('/') || path.len() > 4096 || path.contains('\0') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+fn validate_path(path: &str) -> Result<()> {
+    if !path.starts_with('/') || path.len() > MAX_PATH_BYTES || path.contains('\0') {
+        return Err(Error::Invalid(
             "process paths must be absolute guest paths of at most 4096 bytes",
         ));
     }
     Ok(())
 }
 
-fn validate_user(user: &str) -> io::Result<()> {
+fn validate_user(user: &str) -> Result<()> {
     let parts = user.split(':').collect::<Vec<_>>();
-    if user.len() > 256
+    if user.len() > MAX_USER_BYTES
         || parts.len() > 2
         || parts.iter().any(|part| {
             part.is_empty()
@@ -266,8 +269,7 @@ fn validate_user(user: &str) -> io::Result<()> {
                     && part.parse::<u32>().map_or(true, |id| id == u32::MAX))
         })
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::Invalid(
             "user must be USER[:GROUP] with valid names or numeric IDs below 4294967295",
         ));
     }
@@ -279,7 +281,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_readiness_accepts_only_bounded_loopback_http_paths_and_timing() -> io::Result<()> {
+    fn test_readiness_accepts_only_bounded_loopback_http_paths_and_timing() -> Result<()> {
         assert!(ReadinessProbe::http("8080:/health?check=ready").is_ok());
         for input in [
             "0:/health",
@@ -314,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn test_validates_stop_signals_at_text_and_wire_boundaries() -> io::Result<()> {
+    fn test_validates_stop_signals_at_text_and_wire_boundaries() -> Result<()> {
         assert_eq!("SIGUSR1".parse::<StopSignal>()?.number(), 10);
         assert_eq!("TERM".parse::<StopSignal>()?, "15".parse()?);
         for value in ["0", "32", "64", "-1", "SIGBOGUS"] {

@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
-use cell_image::builder::MAX_SOURCE_BYTES;
+use cell_image::MAX_SOURCE_BYTES;
 use futures_util::StreamExt;
 use serde_json::Value;
 use sha2::{Digest, Sha256};

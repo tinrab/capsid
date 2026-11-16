@@ -195,7 +195,7 @@ async fn test_workspace_control_is_offered_only_to_a_capable_session() -> Result
                 destination.clone(),
                 Operation::WorkspaceStorage {
                     request: cell_protocol::workspace::StorageRequest {
-                        version: cell_protocol::workspace::VERSION,
+                        version: cell_protocol::VERSION,
                         storage_attempt: destination.attempt.to_string(),
                         action: cell_protocol::workspace::StorageAction::Hello,
                     },

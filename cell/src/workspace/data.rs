@@ -179,11 +179,11 @@ pub(crate) fn check_destination(
 }
 
 pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> io::Result<UnixStream> {
-    let mut wire = channel.connect(cell_protocol::workspace::DATA_PORT, Duration::from_secs(3))?;
+    let mut wire = channel.connect(cell_protocol::ports::WORKSPACE_DATA, Duration::from_secs(3))?;
     cell_protocol::write_frame(
         &mut wire,
         &DataRequest {
-            version: cell_protocol::workspace::VERSION,
+            version: cell_protocol::VERSION,
             storage_attempt: authority.storage_attempt.clone(),
             grant: authority.id.clone(),
             attempt: authority.attempt.clone(),

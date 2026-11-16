@@ -4,7 +4,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use cell_protocol::forwarding::DATA_LIMIT;
+use cell_protocol::forwarding::MAX_DATA_BYTES;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::UnixStream,
@@ -16,7 +16,7 @@ pub(crate) struct Transport {
     header_read: usize,
     remaining: usize,
     read_eof: bool,
-    output: Box<[u8; DATA_LIMIT + 4]>,
+    output: Box<[u8; MAX_DATA_BYTES + 4]>,
     output_start: usize,
     output_end: usize,
     write_eof: bool,
@@ -30,7 +30,7 @@ impl Transport {
             header_read: 0,
             remaining: 0,
             read_eof: false,
-            output: Box::new([0; DATA_LIMIT + 4]),
+            output: Box::new([0; MAX_DATA_BYTES + 4]),
             output_start: 0,
             output_end: 0,
             write_eof: false,
@@ -81,7 +81,7 @@ impl AsyncRead for Transport {
 
             this.remaining = u32::from_be_bytes(this.header) as usize;
             this.header_read = 0;
-            if this.remaining > DATA_LIMIT {
+            if this.remaining > MAX_DATA_BYTES {
                 return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "oversized guest forwarding data frame",
@@ -121,7 +121,7 @@ impl AsyncWrite for Transport {
         }
 
         ready!(this.flush_frame(cx))?;
-        let count = bytes.len().min(DATA_LIMIT);
+        let count = bytes.len().min(MAX_DATA_BYTES);
         if count == 0 {
             return Poll::Ready(Ok(0));
         }
@@ -170,12 +170,12 @@ mod tests {
                 if length == 0 {
                     break;
                 }
-                assert!(length <= DATA_LIMIT);
+                assert!(length <= MAX_DATA_BYTES);
                 let mut bytes = vec![0; length];
                 peer.read_exact(&mut bytes).await?;
                 received.extend(bytes);
             }
-            assert_eq!(received, vec![b'x'; DATA_LIMIT * 2 + 1]);
+            assert_eq!(received, vec![b'x'; MAX_DATA_BYTES * 2 + 1]);
             peer.write_all(&[0]).await?;
             tokio::task::yield_now().await;
             peer.write_all(&[0, 0, 3]).await?;
@@ -183,7 +183,9 @@ mod tests {
             peer.write_all(&[0; 4]).await?;
             Ok::<_, io::Error>(())
         });
-        transport.write_all(&vec![b'x'; DATA_LIMIT * 2 + 1]).await?;
+        transport
+            .write_all(&vec![b'x'; MAX_DATA_BYTES * 2 + 1])
+            .await?;
         transport.shutdown().await?;
         let mut received = Vec::new();
         transport.read_to_end(&mut received).await?;
@@ -197,7 +199,7 @@ mod tests {
     {
         let (client, mut peer) = UnixStream::pair()?;
         let mut transport = Transport::new(client);
-        peer.write_all(&((DATA_LIMIT + 1) as u32).to_be_bytes())
+        peer.write_all(&((MAX_DATA_BYTES + 1) as u32).to_be_bytes())
             .await?;
         assert_eq!(
             transport

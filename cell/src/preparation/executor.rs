@@ -8,16 +8,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_image::{
-    ContentDigest, ImageLimits, VerifiedImage,
+use cell_image::{ImageLimits, VerifiedImage};
+use cell_protocol::{
+    ContentDigest,
     builder::{
-        BLOCK_SIZE, BUILDER_PORT, BUILDER_PROTOCOL_VERSION, BuildOutcome, BuilderAction,
-        BuilderDecision, BuilderFailure, BuilderResolution, BuilderResult, MAX_OUTPUT_MIB,
-        MIN_OUTPUT_MIB, PREPARER,
+        Action, BLOCK_SIZE, Decision, FailureReport, MAX_OUTPUT_MIB, MIN_OUTPUT_MIB, Outcome,
+        PREPARER, Report, Resolution, VERSION,
     },
-    failure::{FailureCategory, ImageFailure},
+    console,
+    image::{FailureCategory, ImageFailure},
+    ports, read_frame, write_frame,
 };
-use cell_protocol::{read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -109,7 +110,7 @@ struct Completed {
 
 struct Selection {
     key: ConversionKey,
-    resolution: BuilderResolution,
+    resolution: Resolution,
     conversion: Conversion,
     cached: Option<PreparedRecord>,
 }
@@ -389,13 +390,12 @@ fn execute(
         && let Some(failure) = String::from_utf8_lossy(&serial.bytes)
             .lines()
             .rev()
-            .filter_map(|line| line.strip_prefix("CELL_BUILDER_FAILURE:"))
-            .filter_map(|line| serde_json::from_str::<BuilderFailure>(line).ok())
+            .filter_map(|line| line.strip_prefix(console::BUILDER_FAILURE))
+            .filter_map(|line| serde_json::from_str::<FailureReport>(line).ok())
             .find(|report| {
-                report.schema_version == 1
+                report.version == VERSION
                     && report.attempt == config.attempt.to_string()
-                    && report.failure.reason.len() <= 4096
-                    && !report.failure.reason.chars().any(char::is_control)
+                    && report.failure.is_bounded()
             })
     {
         return Err(io::Error::other(failure.failure));
@@ -411,7 +411,7 @@ fn execute(
     if serial.contains("Kernel panic")
         || !serial
             .lines()
-            .any(|line| line.trim() == "CELL_BUILDER_COMMITTED")
+            .any(|line| line.trim() == console::BUILDER_COMMITTED)
     {
         return Err(io::Error::other(ImageFailure::new(
             FailureCategory::Unclassified,
@@ -421,13 +421,13 @@ fn execute(
 
     let messages = serial
         .lines()
-        .filter_map(|line| line.strip_prefix("CELL_BUILDER_RESULT:"))
+        .filter_map(|line| line.strip_prefix(console::BUILDER_RESULT))
         .collect::<Vec<_>>();
     let [message] = messages.as_slice() else {
         return Err(io::Error::other("builder result is missing or ambiguous"));
     };
-    let result: BuilderResult = serde_json::from_str(message).map_err(io::Error::other)?;
-    if result.resolution.schema_version != BUILDER_PROTOCOL_VERSION
+    let result: Report = serde_json::from_str(message).map_err(io::Error::other)?;
+    if result.resolution.version != VERSION
         || result.resolution.attempt != config.attempt.to_string()
         || result.preparer != PREPARER
     {
@@ -450,7 +450,7 @@ fn execute(
     host::atomic_json(&directory.join("status.json"), snapshot)?;
     fault::checkpoint(root, "builder_publication", config.attempt)?;
     let output_bytes = match (result.outcome, selected.cached) {
-        (BuildOutcome::Reused, Some(image)) => {
+        (Outcome::Reused, Some(image)) => {
             return Ok(Completed {
                 image,
                 cache_hit: true,
@@ -458,7 +458,7 @@ fn execute(
                 publication: None,
             });
         }
-        (BuildOutcome::Materialized { output_bytes, .. }, None) => output_bytes,
+        (Outcome::Materialized { output_bytes, .. }, None) => output_bytes,
         _ => {
             return Err(io::Error::other(
                 "builder did not follow its materialization decision",
@@ -552,12 +552,8 @@ fn prepare_container(
     let resolved = cell_image::unpack_transport(File::open(&archive)?, &layout, &limits)
         .and_then(|()| VerifiedImage::load(&layout, config.request.reference.as_deref(), &limits));
     fs::remove_dir_all(&layout)?;
-    let resolved = resolved.map_err(|error| {
-        io::Error::other(ImageFailure::new(
-            FailureCategory::InvalidInput,
-            error.to_string(),
-        ))
-    })?;
+    let resolved =
+        resolved.map_err(|error| io::Error::other(ImageFailure::new(error.category(), error)))?;
     snapshot.state = ExecutionState::Preparing {
         stage: "publishing".to_owned(),
     };
@@ -619,7 +615,7 @@ fn negotiate(
             ));
         }
         match channel.connect(
-            BUILDER_PORT,
+            ports::BUILDER,
             Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
         ) {
             Ok(stream) => break stream,
@@ -641,10 +637,8 @@ fn negotiate(
     // Resolving a source can take longer than connecting did; the
     // preparation's own deadline bounds it.
     stream.set_deadline(deadline);
-    let resolution: BuilderResolution = read_frame(&mut stream)?;
-    if resolution.schema_version != BUILDER_PROTOCOL_VERSION
-        || resolution.attempt != config.attempt.to_string()
-    {
+    let resolution: Resolution = read_frame(&mut stream)?;
+    if resolution.version != VERSION || resolution.attempt != config.attempt.to_string() {
         return Err(io::Error::other(
             "builder resolution has the wrong version or attempt",
         ));
@@ -696,13 +690,13 @@ fn negotiate(
     host::atomic_json(&directory.join("status.json"), snapshot)?;
     write_frame(
         &mut stream,
-        &BuilderDecision {
-            schema_version: BUILDER_PROTOCOL_VERSION,
+        &Decision {
+            version: VERSION,
             attempt: config.attempt.to_string(),
             action: if cached.is_some() {
-                BuilderAction::Reuse
+                Action::Reuse
             } else {
-                BuilderAction::Materialize
+                Action::Materialize
             },
         },
     )?;

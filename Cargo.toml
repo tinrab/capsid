@@ -13,6 +13,7 @@ members = [
     "cell-protocol",
     "cell-raft",
     "cell-registry",
+    "cell-relay",
     "cell-workspace",
     "xtask",
 ]
@@ -29,6 +30,7 @@ default-members = [
     "cell-protocol",
     "cell-raft",
     "cell-registry",
+    "cell-relay",
     "cell-workspace",
 ]
 
@@ -48,6 +50,7 @@ cell-p2p = { path = "cell-p2p" }
 cell-protocol = { path = "cell-protocol" }
 cell-raft = { path = "cell-raft" }
 cell-registry = { path = "cell-registry" }
+cell-relay = { path = "cell-relay" }
 
 aws-lc-rs = "1.18.2"
 axum = "0.8"
@@ -77,7 +80,6 @@ rusqlite = "0.40"
 rustix = "1"
 rustls = { version = "0.23", default-features = false }
 rustls-native-certs = "0.8"
-semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1.20"

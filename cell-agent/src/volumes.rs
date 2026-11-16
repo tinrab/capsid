@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_protocol::volume::Mount;
+use cell_protocol::volume::{Mount, validate_mounts};
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use rustix::fs::{Mode, OFlags};
 
@@ -18,7 +18,7 @@ pub(crate) struct Mounted {
 }
 
 pub(crate) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
-    Mount::validate_all(&bindings)?;
+    validate_mounts(&bindings)?;
     let root = rustix::fs::open(
         platform::application_root(),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,

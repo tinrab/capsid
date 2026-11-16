@@ -5,12 +5,16 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use cell_image::{ARCHITECTURE, ContentDigest, FIRECRACKER_VERSION};
+use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::domain::{InstanceSpec, RunSpec, Runtime};
+
+pub const FIRECRACKER_VERSION: &str = "1.17.0";
+
+pub const ARCHITECTURE: &str = "x86_64";
 
 #[derive(Debug, Error)]
 pub enum ImageError {
@@ -325,9 +329,8 @@ fn cache_object(artifact: Artifact) -> Result<crate::storage::ObjectSpec, ImageE
         ));
     }
     Ok(crate::storage::ObjectSpec {
-        digest: format!("sha256:{}", artifact.sha256)
-            .parse()
-            .map_err(ImageError::Invalid)?,
+        digest: ContentDigest::from_hex(&artifact.sha256)
+            .map_err(|error| ImageError::Invalid(error.to_string()))?,
         bytes: artifact.size_bytes,
     })
 }
@@ -435,7 +438,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
 }
 
 pub fn process_defaults(
-    defaults: &cell_image::ImageDefaults,
+    defaults: &cell_protocol::image::ImageDefaults,
 ) -> Result<cell_protocol::ProcessSettings, ImageError> {
     let settings = cell_protocol::ProcessSettings {
         user: defaults.user.clone(),
@@ -443,7 +446,7 @@ pub fn process_defaults(
         stop_signal: defaults
             .stop_signal
             .parse()
-            .map_err(|error: io::Error| ImageError::Invalid(error.to_string()))?,
+            .map_err(|error: cell_protocol::Error| ImageError::Invalid(error.to_string()))?,
         readiness: None,
     };
     settings
@@ -455,7 +458,7 @@ pub fn process_defaults(
 pub fn resolve_run(
     input: &RunSpec,
     prepared: &str,
-    defaults: &cell_image::ImageDefaults,
+    defaults: &cell_protocol::image::ImageDefaults,
 ) -> Result<InstanceSpec, ImageError> {
     let mut process = process_defaults(defaults)?;
     process.readiness = input.readiness.clone();
@@ -731,7 +734,7 @@ fn verify_artifact(root: &Path, artifact: Artifact) -> Result<VerifiedArtifact, 
         )));
     }
 
-    if !cell_protocol::digest::is_sha256_hex_case_insensitive(&artifact.sha256) {
+    if ContentDigest::from_hex(&artifact.sha256.to_ascii_lowercase()).is_err() {
         return Err(ImageError::Invalid(
             "artifact checksum must be a SHA-256 hex digest".to_owned(),
         ));

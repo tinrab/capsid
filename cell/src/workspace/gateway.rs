@@ -97,7 +97,7 @@ impl Service {
                     let Ok(Ok((channel, process))) = result else {
                         continue;
                     };
-                    let path = channel.listener(workspace::CLIENT_PORT);
+                    let path = channel.listener(cell_protocol::ports::WORKSPACE_CLIENT);
                     let uid = if mode == RuntimeMode::Jailed {
                         65534
                     } else {

@@ -1,15 +1,6 @@
 use zeroize::Zeroizing;
 
-use super::{Credentials, base64};
-
-#[test]
-fn test_base64_matches_the_standard_alphabet_and_padding() {
-    assert_eq!(base64(b""), "");
-    assert_eq!(base64(b"f"), "Zg==");
-    assert_eq!(base64(b"fo"), "Zm8=");
-    assert_eq!(base64(b"foo"), "Zm9v");
-    assert_eq!(base64(b"user:p\xffss"), "dXNlcjpw/3Nz");
-}
+use super::Credentials;
 
 #[test]
 fn test_credentials_become_a_sensitive_basic_header() {

@@ -287,7 +287,7 @@ impl ControllerStore {
         request: &protocol::Request,
         report: &Inspection,
     ) -> Result<Lease, StoreError> {
-        cell_files::validate_copy_action(&request.action)?;
+        request.action.validate()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -351,7 +351,7 @@ impl ControllerStore {
             created_ms: request.now_ms,
             expires_ms: request
                 .now_ms
-                .checked_add(cell_protocol::copy::DEADLINE_SECS * 1000)
+                .checked_add(cell_protocol::copy::DEADLINE.as_millis() as u64)
                 .ok_or_else(|| StoreError::Conflict("management expiry overflow".into()))?,
             runtime_image: request.runtime_image.clone(),
             temporary_bytes: request.temporary_bytes,

@@ -4,9 +4,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cell_image::{
+use cell_protocol::{
     ContentDigest,
-    builder::{BLOCK_SIZE, BUILDER_PROTOCOL_VERSION, MAX_OUTPUT_MIB, MIN_OUTPUT_MIB, PREPARER},
+    builder::{BLOCK_SIZE, MAX_OUTPUT_MIB, MIN_OUTPUT_MIB, PREPARER, VERSION as BUILDER_VERSION},
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +21,7 @@ impl ConversionKey {
     pub(crate) fn create(manifest: &ContentDigest, assets: &str) -> io::Result<Self> {
         let recipe = serde_json::json!({
             "manifest":manifest,"assets":assets,"platform":"linux/amd64",
-            "preparer":PREPARER,"builder_protocol":BUILDER_PROTOCOL_VERSION,
+            "preparer":PREPARER,"builder_protocol":BUILDER_VERSION,
             "guest_protocol":cell_protocol::VERSION,"prepared_schema":2,
             "block_size":BLOCK_SIZE,"min_output_mib":MIN_OUTPUT_MIB,"max_output_mib":MAX_OUTPUT_MIB
         });
@@ -162,7 +162,7 @@ mod tests {
             manifest,
             assets: "assets".to_owned(),
             conversion: Some(key.clone()),
-            defaults: cell_image::ImageDefaults {
+            defaults: cell_protocol::image::ImageDefaults {
                 entrypoint: vec!["/echo".to_owned()],
                 command: Vec::new(),
                 environment: BTreeMap::new(),

@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = crate::VERSION;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {

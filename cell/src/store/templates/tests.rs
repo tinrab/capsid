@@ -101,7 +101,7 @@ fn test_deletion_preserves_accepted_consumer_and_rejects_new_consumers() -> Resu
     spec.env.clear();
     let source = RunSource::Template {
         template: record.id,
-        manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
+        manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
         spec: Box::new(spec),
     };
     let request = RequestId::new();
@@ -192,7 +192,7 @@ fn test_created_and_stopped_clones_pin_template_until_instance_removal() -> Resu
         "name":"clone", "template":"python", "image":"",
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
-    let manifest = cell_image::ContentDigest::read(b"manifest".as_slice())?;
+    let manifest = cell_protocol::ContentDigest::read(b"manifest".as_slice())?;
     let request = RequestId::new();
     store.begin_run(
         request,
@@ -242,7 +242,7 @@ fn job_source(
         definition,
         RunSource::Template {
             template: record.id,
-            manifest: cell_image::ContentDigest::read(b"pinned template manifest".as_slice())?,
+            manifest: cell_protocol::ContentDigest::read(b"pinned template manifest".as_slice())?,
             spec: Box::new(spec),
         },
     ))

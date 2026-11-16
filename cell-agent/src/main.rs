@@ -24,9 +24,8 @@ use std::{
 };
 
 use cell_protocol::{
-    ExecOverrides, ExecState, ExitOutcome, GUEST_PORT, GuestAction, GuestRequest, GuestResponse,
-    GuestResult, GuestState, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK, ProcessSettings, ReadinessProbe,
-    VERSION,
+    ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResponse, GuestResult,
+    GuestState, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK, ProcessSettings, ReadinessProbe, VERSION,
     boot::{BootConfig, Network, Platform, Purpose},
     read_frame, write_frame,
 };
@@ -466,7 +465,7 @@ impl Agent {
                 }
 
                 if let Err(error) = settings.validate() {
-                    return Ok(error_result(error));
+                    return Ok(error_result(error.into()));
                 }
 
                 if !workspaces.is_empty() {
@@ -537,9 +536,7 @@ impl Agent {
                             && record.overrides == overrides
                             && record.options == options
                         {
-                            GuestResult::ExecSession {
-                                version: cell_protocol::session::VERSION,
-                            }
+                            GuestResult::ExecSession { version: VERSION }
                         } else {
                             error(
                                 "exec request_id was already used with different command settings",
@@ -582,9 +579,7 @@ impl Agent {
                                 session,
                             },
                         );
-                        Ok(GuestResult::ExecSession {
-                            version: cell_protocol::session::VERSION,
-                        })
+                        Ok(GuestResult::ExecSession { version: VERSION })
                     }
                     Err(error) => Ok(error_result(error)),
                 }
@@ -1004,7 +999,7 @@ fn run() -> io::Result<()> {
         guest::start_proxy(&transport)?;
     }
 
-    let listener = transport.listen(GUEST_PORT)?;
+    let listener = transport.listen(cell_protocol::ports::GUEST)?;
     let session_registry = sessions::Registry::default();
     listener.set_nonblocking(true)?;
     let mut agent = Agent {
@@ -1125,7 +1120,7 @@ fn main() {
 
     if args.get(1).is_some_and(|arg| arg == "boot-network") {
         match fs::read_to_string("/proc/cmdline")
-            .and_then(|cmdline| BootConfig::from_kernel_command_line(&cmdline))
+            .and_then(|cmdline| Ok(BootConfig::from_kernel_command_line(&cmdline)?))
         {
             Ok(boot) => println!("{}", boot.network.name()),
             Err(error) => {

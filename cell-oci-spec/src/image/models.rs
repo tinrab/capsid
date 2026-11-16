@@ -192,16 +192,14 @@ pub struct ImageConfiguration {
     #[serde(
         rename = "os.version",
         default,
-        skip_serializing_if = "Option::is_none",
-        alias = "os_version"
+        skip_serializing_if = "Option::is_none"
     )]
     pub os_version: Option<String>,
 
     #[serde(
         rename = "os.features",
         default,
-        skip_serializing_if = "Option::is_none",
-        alias = "os_features"
+        skip_serializing_if = "Option::is_none"
     )]
     pub os_features: Option<Vec<String>>,
 
@@ -235,8 +233,6 @@ impl Validate for ImageConfiguration {
                 "config",
                 "rootfs",
                 "history",
-                "os_version",
-                "os_features",
             ],
         )?;
         self.created
@@ -348,16 +344,14 @@ pub struct Platform {
     #[serde(
         rename = "os.version",
         default,
-        skip_serializing_if = "Option::is_none",
-        alias = "os_version"
+        skip_serializing_if = "Option::is_none"
     )]
     pub os_version: Option<String>,
 
     #[serde(
         rename = "os.features",
         default,
-        skip_serializing_if = "Option::is_none",
-        alias = "os_features"
+        skip_serializing_if = "Option::is_none"
     )]
     pub os_features: Option<Vec<String>>,
 
@@ -371,15 +365,7 @@ impl Validate for Platform {
     fn validate(&self) -> Result<(), ValidationError> {
         crate::validation::extensions(
             &self.extensions,
-            &[
-                "architecture",
-                "os",
-                "os.version",
-                "os.features",
-                "variant",
-                "os_version",
-                "os_features",
-            ],
+            &["architecture", "os", "os.version", "os.features", "variant"],
         )?;
         self.architecture
             .validate()

@@ -1,16 +1,8 @@
-use std::io;
-
 use serde::{Deserialize, Serialize};
 
+use crate::{Error, Result};
+
 pub const MAX_MOUNTS: usize = 64;
-
-pub const CLIENT_PORT: u32 = 1032;
-
-pub const VERSION: u32 = crate::VERSION;
-
-pub const CONTROL_PORT: u32 = 1030;
-
-pub const DATA_PORT: u32 = 1031;
 
 pub const MAX_WORKSPACES: usize = 512;
 
@@ -259,13 +251,12 @@ pub struct Quota {
 }
 
 impl Quota {
-    pub fn validate(self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if !(64 * 1024..=256 * 1024 * 1024).contains(&self.bytes)
             || !self.bytes.is_multiple_of(4096)
             || !(16..=65536).contains(&self.inodes)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::Invalid(
                 "workspace quota requires 64 KiB to 256 MiB in whole 4 KiB blocks and 16 to 65536 inodes",
             ));
         }
@@ -273,7 +264,7 @@ impl Quota {
     }
 }
 
-pub fn validate_target(target: &str) -> io::Result<()> {
+pub fn validate_target(target: &str) -> Result<()> {
     let valid = target.strip_prefix("/workspaces/").is_some_and(|tail| {
         !tail.is_empty()
             && tail.split('/').count() <= 8
@@ -289,8 +280,7 @@ pub fn validate_target(target: &str) -> io::Result<()> {
             })
     });
     if !valid || target.len() > 1024 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::Invalid(
             "workspace target must be a normal path below /workspaces with at most eight components",
         ));
     }
