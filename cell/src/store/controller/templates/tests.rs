@@ -437,8 +437,8 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
         metadata.join("prepared.json"),
         crate::image::test_manifest("unopened.ext4", &"0".repeat(64), 1, "/bin/true"),
     )?;
-    worker.reserve_auxiliary(Some(crate::admission::Reservations {
-        memory_mib: crate::admission::host_memory()?.total_mib,
+    worker.reserve_auxiliary(Some(crate::worker::admission::Reservations {
+        memory_mib: crate::worker::admission::host_memory()?.total_mib,
         disk_bytes: 0,
     }));
     let launch = job.replicas.first().ok_or("missing replica")?.run_request;

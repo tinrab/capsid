@@ -1,4 +1,5 @@
 pub(crate) mod preparation;
+pub(crate) mod remote;
 pub(crate) mod transfer;
 
 use std::{
@@ -12,7 +13,6 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    admission::Reservations,
     disk::{Disk, DiskLease},
     domain::{
         AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId,
@@ -21,13 +21,13 @@ use crate::{
     error::{Error, Result},
     fault, host,
     host::{StateLayout, systemd},
-    remote_management::{Desired, Intent},
+    management::remote::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
     runtime::Channel,
     supervisor::{
         self, ProcessState, Purpose, RuntimeMode, Snapshot, StopIntent, SupervisorConfig,
     },
     versions,
-    worker::{DriverPaths, Worker},
+    worker::{DriverPaths, Worker, admission::Reservations},
 };
 
 fn staging_bytes(runtime: Option<&supervisor::ManagementRuntime>) -> u64 {
@@ -36,9 +36,6 @@ fn staging_bytes(runtime: Option<&supervisor::ManagementRuntime>) -> u64 {
             runtime.kernel.size_bytes + runtime.runtime.size_bytes
         })
 }
-
-const MAX_JOBS: usize = cell_protocol::copy::MAX_ACTIVE;
-const MEMORY_MIB: u32 = 256;
 
 pub(crate) enum Recovery {
     Release,
@@ -210,7 +207,7 @@ impl Jobs {
                         memory_mib: if job.terminated {
                             0
                         } else {
-                            crate::admission::reserved_memory_mib(&job.config.spec)?
+                            crate::worker::admission::reserved_memory_mib(&job.config.spec)?
                         },
                         disk_bytes: staging_bytes(runtime),
                     })

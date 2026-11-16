@@ -13,9 +13,9 @@ use crate::{
     },
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
     restart::Origin,
-    retention::HISTORY_CAPACITY,
     runs::{RunIntent, RunState},
     volume::{Volume, VolumeState},
+    worker::HISTORY_CAPACITY,
     workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
 

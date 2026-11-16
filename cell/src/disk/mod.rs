@@ -9,7 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) use formatter::{authorize_formatter, preparation_terminated, recover_formatter};
+pub use formatter::run as run_formatter;
+pub(crate) use formatter::{preparation_terminated, recover_formatter};
 use serde::{Deserialize, Serialize};
 
 use crate::{

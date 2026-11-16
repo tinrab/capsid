@@ -1,4 +1,4 @@
-mod admission;
+pub(crate) mod admission;
 mod intent;
 mod launch;
 mod reconcile;
@@ -19,10 +19,12 @@ use std::{
 
 pub use intent::IntentStore;
 pub use record::{CleanupState, WorkerRecord};
+pub(crate) use retention::{COLLECTION_BATCH, HISTORY_CAPACITY, admit_metadata};
 pub(crate) use runtime::{Authority, ManagementHandle, Runtime};
 
+use admission::{Reservations, SUPERVISOR_MEMORY_MIB, UploadBudget};
+
 use crate::{
-    admission::{Reservations, SUPERVISOR_MEMORY_MIB, UploadBudget},
     cluster,
     domain::{
         AttemptId, Instance, InstanceId, Isolation, NetworkId, PendingReason,
@@ -224,7 +226,7 @@ impl Worker {
     }
 
     pub(crate) fn inspect_node(&self) -> Result<Inspection> {
-        let memory = crate::admission::host_memory()?;
+        let memory = admission::host_memory()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
         Ok(Inspection {
             peer_network: self.peer_network,

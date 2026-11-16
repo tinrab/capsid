@@ -1,8 +1,8 @@
 use std::{ffi::OsString, io, path::Path, process::ExitCode};
 
 use cell::{
+    disk,
     domain::AttemptId,
-    formatter,
     host::{
         self, StateLayout,
         internal::{Invocation, Task},
@@ -22,7 +22,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<ExitCode> {
             attempt,
             staging,
             owner,
-        } => Ok(formatter::run(
+        } => Ok(disk::run_formatter(
             state_dir, instance, attempt, staging, owner,
         )?),
         Task::PrepareVolume { id } => volume_jobs::run_worker(state_dir, id),

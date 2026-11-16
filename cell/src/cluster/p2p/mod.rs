@@ -21,7 +21,6 @@ use super::{
     present, private_read,
 };
 use crate::{
-    admission::{self, Reservations},
     client::Attachment,
     domain::ClusterId,
     error::{Error, Result},
@@ -29,6 +28,7 @@ use crate::{
     netns::protection,
     node::{Destination, Ingress},
     versions,
+    worker::admission::{self, Reservations},
 };
 
 pub(crate) fn configured(root: &Path) -> Result<bool> {

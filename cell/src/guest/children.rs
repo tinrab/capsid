@@ -10,7 +10,7 @@ use crate::{
     cluster::attachments::{Broker, Operation, Target, result},
     domain::{AttemptId, Instance, RequestId},
     error::{Error, Result},
-    logs::local,
+    logs::{LogStream, local},
     store::ControllerStore,
     workload::{Workload, runtime::inspect},
 };
@@ -23,7 +23,7 @@ pub(crate) enum Attachment {
     Logs {
         target: Target,
         offset: u64,
-        serial: bool,
+        stream: LogStream,
     },
 
     Exec {
@@ -58,14 +58,14 @@ pub(crate) fn execute(
             name,
             replica,
             attempt,
-            serial,
+            stream,
             offset,
         } => {
             let instance = replica_instance(store, parent, name, *replica)?;
             let target = instance.id.to_string();
             let purpose = Purpose::Logs {
                 offset: *offset,
-                serial: *serial,
+                stream: *stream,
             };
             match select(store, root, &target, *attempt, purpose)? {
                 Selection::Complete { result } => {
@@ -75,11 +75,11 @@ pub(crate) fn execute(
                     return Ok(GuestReply::Attach(Box::new(Attachment::Logs {
                         target,
                         offset: *offset,
-                        serial: *serial,
+                        stream: *stream,
                     })));
                 }
                 Selection::Local { attempt, .. } => {
-                    logs(local(root, attempt, *offset, *serial)?, attempt)?
+                    logs(local(root, attempt, *offset, *stream)?, attempt)?
                 }
             }
         }
@@ -136,10 +136,10 @@ pub(crate) async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Resu
         Attachment::Logs {
             target,
             offset,
-            serial,
+            stream,
         } => {
             let attempt = target.attempt;
-            let reply = remote(broker, target, Operation::Logs { offset, serial }).await?;
+            let reply = remote(broker, target, Operation::Logs { offset, stream }).await?;
             logs(reply, attempt)
         }
         Attachment::Exec {

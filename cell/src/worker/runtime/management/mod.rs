@@ -15,9 +15,11 @@ use crate::{
     host,
     host::StateLayout,
     image,
-    management::{self, Jobs},
+    management::{
+        self, Jobs,
+        remote::{self as protocol, Desired, Intent, Observation, State},
+    },
     reason,
-    remote_management::{self as protocol, Desired, Intent, Observation, State},
     runtime::Channel,
     store::WorkerJournal,
     supervisor::ManagementRuntime,

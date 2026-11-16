@@ -2,17 +2,16 @@ use std::{io, path::Path};
 
 use super::{Replica, UpdatePhase, UpdateStrategy, Workload};
 use crate::{
-    admission::Footprint,
     domain::{DesiredState, ObservedState, OperationKind, RequestId},
     error::Error,
     fault, host,
     host::StateLayout,
-    logs::RetainedLog,
+    logs::{LogStream, RetainedLog},
     management::Jobs,
     reason,
     runs::RunState,
     store::{ControllerStore, StoreError},
-    worker::Worker,
+    worker::{Worker, admission::Footprint},
 };
 
 pub(crate) fn remove_launch(
@@ -53,8 +52,8 @@ pub(crate) fn remove_launch(
                 store.capture_service_completion(
                     instance.id,
                     instance.attempt,
-                    &read("application-log.json")?,
-                    &read("serial-log.json")?,
+                    &read(LogStream::Application.file_name())?,
+                    &read(LogStream::Serial.file_name())?,
                 )?;
                 store.service_request(instance.id, remove, OperationKind::Remove)?;
             }

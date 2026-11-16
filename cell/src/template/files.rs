@@ -10,7 +10,6 @@ use sha2::{Digest as _, Sha256};
 
 use super::{DISK_HEADROOM, Manifest, Template};
 use crate::{
-    admission::Reservations,
     checkpoint::{Artifact, open_file},
     disk::{Disk, DiskLease},
     domain::{InstanceSpec, RunSpec, TemplateId},
@@ -20,6 +19,7 @@ use crate::{
     storage::ArtifactCache,
     store::ControllerStore,
     versions,
+    worker::admission::Reservations,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);

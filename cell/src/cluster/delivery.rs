@@ -18,9 +18,9 @@ use crate::{
     domain::{AttemptId, DesiredState, InstanceId, TransferId},
     error::{Error, Result},
     host::{self, StateLayout},
+    management::remote::Desired,
     private_network::Network,
     reason,
-    remote_management::Desired,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::WorkerJournal,
 };

@@ -3,7 +3,6 @@ use std::{io, path::Path};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    admission::Footprint,
     cluster::{self, private_services},
     domain::{
         InstanceId, InstanceSpec, NamedCreation, NodeId, PreparationId, PullPolicy, RequestId,
@@ -19,7 +18,7 @@ use crate::{
     storage::ArtifactCache,
     store::{ControllerStore, Creation, NewInstance, StoreError},
     template::files,
-    worker::Worker,
+    worker::{Worker, admission::Footprint},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

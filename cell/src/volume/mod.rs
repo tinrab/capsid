@@ -1,3 +1,5 @@
+pub(crate) mod remote;
+
 use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};

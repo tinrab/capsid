@@ -3,7 +3,7 @@ use rusqlite::params;
 use super::{ControllerStore, StoreError, put_instance, records};
 use crate::{
     domain::{Attempt, AttemptId, Instance, InstanceId, Operation},
-    retention::{COLLECTION_BATCH, HISTORY_CAPACITY},
+    worker::{COLLECTION_BATCH, HISTORY_CAPACITY},
 };
 
 const REMOTE_CANDIDATES: &str = "

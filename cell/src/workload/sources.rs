@@ -2,7 +2,6 @@ use std::{collections::BTreeMap, io, path::Path};
 
 use super::{Acquisition, AcquisitionState, Lifecycle, Revision};
 use crate::{
-    admission::Footprint,
     cluster,
     domain::{NamedCreation, PullPolicy, RequestId, RevisionId, VolumeMountRequest},
     error::Error,
@@ -17,7 +16,7 @@ use crate::{
     storage::ArtifactCache,
     store::{ControllerStore, Creation, NewInstance, StoreError},
     template::files,
-    worker::Worker,
+    worker::{Worker, admission::Footprint},
 };
 
 pub(crate) fn select_template(

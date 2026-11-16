@@ -2,12 +2,12 @@ use std::collections::HashSet;
 
 use super::{ControllerStore, StoreError, management_reservations, records, reservations};
 use crate::{
-    admission::Reservations,
     domain::{ClusterId, NodeId, ObservedState},
     node::Inspection,
-    remote_volumes::{self as protocol, Report, Snapshot},
     store::worker::volumes::compatible,
     versions,
+    volume::remote::{self as protocol, Report, Snapshot},
+    worker::admission::Reservations,
 };
 
 const PENDING_ON_WORKER: &str = "

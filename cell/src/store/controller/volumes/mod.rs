@@ -8,9 +8,9 @@ use super::{
     receipts, records, resolve_mounts,
 };
 use crate::{
-    admission::Reservations,
     domain::NodeId,
     volume::{Volume, VolumeState},
+    worker::admission::Reservations,
 };
 
 const PENDING_RECORDS_ON_WORKER: &str =

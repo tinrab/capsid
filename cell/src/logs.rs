@@ -13,8 +13,10 @@ pub const LOG_CAPACITY: usize = cell_protocol::LOG_RETENTION_BYTES;
 
 pub const COMPLETION_RETENTION: usize = 128;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LogStream {
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogStream {
+    #[default]
     Application,
 
     Serial,
@@ -26,6 +28,13 @@ impl LogStream {
             Self::Serial
         } else {
             Self::Application
+        }
+    }
+
+    pub(crate) fn file_name(self) -> &'static str {
+        match self {
+            Self::Application => "application-log.json",
+            Self::Serial => "serial-log.json",
         }
     }
 }
@@ -93,14 +102,9 @@ pub(crate) fn local(
     root: &Path,
     attempt: AttemptId,
     offset: u64,
-    serial: bool,
+    stream: LogStream,
 ) -> Result<GuestResult> {
-    let name = if serial {
-        "serial-log.json"
-    } else {
-        "application-log.json"
-    };
-    let path = root.attempt(attempt).join(name);
+    let path = root.attempt(attempt).join(stream.file_name());
     let log = match host::read_json::<RetainedLog>(&path) {
         Ok(log) => log,
         Err(error) if error.kind() == io::ErrorKind::NotFound => RetainedLog::default(),

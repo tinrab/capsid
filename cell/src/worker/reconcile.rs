@@ -14,7 +14,7 @@ use crate::{
     error::{Category, Error, Result},
     fault, host,
     host::{AttemptDir, StateLayout, systemd},
-    logs::RetainedLog,
+    logs::{LogStream, RetainedLog},
     netns,
     supervisor::{ProcessState, RuntimeMode, Snapshot, StopIntent, SupervisorConfig},
     versions,
@@ -397,8 +397,8 @@ impl Worker {
                 log.validate()?;
                 Ok(log)
             };
-            let application = read("application-log.json")?;
-            let serial = read("serial-log.json")?;
+            let application = read(LogStream::Application.file_name())?;
+            let serial = read(LogStream::Serial.file_name())?;
             fault::point(&self.root, "worker_auto_remove", instance.attempt)?;
             if store.complete(instance.id, instance.attempt, &application, &serial)? {
                 fault::point(&self.root, "worker_auto_remove_committed", instance.attempt)?;

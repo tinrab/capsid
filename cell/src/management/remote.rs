@@ -6,7 +6,7 @@ use crate::{
     reason,
 };
 
-pub const CAPACITY: usize = cell_protocol::copy::MAX_ACTIVE;
+pub const MAX_JOBS: usize = cell_protocol::copy::MAX_ACTIVE;
 
 pub const MEMORY_MIB: u32 = 256;
 

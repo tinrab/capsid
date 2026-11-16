@@ -4,7 +4,6 @@ use tokio::sync::oneshot;
 
 use super::{CopyRequest, CreateRequest, InstanceRequest, RunRequest, secrets};
 use crate::{
-    admission::UploadAllocation,
     autoscale::queue::Report,
     domain::{
         AttemptId, EgressGrantId, IdempotentRequest, JobRunId, NodeId, OperationId, OperationKind,
@@ -24,6 +23,7 @@ use crate::{
     private_network::ConnectRequest,
     pruning::PruneRequest,
     pull::PullRequest,
+    worker::admission::UploadAllocation,
     workload::{DeployRequest, RollbackRequest, ScaleRequest},
     workspace::{AttachRequest, DetachRequest, data::Source},
 };

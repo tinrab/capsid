@@ -32,9 +32,10 @@ use crate::{
     },
     error::{Error, Result},
     host,
+    logs::LogStream,
+    management::remote::Desired,
     net::read_frame,
     node::{Capability, Inspection},
-    remote_management::Desired,
     store::ControllerStore,
 };
 
@@ -86,7 +87,7 @@ pub(crate) enum Operation {
     },
     Logs {
         offset: u64,
-        serial: bool,
+        stream: LogStream,
     },
     Attach {
         exec_id: String,

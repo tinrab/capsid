@@ -1,7 +1,6 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("Cell builds for Linux only");
 
-mod admission;
 pub mod api;
 pub mod autoscale;
 pub mod checkpoint;
@@ -17,7 +16,6 @@ pub mod error;
 pub mod execution;
 pub mod failure;
 mod fault;
-pub mod formatter;
 pub mod guest;
 pub mod host;
 pub mod image;
@@ -38,10 +36,7 @@ pub mod publication;
 pub mod pull;
 pub mod reason;
 pub mod recovery;
-pub mod remote_management;
-mod remote_volumes;
 pub mod restart;
-pub mod retention;
 pub mod runs;
 pub mod runtime;
 pub mod secrets;

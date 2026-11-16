@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::Connection;
 
 use crate::{
-    admission::Footprint,
     domain::{
         Instance, InstanceId, InstanceSpec, Isolation, NodeId, ObservedState, RequestId, Runtime,
         WorkloadId,
@@ -12,6 +11,7 @@ use crate::{
     image::ARCHITECTURE,
     node::{Capability, Inspection},
     store::{StoreError, drain, failure, job_groups, workloads},
+    worker::admission::Footprint,
 };
 
 pub(crate) struct Candidate {
@@ -227,7 +227,7 @@ fn select_for<'a>(
 
         // Available disk already excludes allocated backing. Charging complete
         // allocations again is conservative while reports contain no per-file usage.
-        let reservations = crate::admission::Reservations {
+        let reservations = crate::worker::admission::Reservations {
             memory_mib: ram,
             disk_bytes: disk,
         };
@@ -235,7 +235,7 @@ fn select_for<'a>(
             || cpu > capacity.logical_cpus as u64
             || gpus > capacity.gpus
             || !reservations.fits_memory(capacity.memory_total_mib, 0)
-            || !crate::admission::Reservations::default()
+            || !crate::worker::admission::Reservations::default()
                 .fits_memory(capacity.memory_available_mib, memory(spec))
             || !reservations.fits_disk(capacity.storage_available_bytes, 0)
         {

@@ -9,7 +9,6 @@ use serde_json::Value;
 
 use super::{Action, Message, PoolAction, egress, pools};
 use crate::{
-    admission::Reservations,
     api::{
         attachments::select,
         control::{dispatch, refresh_admission},
@@ -27,7 +26,7 @@ use crate::{
     secrets::HostKey,
     store::{ControllerStore, StoreError},
     template, volume_jobs,
-    worker::Worker,
+    worker::{Worker, admission::Reservations},
     workload, workspace,
 };
 

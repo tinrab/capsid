@@ -1,3 +1,5 @@
+mod capacity;
+
 use std::{
     fs::File,
     ops::{Add, AddAssign},

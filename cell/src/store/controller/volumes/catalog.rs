@@ -7,8 +7,7 @@ use super::{
 };
 use crate::{
     domain::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, VolumeMount, VolumeMountRequest},
-    remote_volumes::CAPACITY,
-    volume::{Volume, VolumeSpec, VolumeState},
+    volume::{Volume, VolumeSpec, VolumeState, remote::CAPACITY},
 };
 
 #[derive(serde::Serialize, serde::Deserialize)]

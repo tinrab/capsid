@@ -20,7 +20,6 @@ use serde_json::Value;
 
 use super::Action;
 use crate::{
-    admission::Reservations,
     domain::{Instance, PublishedPort, RequestId},
     error::{Error, Result},
     host,
@@ -32,7 +31,7 @@ use crate::{
     store::{ControllerStore, PoolAccess},
     template::files,
     volume_jobs,
-    worker::Worker,
+    worker::{Worker, admission::Reservations},
 };
 
 fn remote_attachment_guard(instance: &Instance) -> Result<()> {

@@ -19,6 +19,7 @@ use crate::{
         AppendRequest, LeaseRequest, LeaseToken, LedgerOperation, LedgerReply, MAX_ENTRY_BYTES,
         MAX_READ_ENTRIES, MAX_READ_WAIT, MAX_SNAPSHOT_BYTES, Query, SnapshotRequest,
     },
+    logs::LogStream,
     workload::Spec,
 };
 
@@ -86,7 +87,9 @@ pub(crate) async fn route(context: &Context, request: Request<Incoming>) -> Resu
                 name: (*name).to_owned(),
                 replica: replica(&query)?,
                 attempt: attempt(&query)?,
-                serial: query.get("serial").is_some_and(|value| value == "true"),
+                stream: LogStream::selected(
+                    query.get("serial").is_some_and(|value| value == "true"),
+                ),
                 offset: number(&query, "offset")?.unwrap_or(0),
             };
             // Follow: wait for output past `offset`, polling the child's VM gently.

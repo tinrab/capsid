@@ -5,10 +5,8 @@ use crate::{
     cluster::sessions::Session,
     domain::{ClusterId, RequestId},
     host::StateLayout,
-    remote_volumes as protocol,
-    remote_volumes::Snapshot,
     store::WorkerJournal,
-    volume::{VolumeSpec, VolumeState},
+    volume::{VolumeSpec, VolumeState, remote as protocol, remote::Snapshot},
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;

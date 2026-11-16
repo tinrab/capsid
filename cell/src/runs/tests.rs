@@ -1,13 +1,12 @@
 use super::*;
 use crate::{
-    admission::Reservations,
     domain::{InstanceSpec, ObservedState, OperationKind},
     host::StateLayout,
     runtime::Firecracker,
     supervisor::RuntimeMode,
     template::{CreateRequest, Manifest, State},
     versions,
-    worker::{DriverPaths, WorkerConfig},
+    worker::{DriverPaths, WorkerConfig, admission::Reservations},
 };
 
 fn prepared_metadata(root: &Path, image: &str) -> io::Result<()> {
@@ -79,7 +78,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             [id.to_string()],
         )?;
         worker.reserve_auxiliary(Some(Reservations {
-            memory_mib: crate::admission::host_memory()?.total_mib,
+            memory_mib: crate::worker::admission::host_memory()?.total_mib,
             disk_bytes: 0,
         }));
         let request = RequestId::new();
@@ -170,7 +169,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             worker
                 .reservations(&store.list_instances()?, None)?
                 .memory_mib,
-            crate::admission::reserved_memory_mib(&created.instance.spec)?
+            crate::worker::admission::reserved_memory_mib(&created.instance.spec)?
         );
         assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
     }
@@ -260,7 +259,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
     )?;
     // Charge all host RAM to another accepted owner. No large VM is started.
     worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: crate::admission::host_memory()?.total_mib,
+        memory_mib: crate::worker::admission::host_memory()?.total_mib,
         disk_bytes: 0,
     }));
     poll(root.as_path(), &mut worker, &mut store, &images, &mut pulls)?;

@@ -24,13 +24,13 @@ use crate::{
     error::{Error, Result},
     execution::{Delivery, Observation, Receipt},
     guest, host, image,
+    management::remote::Desired,
     node::{Capability, Inspection},
     placement::{self, Candidate},
     private_network::Network,
-    remote_management::Desired,
-    remote_volumes::{self, Report, Snapshot},
     secrets::{self, HostKey},
     store::{ControllerStore, ManagementLease, StoreError},
+    volume::remote::{self, Report, Snapshot},
     workspace::data::{self, Source},
 };
 
@@ -551,7 +551,7 @@ fn volume_snapshot(
     let snapshot = store.volume_snapshot(identity.info.id, node)?;
     store.observe_volumes(&snapshot, facts)?;
     let snapshot = store.volume_snapshot(identity.info.id, node)?;
-    let current = remote_volumes::digest(&snapshot)?;
+    let current = remote::digest(&snapshot)?;
     Ok((facts.digest.as_deref() != Some(current.as_str())).then_some(snapshot))
 }
 

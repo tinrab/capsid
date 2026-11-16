@@ -6,7 +6,7 @@ use crate::{
     domain::{AgentTag, Attempt, AttemptId, ClusterId, Instance, NodeId},
     error::Result,
     logs::RetainedLog,
-    remote_management::Intent,
+    management::remote::Intent,
     worker::WorkerRecord,
 };
 
@@ -74,7 +74,7 @@ pub struct Completion {
 #[serde(deny_unknown_fields)]
 pub struct Observation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub management: Vec<crate::remote_management::Observation>,
+    pub management: Vec<crate::management::remote::Observation>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collected: Vec<WorkerRecord>,

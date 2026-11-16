@@ -23,9 +23,9 @@ use crate::{
     error::{Category, Error, Result},
     host::{self, StateLayout},
     logs::RetainedLog,
+    management::remote::{self, Desired},
     net::{self, write_frame},
     reason,
-    remote_management::{self, Desired},
     runtime::Channel,
     store::WorkerJournal,
     supervisor::{Snapshot, SupervisorConfig},
@@ -198,7 +198,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> Result<
             .ok_or_else(|| Error::denied("management attachment has no accepted grant"))?;
         if intent.instance != instance.id
             || intent.request.to_string() != *request_id
-            || intent.action_digest != remote_management::action_digest(action)?
+            || intent.action_digest != remote::action_digest(action)?
             || intent.desired != Desired::Open
             || host::unix_millis()? >= intent.expires_ms
         {
@@ -229,15 +229,10 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> Result<
     }
 
     let directory = root.attempt(ticket.target.attempt);
-    if let Operation::Logs { offset, serial } = ticket.operation {
-        let name = if serial {
-            "serial-log.json"
-        } else {
-            "application-log.json"
-        };
+    if let Operation::Logs { offset, stream } = ticket.operation {
         // An attempt that has not started its application has no output yet.
-        let log =
-            host::read_json_optional::<RetainedLog>(&directory.join(name))?.unwrap_or_default();
+        let log = host::read_json_optional::<RetainedLog>(&directory.join(stream.file_name()))?
+            .unwrap_or_default();
         log.validate()?;
         let mut bytes = Vec::new();
         cell_protocol::write_frame(&mut bytes, &log.chunk(offset))?;

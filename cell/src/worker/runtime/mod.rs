@@ -13,7 +13,6 @@ pub(crate) use management::Handle as ManagementHandle;
 
 use super::{IntentStore, Worker};
 use crate::{
-    admission::Reservations,
     domain::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState},
     egress::grants::{Handle, Scope},
     error::{Error, Result},
@@ -23,7 +22,7 @@ use crate::{
     secrets::{HostKey, LaunchEnvironment},
     store::WorkerJournal,
     volume_jobs::{self, Jobs},
-    worker::WorkerRecord,
+    worker::{WorkerRecord, admission::Reservations},
 };
 
 #[derive(Clone, Default)]

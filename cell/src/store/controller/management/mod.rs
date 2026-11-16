@@ -5,10 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, Resource, StoreError, records};
 use crate::{
-    admission::Reservations,
     domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId},
+    management::remote::{self as protocol, Desired, Intent, Observation, State},
     node::{Capability, Inspection},
-    remote_management::{self as protocol, Desired, Intent, Observation, State},
+    worker::admission::Reservations,
 };
 
 const LEASES: &str = "
@@ -110,7 +110,7 @@ pub(crate) fn validate_observations(
     command: NonZeroU64,
     incoming: &[Observation],
 ) -> Result<Vec<Lease>, StoreError> {
-    if incoming.len() > protocol::CAPACITY {
+    if incoming.len() > protocol::MAX_JOBS {
         return Err(StoreError::Conflict(
             "too many management observations".into(),
         ));
@@ -338,7 +338,7 @@ impl ControllerStore {
             }
         }
 
-        if existing.iter().filter(|lease| lease.node == node).count() >= protocol::CAPACITY {
+        if existing.iter().filter(|lease| lease.node == node).count() >= protocol::MAX_JOBS {
             return Err(StoreError::Busy("worker management capacity is full"));
         }
 

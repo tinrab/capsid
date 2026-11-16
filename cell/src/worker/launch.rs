@@ -319,7 +319,7 @@ impl Worker {
                 .arg(format!("--unit={}", systemd::unit_name(attempt)))
                 .arg(format!(
                     "--property=MemoryMax={}M",
-                    crate::admission::reserved_memory_mib(spec)?
+                    super::admission::reserved_memory_mib(spec)?
                 ))
                 .arg(format!(
                     "--property=CPUQuota={}%",

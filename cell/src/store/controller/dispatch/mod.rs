@@ -13,10 +13,9 @@ use crate::{
     execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
     image::valid_content_id,
     logs::LogStream,
-    remote_management::Intent,
-    retention::COLLECTION_BATCH,
+    management::remote::Intent,
     versions,
-    worker::{CleanupState, WorkerRecord},
+    worker::{COLLECTION_BATCH, CleanupState, WorkerRecord},
 };
 
 const REFERENCED_IMAGES: &str = "

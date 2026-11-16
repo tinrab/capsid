@@ -7,7 +7,7 @@ use super::{StoreError, Transactions, WorkerJournal};
 use crate::{
     domain::{AttemptId, DesiredState, Instance, InstanceId, ObservedState},
     execution::Command,
-    remote_management::{self as protocol, Intent, Observation, State},
+    management::remote::{self as protocol, Intent, Observation, State},
     store::{Resource, records},
     worker::{CleanupState, WorkerRecord},
 };
@@ -103,7 +103,7 @@ pub(crate) fn worker_observations(
 pub(crate) fn accept(connection: &Connection, command: &Command) -> Result<(), StoreError> {
     let parent = &command.instance;
     let previous = locals(connection, Some(parent.id))?;
-    if command.management.len() > protocol::CAPACITY {
+    if command.management.len() > protocol::MAX_JOBS {
         return Err(StoreError::invalid("too many management intents"));
     }
 
@@ -214,7 +214,7 @@ fn check_capacity(
         .len()
         .saturating_sub(dropped)
         .saturating_add(added)
-        > protocol::CAPACITY
+        > protocol::MAX_JOBS
     {
         return Err(StoreError::Busy("worker management capacity is full"));
     }

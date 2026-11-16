@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    admission::Reservations,
     client::transport,
     domain::{Instance, PendingReason, PreparationId, RequestId, Runtime, TransferId},
     error::Category,
@@ -31,7 +30,7 @@ use crate::{
     secrets::HostKey,
     storage::{ArtifactCache, ObjectSpec, Writer, WriterKind},
     store::{self, ControllerStore, Database},
-    worker::Worker,
+    worker::{Worker, admission::Reservations},
 };
 
 const PLAN_LIMIT: u64 = 40 * 1024 * 1024;

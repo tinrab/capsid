@@ -38,7 +38,7 @@ async fn queued(
                 target,
                 Operation::Logs {
                     offset: 0,
-                    serial: false,
+                    stream: LogStream::Application,
                 },
             )
             .await
@@ -343,7 +343,7 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
                 one.clone(),
                 Operation::Logs {
                     offset: 0,
-                    serial: false
+                    stream: LogStream::Application
                 }
             )
             .await
@@ -383,7 +383,7 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
                 one,
                 Operation::Logs {
                     offset: 0,
-                    serial: false
+                    stream: LogStream::Application
                 }
             )
             .await
@@ -500,7 +500,7 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
             target(),
             Operation::Logs {
                 offset: 0,
-                serial: false,
+                stream: LogStream::Application,
             },
         )
         .await

@@ -12,7 +12,6 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    admission::Reservations,
     disk::{Disk, DiskClaims, DiskLease},
     domain::{AttemptId, ObservedState, ProcessIdentity, Runtime, VolumeId},
     error::Category,
@@ -23,6 +22,7 @@ use crate::{
     store::{ControllerStore, WorkerJournal},
     supervisor::RuntimeMode,
     volume::{Filesystem, Volume, VolumeSpec, VolumeState},
+    worker::admission::Reservations,
 };
 
 pub(crate) trait Catalogue {

@@ -7,12 +7,11 @@ use crate::{
         OperationKind, RequestId, Resources,
     },
     execution::{Command, Delivery},
-    retention::HISTORY_CAPACITY,
     runtime::Firecracker,
     store::WorkerJournal,
     supervisor::RuntimeMode,
     versions,
-    worker::{CleanupState, DriverPaths, Worker, WorkerConfig, WorkerRecord},
+    worker::{CleanupState, DriverPaths, HISTORY_CAPACITY, Worker, WorkerConfig, WorkerRecord},
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;

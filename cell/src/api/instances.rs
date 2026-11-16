@@ -22,8 +22,9 @@ use crate::{
     domain::{AttemptId, OperationId, OperationKind, RequestId},
     error::{Error, Result},
     host,
+    logs::LogStream,
     publication::routing::MAX_ROUTED_ATTEMPTS,
-    retention::HISTORY_CAPACITY,
+    worker::HISTORY_CAPACITY,
 };
 
 pub(crate) async fn health(State(state): State<ApiState>) -> Json<Value> {
@@ -662,7 +663,7 @@ pub(crate) async fn logs(
             query.attempt,
             Purpose::Logs {
                 offset: query.offset,
-                serial: query.serial,
+                stream: LogStream::selected(query.serial),
             },
         )
         .await?
@@ -683,7 +684,7 @@ pub(crate) async fn logs(
                         target,
                         Operation::Logs {
                             offset: query.offset,
-                            serial: query.serial,
+                            stream: LogStream::selected(query.serial),
                         },
                         Box::new(()),
                     )
@@ -698,7 +699,7 @@ pub(crate) async fn logs(
                     target,
                     Operation::Logs {
                         offset: query.offset,
-                        serial: query.serial,
+                        stream: LogStream::selected(query.serial),
                     },
                 )
                 .await?;
@@ -713,7 +714,12 @@ pub(crate) async fn logs(
         Selection::Local { attempt, .. } => {
             let root = Arc::clone(&state.root);
             let result = tokio::task::spawn_blocking(move || {
-                crate::logs::local(&root, attempt, query.offset, query.serial)
+                crate::logs::local(
+                    &root,
+                    attempt,
+                    query.offset,
+                    LogStream::selected(query.serial),
+                )
             })
             .await??;
             Ok(Json(serde_json::to_value(result)?).into_response())

@@ -2,9 +2,7 @@ use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
 
 use rustix::fs::MetadataExt;
 
-use super::Worker;
 use crate::{
-    admission::{self, Footprint, Reservations, UploadAllocation, reserved_memory_mib},
     cluster::{self, egress_authority::MEMORY_MIB},
     domain::{
         Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
@@ -15,8 +13,11 @@ use crate::{
     host::StateLayout,
     netns::protection,
     pull::ACQUISITION_RESERVATION,
-    restart, retention,
-    worker::{CleanupState, WorkerRecord},
+    restart,
+    worker::{
+        CleanupState, Worker, WorkerRecord,
+        admission::{self, Footprint, Reservations, UploadAllocation, reserved_memory_mib},
+    },
 };
 
 impl Worker {
@@ -137,7 +138,7 @@ impl Worker {
         footprint: Footprint<'_>,
         all: &[Instance],
     ) -> Result<()> {
-        retention::admit_metadata(&self.root)?;
+        crate::worker::admit_metadata(&self.root)?;
         self.admit_cpus(footprint.resources, all, None)?;
         self.admit_gpus(footprint.resources, all, None)?;
         self.admit_capacity(
@@ -419,7 +420,7 @@ impl Worker {
     }
 
     pub(crate) fn admit_restart(&self, instance: &Instance, all: &[Instance]) -> Result<()> {
-        retention::admit_metadata(&self.root)?;
+        crate::worker::admit_metadata(&self.root)?;
         fault::restart_capacity(&self.root, instance.attempt)?;
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
         self.admit_resources(

@@ -32,7 +32,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    admission::Reservations,
     domain::{AttemptId, PreparationId, RequestId, Runtime},
     error::Error,
     host::{
@@ -44,7 +43,7 @@ use crate::{
     pull,
     store::{self, Database},
     supervisor::{self, ProcessState, RuntimeMode},
-    worker::{CleanupState, DriverPaths},
+    worker::{CleanupState, DriverPaths, admission::Reservations},
 };
 
 const BUILDER_GUEST_MIB: u64 = 1024;
@@ -975,10 +974,10 @@ fn admitted(
     builders: Reservations,
     config: &Config,
 ) -> io::Result<bool> {
-    let crate::admission::HostMemory {
+    let crate::worker::admission::HostMemory {
         total_mib: total_memory,
         available_mib: available_memory,
-    } = crate::admission::host_memory()?;
+    } = crate::worker::admission::host_memory()?;
     let disk = rustix::fs::statvfs(root)?;
     Ok(
         (shared + builders).fits_memory(total_memory, BUILDER_MEMORY_MIB)

@@ -16,14 +16,17 @@ use crate::{
     domain::{AttemptId, DesiredState, ObservedState, OperationKind, TransferId},
     error::{Error, Result},
     host::{self, StateLayout},
-    management::preparation,
+    management::{
+        preparation,
+        remote::{Desired, Request},
+    },
     node::Capability,
-    remote_management::{Desired, Request},
-    retention, runs,
+    runs,
     runtime::Channel,
     storage::ArtifactCache,
     store::{NewInstance, Placement},
     supervisor::SupervisorConfig,
+    worker,
 };
 
 pub(crate) fn dispatch(action: InstanceAction, owners: Owners<'_>) -> Result<Value> {
@@ -284,7 +287,7 @@ fn start(
         &instance.spec.secret_environment,
         &instance.spec.environment,
     )?;
-    retention::admit_metadata(root)?;
+    worker::admit_metadata(root)?;
     encode(StartReply::Accepted {
         operation: store.request_operation(
             instance.id,

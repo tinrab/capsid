@@ -268,7 +268,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     );
     worker.report.capacity.storage_available_bytes = 560 * 1024 * 1024;
     assert!(
-        crate::admission::Reservations {
+        crate::worker::admission::Reservations {
             memory_mib: 0,
             disk_bytes: 32 * 1024 * 1024
         }

@@ -8,9 +8,8 @@ use crate::{
     domain::{Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState},
     execution::{self, Completion, Delivery, Observation, Receipt},
     logs::RetainedLog,
-    retention::{COLLECTION_BATCH, HISTORY_CAPACITY},
     versions,
-    worker::{CleanupState, WorkerRecord},
+    worker::{COLLECTION_BATCH, CleanupState, HISTORY_CAPACITY, WorkerRecord},
 };
 
 const PROJECTION_TABLES: &str = "

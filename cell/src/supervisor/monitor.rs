@@ -15,7 +15,7 @@ use crate::{
     domain::{ObservedState, StartupStage},
     error::{Error, Result},
     fault, host,
-    logs::RetainedLog,
+    logs::{LogStream, RetainedLog},
     netns::NetworkLease,
     pool::{Deadline, runtime::DEADLINE_FILE},
     publication::TcpPorts,
@@ -545,7 +545,7 @@ pub(crate) fn supervise(
             // after durable publication; changed output and exit facts still
             // have to reach storage before acknowledging the guest.
             if persisted_log_end != Some(logs.end) {
-                host::atomic_json(&directory.join("application-log.json"), &logs)?;
+                host::atomic_json(&directory.join(LogStream::Application.file_name()), &logs)?;
                 persisted_log_end = Some(logs.end);
             }
 

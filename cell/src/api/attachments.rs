@@ -57,7 +57,7 @@ pub(crate) fn check_expected(
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Purpose {
-    Logs { offset: u64, serial: bool },
+    Logs { offset: u64, stream: LogStream },
 
     Command,
 }
@@ -72,8 +72,8 @@ pub(crate) fn select(
     let instance = store.find_instance(target)?;
     store.pool_access(instance.id, PoolAccess::Lease(&host::boot_time()?))?;
     match purpose {
-        Purpose::Logs { offset, serial } => {
-            select_logs(store, root, &instance, attempt, offset, serial)
+        Purpose::Logs { offset, stream } => {
+            select_logs(store, root, &instance, attempt, offset, stream)
         }
         Purpose::Command => select_command(store, root, &instance, attempt),
     }
@@ -85,12 +85,11 @@ fn select_logs(
     instance: &Instance,
     attempt: Option<AttemptId>,
     offset: u64,
-    serial: bool,
+    stream: LogStream,
 ) -> Result<Selection, Error> {
     let attempt = attempt.unwrap_or(instance.attempt);
     if instance.worker.is_some()
-        && let Some(log) =
-            store.get_remote_completion_log(instance.id, attempt, LogStream::selected(serial))?
+        && let Some(log) = store.get_remote_completion_log(instance.id, attempt, stream)?
     {
         return Ok(Selection::Complete {
             result: log.chunk(offset),
@@ -102,7 +101,7 @@ fn select_logs(
         .completion
         .as_ref()
         .is_some_and(|c| c.attempt.id == attempt)
-        && let Some(log) = store.get_completion_log(instance.id, LogStream::selected(serial))?
+        && let Some(log) = store.get_completion_log(instance.id, stream)?
     {
         return Ok(Selection::Complete {
             result: log.chunk(offset),

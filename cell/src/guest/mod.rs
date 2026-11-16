@@ -12,6 +12,7 @@ use crate::{
     egress::gateway::proxy_address,
     error::{Error, Result},
     ledger::{Commits, LedgerOperation, LedgerReply},
+    logs::LogStream,
     store::ControllerStore,
     workload::Spec,
 };
@@ -89,7 +90,7 @@ pub enum ChildOperation {
         attempt: Option<AttemptId>,
 
         #[serde(default)]
-        serial: bool,
+        stream: LogStream,
 
         #[serde(default)]
         offset: u64,

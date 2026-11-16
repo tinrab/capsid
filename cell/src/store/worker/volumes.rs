@@ -5,10 +5,12 @@ use rusqlite::{Connection, params};
 use super::{StoreError, Transactions, WorkerJournal, agent, node};
 use crate::{
     domain::{DesiredState, Instance, NodeId, VolumeId},
-    remote_volumes::{self as protocol, Report, Snapshot},
     store::records,
     versions,
-    volume::{Volume, VolumeState},
+    volume::{
+        Volume, VolumeState,
+        remote::{self as protocol, Report, Snapshot},
+    },
 };
 
 const UPSERT_WORKER_VOLUME: &str = "

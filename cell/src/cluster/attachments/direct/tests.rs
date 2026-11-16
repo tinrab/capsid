@@ -11,6 +11,7 @@ use crate::{
     cluster::{Enrollment, Role, attachments::reporting, registry::Registry},
     domain::{AgentId, AgentTag, AttemptId, InstanceId},
     error::{self, Category},
+    logs::LogStream,
     net::{read_frame, write_frame},
     node::{Capability, Destination},
     testing::Result,
@@ -367,7 +368,7 @@ async fn test_direct_and_controller_channels_share_one_global_and_per_worker_cap
                 },
                 Operation::Logs {
                     offset: 0,
-                    serial: false
+                    stream: LogStream::Application
                 }
             )
             .await

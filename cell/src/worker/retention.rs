@@ -1,4 +1,4 @@
-use std::{fs, io};
+use std::{fs, io, path::Path};
 
 use super::Worker;
 use crate::{
@@ -12,6 +12,24 @@ use crate::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
+
+pub(crate) const HISTORY_CAPACITY: usize = 16;
+
+pub(crate) const COLLECTION_BATCH: usize = 8;
+
+pub(crate) const METADATA_HEADROOM: u64 = 16 * 1024 * 1024;
+
+pub(crate) fn admit_metadata(root: &Path) -> Result<()> {
+    for name in ["controller.db", "worker.db"] {
+        let space = rustix::fs::statvfs(root.join(name).as_path())?;
+        if space.f_bavail.saturating_mul(space.f_frsize) < METADATA_HEADROOM {
+            return Err(Error::busy(
+                "insufficient metadata disk headroom; free storage before starting another attempt",
+            ));
+        }
+    }
+    Ok(())
+}
 
 impl Worker {
     pub(crate) fn collect_history(&mut self, store: &mut ControllerStore) -> Result<()> {
@@ -160,7 +178,7 @@ mod tests {
         let first = store
             .create_instance(NewInstance::new(RequestId::new(), spec))?
             .instance;
-        for _ in 0..crate::retention::HISTORY_CAPACITY {
+        for _ in 0..HISTORY_CAPACITY {
             let value = store.find_instance("history")?;
             store.observe_instance(
                 value.id,

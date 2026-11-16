@@ -27,6 +27,7 @@ use crate::{
     fault, host,
     host::StateLayout,
     image,
+    logs::LogStream,
     netns::{NetworkLease, NetworkOptions, NetworkPlan, Uplink},
     preparation::assets::Asset,
     publication::TcpPorts,
@@ -519,7 +520,11 @@ pub fn run(state: &Path, attempt: AttemptId) -> Result<()> {
                 .stderr
                 .take()
                 .ok_or_else(|| Error::internal("missing VMM stderr"))?;
-            Some(capture(stdout, stderr, directory.join("serial-log.json")))
+            Some(capture(
+                stdout,
+                stderr,
+                directory.join(LogStream::Serial.file_name()),
+            ))
         }
         Process::Container(_) => None,
     };
