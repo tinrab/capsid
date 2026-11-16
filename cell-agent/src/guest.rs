@@ -20,15 +20,15 @@ use cell_protocol::{
 };
 use nix::mount::{MsFlags, mount};
 
-use cell_guest::transport::Transport;
+use cell_guest::{Error, Result, transport::Transport};
 
 use crate::platform;
 
-pub(crate) fn start(transport: &Transport) -> io::Result<()> {
+pub(crate) fn start(transport: &Transport) -> Result<()> {
     let socket = platform::application_root().join(SOCKET.trim_start_matches('/'));
     let directory = socket
         .parent()
-        .ok_or_else(|| io::Error::other("local socket has no parent"))?;
+        .ok_or(Error::Rejected("local socket has no parent"))?;
     fs::create_dir_all(directory)?;
     // Keep the socket off persistent application storage. A container runtime
     // mounts this tmpfs itself.
@@ -54,7 +54,7 @@ pub(crate) fn start(transport: &Transport) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn start_proxy(transport: &Transport) -> io::Result<()> {
+pub(crate) fn start_proxy(transport: &Transport) -> Result<()> {
     let tcp = TcpListener::bind(CONTAINER_PROXY)?;
     let active = Arc::new(AtomicUsize::new(0));
     let host = transport.clone();
@@ -113,7 +113,7 @@ impl Local for TcpStream {
     }
 }
 
-fn splice<S: Local>(local: S, transport: &Transport, port: u32) -> io::Result<()> {
+fn splice<S: Local>(local: S, transport: &Transport, port: u32) -> Result<()> {
     let host = transport.connect(port)?;
     let mut upload_from = Local::try_clone(&local)?;
     let mut upload_to = host.try_clone()?;
@@ -129,8 +129,9 @@ fn splice<S: Local>(local: S, transport: &Transport, port: u32) -> io::Result<()
     let _ = download_from.shutdown(Shutdown::Both);
     upload
         .join()
-        .map_err(|_| io::Error::other("local socket upload panicked"))??;
-    result.map(|_| ())
+        .map_err(|_| Error::Rejected("local socket upload panicked"))??;
+    result?;
+    Ok(())
 }
 
 fn copy(from: &mut impl Read, to: &mut impl Write) -> io::Result<u64> {

@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::fd::AsRawFd,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -13,8 +13,9 @@ use std::{
 };
 
 use cell_files::{Owner, Root, Snapshot};
-use cell_guest::{Result, Server, files::TEMPORARY_PREFIX, transport::Transport};
+use cell_guest::{Error, Result, Server, files::TEMPORARY_PREFIX, transport::Transport};
 use cell_protocol::{
+    ContentDigest,
     copy::{self, Ack, Action, Receipt, Request, Response},
     ports, read_frame, write_frame,
 };
@@ -23,6 +24,8 @@ use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
 use crate::platform;
+
+const MAX_REQUEST_ID_BYTES: usize = 128;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,7 +50,7 @@ struct Disk {
 }
 
 impl Disk {
-    fn open() -> io::Result<Self> {
+    fn open() -> Result<Self> {
         let data = Root::open(platform::data_root())?;
         let private = private_directory(&data, c".cell-copy")?;
         let journal = private_directory(&private, c"journal")?;
@@ -67,7 +70,7 @@ impl Disk {
                     .iter()
                     .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
             {
-                return Err(io::Error::other("unrecognized private copy scratch entry"));
+                return Err(Error::Rejected("unrecognized private copy scratch entry"));
             }
 
             let directory = Root::open(&PathBuf::from(format!(
@@ -87,7 +90,7 @@ impl Disk {
                 if !name.to_bytes().iter().all(u8::is_ascii_digit)
                     || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
                 {
-                    return Err(io::Error::other(
+                    return Err(Error::Rejected(
                         "unrecognized copy scratch payload; collection refused",
                     ));
                 }
@@ -104,7 +107,7 @@ impl Disk {
         Ok(Self { journal, scratch })
     }
 
-    fn count(&self) -> io::Result<usize> {
+    fn count(&self) -> Result<usize> {
         let mut count = 0;
         for entry in fs::Dir::read_from(&self.journal)? {
             let entry = entry?;
@@ -115,7 +118,7 @@ impl Disk {
 
             let stat = fs::statat(&self.journal, name, AtFlags::SYMLINK_NOFOLLOW)?;
             if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
-                return Err(io::Error::other(
+                return Err(Error::Rejected(
                     "invalid copy journal ownership or entry type",
                 ));
             }
@@ -126,18 +129,18 @@ impl Disk {
             }
 
             if !name.to_bytes().ends_with(b".json") {
-                return Err(io::Error::other("invalid copy journal name"));
+                return Err(Error::Rejected("invalid copy journal name"));
             }
 
             count += 1;
             if count > copy::MAX_HISTORY {
-                return Err(io::Error::other("copy journal exceeds its history limit"));
+                return Err(Error::Rejected("copy journal exceeds its history limit"));
             }
         }
         Ok(count)
     }
 
-    fn read(&self, id: &str) -> io::Result<Option<Record>> {
+    fn read(&self, id: &str) -> Result<Option<Record>> {
         let fd = match fs::openat(
             &self.journal,
             format!("{id}.json"),
@@ -150,7 +153,7 @@ impl Disk {
         };
         let stat = fs::fstat(&fd)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
-            return Err(io::Error::other("invalid copy journal record"));
+            return Err(Error::Rejected("invalid copy journal record"));
         }
 
         let mut bytes = Vec::new();
@@ -158,32 +161,27 @@ impl Disk {
             .take(cell_protocol::MAX_FRAME_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() > cell_protocol::MAX_FRAME_BYTES {
-            return Err(io::Error::other("copy journal record exceeds its limit"));
+            return Err(Error::Rejected("copy journal record exceeds its limit"));
         }
 
-        let record: Record = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let record: Record = serde_json::from_slice(&bytes)?;
         if record.version != cell_protocol::VERSION {
-            return Err(io::Error::other("unsupported copy journal version"));
+            return Err(Error::Rejected("unsupported copy journal version"));
         }
         Ok(Some(record))
     }
 
-    fn save(&self, id: &str, record: &Record) -> io::Result<()> {
-        let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
+    fn save(&self, id: &str, record: &Record) -> Result<()> {
+        let bytes = serde_json::to_vec(record)?;
         if bytes.len() > cell_protocol::MAX_FRAME_BYTES {
-            return Err(io::Error::other("copy journal record exceeds its limit"));
+            return Err(Error::Rejected("copy journal record exceeds its limit"));
         }
 
-        Ok(cell_guest::files::write_atomic(
-            &self.journal,
-            &format!("{id}.json"),
-            &bytes,
-            0o600,
-        )?)
+        cell_guest::files::write_atomic(&self.journal, &format!("{id}.json"), &bytes, 0o600)
     }
 }
 
-fn private_directory(parent: &Root, name: &CStr) -> io::Result<Root> {
+fn private_directory(parent: &Root, name: &CStr) -> Result<Root> {
     match fs::mkdirat(parent, name, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
         Ok(()) | Err(rustix::io::Errno::EXIST) => {}
         Err(error) => return Err(error.into()),
@@ -196,7 +194,7 @@ fn private_directory(parent: &Root, name: &CStr) -> io::Result<Root> {
     )))?;
     let stat = fs::fstat(&directory)?;
     if stat.st_uid != 0 || stat.st_mode & 0o077 != 0 {
-        return Err(io::Error::other(
+        return Err(Error::Rejected(
             "copy state directory must be private and owned by guest root",
         ));
     }
@@ -284,18 +282,18 @@ impl Write for Wire {
     }
 }
 
-fn complete(wire: &mut Wire, receipt: Receipt) -> io::Result<()> {
+fn complete(wire: &mut Wire, receipt: Receipt) -> Result<()> {
     let id = receipt.request_id.clone();
     write_frame(wire, &Response::Complete { receipt })?;
     let ack: Ack = read_frame(wire)?;
     if ack.request_id != id {
-        return Err(io::Error::other("copy receipt acknowledgement mismatch"));
+        return Err(Error::Rejected("copy receipt acknowledgement mismatch"));
     }
     Ok(())
 }
 
-fn reject(wire: &mut Wire, response: &Response) -> io::Result<()> {
-    write_frame(wire, response)?;
+fn reject(wire: &mut Wire, response: &Response) -> Result<()> {
+    respond(wire, response)?;
     // Keep the final diagnostic readable while an uploader stops its producer.
     // Drain only transport bytes; malformed or incomplete payloads stay private.
     wire.deadline = wire.deadline.min(Instant::now() + Duration::from_secs(2));
@@ -308,6 +306,29 @@ fn reject(wire: &mut Wire, response: &Response) -> io::Result<()> {
     Ok(())
 }
 
+fn respond(writer: &mut impl Write, response: &Response) -> Result<()> {
+    Ok(write_frame(writer, response)?)
+}
+
+fn rejected(message: &str) -> Response {
+    Response::Rejected {
+        message: message.into(),
+    }
+}
+
+fn valid_request(request: &Request, attempt: &str, owner: Option<Owner>) -> bool {
+    request.version == cell_protocol::VERSION
+        && request.attempt_id == attempt
+        && owner.is_some()
+        && !request.request_id.is_empty()
+        && request.request_id.len() <= MAX_REQUEST_ID_BYTES
+        && request
+            .request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && request.action.validate().is_ok()
+}
+
 fn transfer(
     mut handshake: Handshake,
     attempt: &str,
@@ -315,26 +336,13 @@ fn transfer(
     disk: &Disk,
     live: Arc<Mutex<Live>>,
     stop: Arc<AtomicBool>,
-) -> io::Result<()> {
+) -> Result<()> {
     let request: Request = read_frame(&mut handshake)?;
     let owner = *cell_guest::lock(owner, "copy context")?;
-    let valid = request.version == cell_protocol::VERSION
-        && request.attempt_id == attempt
-        && owner.is_some()
-        && !request.request_id.is_empty()
-        && request.request_id.len() <= 128
-        && request
-            .request_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && request.action.validate().is_ok();
-    if !valid {
-        return write_frame(
+    if !valid_request(&request, attempt, owner) {
+        return respond(
             &mut handshake,
-            &Response::Rejected {
-                message: "invalid copy request, inactive application, boot, or service version"
-                    .into(),
-            },
+            &rejected("invalid copy request, inactive application, boot, or service version"),
         );
     }
 
@@ -342,11 +350,9 @@ fn transfer(
         let mut live = cell_guest::lock(&live, "copy admission")?;
         if live.active.len() >= copy::MAX_ACTIVE || !live.active.insert(request.request_id.clone())
         {
-            return write_frame(
+            return respond(
                 &mut handshake,
-                &Response::Rejected {
-                    message: "copy concurrency limit reached or request is already active".into(),
-                },
+                &rejected("copy concurrency limit reached or request is already active"),
             );
         }
     }
@@ -363,87 +369,154 @@ fn transfer(
     let root = Root::open(platform::application_root())?;
     let scratch = PathBuf::from(format!("/proc/self/fd/{}", disk.scratch.as_raw_fd()));
     match &request.action {
-        Action::Download { path } => {
-            write_frame(&mut wire, &Response::Ready)?;
-            let snapshot = match Snapshot::capture(&root, path, &scratch) {
-                Ok(snapshot) => snapshot,
-                Err(error) => return Snapshot::send_failure(&mut wire, &error.to_string()),
-            };
-            let receipt = Receipt {
-                request_id: request.request_id,
-                identity: snapshot.tree().identity()?,
-                entries: snapshot.tree().entries.len(),
-                bytes: snapshot.size_bytes(),
-            };
-            if let Err(error) = snapshot.send(&mut wire) {
-                return Snapshot::send_failure(&mut wire, &error.to_string());
-            }
-            complete(&mut wire, receipt)
-        }
+        Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
         Action::Upload { path, identity } => {
-            let mut record = match disk.read(&request.request_id)? {
-                Some(record) if record.action != request.action => return write_frame(&mut wire, &Response::Rejected { message: "copy request ID was already used with different contents or destination".into() }),
-                Some(record) => record,
-                None => {
-                    let mut live = cell_guest::lock(&live, "copy admission")?;
-                    if live.history >= copy::MAX_HISTORY { return write_frame(&mut wire, &Response::Rejected { message: "copy history limit reached for this instance disk".into() }); }
-                    let record = Record { version: cell_protocol::VERSION, action: request.action.clone(), state: State::Receiving };
-                    disk.save(&request.request_id, &record)?; live.history += 1;
-                    record
-                },
+            let Some(record) = admit_upload(&mut wire, &request, disk, &live)? else {
+                return Ok(());
             };
-            match record.state {
-                State::Complete { receipt } => return complete(&mut wire, receipt),
-                State::Publishing | State::Uncertain { .. } => return write_frame(&mut wire, &Response::Uncertain { message: "copy publication may have changed files; inspect the destination before starting a new request".into() }),
-                State::Receiving => {},
-            }
-
-            write_frame(&mut wire, &Response::Ready)?;
-            let snapshot = match Snapshot::receive(&mut wire, &scratch) {
-                Ok(snapshot) => snapshot,
-                Err(error) => {
-                    return reject(
-                        &mut wire,
-                        &Response::Rejected {
-                            message: cell_guest::diagnostic(&error),
-                        },
-                    );
-                }
+            let upload = Upload {
+                id: &request.request_id,
+                identity,
+                scratch: &scratch,
+                disk,
             };
-            if snapshot.tree().identity()? != *identity {
-                return reject(
-                    &mut wire,
-                    &Response::Rejected {
-                        message: "received copy differs from the original upload identity".into(),
-                    },
-                );
-            }
-
-            record.state = State::Publishing;
-            disk.save(&request.request_id, &record)?;
-            let publication = match snapshot.publish(&root, path, owner) {
-                Ok(publication) => publication,
-                Err(error) => {
-                    let message = cell_guest::diagnostic(&error);
-                    record.state = State::Uncertain {
-                        message: message.clone(),
-                    };
-                    disk.save(&request.request_id, &record)?;
-                    return reject(&mut wire, &Response::Uncertain { message });
-                }
-            };
-            let receipt = Receipt {
-                request_id: request.request_id.clone(),
-                identity: identity.clone(),
-                entries: publication.entries,
-                bytes: publication.bytes,
-            };
-            record.state = State::Complete {
-                receipt: receipt.clone(),
-            };
-            disk.save(&request.request_id, &record)?;
-            complete(&mut wire, receipt)
+            upload.receive(&mut wire, record, &root, path, owner)
         }
+    }
+}
+
+fn download(
+    wire: &mut Wire,
+    root: &Root,
+    path: &[u8],
+    scratch: &Path,
+    request_id: String,
+) -> Result<()> {
+    respond(wire, &Response::Ready)?;
+    let snapshot = match Snapshot::capture(root, path, scratch) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return Ok(Snapshot::send_failure(wire, &error.to_string())?),
+    };
+    let receipt = Receipt {
+        request_id,
+        identity: snapshot.tree().identity()?,
+        entries: snapshot.tree().entries.len(),
+        bytes: snapshot.size_bytes(),
+    };
+    if let Err(error) = snapshot.send(wire) {
+        return Ok(Snapshot::send_failure(wire, &error.to_string())?);
+    }
+    complete(wire, receipt)
+}
+
+fn admit_upload(
+    wire: &mut Wire,
+    request: &Request,
+    disk: &Disk,
+    live: &Mutex<Live>,
+) -> Result<Option<Record>> {
+    let record = match disk.read(&request.request_id)? {
+        Some(record) if record.action != request.action => {
+            respond(
+                wire,
+                &rejected(
+                    "copy request ID was already used with different contents or destination",
+                ),
+            )?;
+            return Ok(None);
+        }
+        Some(record) => record,
+        None => {
+            let mut live = cell_guest::lock(live, "copy admission")?;
+            if live.history >= copy::MAX_HISTORY {
+                respond(
+                    wire,
+                    &rejected("copy history limit reached for this instance disk"),
+                )?;
+                return Ok(None);
+            }
+
+            let record = Record {
+                version: cell_protocol::VERSION,
+                action: request.action.clone(),
+                state: State::Receiving,
+            };
+            disk.save(&request.request_id, &record)?;
+            live.history += 1;
+            record
+        }
+    };
+    match record.state {
+        State::Complete { receipt } => {
+            complete(wire, receipt)?;
+            Ok(None)
+        }
+        State::Publishing | State::Uncertain { .. } => {
+            let message = "copy publication may have changed files; inspect the destination before starting a new request";
+            respond(
+                wire,
+                &Response::Uncertain {
+                    message: message.into(),
+                },
+            )?;
+            Ok(None)
+        }
+        State::Receiving => Ok(Some(record)),
+    }
+}
+
+struct Upload<'a> {
+    id: &'a str,
+    identity: &'a ContentDigest,
+    scratch: &'a Path,
+    disk: &'a Disk,
+}
+
+impl Upload<'_> {
+    fn receive(
+        &self,
+        wire: &mut Wire,
+        mut record: Record,
+        root: &Root,
+        path: &[u8],
+        owner: Option<Owner>,
+    ) -> Result<()> {
+        respond(wire, &Response::Ready)?;
+        let snapshot = match Snapshot::receive(wire, self.scratch) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return reject(wire, &rejected(&cell_guest::diagnostic(&error))),
+        };
+        if snapshot.tree().identity()? != *self.identity {
+            return reject(
+                wire,
+                &rejected("received copy differs from the original upload identity"),
+            );
+        }
+
+        record.state = State::Publishing;
+        self.disk.save(self.id, &record)?;
+        let publication = match snapshot.publish(root, path, owner) {
+            Ok(publication) => publication,
+            Err(error) => {
+                let message = cell_guest::diagnostic(&error);
+                record.state = State::Uncertain {
+                    message: message.clone(),
+                };
+                self.disk.save(self.id, &record)?;
+                return reject(wire, &Response::Uncertain { message });
+            }
+        };
+        let receipt = Receipt {
+            request_id: self.id.to_owned(),
+            identity: self.identity.clone(),
+            entries: publication.entries,
+            bytes: publication.bytes,
+        };
+        record.state = State::Complete {
+            receipt: receipt.clone(),
+        };
+        self.disk.save(self.id, &record)?;
+        complete(wire, receipt)
     }
 }
 

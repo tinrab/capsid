@@ -23,7 +23,7 @@ pub struct Server {
 impl Server {
     pub fn start<H>(listener: Listener, name: &'static str, handler: H) -> Result<Self>
     where
-        H: Fn(Handshake, Arc<AtomicBool>) -> io::Result<()> + Send + Sync + 'static,
+        H: Fn(Handshake, Arc<AtomicBool>) -> Result<()> + Send + Sync + 'static,
     {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
@@ -36,7 +36,7 @@ impl Server {
                 while !stopping.load(Ordering::Acquire) {
                     if let Some(stream) = listener.accept_within(ACCEPT_POLL)? {
                         let handler = Arc::clone(&handler);
-                        connections.spawn(move |stop| handler(stream.handshake()?, stop))?;
+                        connections.spawn(move |stop| Ok(handler(stream.handshake()?, stop)?))?;
                     }
                 }
                 Ok(())

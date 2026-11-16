@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_guest::{Result, Server, transport::Transport};
+use cell_guest::{Error, Result, Server, transport::Transport};
 use cell_protocol::{
     ExitOutcome, FrameDecoder, ports, read_frame,
     session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
@@ -86,12 +86,12 @@ impl State {
         true
     }
 
-    fn append(&mut self, bytes: &[u8], stderr: bool) -> io::Result<()> {
+    fn append(&mut self, bytes: &[u8], stderr: bool) -> Result<()> {
         let offset = self.next;
         self.next = self
             .next
             .checked_add(bytes.len() as u64)
-            .ok_or_else(|| io::Error::other("session output offset exhausted"))?;
+            .ok_or(Error::Rejected("session output offset exhausted"))?;
         self.output.push_back(Chunk {
             offset,
             stderr,
@@ -147,12 +147,12 @@ impl Session {
         Arc::clone(&self.state)
     }
 
-    pub fn active(&self) -> io::Result<bool> {
+    pub fn active(&self) -> Result<bool> {
         let state = cell_guest::lock(&self.state, "session state")?;
         Ok(state.outcome.is_none() || !state.drained)
     }
 
-    pub fn exited(&mut self, outcome: ExitOutcome) -> io::Result<bool> {
+    pub fn exited(&mut self, outcome: ExitOutcome) -> Result<bool> {
         let mut state = cell_guest::lock(&self.state, "session state")?;
         if state.outcome.is_some() {
             return Ok(false);
@@ -162,7 +162,7 @@ impl Session {
         Ok(true)
     }
 
-    pub fn tick(&mut self) -> io::Result<()> {
+    pub fn tick(&mut self) -> Result<()> {
         let mut state = cell_guest::lock(&self.state, "session state")?;
         if state.outcome.is_none() {
             if let Some(size) = state.resize.take()
@@ -241,7 +241,7 @@ impl Session {
                         return false;
                     }
                     Err(error) => {
-                        failed = Some(error);
+                        failed = Some(error.into());
                         return false;
                     }
                 }
@@ -260,7 +260,7 @@ impl Session {
     }
 }
 
-fn nonblocking(file: &File) -> io::Result<()> {
+fn nonblocking(file: &File) -> Result<()> {
     fcntl_setfl(file, fcntl_getfl(file)? | OFlags::NONBLOCK)?;
     Ok(())
 }
@@ -283,7 +283,7 @@ pub(crate) fn spawn(
     context: &LaunchContext,
     options: Options,
     initial_size: Option<Size>,
-) -> io::Result<Session> {
+) -> Result<Session> {
     if let Some(size) = initial_size {
         size.validate()?;
     }
@@ -369,8 +369,8 @@ pub(crate) fn spawn(
     }
 
     let identity = context.identity.clone();
-    let directory =
-        CString::new(context.settings.working_directory.as_str()).map_err(io::Error::other)?;
+    let directory = CString::new(context.settings.working_directory.as_str())
+        .map_err(|_| Error::Rejected("working directory contains NUL"))?;
     let stdin = io::stdin();
     let root = platform::application_root_c();
     // SAFETY: all memory and handles are prepared before fork. No allocation,
@@ -436,7 +436,7 @@ fn attach(
     registry: &Registry,
     attempt: &str,
     stop: &AtomicBool,
-) -> io::Result<()> {
+) -> Result<()> {
     let state = if request.version == cell_protocol::VERSION && request.attempt_id == attempt {
         cell_guest::lock(registry, "session registry")?
             .get(&request.exec_id)
@@ -445,12 +445,12 @@ fn attach(
         None
     };
     let Some(state) = state else {
-        return write_frame(
+        return Ok(write_frame(
             &mut wire,
             &Event::Rejected {
                 reason: Rejection::Unknown,
             },
-        );
+        )?);
     };
     let rejection = {
         let mut state = cell_guest::lock(&state, "session state")?;
@@ -466,7 +466,7 @@ fn attach(
         }
     };
     if let Some(reason) = rejection {
-        return write_frame(&mut wire, &Event::Rejected { reason });
+        return Ok(write_frame(&mut wire, &Event::Rejected { reason })?);
     }
 
     let _attachment = Attachment(Arc::clone(&state));
@@ -522,16 +522,11 @@ fn attach(
                 Input::Eof if !state.options.tty => state.eof = true,
                 Input::Signal { signal } if matches!(signal, 1 | 2 | 3 | 15) => {
                     if state.outcome.is_none() {
-                        state
-                            .signals
-                            .push_back(Signal::try_from(signal).map_err(io::Error::other)?);
+                        state.signals.push_back(Signal::try_from(signal)?);
                     }
                 }
                 _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "invalid input for this command",
-                    ));
+                    return Err(Error::Rejected("invalid input for this command"));
                 }
             }
         }
@@ -560,7 +555,7 @@ fn attach(
 
         if let Some(frame) = &mut pending {
             match socket.write(&frame.bytes[frame.written..]) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
                 Ok(count) => {
                     progress = true;
                     frame.written += count;
@@ -576,7 +571,7 @@ fn attach(
                         error.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                     ) => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
         if !progress {
@@ -633,8 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn test_tiny_output_bounds_metadata_and_backpressure_preserves_unsent_bytes() -> io::Result<()>
-    {
+    fn test_tiny_output_bounds_metadata_and_backpressure_preserves_unsent_bytes() -> Result<()> {
         let mut state = empty_state();
         for index in 0..100_000 {
             state.append(b"x", index % 2 == 0)?;
@@ -658,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_reused_pid_cannot_overwrite_a_retained_exit_result() -> io::Result<()> {
+    fn test_a_reused_pid_cannot_overwrite_a_retained_exit_result() -> Result<()> {
         let mut previous = Session {
             pid: Pid::from_raw(42),
             state: Arc::new(Mutex::new(empty_state())),
@@ -678,7 +672,7 @@ mod tests {
             previous
                 .shared()
                 .lock()
-                .map_err(|_| io::Error::other("poisoned test state"))?
+                .map_err(|_| Error::Rejected("poisoned test state"))?
                 .outcome,
             Some(ExitOutcome::Code(7))
         );
