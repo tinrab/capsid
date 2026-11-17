@@ -46,7 +46,7 @@ pub enum Error {
     #[error("peer operation deadline expired")]
     Timeout,
 
-    #[error("request outcome is uncertain: {0}")]
+    #[error("request outcome is uncertain")]
     Uncertain(#[source] std::io::Error),
 
     #[error("peer protocol failure: {0}")]
@@ -58,19 +58,19 @@ pub enum Error {
     #[error("peer byte accounting failed: {0}")]
     Accounting(&'static str),
 
-    #[error("peer task stopped: {0}")]
+    #[error("peer task stopped")]
     Task(#[from] tokio::task::JoinError),
 
-    #[error("peer listener: {0}")]
+    #[error("peer listener")]
     Listen(#[from] libp2p::TransportError<std::io::Error>),
 
-    #[error("peer transport security: {0}")]
+    #[error("peer transport security")]
     Noise(#[from] libp2p::noise::Error),
 
-    #[error("gossip configuration: {0}")]
+    #[error("gossip configuration")]
     Gossip(#[from] libp2p::gossipsub::ConfigBuilderError),
 
-    #[error("invalid local message: {0}")]
+    #[error("invalid local message")]
     Message(#[from] serde_json::Error),
 
     #[error(transparent)]

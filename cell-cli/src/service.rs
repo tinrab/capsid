@@ -14,6 +14,7 @@ use cell::{
     runtime::RuntimeMode,
     versions,
 };
+use cell_protocol::ErrorReport;
 use clap::Args;
 use serde::Deserialize;
 
@@ -247,7 +248,7 @@ async fn systemctl(user: bool, arguments: &[&str]) -> Result<Output> {
             io::Error::new(
                 error.kind(),
                 format!(
-                    "cannot run systemctl: {error}; install systemd and start the selected service manager"
+                    "cannot run systemctl: {}; install systemd and start the selected service manager", error.report()
                 ),
             )
         })?;

@@ -9,7 +9,7 @@ use std::{
 };
 
 use cell_guest::{Error, Result};
-use cell_protocol::workspace::is_storage_uid;
+use cell_protocol::{ErrorReport, workspace::is_storage_uid};
 use clap::{Parser, Subcommand, ValueEnum};
 use nix::{
     mount::{MsFlags, mount},
@@ -175,7 +175,7 @@ fn main() -> ExitCode {
     match run(Arguments::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("cell-workspace: {error}");
+            eprintln!("cell-workspace: {}", error.report());
             ExitCode::FAILURE
         }
     }

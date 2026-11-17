@@ -2,8 +2,8 @@ mod attachments;
 mod workspaces;
 
 #[cfg(feature = "fault-injection")]
-use std::path::Path;
-use std::sync::Arc;
+use cell_protocol::ErrorReport;
+use std::{path::Path, sync::Arc};
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -482,12 +482,12 @@ fn outcome(result: Result<Vec<u8>>) -> (StatusCode, Vec<u8>) {
         Ok(bytes) => (StatusCode::OK, bytes),
         Err(error) if error::leader(&error).is_some() => (
             StatusCode::MISDIRECTED_REQUEST,
-            error.to_string().into_bytes(),
+            error.report().to_string().into_bytes(),
         ),
         Err(error) => (
             StatusCode::from_u16(error.category().status())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            serde_json::to_vec(&error).unwrap_or_else(|_| error.to_string().into_bytes()),
+            serde_json::to_vec(&error).unwrap_or_else(|_| error.report().to_string().into_bytes()),
         ),
     }
 }
@@ -519,7 +519,7 @@ fn upgrade_failure(error: &Error) -> Response<Full<Bytes>> {
     };
     Response::builder()
         .status(status)
-        .body(Full::new(Bytes::from(error.to_string())))
+        .body(Full::new(Bytes::from(error.report().to_string())))
         .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
 }
 

@@ -9,6 +9,7 @@ use std::{
     },
 };
 
+use cell_protocol::ErrorReport;
 use cell_raft::{BasicNode, ChangeMembers, NodeId, replicated_tables};
 use rusqlite::{
     Connection as Sqlite, OptionalExtension, TransactionBehavior,
@@ -121,7 +122,10 @@ impl Connection {
             .run(async move { raft.change_membership(change, true).await })?
             .map(|_| ())
             .map_err(|error| {
-                StoreError::Authority(format!("controller membership change failed: {error}"))
+                StoreError::Authority(format!(
+                    "controller membership change failed: {}",
+                    error.report()
+                ))
             })
     }
 

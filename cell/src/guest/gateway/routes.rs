@@ -7,7 +7,10 @@ use axum::{
     http::HeaderMap,
     routing::{get, post},
 };
-use cell_protocol::guest::{REQUEST_HEADER, VERSION};
+use cell_protocol::{
+    ErrorReport,
+    guest::{REQUEST_HEADER, VERSION},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -117,7 +120,7 @@ async fn list_children(State(context): State<Arc<Context>>) -> Reply {
 async fn spawn_child(State(context): State<Arc<Context>>, headers: HeaderMap, body: Body) -> Reply {
     let request = request_id(&headers)?;
     let spec: Spec = serde_json::from_value(json_body(body, MAX_DEFINITION_BYTES).await?)
-        .map_err(|error| Error::invalid(format!("invalid child definition: {error}")))?;
+        .map_err(|error| Error::invalid(format!("invalid child definition: {}", error.report())))?;
     child(
         &context,
         ChildOperation::Spawn {
@@ -186,7 +189,7 @@ async fn exec(
 ) -> Reply {
     let request = request_id(&headers)?;
     let command: Command = serde_json::from_value(json_body(body, MAX_COMMAND_BYTES).await?)
-        .map_err(|error| Error::invalid(format!("invalid command: {error}")))?;
+        .map_err(|error| Error::invalid(format!("invalid command: {}", error.report())))?;
     if command.argv.is_empty() {
         return Err(Error::invalid("command needs at least an executable"));
     }
@@ -445,7 +448,7 @@ async fn json_body(body: Body, limit: usize) -> Result<Value> {
         .await
         .map_err(|_| Error::invalid("request body exceeds its size limit"))?;
     serde_json::from_slice(&body)
-        .map_err(|error| Error::invalid(format!("body is not JSON: {error}")))
+        .map_err(|error| Error::invalid(format!("body is not JSON: {}", error.report())))
 }
 
 fn binding<'a>(context: &'a Context, name: &str) -> Result<&'a Binding> {

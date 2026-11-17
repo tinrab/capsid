@@ -5,7 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_protocol::workspace::{GrantSpec, StorageAction, StorageGrantState, StorageResult};
+use cell_protocol::{
+    ErrorReport,
+    workspace::{GrantSpec, StorageAction, StorageGrantState, StorageResult},
+};
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 use super::{Broker, CAPACITY, RESPONSE_TIMEOUT, RETRY_DELAY, Route, exchange, select_route};
@@ -139,7 +142,7 @@ impl Controller {
                     id,
                     job.work.attachment.execution.id,
                     job.work.attachment.execution.grant,
-                    error.to_string(),
+                    error.report().to_string(),
                 )?;
             }
 
@@ -228,7 +231,7 @@ impl Controller {
                     value.id,
                     value.execution.id,
                     value.execution.grant,
-                    error.to_string(),
+                    error.report().to_string(),
                 )?;
                 self.next.insert(value.id, context.now + RETRY_DELAY);
                 return Ok(());

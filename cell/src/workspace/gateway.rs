@@ -8,7 +8,10 @@ use std::{
     time::Duration,
 };
 
-use cell_protocol::workspace::{self, ClientRequest, DataResponse};
+use cell_protocol::{
+    ErrorReport,
+    workspace::{self, ClientRequest, DataResponse},
+};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{UnixListener, UnixStream},
@@ -176,7 +179,7 @@ impl Watch {
         let listener = match bind(&path, uid) {
             Ok(listener) => listener,
             Err(error) => {
-                diagnostic::error!("workspace gateway {}: {error}", instance.attempt);
+                diagnostic::error!("workspace gateway {}: {}", instance.attempt, error.report());
                 return None;
             }
         };
@@ -226,7 +229,7 @@ async fn accept(
                 connections.spawn(async move {
                     let (_global, _local) = (global, local);
                     if let Err(error) = forward(context, stream).await {
-                        diagnostic::error!("workspace source: {error}");
+                        diagnostic::error!("workspace source: {}", error.report());
                     }
                 });
             }

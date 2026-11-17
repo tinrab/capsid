@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use cell_protocol::ErrorReport;
 use tokio::task::JoinSet;
 
 use super::{
@@ -92,7 +93,7 @@ impl Downloads {
                 .map_err(Error::from)
                 .flatten()
                 .err()
-                .map(|error| error.to_string());
+                .map(|error| error.report().to_string());
         }
     }
 
@@ -152,7 +153,7 @@ impl SessionWork<Assignment> for Downloads {
                 None
             }
             Ok(_) => None,
-            Err(error) => Some(error.to_string()),
+            Err(error) => Some(error.report().to_string()),
         };
         self.prune().await;
         self.report(control_error);

@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use cell_protocol::ports;
+use cell_protocol::{ErrorReport, ports};
 use hyper::server::conn::http1;
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
@@ -152,7 +152,11 @@ impl Service {
                     let listener = match bind(&path, uid) {
                         Ok(listener) => listener,
                         Err(error) => {
-                            diagnostic::error!("guest gateway {}: {error}", instance.attempt);
+                            diagnostic::error!(
+                                "guest gateway {}: {}",
+                                instance.attempt,
+                                error.report()
+                            );
                             continue;
                         }
                     };
@@ -248,7 +252,7 @@ async fn accept(
                 connections.spawn(async move {
                     let _permit = permit;
                     if let Err(error) = serve(context, stream).await {
-                        diagnostic::error!("guest gateway: {error}");
+                        diagnostic::error!("guest gateway: {}", error.report());
                     }
                 });
             }

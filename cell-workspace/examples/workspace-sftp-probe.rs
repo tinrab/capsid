@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_protocol::ErrorReport;
 use nix::{
     sys::quota::{self, Dqblk, QuotaType, QuotaValidFlags},
     unistd::{self, Gid, Uid},
@@ -257,7 +258,7 @@ fn main() -> io::Result<()> {
     if args.len() == 3 && args[1] == "assert-disconnected" {
         return match fs::read(&args[2]) {
             Err(error) if matches!(error.raw_os_error(), Some(5 | 107)) => {
-                println!("{error}");
+                println!("{}", error.report());
                 Ok(())
             }
             result => Err(io::Error::other(format!(

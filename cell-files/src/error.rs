@@ -1,11 +1,13 @@
 use std::{ffi::NulError, io};
 
+use cell_protocol::ErrorReport;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("copy I/O: {0}")]
+    #[error("copy I/O")]
     Io(#[from] io::Error),
 
-    #[error("copy JSON: {0}")]
+    #[error("copy JSON")]
     Json(#[from] serde_json::Error),
 
     #[error("copy path contains a null byte")]
@@ -18,8 +20,8 @@ pub enum Error {
     Source(String),
 
     #[error(
-        "copy publication stopped at entry {index}; earlier entries may have changed: {source}{}",
-        directories.as_ref().map(|error| format!("; directory metadata also failed: {error}")).unwrap_or_default()
+        "copy publication stopped at entry {index}; earlier entries may have changed{}",
+        directories.as_ref().map(|error| format!("; directory metadata also failed: {}", error.report())).unwrap_or_default()
     )]
     Interrupted {
         index: usize,

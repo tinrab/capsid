@@ -11,7 +11,7 @@ use std::{
 
 use cell::error::{Error, Result};
 use cell_protocol::{
-    ExitOutcome, MAX_FRAME_BYTES,
+    ErrorReport, ExitOutcome, MAX_FRAME_BYTES,
     session::{CHUNK, Event, Input, Size},
 };
 use rustix::{
@@ -324,7 +324,7 @@ impl Exchange {
                 io::Error::new(
                     error.kind(),
                     format!(
-                        "exec connection lost at output offset {offset}: {error}; retry the original request ID to reattach, command was not rerun"
+                        "exec connection lost at output offset {offset}: {}; retry the original request ID to reattach, command was not rerun", error.report()
                     ),
                 )
             })?;

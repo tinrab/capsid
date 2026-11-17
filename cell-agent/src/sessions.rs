@@ -15,7 +15,7 @@ use std::{
 
 use cell_guest::{Error, Result, Server, transport::Transport};
 use cell_protocol::{
-    ExitOutcome, FrameDecoder, ports, read_frame,
+    ErrorReport, ExitOutcome, FrameDecoder, ports, read_frame,
     session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
     write_frame,
 };
@@ -173,7 +173,7 @@ impl Session {
                 && let Some(master) = &self.input
                 && let Err(error) = termios::tcsetwinsize(master, winsize(size))
             {
-                state.failure = Some(format!("terminal resize failed: {error}"));
+                state.failure = Some(format!("terminal resize failed: {}", error.report()));
             }
 
             let tty = state.options.tty;
@@ -207,7 +207,8 @@ impl Session {
                             state.eof = true;
                         }
                         Err(error) => {
-                            state.failure = Some(format!("command input failed: {error}"));
+                            state.failure =
+                                Some(format!("command input failed: {}", error.report()));
                             state.input.clear();
                             state.eof = true;
                             self.input.take();
@@ -258,7 +259,7 @@ impl Session {
         }
 
         if let Some(error) = failed {
-            state.failure = Some(format!("command I/O failed: {error}"));
+            state.failure = Some(format!("command I/O failed: {}", error.report()));
         }
         Ok(())
     }

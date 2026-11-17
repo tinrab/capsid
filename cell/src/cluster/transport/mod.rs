@@ -40,10 +40,10 @@ const MAX_EGRESS_OPERATIONS: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HttpError {
-    #[error("cluster HTTP: {0}")]
+    #[error("cluster HTTP")]
     Http(#[from] hyper::Error),
 
-    #[error("cluster HTTP request: {0}")]
+    #[error("cluster HTTP request")]
     Request(#[from] hyper::http::Error),
 
     #[error("cluster HTTP body: {0}")]

@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_protocol::ErrorReport;
+
 use super::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window};
 use crate::{
     controller::Context,
@@ -45,7 +47,7 @@ impl Controller {
         store.reconcile_queue_retirements(now)?;
         for control in store.list_autoscale_controls()? {
             if let Err(error) = self.scale(root, store, control, now) {
-                diagnostic::error!("service autoscaling: {error}");
+                diagnostic::error!("service autoscaling: {}", error.report());
             }
         }
         Ok(())

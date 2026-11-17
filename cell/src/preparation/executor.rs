@@ -10,7 +10,7 @@ use std::{
 
 use cell_image::{ImageLimits, VerifiedImage};
 use cell_protocol::{
-    ContentDigest,
+    ContentDigest, ErrorReport,
     builder::{
         Action, BLOCK_SIZE, Decision, FailureReport, KERNEL_ARGUMENT, MAX_OUTPUT_MIB,
         MIN_OUTPUT_MIB, Outcome, PREPARER, Report, Resolution, VERSION,
@@ -596,8 +596,8 @@ fn prepare_container(
     let resolved = cell_image::unpack_transport(File::open(&archive)?, &layout, &limits)
         .and_then(|()| VerifiedImage::load(&layout, config.request.reference.as_deref(), &limits));
     fs::remove_dir_all(&layout)?;
-    let resolved =
-        resolved.map_err(|error| Error::from(ImageFailure::new(error.category(), error)))?;
+    let resolved = resolved
+        .map_err(|error| Error::from(ImageFailure::new(error.category(), error.report())))?;
     snapshot.state = ExecutionState::Preparing {
         stage: "publishing".to_owned(),
     };

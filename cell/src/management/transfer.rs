@@ -10,6 +10,7 @@ use std::{
 
 use cell_files::Snapshot;
 use cell_protocol::{
+    ErrorReport,
     copy::{self, Ack, Action as CopyAction, Receipt, Response},
     read_frame, write_frame,
 };
@@ -61,7 +62,10 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
         (Ok(result), Ok(())) => Ok(result),
         (Err(error), Err(cleanup)) => Err(Error::new(
             error.category(),
-            format!("{error}; helper cleanup remains pending: {cleanup}"),
+            format!(
+                "{}; helper cleanup remains pending: {cleanup}",
+                error.report()
+            ),
         )),
         (Err(error), _) | (_, Err(error)) => Err(error),
     };

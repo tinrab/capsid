@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_protocol::{GuestAction, GuestResult, GuestState};
+use cell_protocol::{ErrorReport, GuestAction, GuestResult, GuestState};
 
 use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, boot::Attempt, startup};
 use crate::{
@@ -417,7 +417,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 version: versions::STATE_RECORD,
                 checkpoint: intent.id,
                 source_resumed: resumed,
-                error: error.to_string(),
+                error: error.report().to_string(),
             },
         )?;
         fs::rename(
@@ -553,7 +553,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return self.kill(ObservedState::Failed {
                 code: None,
                 stage: StartupStage::Application,
-                reason: error.to_string(),
+                reason: error.report().to_string(),
             });
         }
 

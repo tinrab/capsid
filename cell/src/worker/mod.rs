@@ -21,6 +21,7 @@ use std::{
 };
 
 use admission::{Reservations, SUPERVISOR_MEMORY_MIB, UploadBudget};
+use cell_protocol::ErrorReport;
 pub use intent::IntentStore;
 pub use record::{CleanupState, WorkerRecord};
 pub(crate) use retention::{COLLECTION_BATCH, HISTORY_CAPACITY, admit_metadata};
@@ -326,14 +327,17 @@ impl Worker {
 
         if let (Some(docker), Some(engine)) = (&mut paths.docker, &engine) {
             docker.gpus = engine.gpus().unwrap_or_else(|error| {
-                diagnostic::warning!("docker GPUs are unavailable: {error}");
+                diagnostic::warning!("docker GPUs are unavailable: {}", error.report());
                 Vec::new()
             });
             let probes = root.join("gvisor-probe");
             if let Some(runtime) = docker.gvisor.clone()
                 && let Err(error) = engine.probe(&probes, docker, &runtime, None)
             {
-                diagnostic::warning!("gvisor runtime {runtime} is unavailable: {error}");
+                diagnostic::warning!(
+                    "gvisor runtime {runtime} is unavailable: {}",
+                    error.report()
+                );
                 docker.gvisor = None;
             }
             if let Some(runtime) = docker.gvisor_gpu.clone() {
@@ -342,7 +346,10 @@ impl Worker {
                     None => Err(Error::unsupported("docker has no GPUs")),
                 };
                 if let Err(error) = probed {
-                    diagnostic::warning!("gvisor GPU runtime {runtime} is unavailable: {error}");
+                    diagnostic::warning!(
+                        "gvisor GPU runtime {runtime} is unavailable: {}",
+                        error.report()
+                    );
                     docker.gvisor_gpu = None;
                 }
             }

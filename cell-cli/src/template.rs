@@ -10,6 +10,7 @@ use cell::{
     error::{Category, Error, Result},
     template::{CreateRequest, Inspection, State},
 };
+use cell_protocol::ErrorReport;
 use clap::Subcommand;
 
 use crate::{
@@ -114,7 +115,7 @@ async fn capture(client: &Client, request: &CreateRequest) -> Result<Inspection>
                     Ok(inspection) => inspection,
                     Err(error) if error.category() == Category::Busy => {
                         if !reported {
-                            eprintln!("Waiting to capture template: {error}");
+                            eprintln!("Waiting to capture template: {}", error.report());
                             reported = true;
                         }
                         return Ok(None);

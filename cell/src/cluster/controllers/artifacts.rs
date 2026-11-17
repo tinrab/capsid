@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 
 use super::Connections;
@@ -71,7 +72,7 @@ pub(crate) async fn run(root: PathBuf, connections: Arc<Connections>) {
         let error = replicate(&root, &connections)
             .await
             .err()
-            .map(|error| error.to_string());
+            .map(|error| error.report().to_string());
         if error.is_some() && error != last {
             diagnostic::error!(
                 "controller artifacts: {}",

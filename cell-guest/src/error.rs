@@ -1,4 +1,6 @@
-use std::{fmt::Display, io};
+use std::{error::Error as StdError, io};
+
+use cell_protocol::ErrorReport;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -20,7 +22,7 @@ pub enum Error {
     #[error(transparent)]
     Protocol(#[from] cell_protocol::Error),
 
-    #[error("invalid guest JSON: {0}")]
+    #[error("invalid guest JSON")]
     Json(#[from] serde_json::Error),
 }
 
@@ -34,8 +36,9 @@ impl Error {
     }
 }
 
-pub fn diagnostic(error: impl Display) -> String {
+pub fn diagnostic(error: &(impl StdError + ?Sized)) -> String {
     error
+        .report()
         .to_string()
         .chars()
         .take(MAX_DIAGNOSTIC_CHARS)

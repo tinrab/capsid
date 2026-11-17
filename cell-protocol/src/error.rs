@@ -7,13 +7,13 @@ pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
 
-    #[error("invalid digest: {0}")]
+    #[error("invalid digest")]
     Digest(#[from] DigestError),
 
-    #[error("invalid boot configuration encoding: {0}")]
+    #[error("invalid boot configuration encoding")]
     BootEncoding(#[from] base64::DecodeError),
 
-    #[error("invalid protocol JSON: {0}")]
+    #[error("invalid protocol JSON")]
     Json(#[from] serde_json::Error),
 
     #[error("guest rejected the forwarding handshake")]

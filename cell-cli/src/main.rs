@@ -37,8 +37,8 @@ mod workspace;
 use std::{path::Path, process::ExitCode};
 
 use cell::{client::Client, error::Result};
+use cell_protocol::ErrorReport;
 use clap::Parser;
-
 use cli::{Cli, Commands};
 
 fn main() -> ExitCode {
@@ -46,7 +46,7 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) if output::closed(&error) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("cell: {error}");
+            eprintln!("cell: {}", error.report());
             ExitCode::FAILURE
         }
     }

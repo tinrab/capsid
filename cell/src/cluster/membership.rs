@@ -4,6 +4,7 @@ use std::{
 };
 
 use cell_p2p::{Config, Identity, PeerId};
+use cell_protocol::ErrorReport;
 use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
 
@@ -113,7 +114,7 @@ impl Drop for EnrollmentLock {
         // A concurrent fork can retain the open file description until exec.
         // Release ownership explicitly rather than waiting for its last close.
         if let Err(error) = self.file.unlock() {
-            diagnostic::error!("worker enrollment lock release: {error}");
+            diagnostic::error!("worker enrollment lock release: {}", error.report());
         }
     }
 }

@@ -1,5 +1,7 @@
 use std::{io, path::Path};
 
+use cell_protocol::ErrorReport;
+
 use super::{
     Inspection, Lifecycle, Replica, ReplicaInspection, RetirementPhase, Revision, State, Workload,
     infrastructure,
@@ -306,9 +308,11 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
         }
         Err(error) if infrastructure(&error) => return Err(error),
         Err(error) if error.category() == Category::Busy => {
-            context
-                .store
-                .block_replica(workload.id, replica.id, Some(error.to_string()))?;
+            context.store.block_replica(
+                workload.id,
+                replica.id,
+                Some(error.report().to_string()),
+            )?;
             return Ok(());
         }
         Err(error) => State::Failed {

@@ -1,5 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
+use cell_protocol::ErrorReport;
 use hyper_util::rt::TokioIo;
 use tokio_util::sync::CancellationToken;
 
@@ -21,7 +22,7 @@ pub(crate) async fn abandon(state: &ApiState, id: AttemptId) {
         .management_close(id, management::Disposal::Release)
         .await
     {
-        diagnostic::error!("management copy cleanup: {error}");
+        diagnostic::error!("management copy cleanup: {}", error.report());
     }
 }
 

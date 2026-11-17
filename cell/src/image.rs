@@ -22,19 +22,19 @@ pub const ARCHITECTURE: &str = "x86_64";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImageError {
-    #[error("{path}: {source}")]
+    #[error("{path}")]
     Io { path: PathBuf, source: io::Error },
 
     #[error("invalid prepared image: {0}")]
     Invalid(String),
 
-    #[error("invalid prepared image manifest: {0}")]
+    #[error("invalid prepared image manifest")]
     Json(#[from] serde_json::Error),
 
-    #[error("invalid prepared image digest: {0}")]
+    #[error("invalid prepared image digest")]
     Digest(#[from] DigestError),
 
-    #[error("invalid prepared image process: {0}")]
+    #[error("invalid prepared image process")]
     Protocol(#[from] cell_protocol::Error),
 
     #[error(transparent)]

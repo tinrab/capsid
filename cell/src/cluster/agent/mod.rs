@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -196,7 +197,7 @@ impl ClientState {
         if !ack.controllers.is_empty()
             && let Err(error) = save_controllers(&self.root, &ack.controllers)
         {
-            diagnostic::error!("worker controller list: {error}");
+            diagnostic::error!("worker controller list: {}", error.report());
         }
         Ok(ack)
     }

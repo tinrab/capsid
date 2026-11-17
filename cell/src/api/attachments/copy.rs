@@ -5,7 +5,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use cell_protocol::copy;
+use cell_protocol::{ErrorReport, copy};
 use hyper::upgrade::Upgraded;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -198,7 +198,7 @@ fn managed_local(
         match tokio::time::timeout(UPGRADE_TIMEOUT, client.upgrade).await {
             Ok(Ok(upgraded)) => {
                 if let Err(error) = files::relay(state, attempt, staging, request, upgraded).await {
-                    diagnostic::error!("managed copy: {error}");
+                    diagnostic::error!("managed copy: {}", error.report());
                 }
             }
             _ => files::abandon(&state, attempt).await,

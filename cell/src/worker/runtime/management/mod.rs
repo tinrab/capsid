@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use cell_protocol::ErrorReport;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -212,7 +213,7 @@ impl Coordinator {
 
         let stopped = host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || -> Result<Option<()>> {
             if let Err(error) = self.poll(worker, journal) {
-                diagnostic::error!("worker management shutdown: {error}");
+                diagnostic::error!("worker management shutdown: {}", error.report());
             }
 
             Ok(self

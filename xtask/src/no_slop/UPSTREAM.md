@@ -30,9 +30,8 @@ Policy in the root `Cargo.toml`:
 
 - `no-dense-statement-runs` is `off`.
   It found 974 runs and has no fix, so satisfying it would mean blank lines chosen by a script.
-- `no-source-in-error-display` is `off`.
-  Cell reports errors through `Display` alone, with `to_string()` at its API, CLI, and guest boundaries, so a message that dropped its source would hide the cause.
-  Turn it on together with a change that reports whole error chains.
+
+`no-source-in-error-display` is on: an error's message leaves out its source, and every boundary that turns an error into text, such as the API response body, the CLI, diagnostics, persisted reasons, and guest reports, formats it with `cell_protocol::ErrorReport::report`, which joins the source chain as `a: b: c`.
 
 Local deviations to keep:
 

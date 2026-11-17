@@ -5,7 +5,7 @@ use std::{
 
 use cell_guest::{Error, Result};
 use cell_protocol::{
-    ExecOverrides, ExecState, GuestResult, GuestState, VERSION, path,
+    ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, VERSION, path,
     session::{self, Options, Size},
     volume,
     workspace::{self, Mount},
@@ -201,7 +201,7 @@ impl Agent {
         };
         self.main = match self.start_main(launch) {
             Ok(main) => main,
-            Err(error) => MainProcess::Failed(error.to_string()),
+            Err(error) => MainProcess::Failed(error.report().to_string()),
         };
         self.state_result()
     }
@@ -318,7 +318,7 @@ impl Agent {
 
         let context = self.exec_context(&argv, &overrides)?;
         let process = spawn(&argv, &context, None)
-            .map_err(|error| Error::Failed(format!("exec launch failed: {error}")))?;
+            .map_err(|error| Error::Failed(format!("exec launch failed: {}", error.report())))?;
         self.execs.insert(
             request_id,
             RetainedExec {

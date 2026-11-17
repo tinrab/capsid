@@ -9,8 +9,8 @@ use std::{
 
 use cell_guest::{Error, Result};
 use cell_protocol::{
-    ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult, GuestState,
-    ProcessSettings, ReadinessProbe, VERSION,
+    ErrorReport, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
+    GuestState, ProcessSettings, ReadinessProbe, VERSION,
     boot::{BootConfig, Purpose},
     checkpoint::Status,
     readiness,
@@ -391,7 +391,7 @@ impl Agent {
                 match session.exited(outcome) {
                     Ok(true) => return,
                     Ok(false) => continue,
-                    Err(error) => eprintln!("session exit recording failed: {error}"),
+                    Err(error) => eprintln!("session exit recording failed: {}", error.report()),
                 }
                 return;
             }

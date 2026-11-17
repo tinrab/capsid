@@ -2,6 +2,8 @@ use std::{collections::BTreeMap, fmt, io};
 
 use serde::{Deserialize, Serialize};
 
+use crate::ErrorReport;
+
 const MAX_FAILURE_REASON_BYTES: usize = 4096;
 
 const TRUNCATION: &str = "...";
@@ -146,7 +148,7 @@ impl ImageFailure {
             io::ErrorKind::TimedOut => FailureCategory::DeadlineExceeded,
             _ => fallback,
         };
-        Self::new(category, error)
+        Self::new(category, error.report())
     }
 
     pub fn is_bounded(&self) -> bool {

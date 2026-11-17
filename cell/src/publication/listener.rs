@@ -4,6 +4,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use cell_protocol::ErrorReport;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio_util::sync::CancellationToken;
 
@@ -22,7 +23,7 @@ pub(crate) fn bind(port: &PublishedPort) -> Result<TcpListener> {
     socket.bind(&address.into()).map_err(|error| {
         Error::from(io::Error::new(
             error.kind(),
-            format!("cannot publish TCP {address}: {error}"),
+            format!("cannot publish TCP {address}: {}", error.report()),
         ))
     })?;
     socket.listen(BACKLOG)?;

@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
 use cell_protocol::{
-    GuestAction, GuestResult,
+    ErrorReport, GuestAction, GuestResult,
     workspace::{self, MountStatus},
 };
 use tokio::sync::oneshot;
@@ -108,7 +108,7 @@ impl Controller {
                         value.id,
                         value.execution.id,
                         value.execution.grant,
-                        error.to_string(),
+                        error.report().to_string(),
                     )?;
                     continue;
                 }
@@ -141,7 +141,7 @@ impl Controller {
                     id,
                     job.work.attachment.execution.id,
                     job.work.attachment.execution.grant,
-                    error.to_string(),
+                    error.report().to_string(),
                 )?;
             }
 

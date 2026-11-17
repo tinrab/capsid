@@ -1,6 +1,9 @@
 use std::{borrow::Cow, error::Error as StdError, io};
 
-use cell_protocol::image::{FailureCategory, ImageFailure};
+use cell_protocol::{
+    ErrorReport,
+    image::{FailureCategory, ImageFailure},
+};
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{domain::PendingReason, image::ImageError, store::StoreError};
@@ -186,7 +189,7 @@ pub enum Error {
         message: Cow<'static, str>,
     },
 
-    #[error("{message}: {source}")]
+    #[error("{message}")]
     Context {
         category: Category,
         message: Cow<'static, str>,
@@ -294,7 +297,7 @@ impl Error {
             },
             error => Self::Context {
                 category: error.category(),
-                message: error.to_string().into(),
+                message: error.report().to_string().into(),
                 source,
             },
         }
@@ -372,7 +375,7 @@ impl Error {
             Category::TimedOut => FailureCategory::DeadlineExceeded,
             _ => fallback,
         };
-        ImageFailure::new(category, self)
+        ImageFailure::new(category, self.report())
     }
 
     pub fn response(status: u16, bytes: &[u8]) -> Self {
@@ -477,7 +480,7 @@ struct Body<'a> {
 impl Serialize for Error {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         Body {
-            error: self.to_string().into(),
+            error: self.report().to_string().into(),
             code: self.category(),
         }
         .serialize(serializer)
@@ -524,9 +527,19 @@ mod tests {
         let bytes = serde_json::to_vec(&Error::conflict("taken"))?;
         let error = Error::response(503, &bytes);
         assert_eq!(error.category(), Category::Conflict);
-        assert_eq!(error.to_string(), "taken");
+        assert_eq!(error.report().to_string(), "taken");
         let text = Error::response(404, b"plain text");
         assert_eq!(text.category(), Category::NotFound);
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_response_body_reports_the_whole_chain() -> Result<(), serde_json::Error> {
+        let error = Error::internal("outer")
+            .with_source(io::Error::other(StoreError::Conflict("taken".into())));
+        assert_eq!(error.to_string(), "outer");
+        let body = Error::response(500, &serde_json::to_vec(&error)?);
+        assert_eq!(body.to_string(), "outer: taken");
         Ok(())
     }
 }

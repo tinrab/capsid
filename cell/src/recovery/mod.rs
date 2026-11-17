@@ -13,6 +13,7 @@ use std::{
     process,
 };
 
+use cell_protocol::ErrorReport;
 pub use remote::{RemoteInstance, RemoteVolume};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Serialize, de::DeserializeOwned};
@@ -236,7 +237,8 @@ fn lock_node(root: &Path) -> Result<File> {
         .open(root.join("daemon.lock"))?;
     lock.try_lock().map_err(|error| {
         Error::internal(format!(
-            "another daemon or recovery operation owns this node: {error}"
+            "another daemon or recovery operation owns this node: {}",
+            error.report()
         ))
     })?;
     Ok(lock)

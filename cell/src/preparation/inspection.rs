@@ -1,5 +1,6 @@
 use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 
+use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 
 use super::{CatalogEntry, PreparationState};
@@ -109,7 +110,7 @@ pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
             Ok(bytes) => CachedSource::Present { bytes },
             Err(error) if error.is_not_found() => CachedSource::Missing,
             Err(error) => CachedSource::Unavailable {
-                reason: error.to_string(),
+                reason: error.report().to_string(),
             },
         };
     let prepared = match &job.state {
@@ -144,7 +145,7 @@ fn prepared(root: &Path, id: &str, files: &mut Files) -> CachedPreparation {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return CachedPreparation::Missing,
         Err(error) => {
             return CachedPreparation::Unavailable {
-                reason: error.to_string(),
+                reason: error.report().to_string(),
             };
         }
         Ok(metadata) if !metadata.is_dir() => {
@@ -175,7 +176,7 @@ fn prepared(root: &Path, id: &str, files: &mut Files) -> CachedPreparation {
             CachedPreparation::Present { footprint }
         }
         Err(error) => CachedPreparation::Unavailable {
-            reason: error.to_string(),
+            reason: error.report().to_string(),
         },
     }
 }

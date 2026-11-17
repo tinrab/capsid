@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+use cell_protocol::ErrorReport;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -34,7 +35,7 @@ pub struct DoctorOptions {
 enum ProbeError {
     #[error("{0}")]
     Unmet(String),
-    #[error("{operation}: {source}")]
+    #[error("{operation}")]
     Failed {
         operation: String,
         source: Box<dyn Error + Send + Sync>,
@@ -87,7 +88,7 @@ impl Check {
             Err(error) => Self {
                 name,
                 status: CheckStatus::Failed,
-                detail: error.to_string(),
+                detail: error.report().to_string(),
                 remedy: Some(remedy),
             },
         }

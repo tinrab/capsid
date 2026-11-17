@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 pub(crate) use tcp::TcpPorts;
 use wire::{Route, Snapshot};
@@ -284,7 +285,7 @@ impl Controller {
                 continue;
             }
             if let Err(error) = self.publish(store, &workload, &revision) {
-                diagnostic::error!("service publisher {}: {error}", workload.id);
+                diagnostic::error!("service publisher {}: {}", workload.id, error.report());
             }
         }
         Ok(())

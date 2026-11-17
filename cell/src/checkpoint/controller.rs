@@ -1,5 +1,7 @@
 use std::{fs, io, path::Path};
 
+use cell_protocol::ErrorReport;
+
 use super::{CaptureFailure, CaptureIntent, Checkpoint, Manifest, State, directory};
 use crate::{
     controller::Context,
@@ -27,7 +29,8 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
                     // Missing or unreadable observations cannot release ownership.
                     // Preserve the accepted operation and expose why it is pending.
                     record.last_error = Some(format!(
-                        "checkpoint capture ownership could not be reconciled: {error}"
+                        "checkpoint capture ownership could not be reconciled: {}",
+                        error.report()
                     ));
                 }
             }
@@ -151,8 +154,10 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
                 record.last_error = None;
             }
             Err(error) => {
-                let error =
-                    format!("source terminated without a verified complete checkpoint: {error}");
+                let error = format!(
+                    "source terminated without a verified complete checkpoint: {}",
+                    error.report()
+                );
                 record.last_error = Some(error.clone());
                 record.state = State::Failed {
                     error,

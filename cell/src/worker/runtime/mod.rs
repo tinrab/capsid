@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use cell_protocol::ErrorReport;
 pub(crate) use management::Handle as ManagementHandle;
 
 use super::{IntentStore, Worker};
@@ -175,14 +176,14 @@ impl Runtime {
                     }
 
                     if let Err(error) = management.poll(&mut worker, &mut intents) {
-                        diagnostic::error!("worker management cleanup: {error}");
+                        diagnostic::error!("worker management cleanup: {}", error.report());
                     }
 
                     let volume_result = poll_volumes(&mut volumes, &mut worker, &mut intents);
                     worker.reserved_volumes =
                         volume::controller::reservations(&worker.root, &intents).ok();
                     if let Err(error) = volume_result {
-                        diagnostic::error!("worker volume reconciliation: {error}");
+                        diagnostic::error!("worker volume reconciliation: {}", error.report());
                     }
 
                     let current = worker
@@ -231,7 +232,7 @@ impl Runtime {
             .map_err(|_| Error::internal("worker runtime report is unavailable"))?
             .as_ref()
             .map(Clone::clone)
-            .map_err(|error| Error::new(error.category(), error.to_string()))
+            .map_err(|error| Error::new(error.category(), error.report().to_string()))
     }
 }
 

@@ -12,6 +12,7 @@ use std::{
 use cell_guest::transport::Transport;
 use cell_image::{ImageLimits, VerifiedImage, unpack_transport};
 use cell_protocol::{
+    ErrorReport,
     builder::{
         Action, BLOCK_SIZE, Decision, FailureReport, KERNEL_ARGUMENT, MIN_OUTPUT_MIB, Outcome,
         PREPARER, Report, Resolution, VERSION,
@@ -35,7 +36,7 @@ enum BuilderError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
-    #[error("invalid builder output capacity: {0}")]
+    #[error("invalid builder output capacity")]
     Capacity(#[source] ParseIntError),
     #[error("{0}")]
     Rejected(&'static str),
@@ -265,11 +266,11 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let failure = match &error {
-                BuilderError::Image(error) => ImageFailure::new(error.category(), error),
+                BuilderError::Image(error) => ImageFailure::new(error.category(), error.report()),
                 BuilderError::Io(error) | BuilderError::Guest(cell_guest::Error::Io(error)) => {
                     ImageFailure::from_io(error, FailureCategory::ConversionFailed)
                 }
-                error => ImageFailure::new(FailureCategory::ConversionFailed, error),
+                error => ImageFailure::new(FailureCategory::ConversionFailed, error.report()),
             };
             if let Ok(Some(attempt)) = cell_guest::boot::kernel_argument(KERNEL_ARGUMENT)
                 && let Ok(report) = serde_json::to_string(&FailureReport {
@@ -297,7 +298,7 @@ mod tests {
         ])) else {
             panic!("tool failure must retain its cause");
         };
-        let error = error.to_string();
+        let error = error.report().to_string();
         assert!(error.contains("exit status: 17"), "{error}");
         assert!(error.contains("no space left on device"), "{error}");
         assert!(error.contains("CELL_BUILDER_RESULT:forged"), "{error}");

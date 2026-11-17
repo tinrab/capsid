@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use cell_protocol::ErrorReport;
 use rustix::event::{PollFd, PollFlags, Timespec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
@@ -220,7 +221,7 @@ async fn client(mut stream: UnixStream, handle: Handle, access: Access) -> Resul
         send(
             &mut stream,
             &LocalReply::Error {
-                message: error.to_string(),
+                message: error.report().to_string(),
                 uncertain,
             },
         )

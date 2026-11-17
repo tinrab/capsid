@@ -4,19 +4,19 @@ use cell_protocol::{DigestError, image::FailureCategory};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("image I/O: {0}")]
+    #[error("image I/O")]
     Io(#[from] io::Error),
 
-    #[error("image JSON: {0}")]
+    #[error("image JSON")]
     Json(#[from] serde_json::Error),
 
-    #[error("image document: {0}")]
+    #[error("image document")]
     Spec(#[from] cell_oci_spec::Error),
 
-    #[error("invalid OCI digest: {0}")]
+    #[error("invalid OCI digest")]
     Digest(#[from] DigestError),
 
-    #[error("invalid archive stream: {0}")]
+    #[error("invalid archive stream")]
     Archive(#[source] io::Error),
 
     #[error("invalid OCI image: {0}")]

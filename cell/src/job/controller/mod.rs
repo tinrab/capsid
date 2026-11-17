@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use cell_protocol::ErrorReport;
+
 use super::{Outcome, RetryPlan, Run, Settings, State};
 use crate::{
     cluster,
@@ -474,7 +476,7 @@ fn retry(
     let candidates = if instance.worker.is_some() {
         match cluster::placement_candidates(context.root, &BTreeMap::new()) {
             Ok(candidates) => candidates,
-            Err(error) => return step.block(context.store, plan, &error.to_string()),
+            Err(error) => return step.block(context.store, plan, &error.report().to_string()),
         }
     } else {
         Vec::new()
@@ -489,7 +491,9 @@ fn retry(
             Ok(())
         }
         Ok(_) => Ok(()),
-        Err(error @ StoreError::Busy(_)) => step.block(context.store, plan, &error.to_string()),
+        Err(error @ StoreError::Busy(_)) => {
+            step.block(context.store, plan, &error.report().to_string())
+        }
         Err(error) => Err(error.into()),
     }
 }
@@ -526,7 +530,7 @@ fn retry_blocker(
     match restart {
         Ok(true) => {}
         Ok(false) => return Ok(Some("retained storage is not ready".into())),
-        Err(error) => return Ok(Some(error.to_string())),
+        Err(error) => return Ok(Some(error.report().to_string())),
     }
 
     if fault::run_blocked(context.root, "job_capacity", plan.start)? {
@@ -536,7 +540,7 @@ fn retry_blocker(
     if instance.worker.is_none() {
         let instances = context.store.list_instances()?;
         if let Err(error) = context.worker.admit_restart(instance, &instances) {
-            return Ok(Some(error.to_string()));
+            return Ok(Some(error.report().to_string()));
         }
     }
     Ok(None)

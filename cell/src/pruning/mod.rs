@@ -7,6 +7,7 @@ use std::{
     thread,
 };
 
+use cell_protocol::ErrorReport;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -203,7 +204,7 @@ impl Controller {
             let failed = PruneOperation {
                 request: work.request,
                 state: PruneState::Failed {
-                    reason: error.to_string(),
+                    reason: error.report().to_string(),
                 },
             };
             self.save(&failed, None)?;

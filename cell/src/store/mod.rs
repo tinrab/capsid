@@ -36,19 +36,19 @@ pub enum StoreError {
     #[error("{resource} not found: {name}")]
     NotFound { resource: Resource, name: String },
 
-    #[error("state filesystem: {0}")]
+    #[error("state filesystem")]
     Io(#[from] std::io::Error),
 
     #[error("controller recovery authority: {0}")]
     Authority(String),
 
-    #[error("state database: {0}")]
+    #[error("state database")]
     Sqlite(#[from] rusqlite::Error),
 
-    #[error("controller consensus: {0}")]
+    #[error("controller consensus")]
     Raft(#[from] cell_raft::Error),
 
-    #[error("state record: {0}")]
+    #[error("state record")]
     Json(#[from] serde_json::Error),
 
     #[error("{0}")]

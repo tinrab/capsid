@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use cell_protocol::ErrorReport;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -133,9 +134,10 @@ impl Attachment {
             Ok(handshake) => handshake,
             Err(error) => {
                 diagnostic::error!(
-                    "remote attachment {} {}: preparation report: {error}",
+                    "remote attachment {} {}: preparation report: {}",
                     target.node,
-                    target.attempt
+                    target.attempt,
+                    error.report()
                 );
                 let _ = response.send(Err(Error::busy(
                         "worker attachment closed before preparation was reported; command outcome may be uncertain",
@@ -161,9 +163,10 @@ impl Attachment {
         if let Err(error) = result {
             cancel.cancel();
             diagnostic::error!(
-                "remote attachment {} {}: {error}",
+                "remote attachment {} {}: {}",
                 target.node,
-                target.attempt
+                target.attempt,
+                error.report()
             );
         }
     }

@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use cell_protocol::ErrorReport;
+
 use crate::{
     diagnostic,
     domain::TransferId,
@@ -21,7 +23,10 @@ impl Drop for Prepared {
             match cache.lock().and_then(|mut guard| guard.consume(*transfer)) {
                 Ok(()) => {}
                 Err(error) => {
-                    diagnostic::error!("management artifact pin remains until expiry: {error}")
+                    diagnostic::error!(
+                        "management artifact pin remains until expiry: {}",
+                        error.report()
+                    )
                 }
             }
         }

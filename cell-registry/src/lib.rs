@@ -13,28 +13,28 @@ pub enum Error {
     #[error("invalid registry input: {0}")]
     Invalid(&'static str),
 
-    #[error("invalid OCI value: {0}")]
+    #[error("invalid OCI value")]
     Oci(#[from] cell_oci_spec::ValidationError),
 
-    #[error("invalid registry URL: {0}")]
+    #[error("invalid registry URL")]
     Url(#[from] url::ParseError),
 
-    #[error("invalid registry header: {0}")]
+    #[error("invalid registry header")]
     Header(#[from] reqwest::header::InvalidHeaderValue),
 
-    #[error("unreadable registry header: {0}")]
+    #[error("unreadable registry header")]
     HeaderText(#[from] reqwest::header::ToStrError),
 
-    #[error("invalid registry JSON: {0}")]
+    #[error("invalid registry JSON")]
     Json(#[from] serde_json::Error),
 
-    #[error("invalid root certificate: {0}")]
+    #[error("invalid root certificate")]
     Certificate(#[source] reqwest::Error),
 
     #[error("registry content exceeds {0}")]
     Limit(&'static str),
 
-    #[error("registry transport failed: {0}")]
+    #[error("registry transport failed")]
     Transport(#[source] reqwest::Error),
 
     #[error("registry acquisition deadline expired")]
@@ -49,7 +49,7 @@ pub enum Error {
     #[error(transparent)]
     Image(#[from] cell_image::Error),
 
-    #[error("registry staging: {0}")]
+    #[error("registry staging")]
     Io(#[from] std::io::Error),
 }
 

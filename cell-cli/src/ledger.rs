@@ -13,6 +13,7 @@ use cell::{
         Spec,
     },
 };
+use cell_protocol::ErrorReport;
 use clap::Subcommand;
 
 use crate::{
@@ -211,5 +212,5 @@ fn json_argument(data: Option<String>) -> Result<serde_json::Value> {
         }
     };
     serde_json::from_str(&text)
-        .map_err(|error| Error::invalid(format!("input is not JSON: {error}")))
+        .map_err(|error| Error::invalid(format!("input is not JSON: {}", error.report())))
 }

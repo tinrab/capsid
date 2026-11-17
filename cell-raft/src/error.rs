@@ -14,28 +14,28 @@ pub enum Error {
     #[error("this member is not the leader")]
     NotLeader { leader: Option<String> },
 
-    #[error("membership change was refused: {0}")]
+    #[error("membership change was refused")]
     Membership(#[source] Box<ChangeMembershipError<NodeId>>),
 
-    #[error("group cannot be initialized: {0}")]
+    #[error("group cannot be initialized")]
     Initialize(#[source] Box<InitializeError<NodeId, BasicNode>>),
 
-    #[error("raft stopped: {0}")]
+    #[error("raft stopped")]
     Fatal(#[source] Box<Fatal<NodeId>>),
 
-    #[error("invalid raft configuration: {0}")]
+    #[error("invalid raft configuration")]
     Config(#[source] Box<ConfigError>),
 
-    #[error("raft storage: {0}")]
+    #[error("raft storage")]
     Storage(#[source] Box<StorageError<NodeId>>),
 
-    #[error("raft database: {0}")]
+    #[error("raft database")]
     Sqlite(#[from] rusqlite::Error),
 
-    #[error("raft record: {0}")]
+    #[error("raft record")]
     Json(#[from] serde_json::Error),
 
-    #[error("raft storage I/O: {0}")]
+    #[error("raft storage I/O")]
     Io(#[from] io::Error),
 
     #[error("invalid snapshot: {0}")]

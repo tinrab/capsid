@@ -14,6 +14,7 @@ use std::{
 };
 
 use cell_protocol::{
+    ErrorReport,
     boot::{CONTAINER_PROXY, Platform},
     guest::{LOOPBACK, MAX_CONNECTIONS, SOCKET},
     ports,
@@ -79,7 +80,7 @@ fn serve<S: Local>(
         let transport = transport.clone();
         thread::spawn(move || {
             if let Err(error) = splice(local, &transport, port) {
-                eprintln!("local socket: {error}");
+                eprintln!("local socket: {}", error.report());
             }
 
             active.fetch_sub(1, Ordering::AcqRel);

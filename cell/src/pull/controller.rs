@@ -5,7 +5,10 @@ use std::{
     thread,
 };
 
-use cell_protocol::image::{FailureCategory, ImageFailure};
+use cell_protocol::{
+    ErrorReport,
+    image::{FailureCategory, ImageFailure},
+};
 use cell_registry::{Credentials, RegistryClient, RegistryOptions};
 use rusqlite::{Connection, params};
 
@@ -490,7 +493,7 @@ fn acquisition_failure(error: &Error) -> ImageFailure {
         Some(cell_registry::Error::Io(inner)) => {
             ImageFailure::from_io(inner, FailureCategory::Unclassified)
         }
-        Some(registry) => ImageFailure::new(registry.category(), registry),
+        Some(registry) => ImageFailure::new(registry.category(), registry.report()),
         None => error.failure(FailureCategory::Unclassified),
     }
 }

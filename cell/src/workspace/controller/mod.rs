@@ -6,7 +6,7 @@ use std::{
 };
 
 use cell_protocol::{
-    VERSION,
+    ErrorReport, VERSION,
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
 };
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
@@ -121,7 +121,7 @@ impl Controller {
                     id,
                     &job.work.workspace.state,
                     job.work.attempt,
-                    error.to_string(),
+                    error.report().to_string(),
                 )?;
                 self.retry.insert(id, context.now + RETRY_DELAY);
             }
@@ -151,7 +151,7 @@ impl Controller {
                     workspace.id,
                     &workspace.state,
                     instance.attempt,
-                    error.to_string(),
+                    error.report().to_string(),
                 )?;
                 self.retry.insert(workspace.id, context.now + RETRY_DELAY);
                 return Ok(());

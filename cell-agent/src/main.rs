@@ -15,17 +15,19 @@ mod workspaces;
 
 use std::{fs, io, process::ExitCode};
 
+use agent::Agent;
 use cell_guest::{Error, Result, transport::Transport};
-use cell_protocol::boot::{Network, Platform};
+use cell_protocol::{
+    ErrorReport,
+    boot::{Network, Platform},
+};
 use clap::{Parser, Subcommand};
+use control::Control;
+use identity::ApplicationRoot;
 use nix::{
     sys::signal::{Signal, kill},
     unistd::{Pid, sync},
 };
-
-use agent::Agent;
-use control::Control;
-use identity::ApplicationRoot;
 
 const CLONE_STATE: [&str; 2] = [".cell-copy", ".cell-identity"];
 
@@ -100,7 +102,7 @@ fn report(context: &str, result: Result<()>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{context}: {error}");
+            eprintln!("{context}: {}", error.report());
             ExitCode::FAILURE
         }
     }

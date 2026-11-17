@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use cell_protocol::{copy, forwarding};
+use cell_protocol::{ErrorReport, copy, forwarding};
 use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
@@ -120,7 +120,7 @@ impl Tickets {
         self.channels.spawn(async move {
             let id = ticket.id;
             if let Err(error) = serve(&root, session, ticket, management).await {
-                diagnostic::error!("worker attachment {id}: {error}");
+                diagnostic::error!("worker attachment {id}: {}", error.report());
             }
             id
         });

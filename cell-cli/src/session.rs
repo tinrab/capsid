@@ -4,6 +4,7 @@ use cell::{
     client::Client,
     error::{Error, Result},
 };
+use cell_protocol::ErrorReport;
 
 use crate::context::{self, Endpoint};
 
@@ -37,7 +38,7 @@ pub(crate) async fn run(
         }
         (Err(error), Some(leader)) if !leader.is_empty() => Err(Error::new(
             error.category(),
-            format!("{error}; the leader is {leader}"),
+            format!("{}; the leader is {leader}", error.report()),
         )),
         (result, _) => result,
     };

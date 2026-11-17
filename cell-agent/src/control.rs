@@ -5,8 +5,8 @@ use cell_guest::{
     transport::{Stream, Transport},
 };
 use cell_protocol::{
-    GuestAction, GuestRequest, GuestResponse, VERSION, boot::BootConfig, checkpoint::Action, ports,
-    read_frame, write_frame,
+    ErrorReport, GuestAction, GuestRequest, GuestResponse, VERSION, boot::BootConfig,
+    checkpoint::Action, ports, read_frame, write_frame,
 };
 
 use crate::{agent::Agent, copy, forwarding::Forwarding, sessions};
@@ -73,7 +73,7 @@ impl<'a> Control<'a> {
             if let Some(mut stream) = listener.accept_within(ACCEPT_POLL)?
                 && let Err(error) = self.respond(&mut stream)
             {
-                eprintln!("guest request failed: {error}");
+                eprintln!("guest request failed: {}", error.report());
             }
         }
 

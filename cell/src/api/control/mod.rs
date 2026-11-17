@@ -16,6 +16,7 @@ pub(crate) mod workspaces;
 
 use std::path::Path;
 
+use cell_protocol::ErrorReport;
 use tokio::sync::oneshot;
 
 use super::pools::Pending;
@@ -154,7 +155,7 @@ fn admit<R: Request>(request: &R, owners: &mut Owners<'_>) -> Result<()> {
     {
         // Existing receipts remain replayable. New admission fails closed
         // through the unavailable worker budget, while stop remains usable.
-        diagnostic::error!("shared resource reservations: {error}");
+        diagnostic::error!("shared resource reservations: {}", error.report());
     }
     Ok(())
 }

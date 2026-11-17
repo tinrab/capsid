@@ -15,7 +15,7 @@ use cell_guest::{
     transport::{Listener, Transport},
 };
 use cell_protocol::{
-    VERSION,
+    ErrorReport, VERSION,
     ports::{WORKSPACE_CONTROL, WORKSPACE_DATA},
     read_frame,
     workspace::{
@@ -316,7 +316,7 @@ impl Service {
             if let Some(stream) = accept_host(control, Duration::ZERO)?
                 && let Err(error) = self.control_connection(stream)
             {
-                eprintln!("storage control: {error}");
+                eprintln!("storage control: {}", error.report());
             }
 
             self.check_admission()?;
@@ -365,7 +365,10 @@ impl Service {
 impl Drop for Service {
     fn drop(&mut self) {
         if let Err(error) = self.stop_sessions(None) {
-            eprintln!("storage session termination remains unconfirmed: {error}");
+            eprintln!(
+                "storage session termination remains unconfirmed: {}",
+                error.report()
+            );
         }
     }
 }

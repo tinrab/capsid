@@ -1,5 +1,5 @@
 use std::{
-    fmt::Display,
+    error::Error as StdError,
     io,
     sync::{
         Arc,
@@ -53,7 +53,7 @@ impl ErrorLog {
         }
     }
 
-    pub(crate) fn report(&self, error: &(impl Display + ?Sized)) {
+    pub(crate) fn report(&self, error: &(impl StdError + ?Sized)) {
         let count = self.count.fetch_add(1, Ordering::Relaxed);
         if count < MAX_LOGGED_ERRORS {
             diagnostic::error!("{}: {}", self.context, reason::for_log(error));

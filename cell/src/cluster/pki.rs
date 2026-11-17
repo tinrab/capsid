@@ -24,25 +24,25 @@ pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    #[error("certificate: {0}")]
+    #[error("certificate")]
     Issue(#[from] rcgen::Error),
 
-    #[error("TLS configuration: {0}")]
+    #[error("TLS configuration")]
     Tls(#[from] rustls::Error),
 
-    #[error("PEM: {0}")]
+    #[error("PEM")]
     Pem(#[from] rustls::pki_types::pem::Error),
 
-    #[error("client verifier: {0}")]
+    #[error("client verifier")]
     Verifier(#[from] rustls::server::VerifierBuilderError),
 
-    #[error("certificate validity: {0}")]
+    #[error("certificate validity")]
     Validity(#[from] time::error::ComponentRange),
 
     #[error("invalid certificate request or proof of private key possession")]
     Request,
 
-    #[error("server name: {0}")]
+    #[error("server name")]
     ServerName(#[from] rustls::pki_types::InvalidDnsNameError),
 
     #[error("{0}")]

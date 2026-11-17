@@ -3,6 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_protocol::ErrorReport;
+
 use super::Worker;
 use crate::{
     checkpoint::restore,
@@ -31,7 +33,7 @@ impl Worker {
             Ok(Some(_)) => false,
             Ok(None) => true,
             Err(error) => {
-                diagnostic::error!("supervisor child {}: {error}", child.id());
+                diagnostic::error!("supervisor child {}: {}", child.id(), error.report());
                 true
             }
         });
@@ -51,7 +53,7 @@ impl Worker {
                 .any(|instance| instance.attempt == *attempt)
         });
         if let Err(error) = self.collect_containers(&instances) {
-            diagnostic::error!("docker container collection: {error}");
+            diagnostic::error!("docker container collection: {}", error.report());
         }
 
         for instance in &instances {
@@ -61,7 +63,7 @@ impl Worker {
                 continue;
             }
             if let Err(error) = self.reconcile_one(instance, &instances, store) {
-                diagnostic::error!("worker instance {}: {error}", instance.id);
+                diagnostic::error!("worker instance {}: {}", instance.id, error.report());
             }
         }
         Ok(())
@@ -522,7 +524,7 @@ impl Worker {
             ObservedState::Failed {
                 code: Category::retained(error),
                 stage: StartupStage::Admission,
-                reason: error.to_string(),
+                reason: error.report().to_string(),
             },
         )?;
         Ok(())
@@ -553,13 +555,13 @@ impl Worker {
         // No launch is replayed after an uncertain external process-creation response.
         let observed = if directory.launch_intent().exists() {
             ObservedState::Unknown {
-                reason: format!("launch did not complete: {error}"),
+                reason: format!("launch did not complete: {}", error.report()),
             }
         } else {
             ObservedState::Failed {
                 code: Category::retained(error),
                 stage: StartupStage::Preparation,
-                reason: error.to_string(),
+                reason: error.report().to_string(),
             }
         };
         store.observe(instance.id, instance.attempt, observed)?;

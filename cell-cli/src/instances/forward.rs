@@ -9,6 +9,7 @@ use cell::{
     domain::{DesiredState, Instance, InstanceId, ObservedState},
     error::{Error, Result},
 };
+use cell_protocol::ErrorReport;
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use tokio::{
@@ -110,7 +111,10 @@ async fn relay(client: &Client, instance: InstanceId, port: NonZeroU16, mut sock
     }
     .await;
     if let Err(error) = result {
-        eprintln!("instance {instance} forwarding connection: {error}");
+        eprintln!(
+            "instance {instance} forwarding connection: {}",
+            error.report()
+        );
     }
 }
 

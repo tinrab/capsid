@@ -1,5 +1,5 @@
 use std::{
-    fmt::Display,
+    error::Error as StdError,
     fs::{File, TryLockError},
     io,
     os::{fd::AsFd, unix::net::UnixStream},
@@ -8,6 +8,7 @@ use std::{
     thread::JoinHandle,
 };
 
+use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -164,11 +165,11 @@ impl Status {
         self.write()
     }
 
-    fn fail(&mut self, stage: StartupStage, error: &impl Display) -> Result<()> {
+    fn fail(&mut self, stage: StartupStage, error: &(impl StdError + ?Sized)) -> Result<()> {
         self.finish(ObservedState::Failed {
             code: None,
             stage,
-            reason: error.to_string(),
+            reason: error.report().to_string(),
         })
     }
 
@@ -367,7 +368,8 @@ impl Attempt<'_> {
     fn preparation_failed(&mut self, disk: Option<&DiskClaims>, error: &Error) -> Result<()> {
         if disk.is_some_and(DiskClaims::creation_uncertain) {
             return self.status.uncertain(format!(
-                "private disk writer termination is uncertain: {error}"
+                "private disk writer termination is uncertain: {}",
+                error.report()
             ));
         }
 
@@ -426,14 +428,15 @@ impl Attempt<'_> {
     fn launch_failed(&mut self, disk: Option<&DiskClaims>, error: &Error) -> Result<()> {
         if disk.is_some_and(DiskClaims::creation_uncertain) {
             return self.status.uncertain(format!(
-                "runtime launch or termination is uncertain: {error}"
+                "runtime launch or termination is uncertain: {}",
+                error.report()
             ));
         }
 
         self.status.finish(ObservedState::Failed {
             code: None,
             stage: StartupStage::Boot,
-            reason: format!("runtime launch: {error}"),
+            reason: format!("runtime launch: {}", error.report()),
         })
     }
 
@@ -494,7 +497,7 @@ impl Attempt<'_> {
         };
         if let Err(error) = &result {
             self.status.observe(ObservedState::Unknown {
-                reason: format!("supervisor failed: {error}"),
+                reason: format!("supervisor failed: {}", error.report()),
             });
         }
 

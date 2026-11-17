@@ -15,7 +15,7 @@ use std::{
 use cell_files::{Owner, Root, Snapshot};
 use cell_guest::{Error, Result, Server, files::TEMPORARY_PREFIX, transport::Transport};
 use cell_protocol::{
-    ContentDigest,
+    ContentDigest, ErrorReport,
     copy::{self, Ack, Action, Receipt, Request, Response},
     ports, read_frame, write_frame,
 };
@@ -401,7 +401,7 @@ fn download(
     respond(wire, &Response::Ready)?;
     let snapshot = match Snapshot::capture(root, path, scratch) {
         Ok(snapshot) => snapshot,
-        Err(error) => return Ok(Snapshot::send_failure(wire, &error.to_string())?),
+        Err(error) => return Ok(Snapshot::send_failure(wire, &error.report().to_string())?),
     };
     let receipt = Receipt {
         request_id,
@@ -410,7 +410,7 @@ fn download(
         bytes: snapshot.size_bytes(),
     };
     if let Err(error) = snapshot.send(wire) {
-        return Ok(Snapshot::send_failure(wire, &error.to_string())?);
+        return Ok(Snapshot::send_failure(wire, &error.report().to_string())?);
     }
     complete(wire, receipt)
 }

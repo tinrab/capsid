@@ -22,7 +22,7 @@ use bollard::{
     },
 };
 use cell_protocol::{
-    ContentDigest,
+    ContentDigest, ErrorReport,
     boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Platform},
 };
 use futures_util::StreamExt;
@@ -444,7 +444,8 @@ async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest)
 
     client.inspect_image(&reference).await.map_err(|error| {
         Error::internal(format!(
-            "docker did not load the expected manifest {reference}: {error}"
+            "docker did not load the expected manifest {reference}: {}",
+            error.report()
         ))
     })?;
     Ok(())
@@ -601,7 +602,7 @@ impl Engine {
 
 fn nvidia_driver() -> Result<String> {
     let version = fs::read_to_string("/proc/driver/nvidia/version")
-        .map_err(|error| Error::internal(format!("no NVIDIA driver: {error}")))?;
+        .map_err(|error| Error::internal(format!("no NVIDIA driver: {}", error.report())))?;
     driver_version(&version).ok_or_else(|| Error::internal("unreadable NVIDIA driver version"))
 }
 
@@ -746,7 +747,10 @@ fn block_on<T: Send + 'static>(
     future: impl Future<Output = Result<T>> + Send + 'static,
 ) -> Result<T> {
     let runtime = RUNTIME.as_ref().map_err(|error| {
-        Error::internal(format!("docker client runtime is unavailable: {error}"))
+        Error::internal(format!(
+            "docker client runtime is unavailable: {}",
+            error.report()
+        ))
     })?;
     let (sender, receiver) = mpsc::sync_channel(1);
     runtime.spawn(async move {

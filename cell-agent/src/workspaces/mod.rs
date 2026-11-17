@@ -3,7 +3,7 @@ mod targets;
 
 use std::{
     collections::BTreeMap,
-    fmt::Display,
+    error::Error as StdError,
     fs,
     os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ use std::{
 
 use cell_guest::{Error, Result, is_canonical_id};
 use cell_protocol::{
-    ExitOutcome, path,
+    ErrorReport, ExitOutcome, path,
     workspace::{self, Mount, MountState, MountStatus},
 };
 use clap::ValueEnum;
@@ -102,7 +102,7 @@ pub(crate) fn run_cleanup(arguments: &CleanupArguments) -> ExitCode {
     match cleanup(arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("workspace cleanup failed: {error}");
+            eprintln!("workspace cleanup failed: {}", error.report());
             match error {
                 Error::Io(error) if error.raw_os_error() == Some(Errno::EBUSY as i32) => {
                     ExitCode::from(CLEANUP_BUSY)
@@ -440,9 +440,9 @@ impl Mounts {
 }
 
 impl Entry {
-    fn fail(&mut self, error: impl Display) {
+    fn fail(&mut self, error: impl StdError) {
         self.status.state = MountState::Failed;
-        self.status.message = Some(cell_guest::diagnostic(error));
+        self.status.message = Some(cell_guest::diagnostic(&error));
     }
 
     fn detach_tick(&mut self) -> Result<()> {

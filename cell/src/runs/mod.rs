@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cell_protocol::image::ImageFailure;
+use cell_protocol::{ErrorReport, image::ImageFailure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -360,7 +360,7 @@ pub(crate) fn poll(
                 store.advance_run(
                     intent.request_id,
                     RunState::Failed {
-                        reason: error.to_string(),
+                        reason: error.report().to_string(),
                     },
                 )?;
             }
