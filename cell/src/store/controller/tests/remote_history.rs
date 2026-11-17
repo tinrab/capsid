@@ -1,11 +1,12 @@
 use std::{fs, mem, num::NonZeroU64};
 
+use cell_model::{
+    AgentTag, Attempt, AttemptId, ClusterId, InstanceSpec, NodeId, ObservedState, OperationKind,
+    RequestId, Resources,
+};
+
 use super::*;
 use crate::{
-    domain::{
-        AgentTag, Attempt, AttemptId, ClusterId, InstanceSpec, NodeId, ObservedState,
-        OperationKind, RequestId, Resources,
-    },
     execution::{Command, Delivery},
     store::WorkerJournal,
     testing::Result,

@@ -10,12 +10,12 @@ use std::{io::Write, process::ExitCode, time::Duration};
 use cell::{
     api::InstanceRequest,
     client::{Client, route},
-    domain::{
-        Attempt, AttemptId, Instance, Isolation, ObservedState, Operation, OperationKind,
-        OperationState, RequestId, StartupStage,
-    },
-    error::{Category, Error, Result},
+    error::{Error, Result},
     runs::{RunIntent, RunResponse, RunState},
+};
+use cell_model::{
+    Attempt, AttemptId, Category, Instance, Isolation, ObservedState, Operation, OperationKind,
+    OperationState, RequestId, StartupStage,
 };
 use clap::Subcommand;
 

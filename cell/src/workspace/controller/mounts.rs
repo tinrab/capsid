@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
+use cell_model::{DesiredState, Instance, WorkspaceAttachmentId};
 use cell_protocol::{
     ErrorReport, GuestAction, GuestResult,
     workspace::{self, MountStatus},
@@ -10,7 +11,6 @@ use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
 use crate::{
     cluster::attachments::{self, Broker, Operation, Target},
     controller::Context,
-    domain::{DesiredState, Instance, WorkspaceAttachmentId},
     error::{Error, Result},
     fault,
     runtime::Channel,

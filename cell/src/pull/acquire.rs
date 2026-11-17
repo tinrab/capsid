@@ -5,13 +5,13 @@ use std::{
     sync::mpsc::{self, SyncSender},
 };
 
+use cell_model::TransferId;
 use cell_protocol::ContentDigest;
 use cell_registry::{Credentials, RegistryClient, RegistrySession, ResolvedImage};
 
 use super::{PLAN_LIMIT, PullOperation, SOURCE_LIMIT, Selection, controller::Event};
 use crate::{
     client::transport,
-    domain::TransferId,
     error::{Error, Result},
     fault,
     host::IgnoreNotFound,

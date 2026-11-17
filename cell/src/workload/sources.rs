@@ -1,11 +1,14 @@
 use std::{collections::BTreeMap, path::Path};
 
+use cell_model::{
+    Category, NamedCreation, PreparationId, PullPolicy, RequestId, RevisionId, VolumeMountRequest,
+};
+
 use super::{Acquisition, AcquisitionState, Lifecycle, Revision, infrastructure};
 use crate::{
     cluster,
     controller::Context,
-    domain::{NamedCreation, PreparationId, PullPolicy, RequestId, RevisionId, VolumeMountRequest},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     fault,
     host::IgnoreNotFound,
     image,

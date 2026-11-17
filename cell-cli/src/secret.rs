@@ -7,10 +7,10 @@ use std::{
 use cell::{
     api::Health,
     client::{Client, route},
-    domain::{SECRET_NAME, SecretBindings, SecretReference, validate_secret_bindings},
     error::{Error, Result},
     secrets::{HostKey, Metadata, Value},
 };
+use cell_model::{SECRET_NAME, SecretBindings, SecretReference, validate_secret_bindings};
 use clap::Subcommand;
 
 use crate::{

@@ -1,5 +1,6 @@
 use std::{num::NonZeroU64, path::Path, sync::Arc};
 
+use cell_model::NodeId;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
 
@@ -13,7 +14,6 @@ use super::{
 use crate::{
     client::Attachment,
     cluster::PeerDigest,
-    domain::NodeId,
     error::{Error, Result},
     node::Capability,
     store::ControllerStore,

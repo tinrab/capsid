@@ -9,12 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{AttemptId, InstanceId, ProcessIdentity, VolumeId};
 pub use formatter::run as run_formatter;
 pub(crate) use formatter::{preparation_terminated, recover_formatter};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AttemptId, InstanceId, ProcessIdentity, VolumeId},
     error::{Error, Result},
     fault,
     host::{self, IgnoreNotFound, StateLayout},

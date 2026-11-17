@@ -1,9 +1,10 @@
 use std::num::NonZeroU64;
 
+use cell_model::{ClusterId, RequestId};
+
 use super::*;
 use crate::{
     cluster::sessions::Session,
-    domain::{ClusterId, RequestId},
     host::StateLayout,
     store::WorkerJournal,
     testing::Result,

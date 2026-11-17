@@ -16,13 +16,13 @@ pub(crate) mod workspaces;
 
 use std::path::Path;
 
+use cell_model::{Instance, PublishedPort, RequestId};
 use cell_protocol::ErrorReport;
 use tokio::sync::oneshot;
 
 use super::pools::Pending;
 use crate::{
     diagnostic,
-    domain::{Instance, PublishedPort, RequestId},
     error::{Error, Result},
     host, management,
     preparation::Images,

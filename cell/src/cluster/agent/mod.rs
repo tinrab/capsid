@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{AgentTag, Category, ClusterId, NodeId, ProcessIdentity};
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
@@ -26,8 +27,7 @@ use super::{
 use crate::{
     cluster::PeerDigest,
     diagnostic,
-    domain::{AgentTag, ClusterId, NodeId, ProcessIdentity},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     guest,
     host::{self, ServiceTask, StateLayout},
     netns::{NetworkOptions, protection},

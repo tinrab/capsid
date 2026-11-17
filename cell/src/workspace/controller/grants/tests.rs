@@ -1,6 +1,7 @@
+use cell_model::{RequestId, WorkspaceGrantId};
+
 use super::*;
 use crate::{
-    domain::{RequestId, WorkspaceGrantId},
     runtime::Channel,
     store::NewInstance,
     testing::Result,

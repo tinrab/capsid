@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::AttemptId;
 use cell_protocol::{
     GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION,
     boot::{guest_socket, host_socket},
@@ -20,7 +21,6 @@ pub(crate) use streams::{CopyOpening, attached};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
-    domain::AttemptId,
     error::{Error, Result},
     host, net,
     runtime::{self, LaunchSpec, RuntimeConfig},

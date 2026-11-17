@@ -8,7 +8,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::domain::{
+use cell_model::{
     AttemptId, DiskStagingId, InstanceId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
 };
 

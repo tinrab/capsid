@@ -1,7 +1,8 @@
+use cell_model::{AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, RequestId};
+
 use super::*;
 use crate::{
     autoscale::{Action, Demand, queue::Activity},
-    domain::{AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, RequestId},
     host::StateLayout,
     store::NewInstance,
     testing::Result,

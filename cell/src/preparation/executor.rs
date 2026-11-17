@@ -9,6 +9,7 @@ use std::{
 };
 
 use cell_image::{ImageLimits, VerifiedImage};
+use cell_model::{AttemptId, Category, PreparationId, ProcessIdentity, Runtime, TransferId};
 use cell_protocol::{
     ContentDigest, ErrorReport,
     builder::{
@@ -27,8 +28,7 @@ use super::{
     cache::{Conversion, ConversionKey},
 };
 use crate::{
-    domain::{AttemptId, PreparationId, ProcessIdentity, Runtime, TransferId},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     fault, host,
     host::systemd,
     image::{self, Content},

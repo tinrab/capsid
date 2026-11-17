@@ -88,7 +88,7 @@ fn test_catalogue_commands_preserve_pins_and_replay_through_the_daemon()
     });
     fs::write(&definition, serde_json::to_vec(&spec)?)?;
     let definition = definition.to_str().ok_or("non-UTF8 fixture path")?;
-    let request = cell::domain::RequestId::new().to_string();
+    let request = cell_model::RequestId::new().to_string();
     let first = successful(cli(
         &socket,
         &[
@@ -145,13 +145,13 @@ fn test_catalogue_commands_preserve_pins_and_replay_through_the_daemon()
 async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch()
 -> Result<(), Box<dyn Error>> {
     use cell::{
-        domain::{InstanceSpec, OperationKind, RequestId},
         egress::{
             access::{Definition, Destination, Operation},
             grants::{Action, Handle, Issue, Outcome, Reply, Request, Response, Scope, Target},
         },
         store::{ControllerStore, WorkerJournal},
     };
+    use cell_model::{InstanceSpec, OperationKind, RequestId};
 
     let root = tempfile::tempdir()?;
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
@@ -169,8 +169,8 @@ async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispa
     let policy = store.put_egress(RequestId::new(), "agent", None, definition)?;
     let spec: InstanceSpec = serde_json::from_value(json!({
         "name":"stopped-agent", "image":"unused", "argv":["/bin/true"], "environment":{},
-        "resources":cell::domain::Resources::default(),
-        "egress":cell::domain::EgressPolicy::Restricted(policy.reference)
+        "resources":cell_model::Resources::default(),
+        "egress":cell_model::EgressPolicy::Restricted(policy.reference)
     }))?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
@@ -243,7 +243,7 @@ async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispa
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let mut forged = handle.clone();
-    forged.scope.node = cell::domain::NodeId::new();
+    forged.scope.node = cell_model::NodeId::new();
     assert!(
         client
             .post::<_, Response>(

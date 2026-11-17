@@ -1,8 +1,8 @@
 use std::{path::Path, time::Instant};
 
-use crate::{
-    domain::restart::BootTime, error::Result, host, store::ControllerStore, worker::Worker,
-};
+use cell_model::restart::BootTime;
+
+use crate::{error::Result, host, store::ControllerStore, worker::Worker};
 
 pub(crate) struct Context<'a> {
     pub root: &'a Path,

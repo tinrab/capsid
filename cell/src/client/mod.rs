@@ -15,6 +15,8 @@ use std::{
     time::Duration,
 };
 
+use cell_image::MAX_SOURCE_BYTES;
+use cell_model::{Category, InstanceId, RequestId, TransferId};
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -29,12 +31,9 @@ use tokio::{
 };
 use tokio_util::io::ReaderStream;
 
-use cell_image::MAX_SOURCE_BYTES;
-
 use crate::{
     api,
-    domain::{InstanceId, RequestId, TransferId},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     host,
     image::{self, PreparedImage},
 };
@@ -355,7 +354,7 @@ impl Client {
         &self,
         name: &str,
         request: RequestId,
-        expected: Option<crate::domain::SecretReference>,
+        expected: Option<cell_model::SecretReference>,
         value: &crate::secrets::Value,
     ) -> Result<crate::secrets::Metadata> {
         let path = route::secret(name)?;

@@ -9,6 +9,7 @@ members = [
     "cell-files",
     "cell-guest",
     "cell-image",
+    "cell-model",
     "cell-oci-spec",
     "cell-p2p",
     "cell-protocol",
@@ -27,6 +28,7 @@ default-members = [
     "cell-files",
     "cell-guest",
     "cell-image",
+    "cell-model",
     "cell-oci-spec",
     "cell-p2p",
     "cell-protocol",
@@ -48,6 +50,7 @@ cell = { path = "cell" }
 cell-files = { path = "cell-files" }
 cell-guest = { path = "cell-guest" }
 cell-image = { path = "cell-image" }
+cell-model = { path = "cell-model" }
 cell-oci-spec = { path = "cell-oci-spec", default-features = false }
 cell-p2p = { path = "cell-p2p" }
 cell-protocol = { path = "cell-protocol" }

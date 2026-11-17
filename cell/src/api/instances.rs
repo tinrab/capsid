@@ -7,6 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use cell_model::{Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId};
 use serde::Deserialize;
 
 use super::{
@@ -19,7 +20,6 @@ use crate::{
     api::attachments::{Client, Purpose, Selection},
     client::route,
     cluster::attachments::Operation as AttachmentOperation,
-    domain::{Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId},
     error::{Error, Result},
     host,
     logs::LogStream,

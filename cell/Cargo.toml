@@ -19,6 +19,7 @@ sha2.workspace = true
 cell-protocol.workspace = true
 cell-files.workspace = true
 cell-image.workspace = true
+cell-model = { workspace = true, features = ["sql"] }
 cell-registry.workspace = true
 cell-raft.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }

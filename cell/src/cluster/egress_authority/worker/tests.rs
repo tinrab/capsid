@@ -1,12 +1,9 @@
 use std::io;
 
+use cell_model::{AgentId, AgentTag, Category, NodeId, ObservedState, PendingReason};
+
 use super::*;
-use crate::{
-    domain::{AgentId, AgentTag, NodeId, ObservedState, PendingReason},
-    error,
-    testing::Result,
-    worker::CleanupState,
-};
+use crate::{error, error::retained_category, testing::Result, worker::CleanupState};
 
 fn pending_reason(error: &Error) -> Option<PendingReason> {
     error::find::<PendingReason>(error).copied()
@@ -111,7 +108,7 @@ fn test_explicit_launch_rejections_preserve_categories_without_remote_diagnostic
             .poll(fixture.work(true))
             .err()
             .ok_or("rejection was lost")?;
-        assert_eq!(Category::retained(&rejected), Some(code));
+        assert_eq!(retained_category(&rejected), Some(code));
         assert!(!rejected.to_string().contains("sensitive"));
         let state = fixture.source.shared.lock().map_err(|_| "state poisoned")?;
         assert!(state.retry.is_empty() && state.pending.is_empty() && state.cleaned.is_empty());

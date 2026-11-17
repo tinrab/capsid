@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
+use cell_model::{DesiredState, Instance, NodeId, VolumeId};
 use rusqlite::{Connection, params};
 
 use super::{StoreError, Transactions, WorkerJournal, agent, node};
 use crate::{
-    domain::{DesiredState, Instance, NodeId, VolumeId},
     store::records,
     versions,
     volume::{

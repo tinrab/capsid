@@ -1,3 +1,6 @@
+use cell_model::{
+    AttemptId, InstanceId, NodeId, RequestId, VolumeId, VolumeMount, VolumeMountRequest,
+};
 use rusqlite::Connection;
 
 use super::{
@@ -5,10 +8,7 @@ use super::{
     receipts::{self, RequestKind},
     records, resolve_mounts,
 };
-use crate::{
-    domain::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, VolumeMount, VolumeMountRequest},
-    volume::{Volume, VolumeSpec, VolumeState, remote::CAPACITY},
-};
+use crate::volume::{Volume, VolumeSpec, VolumeState, remote::CAPACITY};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

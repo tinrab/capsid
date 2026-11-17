@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use cell_model::{AttemptId, DesiredState, InstanceId, NodeId};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -21,7 +22,6 @@ use super::{
 };
 use crate::{
     cluster::PeerDigest,
-    domain::{AttemptId, DesiredState, InstanceId, NodeId},
     error::{Error, Result},
     execution::{Delivery, Observation, Receipt},
     guest, host, image,

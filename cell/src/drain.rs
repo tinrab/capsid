@@ -2,7 +2,7 @@ use std::fmt::{Display, Formatter, Result};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{InstanceId, NodeId, RequestId, VolumeId, WorkloadId};
+use cell_model::{InstanceId, NodeId, RequestId, VolumeId, WorkloadId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

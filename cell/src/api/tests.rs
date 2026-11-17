@@ -1,5 +1,9 @@
 use std::fs;
 
+use cell_model::{
+    Category, Launch, NamedCreation, ObservedState, OperationKind, Resources, Runtime, Source,
+};
+
 use super::*;
 use crate::{
     api::{
@@ -9,8 +13,6 @@ use crate::{
         },
         pools::Pending,
     },
-    domain::{Launch, NamedCreation, ObservedState, OperationKind, Resources, Runtime, Source},
-    error::Category,
     host::StateLayout,
     preparation::Images,
     pruning, pull,

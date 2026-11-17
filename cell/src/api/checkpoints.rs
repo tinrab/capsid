@@ -3,12 +3,12 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
+use cell_model::IdempotentRequest;
 
 use super::{ApiState, Error, control::checkpoints as control};
 use crate::{
     checkpoint::{Checkpoint, CreateRequest, RestoreReply},
     client::route,
-    domain::IdempotentRequest,
     error::Result,
 };
 

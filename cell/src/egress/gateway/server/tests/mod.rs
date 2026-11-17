@@ -1,9 +1,10 @@
 mod lifecycle;
 
+use cell_model::EgressGrantId;
 use tokio::io::AsyncReadExt as _;
 
 use super::*;
-use crate::{domain::EgressGrantId, egress::gateway::authority_error, store::StoreError, testing};
+use crate::{egress::gateway::authority_error, error::io_category, store::StoreError, testing};
 
 #[test]
 fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transport_hops()
@@ -24,11 +25,11 @@ fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transpor
         // Controller -> worker -> local helper, including plain-text adapter errors.
         let remote: io::Error =
             Error::response(category.status(), &serde_json::to_vec(&boundary)?).into();
-        assert_eq!(Category::from_io(&remote), category);
+        assert_eq!(io_category(&remote), category);
         let remote = io::Error::other(io::Error::other(remote));
-        assert_eq!(Category::from_io(&remote), category);
+        assert_eq!(io_category(&remote), category);
         let local = Error::response(
-            Category::from_io(&remote).status(),
+            io_category(&remote).status(),
             b"authority denied or unavailable",
         );
         let response = rejection(&local);

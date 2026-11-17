@@ -1,3 +1,4 @@
+use cell_model::{DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, WorkloadId};
 use rusqlite::{Connection, Transaction, params};
 
 use super::{
@@ -5,7 +6,6 @@ use super::{
     scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
 };
 use crate::{
-    domain::{DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, WorkloadId},
     drain::{Migration, Mode},
     reason,
     runs::RunState,

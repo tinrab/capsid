@@ -1,13 +1,13 @@
 use std::time::Duration;
 
 use axum::response::Response;
+use cell_model::RequestId;
 use tokio::sync::OwnedSemaphorePermit;
 
 use super::{Client, Selection};
 use crate::{
     api::{ApiState, AttachmentStream, EXEC_PROTOCOL},
     cluster::attachments::{self as transport, Operation},
-    domain::RequestId,
     error::{Error, Result},
     host, runtime,
 };

@@ -6,6 +6,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
+use cell_model::{EgressGrantId, RequestId};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::watch,
@@ -14,7 +15,6 @@ use tokio::{
 
 use super::{Authority, Authorized};
 use crate::{
-    domain::{EgressGrantId, RequestId},
     egress::grants::{Action, OperationState, Reply, Reservation},
     error::{Error, Result},
 };

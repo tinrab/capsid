@@ -396,7 +396,7 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
     assert!(
         store
             .create_instance(
-                NewInstance::new(launch, resolved).run(crate::domain::NamedCreation {
+                NewInstance::new(launch, resolved).run(cell_model::NamedCreation {
                     run,
                     manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
                 })

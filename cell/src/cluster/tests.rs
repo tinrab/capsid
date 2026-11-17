@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use cell_model::Category;
 use rcgen::KeyPair;
 use registry::Registry;
 
@@ -10,7 +11,6 @@ use crate::{
         testing::{bootstrap, enrollment},
         transport::Route,
     },
-    error::Category,
     host::{self, StateLayout},
     store::{ControllerStore, WorkerJournal},
     testing::{Result, free_address},

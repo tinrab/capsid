@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use cell_model::{
+    Instance, InstanceId, InstanceSpec, Isolation, NodeId, ObservedState, RequestId, Runtime,
+    WorkloadId,
+};
 use rusqlite::Connection;
 
 use crate::{
     cluster::{egress_authority, ingress, private_services},
-    domain::{
-        Instance, InstanceId, InstanceSpec, Isolation, NodeId, ObservedState, RequestId, Runtime,
-        WorkloadId,
-    },
     execution::ACTIVE_CAPACITY,
     image::ARCHITECTURE,
     node::{Capability, Ingress, Inspection, Scheduling},

@@ -1,3 +1,9 @@
+use cell_model::{
+    Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec, NodeId,
+    ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId, RunSpec,
+    StartupStage, VolumeMount, VolumeMountRequest,
+    restart::{Phase, Policy},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
@@ -5,12 +11,6 @@ use super::{
     management, pools, records, retention, templates, workloads, workspaces,
 };
 use crate::{
-    domain::{
-        self, Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec,
-        NodeId, ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId,
-        RunSpec, StartupStage, VolumeMount, VolumeMountRequest,
-        restart::{Phase, Policy},
-    },
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
     restart::Origin,
     runs::{RunIntent, RunState},
@@ -542,7 +542,7 @@ impl ControllerStore {
         observed: ObservedState,
     ) -> Result<bool, StoreError> {
         let mut instance = self.find_instance(id)?;
-        if !domain::accepts_observation(&instance, attempt, &observed) {
+        if !cell_model::accepts_observation(&instance, attempt, &observed) {
             return Ok(false);
         }
 

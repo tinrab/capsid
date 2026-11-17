@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, PublishedPort};
 use hyper::{StatusCode, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
@@ -27,7 +28,6 @@ use super::{
     routing::{Endpoint, MAX_ROUTED_ATTEMPTS, Routing},
 };
 use crate::{
-    domain::{AttemptId, PublishedPort},
     error::{Error, Result},
     host::lock,
     workload::{Http, HttpInspection},

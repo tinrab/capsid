@@ -4,12 +4,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{InstanceSpec, RequestId};
 use serde_json::json;
 
 use super::*;
 use crate::{
     cluster::Service,
-    domain::{InstanceSpec, RequestId},
     host::StateLayout,
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
     store::{ControllerStore, NewInstance, StoreError},

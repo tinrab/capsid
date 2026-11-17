@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity};
 use cell_protocol::{
     ErrorReport,
     workspace::{self, ClientRequest, DataResponse},
@@ -21,13 +22,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::data::Source;
-use crate::{
-    cluster::sessions::Session,
-    diagnostic,
-    domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity},
-    host,
-    runtime::RuntimeMode,
-};
+use crate::{cluster::sessions::Session, diagnostic, host, runtime::RuntimeMode};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 

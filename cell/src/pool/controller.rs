@@ -1,9 +1,10 @@
 use std::{io, path::Path};
 
+use cell_model::{DesiredState, Instance, ObservedState};
+
 use super::{Claim, ClaimState, Deadline, End, Member, MemberState, Pool, State};
 use crate::{
     controller::Context,
-    domain::{DesiredState, Instance, ObservedState},
     error::{Error, Result},
     fault, host,
     host::StateLayout,

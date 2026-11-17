@@ -1,8 +1,8 @@
+use cell_model::{AttemptId, InstanceId};
 use rusqlite::params;
 
 use super::{ControllerStore, StoreError, records};
 use crate::{
-    domain::{AttemptId, InstanceId},
     execution::Completion,
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
 };

@@ -4,14 +4,12 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use cell_model::PublishedPort;
 use cell_protocol::ErrorReport;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    domain::PublishedPort,
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 const BACKLOG: i32 = 128;
 

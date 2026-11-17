@@ -14,6 +14,7 @@ mod uplink;
 
 use std::path::Path;
 
+use cell_model::AttemptId;
 pub use cleanup::cleanup;
 pub use dns::run_dns;
 pub use lease::{NetworkLease, NetworkPlan, Uplink};
@@ -23,7 +24,7 @@ pub use preflight::{preflight, preflight_private};
 pub use private_gateway::run_gateway;
 pub use proxy::run_proxy;
 
-use crate::{domain::AttemptId, error::Result, fault};
+use crate::{error::Result, fault};
 
 // A fault-injection point on the way through network setup or teardown.
 #[derive(Clone, Copy)]

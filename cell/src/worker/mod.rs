@@ -21,6 +21,10 @@ use std::{
 };
 
 use admission::{Reservations, SUPERVISOR_MEMORY_MIB, UploadBudget};
+use cell_model::{
+    AttemptId, Category, Instance, InstanceId, Isolation, NetworkId, PendingReason,
+    Runtime as InstanceRuntime,
+};
 use cell_protocol::ErrorReport;
 pub use intent::IntentStore;
 pub use record::{CleanupState, WorkerRecord};
@@ -29,11 +33,7 @@ pub(crate) use runtime::{Authority, ManagementHandle, Runtime};
 
 use crate::{
     cluster, diagnostic,
-    domain::{
-        AttemptId, Instance, InstanceId, Isolation, NetworkId, PendingReason,
-        Runtime as InstanceRuntime,
-    },
-    error::{Category, Error, Result},
+    error::{Error, Result, retained_category},
     host::{self, StateLayout},
     netns::{self, Budget, NetworkOptions, protection},
     node::{Capability, Capacity, Inspection, Scheduling},
@@ -404,7 +404,7 @@ impl Worker {
             .launch_environment(instance, self.secret_key.as_deref())
             .map_err(|error| {
                 if error.category() == Category::Busy
-                    && !Category::retained(&error)
+                    && !retained_category(&error)
                         .is_some_and(Category::is_terminal_startup_rejection)
                 {
                     PendingReason::SecretDeliveryUnavailable.into()

@@ -1,5 +1,10 @@
 use std::{path::Path, slice};
 
+use cell_model::{
+    Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
+    restart::BootTime,
+};
+
 use crate::{
     autoscale::{
         Action, ExecutionLifecycle, Mutation,
@@ -7,10 +12,6 @@ use crate::{
         queue::{
             Activity, Authority, Mutation as QueueMutation, Operation, Phase, Report, Retirement,
         },
-    },
-    domain::{
-        Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
-        restart::BootTime,
     },
     host::{StateLayout, unix_millis},
     store::{ControllerStore, NewInstance},

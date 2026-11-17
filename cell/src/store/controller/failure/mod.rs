@@ -1,10 +1,8 @@
+use cell_model::{NodeId, RequestId, restart::BootTime};
 use rusqlite::{Connection, params};
 
 use super::{ControllerStore, StoreError, records};
-use crate::{
-    domain::{NodeId, RequestId, restart::BootTime},
-    failure::{self, Loss, Phase},
-};
+use crate::failure::{self, Loss, Phase};
 
 const PUT_LOSS: &str = "
     INSERT INTO worker_losses (node, record) VALUES (?1, ?2)

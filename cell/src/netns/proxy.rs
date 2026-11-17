@@ -1,12 +1,12 @@
 use std::{fs, io, path::Path, sync::Arc, time::Duration};
 
+use cell_model::{AttemptId, RequestId};
 use rustix::process::Resource;
 use tokio::net::{TcpListener, UnixListener};
 use tokio_util::sync::CancellationToken;
 
 use super::daemons;
 use crate::{
-    domain::{AttemptId, RequestId},
     egress::{
         gateway::{self, Authority as _, Listeners, LocalAuthority},
         grants::Action,

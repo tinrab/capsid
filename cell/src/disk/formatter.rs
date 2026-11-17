@@ -5,9 +5,10 @@ use std::{
     process::Command,
 };
 
+use cell_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity};
+
 use super::{Disk, GroupPhase, GroupRecord, Owner, read_group};
 use crate::{
-    domain::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity},
     error::{Error, Result},
     host::{self, IgnoreNotFound},
     supervisor, versions,

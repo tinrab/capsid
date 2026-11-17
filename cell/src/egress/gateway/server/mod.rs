@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{Category, RequestId};
 use futures_util::stream;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -37,13 +38,12 @@ use tokio_util::sync::CancellationToken;
 use super::{AUTHORITY_TIMEOUT, Authority, Metered, broker, request};
 use crate::{
     client::Attachment,
-    domain::RequestId,
     egress::{
         access::BrokerRoute,
         grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
         resolver::Resolver,
     },
-    error::{Category, Error, Result},
+    error::{Error, Result, retained_category},
     host::{self, lock},
     secrets::Value,
 };
@@ -446,7 +446,7 @@ async fn exchange(
     *request.headers_mut() = prepared.headers;
     let request = request.map(|incoming| body(incoming, None));
     let mut upstream = sender.send_request(request).await.map_err(|error| {
-        let category = Category::retained(&error).unwrap_or(Category::Internal);
+        let category = retained_category(&error).unwrap_or(Category::Internal);
         Error::new(category, "upstream request outcome uncertain").with_source(error)
     })?;
     if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {

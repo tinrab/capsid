@@ -4,6 +4,7 @@ use std::{path::Path, time::Duration};
 
 pub(crate) use activation::check_start as check_activation;
 pub use activation::{Activation, activate, configure_profile};
+use cell_model::{ClusterId, NodeId, RequestId};
 use cell_p2p::{Identity as PeerIdentity, PeerId};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,6 @@ use super::{
 };
 use crate::{
     cluster::{PeerDigest, transport::Route},
-    domain::{ClusterId, NodeId, RequestId},
     error::{Error, Result},
     host::{self, IgnoreNotFound},
     node::NodeAddress,

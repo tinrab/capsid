@@ -4,12 +4,12 @@ use std::{
     num::NonZeroU64,
 };
 
+use cell_model::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, StoreError, authority::Transaction, find_instance, records};
 use crate::{
-    domain::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState},
     execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
     image::valid_content_id,
     logs::LogStream,

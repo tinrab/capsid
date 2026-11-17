@@ -4,8 +4,11 @@ pub(crate) mod declarations;
 mod observations;
 
 use attachments::{apply_detach, attach};
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, VolumeId,
+    WorkspaceAttachmentId, WorkspaceId,
+};
 pub(crate) use observations::GrantReport;
-
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -14,13 +17,7 @@ use super::{
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::{
-    domain::{
-        AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, VolumeId,
-        WorkspaceAttachmentId, WorkspaceId,
-    },
-    workspace::{self, Attachment, Intent, State, Workspace},
-};
+use crate::workspace::{self, Attachment, Intent, State, Workspace};
 
 const REFERENCES_ATTEMPT: &str = "
     SELECT EXISTS(
@@ -273,8 +270,8 @@ impl ControllerStore {
 
     pub fn resolve_workspaces(
         &self,
-        requests: &[crate::domain::WorkspaceMountRequest],
-    ) -> Result<Vec<crate::domain::WorkspaceMount>, StoreError> {
+        requests: &[cell_model::WorkspaceMountRequest],
+    ) -> Result<Vec<cell_model::WorkspaceMount>, StoreError> {
         declarations::resolve(&self.connection, requests)
     }
 

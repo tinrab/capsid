@@ -1,9 +1,9 @@
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 
+use cell_model::SecretReference;
+
 use super::*;
-use crate::{
-    domain::SecretReference, host::StateLayout, secrets::MAX_SECRET_BYTES, testing::Result,
-};
+use crate::{host::StateLayout, secrets::MAX_SECRET_BYTES, testing::Result};
 
 fn key(root: &Path, byte: u8) -> std::io::Result<HostKey> {
     let path = root.join(format!("key-{byte}"));

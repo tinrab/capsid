@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     egress::access::BrokerRoute,
-    error::{Category, Error, Result},
+    error::{Error, Result, retained_category},
     host,
     secrets::Value,
 };
@@ -56,7 +56,7 @@ pub(crate) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
     )
     .await?
     .map_err(|error| {
-        if Category::retained(&error).is_some() {
+        if retained_category(&error).is_some() {
             return Error::from(error);
         }
         Error::internal("broker TLS verification failed").with_source(error)

@@ -8,13 +8,11 @@ use std::{
     },
 };
 
+use cell_model::AttemptId;
 use ipnet::Ipv4Net;
 
 use super::command::{self, Namespace, Route};
-use crate::{
-    domain::AttemptId,
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 pub(crate) const SLOTS: u16 = 16384;
 

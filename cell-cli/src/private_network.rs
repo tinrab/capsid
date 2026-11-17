@@ -2,12 +2,12 @@ use std::process::ExitCode;
 
 use cell::{
     client::{Client, route},
-    domain::{
-        IdempotentRequest,
-        private_network::{Attachment, Name, ServicePort},
-    },
     error::Result,
     private_network::{CreateRequest, Inspection, Network, NetworkSpec},
+};
+use cell_model::{
+    IdempotentRequest,
+    private_network::{Attachment, Name, ServicePort},
 };
 use clap::Subcommand;
 

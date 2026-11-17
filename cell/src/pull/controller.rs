@@ -5,6 +5,7 @@ use std::{
     thread,
 };
 
+use cell_model::{Category, Instance, PendingReason, PreparationId, RequestId};
 use cell_protocol::{
     ErrorReport,
     image::{FailureCategory, ImageFailure},
@@ -18,8 +19,7 @@ use super::{
 };
 use crate::{
     controller::Context,
-    domain::{Instance, PendingReason, PreparationId, RequestId},
-    error::{self, Category, Error, Result},
+    error::{self, Error, Result},
     fault,
     preparation::{Availability, Images, ImportRequest, PreparationState},
     secrets::HostKey,

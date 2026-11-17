@@ -7,7 +7,7 @@ pub use cell_protocol::workspace::{Access, Quota};
 pub(crate) use controller::Controller;
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{
+use cell_model::{
     AttemptId, Instance, InstanceId, ObservedState, RequestId, StartupStage, VolumeId, WorkloadId,
     WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };

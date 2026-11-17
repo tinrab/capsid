@@ -5,6 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId,
+};
 use cell_protocol::{
     ErrorReport,
     workspace::{GrantSpec, StorageAction, StorageGrantState, StorageResult},
@@ -14,7 +17,6 @@ use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 use super::{Broker, CAPACITY, RESPONSE_TIMEOUT, RETRY_DELAY, Route, exchange, select_route};
 use crate::{
     controller::Context,
-    domain::{AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId},
     error::{Error, Result},
     fault,
     store::{ControllerStore, GrantReport},

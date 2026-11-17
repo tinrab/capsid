@@ -7,14 +7,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{
+    AttemptId, Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
+    Runtime,
+};
+
 use super::Worker;
 use crate::{
-    domain::{
-        AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
-        Runtime,
-    },
     egress::gateway::{self, Proxied},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     fault,
     host::{
         self, StateLayout,

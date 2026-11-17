@@ -1,9 +1,10 @@
+use cell_model::{DesiredState, OperationKind, RequestId, WorkloadId};
+
 use super::{
     ControllerStore, Request, StoreError, cleanup_request, created, find, find_by_id, receipts,
     save,
 };
 use crate::{
-    domain::{DesiredState, OperationKind, RequestId, WorkloadId},
     runs::RunState,
     store::{
         controller::{autoscale, find_intent, job_groups, jobs, save_intent},

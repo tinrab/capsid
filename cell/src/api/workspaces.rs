@@ -6,11 +6,11 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use cell_model::{IdempotentRequest, WorkspaceAttachmentId};
 
 use super::{ApiState, Error, control::workspaces as control, switching_protocols};
 use crate::{
     client::route,
-    domain::{IdempotentRequest, WorkspaceAttachmentId},
     error::Result,
     workspace::{
         AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace,

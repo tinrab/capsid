@@ -1,8 +1,10 @@
 use std::{fs, path::Path};
 
+use cell_model::Category;
+
 use super::{DISK_HEADROOM, STORAGE_BUDGET, open_file};
 use crate::{
-    error::{Category, Error, Result},
+    error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
     runtime,
     supervisor::SupervisorConfig,

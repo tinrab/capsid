@@ -1,5 +1,6 @@
 use std::fs;
 
+use cell_model::{Category, NodeId, RequestId};
 use rcgen::KeyPair;
 
 use super::*;
@@ -8,8 +9,6 @@ use crate::{
         Certificate, ControlTransport, Endpoint, Enrollment, Renewal, Service, digest, now, pki,
         pki::Credentials, private_read, registry::Registry, transport, transport::Route,
     },
-    domain::{NodeId, RequestId},
-    error::Category,
     host::{self, StateLayout},
     store::WorkerJournal,
     testing::{Result, free_address},

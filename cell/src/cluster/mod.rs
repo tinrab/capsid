@@ -33,6 +33,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use cell_model::{ClusterId, NodeId, RequestId};
 use cell_protocol::read_bounded;
 pub(crate) use control_addresses::protected_addresses;
 pub use controllers::{Status as ControllerStatus, join_controller};
@@ -55,7 +56,6 @@ use sha2::{Digest, Sha256};
 pub use transport::Service;
 
 use crate::{
-    domain::{ClusterId, NodeId, RequestId},
     error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
     node::NodeAddress,

@@ -1,6 +1,7 @@
+use cell_model::{IdempotentRequest, RequestId};
+
 use super::{Owners, Request};
 use crate::{
-    domain::{IdempotentRequest, RequestId},
     error::Result,
     job::group::{self, Inspection, SubmitRequest},
     workload::{self, Placement, controller, sources},

@@ -9,19 +9,19 @@ use std::{
 use cell::{
     api::{CreateRequest, RunRequest},
     client::{Client, route},
-    domain::{
-        EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ObservedState,
-        PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, SecretBindings, Source,
-        VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
-        ledger::Binding,
-        private_network::{Attachment, ServicePort},
-        restart::Policy,
-        validate_secret_bindings,
-    },
     error::{Error, Result},
     runs::{RunResponse, RunStage, RunState},
     store::Creation,
     volume, workspace,
+};
+use cell_model::{
+    EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ObservedState,
+    PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, SecretBindings, Source,
+    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    ledger::Binding,
+    private_network::{Attachment, ServicePort},
+    restart::Policy,
+    validate_secret_bindings,
 };
 use cell_protocol::{ReadinessProbe, StopSignal};
 use clap::Args;

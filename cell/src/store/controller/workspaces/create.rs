@@ -1,3 +1,4 @@
+use cell_model::{DesiredState, Instance, WorkspaceId};
 use cell_protocol::workspace::{MIN_STORAGE_UID, is_storage_uid};
 use rusqlite::{Connection, params};
 
@@ -6,7 +7,6 @@ use super::{
     conflict, find, find_volume, insert_receipt, receipt, records,
 };
 use crate::{
-    domain::{DesiredState, Instance, WorkspaceId},
     volume::{Filesystem, Volume, VolumeState},
     workspace::{self, State, Workspace},
 };
@@ -22,7 +22,7 @@ impl ControllerStore {
         &mut self,
         input: workspace::CreateRequest,
     ) -> Result<Workspace, StoreError> {
-        crate::domain::NAME.validate(&input.name)?;
+        cell_model::NAME.validate(&input.name)?;
         input.quota.validate()?;
         let tx = self.connection.write()?;
         if let Some(old) = receipt(&tx, input.request_id)? {

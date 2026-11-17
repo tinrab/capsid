@@ -1,10 +1,10 @@
 use std::{io, path::Path};
 
+use cell_model::AttemptId;
 use cell_protocol::GuestResult;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::AttemptId,
     error::{Error, Result},
     host::{self, StateLayout},
 };

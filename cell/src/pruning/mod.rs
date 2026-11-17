@@ -7,12 +7,12 @@ use std::{
     thread,
 };
 
+use cell_model::{AttemptId, PreparationId, RequestId};
 use cell_protocol::ErrorReport;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AttemptId, PreparationId, RequestId},
     error::{Error, Result},
     fault,
     host::{self, IgnoreNotFound, StateLayout},

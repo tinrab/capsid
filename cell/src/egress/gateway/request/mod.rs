@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
+use cell_model::NAME;
 use hyper::{
     Method, Uri,
     header::{self, HeaderMap, HeaderName, HeaderValue},
 };
 
 use crate::{
-    domain::NAME,
     egress::{
         access::{BrokerRoute, Destination, Operation},
         grants::Target,

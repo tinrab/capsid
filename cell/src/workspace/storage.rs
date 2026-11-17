@@ -1,5 +1,6 @@
 use std::{path::Path, time::Duration};
 
+use cell_model::{DesiredState, Instance, ObservedState, ProcessIdentity};
 use cell_protocol::{
     VERSION,
     ports::WORKSPACE_CONTROL,
@@ -7,7 +8,6 @@ use cell_protocol::{
 };
 
 use crate::{
-    domain::{DesiredState, Instance, ObservedState, ProcessIdentity},
     error::{Error, Result},
     host::{self, StateLayout},
     runtime::Channel,

@@ -1,10 +1,8 @@
+use cell_model::{Attempt, AttemptId, Instance, InstanceId, Operation};
 use rusqlite::params;
 
 use super::{ControllerStore, StoreError, put_instance, records};
-use crate::{
-    domain::{Attempt, AttemptId, Instance, InstanceId, Operation},
-    worker::{COLLECTION_BATCH, HISTORY_CAPACITY},
-};
+use crate::worker::{COLLECTION_BATCH, HISTORY_CAPACITY};
 
 const REMOTE_CANDIDATES: &str = "
     SELECT h.id FROM attempt_history h

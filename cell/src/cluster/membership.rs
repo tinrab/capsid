@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cell_model::{NodeId, RequestId};
 use cell_p2p::{Config, Identity, PeerId};
 use cell_protocol::ErrorReport;
 use rcgen::KeyPair;
@@ -16,7 +17,6 @@ use super::{
 use crate::{
     cluster::{pki::Credentials, transport::Route},
     diagnostic,
-    domain::{NodeId, RequestId},
     error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
     store::WorkerJournal,

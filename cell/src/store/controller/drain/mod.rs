@@ -1,3 +1,4 @@
+use cell_model::{DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
@@ -6,7 +7,6 @@ use super::{
     records,
 };
 use crate::{
-    domain::{DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId},
     drain::{self, Blocker, Mode, Phase, Policy},
     job::State,
     reason,

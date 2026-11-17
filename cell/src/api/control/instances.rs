@@ -1,5 +1,9 @@
 use std::{num::NonZeroU16, path::PathBuf};
 
+use cell_model::{
+    Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation,
+    OperationId, OperationKind, RequestId, TransferId,
+};
 use cell_protocol::copy;
 
 use super::{InstanceUse, Owners, Request, remote_attachment_guard, require_unpublished};
@@ -9,10 +13,6 @@ use crate::{
         self,
         attachments::{Access, Target},
         private_services,
-    },
-    domain::{
-        Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation,
-        OperationId, OperationKind, RequestId, TransferId,
     },
     error::{Error, Result},
     host::{self, StateLayout},

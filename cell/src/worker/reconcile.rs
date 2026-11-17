@@ -3,6 +3,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{
+    AttemptId, Category, DesiredState, Instance, ObservedState, PendingReason, Runtime,
+    StartupStage,
+};
 use cell_protocol::ErrorReport;
 
 use super::Worker;
@@ -10,11 +14,8 @@ use crate::{
     checkpoint::restore,
     diagnostic,
     disk::{self, Disk, DiskLease},
-    domain::{
-        AttemptId, DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage,
-    },
     egress::grants::Scope,
-    error::{Category, Error, Result},
+    error::{Error, Result, find, retained_category},
     fault, host,
     host::{AttemptDir, StateLayout, systemd},
     logs::{LogStream, RetainedLog},
@@ -510,7 +511,11 @@ impl Worker {
                     ObservedState::Pending { stage, .. } => stage,
                     _ => StartupStage::Admission,
                 },
-                reason: Some(PendingReason::find(error).unwrap_or(PendingReason::ResourceCapacity)),
+                reason: Some(
+                    find::<PendingReason>(error)
+                        .copied()
+                        .unwrap_or(PendingReason::ResourceCapacity),
+                ),
             };
             if instance.observed != pending {
                 store.observe(instance.id, instance.attempt, pending)?;
@@ -522,7 +527,7 @@ impl Worker {
             instance.id,
             instance.attempt,
             ObservedState::Failed {
-                code: Category::retained(error),
+                code: retained_category(error),
                 stage: StartupStage::Admission,
                 reason: error.report().to_string(),
             },
@@ -537,13 +542,15 @@ impl Worker {
         store: &mut impl IntentStore,
     ) -> Result<()> {
         if error.category() == Category::Busy
-            && !Category::retained(error).is_some_and(Category::is_terminal_startup_rejection)
+            && !retained_category(error).is_some_and(Category::is_terminal_startup_rejection)
             && !directory.launch_intent().exists()
         {
             let pending = ObservedState::Pending {
                 stage: StartupStage::Preparation,
                 reason: Some(
-                    PendingReason::find(error).unwrap_or(PendingReason::PreparationUnavailable),
+                    find::<PendingReason>(error)
+                        .copied()
+                        .unwrap_or(PendingReason::PreparationUnavailable),
                 ),
             };
             if instance.observed != pending {
@@ -559,7 +566,7 @@ impl Worker {
             }
         } else {
             ObservedState::Failed {
-                code: Category::retained(error),
+                code: retained_category(error),
                 stage: StartupStage::Preparation,
                 reason: error.report().to_string(),
             }

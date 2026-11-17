@@ -1,6 +1,7 @@
 mod catalog;
 mod sync;
 
+use cell_model::NodeId;
 use rusqlite::{Connection, params};
 
 use super::{
@@ -8,7 +9,6 @@ use super::{
     receipts, records, resolve_mounts,
 };
 use crate::{
-    domain::NodeId,
     volume::{Volume, VolumeState},
     worker::admission::Reservations,
 };

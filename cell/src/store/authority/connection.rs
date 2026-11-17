@@ -9,6 +9,7 @@ use std::{
     },
 };
 
+use cell_model::LedgerId;
 use cell_protocol::ErrorReport;
 use cell_raft::{BasicNode, ChangeMembers, NodeId, replicated_tables};
 use rusqlite::{
@@ -23,7 +24,6 @@ use super::{
 };
 use crate::{
     cluster::controllers::Status,
-    domain::LedgerId,
     ledger::Commits,
     store::{authority::group::Proposal, schema},
 };

@@ -1,11 +1,11 @@
 use std::{fs, io, path::Path};
 
+use cell_model::Attempt;
 use cell_protocol::ErrorReport;
 
 use super::Worker;
 use crate::{
     diagnostic, disk,
-    domain::Attempt,
     error::{Error, Result},
     fault, host,
     host::StateLayout,
@@ -148,9 +148,10 @@ impl Worker {
 mod tests {
     use std::process::Command;
 
+    use cell_model::{InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId};
+
     use super::*;
     use crate::{
-        domain::{InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId},
         runtime::Firecracker,
         store::NewInstance,
         supervisor,
@@ -180,7 +181,7 @@ mod tests {
         ))?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
-            "resources":crate::domain::Resources::default()
+            "resources":cell_model::Resources::default()
         }))?;
         let first = store
             .create_instance(NewInstance::new(RequestId::new(), spec))?

@@ -1,13 +1,9 @@
 mod zero;
 
+use cell_model::{ProcessIdentity, WorkloadId};
+
 use super::*;
-use crate::{
-    autoscale::Policy,
-    domain::{ProcessIdentity, WorkloadId},
-    host::StateLayout,
-    store::NewInstance,
-    testing::Result,
-};
+use crate::{autoscale::Policy, host::StateLayout, store::NewInstance, testing::Result};
 
 fn time(millis: u64) -> BootTime {
     BootTime {
@@ -121,9 +117,10 @@ fn test_route_owner_change_and_sample_gap_reset_observation_window() {
 #[test]
 fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_worker_window()
 -> Result {
+    use cell_model::{InstanceSpec, NamedCreation, RequestId};
+
     use crate::{
         autoscale::queue::{Activity, Mutation, Operation, Phase, Report},
-        domain::{InstanceSpec, NamedCreation, RequestId},
         workload::Spec,
     };
     let root = tempfile::tempdir()?;

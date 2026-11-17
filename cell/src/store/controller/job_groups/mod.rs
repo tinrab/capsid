@@ -2,6 +2,7 @@ mod dispatch;
 mod manage;
 mod submit;
 
+use cell_model::{Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId};
 pub(crate) use dispatch::Observation;
 use rusqlite::{
     Connection, Error::FromSqlConversionFailure, OptionalExtension, Row, params, types::Type,
@@ -15,7 +16,6 @@ use super::{
     workloads,
 };
 use crate::{
-    domain::{Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId},
     job::group::{self, Group, State},
     workload::{Spec, Workload},
 };

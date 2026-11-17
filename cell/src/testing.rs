@@ -6,8 +6,9 @@ use std::{
     sync::atomic::{AtomicU16, Ordering},
 };
 
+use cell_model::{InstanceSpec, Resources, Runtime};
+
 use crate::{
-    domain::{InstanceSpec, Resources, Runtime},
     runtime::{Firecracker, RuntimeMode},
     worker::{DriverPaths, Worker, WorkerConfig},
 };

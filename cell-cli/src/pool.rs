@@ -3,13 +3,13 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 use cell::{
     api::ClaimRelease,
     client::{Client, route},
-    domain::{AttemptId, RequestId},
     error::{Error, Result},
     pool::{
         Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Inspection, Pool,
         Spec,
     },
 };
+use cell_model::{AttemptId, RequestId};
 use clap::Subcommand;
 
 use crate::{

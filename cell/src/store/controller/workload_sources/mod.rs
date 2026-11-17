@@ -1,8 +1,8 @@
+use cell_model::{RequestId, RevisionId, Source};
 use rusqlite::{Connection, params};
 
 use super::{ControllerStore, Resource, StoreError, records, workloads};
 use crate::{
-    domain::{RequestId, RevisionId, Source},
     runs::RunSource,
     workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision},
 };

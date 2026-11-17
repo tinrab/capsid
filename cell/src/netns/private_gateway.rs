@@ -1,5 +1,6 @@
 use std::{io, net::Ipv4Addr, num::NonZeroU16, path::Path, sync::Arc, time::Duration};
 
+use cell_model::AttemptId;
 use cell_protocol::forwarding;
 use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
@@ -8,7 +9,6 @@ use tokio_util::sync::CancellationToken;
 use super::daemons;
 use crate::{
     client::Client,
-    domain::AttemptId,
     error::{Error, Result},
     host, net,
     private_network::{ConnectRequest, Context, GatewayKind, Route},

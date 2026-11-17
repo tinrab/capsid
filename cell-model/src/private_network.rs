@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fmt, num::NonZeroU16, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{NetworkId, PublishedPort},
+    NetworkId, PublishedPort,
     error::{Error, Result},
 };
 
@@ -109,7 +109,7 @@ impl From<ServicePort> for String {
 }
 
 impl ServicePort {
-    pub(crate) fn validate_distinct(ports: &[Self]) -> Result<()> {
+    pub fn validate_distinct(ports: &[Self]) -> Result<()> {
         let mut seen = BTreeSet::new();
         if ports.iter().any(|p| !seen.insert(p)) {
             return Err(Error::invalid("duplicate private service port"));
@@ -143,7 +143,7 @@ impl Attachment {
     }
 }
 
-pub(crate) fn tcp_ports(
+pub fn tcp_ports(
     published_ports: &[PublishedPort],
     attachment: Option<&Attachment>,
 ) -> Result<BTreeSet<NonZeroU16>> {

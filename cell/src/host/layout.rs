@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::domain::AttemptId;
+use cell_model::AttemptId;
 
 pub trait StateLayout {
     fn attempts(&self) -> PathBuf;

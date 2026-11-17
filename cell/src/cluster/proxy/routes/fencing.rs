@@ -1,13 +1,11 @@
 use std::num::NonZeroU64;
 
+use cell_model::{AgentTag, NodeId, WorkloadId};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Registry, digest, load, now};
-use crate::{
-    domain::{AgentTag, NodeId, WorkloadId},
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

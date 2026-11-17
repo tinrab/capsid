@@ -17,6 +17,7 @@ use std::{
 use assets::Assets;
 pub use cache::ConversionKey;
 use cell_image::MAX_SOURCE_BYTES;
+use cell_model::{AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime};
 use cell_protocol::{
     ContentDigest,
     image::{FailureCategory, ImageDefaults, ImageFailure},
@@ -32,7 +33,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime},
     error::{Error, Result},
     host::{
         self,

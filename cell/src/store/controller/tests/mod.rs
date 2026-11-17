@@ -1,13 +1,14 @@
 mod remote_history;
 mod run_intent;
 
+use cell_model::{
+    AttemptId, DesiredState, Launch, NamedCreation, NodeId, ObservedState, OperationKind,
+    OperationState, PreparationId, RequestId, RunSpec, Source, StartupStage, VolumeMount,
+    VolumeMountRequest,
+};
+
 use super::*;
 use crate::{
-    domain::{
-        AttemptId, DesiredState, Launch, NamedCreation, NodeId, ObservedState, OperationKind,
-        OperationState, PreparationId, RequestId, RunSpec, Source, StartupStage, VolumeMount,
-        VolumeMountRequest,
-    },
     host::StateLayout,
     logs::{COMPLETION_RETENTION, LOG_CAPACITY, LogStream, RetainedLog},
     runs::RunSource,

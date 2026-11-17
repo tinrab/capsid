@@ -8,6 +8,7 @@ use std::{
     thread::JoinHandle,
 };
 
+use cell_model::{AttemptId, EgressPolicy, ObservedState, StartupStage};
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +20,6 @@ use super::{
 use crate::{
     checkpoint,
     disk::{Disk, DiskClaims},
-    domain::{AttemptId, EgressPolicy, ObservedState, StartupStage},
     egress::gateway::{self, Proxied},
     error::{Error, Result},
     fault,

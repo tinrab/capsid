@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, ProcessIdentity};
 use nix::sched::{CloneFlags, setns, unshare};
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +23,6 @@ use super::{
 };
 use crate::{
     cluster,
-    domain::{AttemptId, ProcessIdentity},
     egress::gateway,
     error::{Error, Result},
     host::{self, AttemptDir, IgnoreNotFound, StateLayout},

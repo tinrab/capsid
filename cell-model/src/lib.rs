@@ -1,4 +1,5 @@
 mod egress;
+mod error;
 mod ids;
 mod instance;
 pub mod ledger;
@@ -11,14 +12,15 @@ pub mod restart;
 mod runtime;
 mod secrets;
 mod spec;
-
-use serde::{Deserialize, Serialize};
+#[cfg(test)]
+mod testing;
 
 pub use egress::{EgressPolicy, PolicyReference};
+pub use error::{Category, Error, Result};
 pub use ids::*;
-pub(crate) use instance::accepts_observation;
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, PendingReason, StartupStage,
+    accepts_observation,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
 pub use name::*;
@@ -29,17 +31,18 @@ pub use runtime::{
     Resources, Runtime,
 };
 pub use secrets::{SecretBindings, SecretReference, validate_secret_bindings};
+use serde::{Deserialize, Serialize};
 pub use spec::{
     ChildBudget, InstanceSpec, Launch, MAX_ARG_BYTES, MAX_ARGS, MAX_ENVIRONMENT,
     MAX_ENVIRONMENT_NAME_BYTES, MAX_ENVIRONMENT_VALUE_BYTES, NamedCreation, PullPolicy, RunSpec,
     Source, validate_process_input,
 };
 
-pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
-pub(crate) fn one<T: From<u8>>() -> T {
+pub fn one<T: From<u8>>() -> T {
     T::from(1)
 }
 

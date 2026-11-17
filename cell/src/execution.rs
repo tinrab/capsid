@@ -1,14 +1,9 @@
 use std::num::NonZeroU64;
 
+use cell_model::{AgentTag, Attempt, AttemptId, ClusterId, Instance, NodeId};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    domain::{AgentTag, Attempt, AttemptId, ClusterId, Instance, NodeId},
-    error::Result,
-    logs::RetainedLog,
-    management::remote::Intent,
-    worker::WorkerRecord,
-};
+use crate::{error::Result, logs::RetainedLog, management::remote::Intent, worker::WorkerRecord};
 
 pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
 

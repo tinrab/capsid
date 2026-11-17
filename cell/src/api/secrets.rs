@@ -5,11 +5,11 @@ use axum::{
     http::HeaderMap,
     routing::get,
 };
+use cell_model::RequestId;
 
 use super::{ApiState, control::secrets as control};
 use crate::{
     client::route,
-    domain::RequestId,
     error::{Error, Result},
     secrets::{self, EXPECTED_HEADER, Metadata, REQUEST_HEADER},
 };
@@ -20,7 +20,7 @@ pub(crate) async fn put(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Metadata>, Error> {
-    crate::domain::SECRET_NAME.validate(&name)?;
+    cell_model::SECRET_NAME.validate(&name)?;
     if !state.secret_key_configured {
         return Err(Error::busy(
             "managed secrets require daemon --secret-key-file",
@@ -79,7 +79,7 @@ pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
 ) -> Result<Json<Metadata>, Error> {
-    crate::domain::SECRET_NAME.validate(&name)?;
+    cell_model::SECRET_NAME.validate(&name)?;
     state.call(control::Get { name }).await.map(Json)
 }
 

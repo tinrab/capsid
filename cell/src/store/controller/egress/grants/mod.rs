@@ -2,6 +2,7 @@ mod inspection;
 mod lifecycle;
 mod operations;
 
+use cell_model::{AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +12,6 @@ use super::{
     records, resolve, validate_selection,
 };
 use crate::{
-    domain::{AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId},
     egress::{
         access::{Definition, Limits, Policy},
         grants::{

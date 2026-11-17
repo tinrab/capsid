@@ -1,15 +1,12 @@
 use std::num::NonZeroU16;
 
-use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec, workspace};
-use crate::{
-    domain::{self, Resources},
-    job::group::Spec,
-    store::NewInstance,
-    workload::State,
-};
+use cell_model::Resources;
 
-fn requested(access: Access) -> domain::WorkspaceMountRequest {
-    domain::WorkspaceMountRequest {
+use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec, workspace};
+use crate::{job::group::Spec, store::NewInstance, workload::State};
+
+fn requested(access: Access) -> cell_model::WorkspaceMountRequest {
+    cell_model::WorkspaceMountRequest {
         workspace: "shared".into(),
         target: "/workspaces/initial".into(),
         access,
@@ -45,7 +42,7 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
     selected.name = "conflicting-writer".into();
     selected.workspaces.insert(
         0,
-        domain::WorkspaceMount {
+        cell_model::WorkspaceMount {
             workspace: f.workspace.id,
             target: "/workspaces/reader".into(),
             access: Access::ReadOnly,
@@ -68,10 +65,9 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
 
 #[test]
 fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reuse() -> Result {
-    use crate::{
-        domain::{PreparationId, RunSpec},
-        runs::{RunSource, RunState},
-    };
+    use cell_model::{PreparationId, RunSpec};
+
+    use crate::runs::{RunSource, RunState};
 
     let mut f = Fixture::create()?;
     let run: RunSpec = serde_json::from_value(serde_json::json!({

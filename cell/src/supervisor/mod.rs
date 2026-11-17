@@ -5,15 +5,14 @@ mod startup;
 use std::{env, ffi::OsString, process};
 
 pub use boot::supervise_attempt;
+use cell_model::{
+    AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort, WorkloadId,
+};
 pub(crate) use monitor::capture;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     checkpoint::restore::Intent,
-    domain::{
-        AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort,
-        WorkloadId,
-    },
     egress::gateway,
     netns::NetworkOptions,
     runtime::{LaunchSpec, Purpose, RuntimeConfig, RuntimeMode},
@@ -33,7 +32,7 @@ pub struct SupervisorConfig {
     pub restricted_context: Option<gateway::Context>,
 
     #[serde(default)]
-    pub(crate) template: Option<crate::domain::TemplateId>,
+    pub(crate) template: Option<cell_model::TemplateId>,
 
     #[serde(default)]
     pub(crate) restore: Option<Intent>,

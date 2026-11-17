@@ -1,5 +1,10 @@
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, RequestId,
+    ServiceId,
+    private_network::{Attachment, ServicePort},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
@@ -8,11 +13,6 @@ use super::{
     records::{self, Named},
 };
 use crate::{
-    domain::{
-        AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, RequestId,
-        ServiceId,
-        private_network::{Attachment, ServicePort},
-    },
     private_network::{
         ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network, NetworkSpec, Service,
     },

@@ -1,9 +1,7 @@
+use cell_model::{AttemptId, InstanceId, RevisionId};
+
 use super::*;
-use crate::{
-    domain::{AttemptId, InstanceId, RevisionId},
-    host::StateLayout,
-    testing::Result,
-};
+use crate::{host::StateLayout, testing::Result};
 
 fn target() -> PublicationTarget {
     PublicationTarget {

@@ -8,12 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{ObservedState, StartupStage};
 use cell_protocol::{ErrorReport, GuestAction, GuestResult, GuestState};
 
 use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, boot::Attempt, startup};
 use crate::{
     checkpoint::{self, CaptureFailure, CaptureIntent},
-    domain::{ObservedState, StartupStage},
     error::{Error, Result},
     fault, host,
     logs::{LogStream, RetainedLog},

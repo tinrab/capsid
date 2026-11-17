@@ -1,9 +1,9 @@
 use std::num::NonZeroU64;
 
+use cell_model::PolicyReference;
 use uuid::Uuid;
 
 use super::*;
-use crate::domain::PolicyReference;
 
 #[test]
 fn test_containers_reach_public_destinations_through_the_gateway() {

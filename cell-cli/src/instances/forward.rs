@@ -6,9 +6,9 @@ use std::{
 
 use cell::{
     client::Client,
-    domain::{DesiredState, Instance, InstanceId, ObservedState},
     error::{Error, Result},
 };
+use cell_model::{DesiredState, Instance, InstanceId, ObservedState};
 use cell_protocol::ErrorReport;
 use clap::Args;
 use futures_util::{StreamExt, stream::FuturesUnordered};

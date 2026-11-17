@@ -2,11 +2,11 @@ pub(crate) mod controller;
 mod inspection;
 pub mod queue;
 
+use cell_model::{ProcessIdentity, RequestId, WorkloadId, restart::BootTime};
 pub use inspection::ExecutionLifecycle;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{ProcessIdentity, RequestId, WorkloadId, restart::BootTime},
     error::Error,
     publication,
     workload::{Kind, MAX_REPLICAS, Placement, PublicationTarget, Template},
@@ -367,8 +367,10 @@ pub struct Mutation {
 
 #[cfg(test)]
 mod tests {
+    use cell_model::Category;
+
     use super::*;
-    use crate::{error::Category, testing::Result};
+    use crate::testing::Result;
 
     #[test]
     fn test_queue_zero_is_opt_in_and_connection_policies_keep_a_positive_minimum() -> Result {

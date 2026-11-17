@@ -10,7 +10,6 @@ mod controller;
 mod diagnostic;
 pub mod disk;
 pub mod doctor;
-pub mod domain;
 pub mod drain;
 pub mod egress;
 pub mod error;

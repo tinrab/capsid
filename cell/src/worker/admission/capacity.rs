@@ -1,14 +1,14 @@
 use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
 
+use cell_model::{
+    Category, Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
+    StartupStage,
+};
 use rustix::fs::MetadataExt;
 
 use crate::{
     cluster::{self, egress_authority::MEMORY_MIB},
-    domain::{
-        Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
-        StartupStage,
-    },
-    error::{Category, Error, Result},
+    error::{Error, Result},
     fault,
     host::StateLayout,
     netns::protection,

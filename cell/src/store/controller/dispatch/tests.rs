@@ -1,8 +1,9 @@
 use std::{fs, path::Path};
 
+use cell_model::{AttemptId, DesiredState, OperationKind, RequestId, SecretReference};
+
 use super::*;
 use crate::{
-    domain::{AttemptId, DesiredState, OperationKind, RequestId, SecretReference},
     execution::{ACTIVE_CAPACITY, Completion},
     host::StateLayout,
     logs::{LogStream, RetainedLog},

@@ -1,7 +1,7 @@
+use cell_model::{AttemptId, InstanceId, RequestId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AttemptId, InstanceId, RequestId},
     error::{Error, Result},
     reason,
 };

@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{LedgerId, NAME},
+    LedgerId, NAME,
     error::{Error, Result},
 };
 

@@ -1,9 +1,10 @@
 use std::{fs, num::NonZeroU64, path::Path, thread, time::Instant};
 
+use cell_model::{ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId};
+
 use super::*;
 use crate::{
     cluster::Role,
-    domain::{ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId},
     execution::Delivery,
     host::StateLayout,
     runtime::RuntimeMode,

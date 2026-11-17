@@ -4,6 +4,10 @@ mod removal;
 mod rollout;
 mod scaling;
 
+use cell_model::{
+    Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId, VolumeId,
+    WorkloadId,
+};
 pub(crate) use deploy::deploy_with_source;
 pub(crate) use rollout::{retire_selected, scale_in_transaction};
 use rusqlite::{Connection, params};
@@ -16,10 +20,6 @@ use super::{
 };
 use crate::{
     autoscale::Action,
-    domain::{
-        Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId, VolumeId,
-        WorkloadId,
-    },
     restart::Origin,
     workload::{
         AcquisitionState, DesiredSelection, Http, Lifecycle, Revision, Spec, State, Workload,

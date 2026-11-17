@@ -9,14 +9,14 @@ use std::{
     process, thread,
 };
 
+use cell_model::{Category, ProcessIdentity, TransferId};
 use cell_protocol::{ContentDigest, builder::MAX_OUTPUT_BYTES};
 use serde::{Deserialize, Serialize};
 pub(crate) use upload::Upload;
 use uuid::Uuid;
 
 use crate::{
-    domain::{ProcessIdentity, TransferId},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     host, image,
     pruning::Roots,
     versions,

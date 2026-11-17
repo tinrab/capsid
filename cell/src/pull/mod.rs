@@ -8,6 +8,7 @@ use std::{
 };
 
 use cell_image::MAX_SOURCE_BYTES;
+use cell_model::{PendingReason, PreparationId, RequestId, Runtime};
 use cell_protocol::{ContentDigest, image::FailureCategory, read_bounded};
 use cell_registry::{Credentials, RegistryOptions, RegistryReference};
 pub(crate) use controller::Controller;
@@ -16,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    domain::{PendingReason, PreparationId, RequestId, Runtime},
     error::{Error, Result},
     preparation::{Images, PreparationState},
     pruning::Roots,

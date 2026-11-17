@@ -1,14 +1,14 @@
 use std::{num::NonZeroU64, process::Command, slice, thread, time::Duration};
 
+use cell_model::{
+    Category, DesiredState, EgressPolicy, InstanceId, InstanceSpec, JobGroupId, NetworkId,
+    ObservedState, OperationState, Runtime as InstanceRuntime, SecretReference, StartupStage,
+    private_network::Attachment,
+};
+
 use super::*;
 use crate::{
     cluster,
-    domain::{
-        DesiredState, EgressPolicy, InstanceId, InstanceSpec, JobGroupId, NetworkId, ObservedState,
-        OperationState, Runtime as InstanceRuntime, SecretReference, StartupStage,
-        private_network::Attachment,
-    },
-    error::Category,
     host::StateLayout,
     image,
     job::{self, Outcome},
@@ -321,7 +321,7 @@ fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Resul
         .err()
         .ok_or("local CPU overcommit admitted")?;
     assert_eq!(
-        PendingReason::find(&error),
+        find::<PendingReason>(&error).copied(),
         Some(PendingReason::CpuCapacity)
     );
     for owner in &mut all[1..] {
@@ -356,7 +356,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         .err()
         .ok_or("unknown reservations admitted")?;
     assert_eq!(
-        PendingReason::find(&error),
+        find::<PendingReason>(&error).copied(),
         Some(PendingReason::ReservationsUnavailable)
     );
     assert_eq!(
@@ -376,7 +376,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         .err()
         .ok_or("memory overcommit admitted")?;
     assert_eq!(
-        PendingReason::find(&error),
+        find::<PendingReason>(&error).copied(),
         Some(PendingReason::MemoryCapacity)
     );
     assert_eq!(
@@ -398,7 +398,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         .err()
         .ok_or("disk overcommit admitted")?;
     assert_eq!(
-        PendingReason::find(&error),
+        find::<PendingReason>(&error).copied(),
         Some(PendingReason::DiskCapacity)
     );
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
@@ -429,7 +429,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         .err()
         .ok_or("CPU overcommit admitted")?;
     assert_eq!(
-        PendingReason::find(&error),
+        find::<PendingReason>(&error).copied(),
         Some(PendingReason::CpuCapacity)
     );
     Ok(())
@@ -591,10 +591,9 @@ fn test_stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key() -
     Ok(())
 }
 
-use crate::{
-    domain::{OperationKind, ProcessIdentity, RequestId, Resources},
-    testing::Result,
-};
+use cell_model::{OperationKind, ProcessIdentity, RequestId, Resources};
+
+use crate::{error::find, testing::Result};
 
 fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathBuf)> {
     let (root, worker, instance, _) = uncreated_attempt(EgressPolicy::None)?;

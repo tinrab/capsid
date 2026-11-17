@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{AttemptId, ClusterId, InstanceId, NodeId};
 use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
@@ -19,7 +20,6 @@ use crate::{
         sessions::Session,
         transport::REQUEST_TIMEOUT,
     },
-    domain::{AttemptId, ClusterId, InstanceId, NodeId},
     error::{Error, Result},
     host,
     net::{SESSION_LIFETIME, read_frame, write_frame},

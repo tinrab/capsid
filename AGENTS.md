@@ -50,6 +50,7 @@ Run Python through `uv`; the justfile does this for every script.
 - `cell-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `cell-workspace`: the guest service behind shared workspaces.
 - `cell-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, atomic files, and the guest error type.
+- `cell-model`: the identities, instance specs, lifecycle types, and error categories that the CLI, the host, and manifests share, with their validation.
 - `cell-protocol`: versioned, size-bounded messages between the host and the guest, with the vsock ports, frame codec, and SHA-256 content digests they share.
 - `cell-relay`: the thread-based relay and connection pool that carry forwarded TCP streams over guest channels, used by both the host and the guest agent.
 - `cell-image`, `cell-registry`, `cell-oci-spec`: OCI image selection and validation, registry pulls, and the OCI data models.

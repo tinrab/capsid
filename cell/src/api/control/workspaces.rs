@@ -1,6 +1,7 @@
+use cell_model::{RequestId, WorkspaceAttachmentId};
+
 use super::{InstanceUse, Owners, Request};
 use crate::{
-    domain::{RequestId, WorkspaceAttachmentId},
     error::Result,
     workspace::{
         self, AttachRequest, Attachment, DetachRequest, Inspection, Workspace,

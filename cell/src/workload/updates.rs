@@ -1,10 +1,13 @@
 use std::io;
 
+use cell_model::{
+    Category, DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
+};
+
 use super::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload, infrastructure};
 use crate::{
     controller::Context,
-    domain::{DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     fault, host,
     host::StateLayout,
     logs::{LogStream, RetainedLog},

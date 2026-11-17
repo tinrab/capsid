@@ -7,12 +7,12 @@ use std::{
     time::Duration,
 };
 
+use cell_model::AttemptId;
 use cell_protocol::ErrorReport;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     diagnostic,
-    domain::AttemptId,
     error::{Error, Result},
     host,
     host::StateLayout,

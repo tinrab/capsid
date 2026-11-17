@@ -2,13 +2,13 @@ use std::process::ExitCode;
 
 use cell::{
     client::{Client, route},
-    domain::{AttemptId, IdempotentRequest, WorkspaceAttachmentId},
     error::{Error, Result},
     workspace::{
         Access, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection,
         Quota, Workspace,
     },
 };
+use cell_model::{AttemptId, IdempotentRequest, WorkspaceAttachmentId};
 use clap::Subcommand;
 
 use crate::{

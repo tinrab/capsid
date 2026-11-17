@@ -7,16 +7,16 @@ use std::{
     time::Instant,
 };
 
+use cell_model::{
+    ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
+};
+
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Worker, WorkerJournal, host,
     image, io, management, protocol,
 };
 use crate::{
     cluster::Role,
-    domain::{
-        ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity,
-        RequestId,
-    },
     execution::Delivery,
     host::StateLayout,
     image::PreparedImage,

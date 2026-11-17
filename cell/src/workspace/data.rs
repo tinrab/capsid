@@ -1,5 +1,8 @@
 use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
+};
 use cell_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
@@ -14,10 +17,6 @@ use super::{DetachMode, Grant, Intent, MountState};
 use crate::{
     client::Attachment,
     cluster::attachments::{self, Broker, Operation, Target},
-    domain::{
-        AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId,
-        WorkspaceGrantId,
-    },
     error::Error,
     net::hop,
     node::Capability,

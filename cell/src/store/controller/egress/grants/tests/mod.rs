@@ -2,9 +2,10 @@ mod inspection;
 
 use std::{fs, path::Path};
 
+use cell_model::{EgressPolicy, InstanceSpec, NodeId};
+
 use super::*;
 use crate::{
-    domain::{EgressPolicy, InstanceSpec, NodeId},
     egress::{
         access::{Destination, Operation, Permission},
         grants::{Issue, OperationState, Outcome},
@@ -48,7 +49,7 @@ fn fixture_with_requests(path: &Path, requests: u64) -> Result<Fixture> {
     )?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"agent", "image":"fixture", "argv":["/bin/true"], "environment":{},
-        "resources":crate::domain::Resources::default(),
+        "resources":cell_model::Resources::default(),
         "egress":EgressPolicy::Restricted(policy.reference)
     }))?;
     let creation = store.create_instance(NewInstance::new(RequestId::new(), spec))?;
@@ -117,7 +118,7 @@ fn test_confirmed_termination_before_issuance_survives_reopen_and_fences_late_la
     } = fixture(&path)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"late-grant", "image":"fixture", "argv":["/bin/true"], "environment":{},
-        "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(grant.policy)
+        "resources":cell_model::Resources::default(), "egress":EgressPolicy::Restricted(grant.policy)
     }))?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
@@ -574,7 +575,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
     )?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"with-api", "image":"fixture", "argv":["/bin/true"], "environment":{},
-        "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(selected.reference)
+        "resources":cell_model::Resources::default(), "egress":EgressPolicy::Restricted(selected.reference)
     }))?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
@@ -709,7 +710,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
     )?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"brokered", "image":"fixture", "argv":["/bin/true"], "environment":{},
-        "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Brokered(selected.reference)
+        "resources":cell_model::Resources::default(), "egress":EgressPolicy::Brokered(selected.reference)
     }))?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?

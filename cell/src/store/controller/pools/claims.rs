@@ -1,3 +1,7 @@
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, LeaseId, ObservedState, PoolId, RequestId,
+    restart::BootTime,
+};
 use rusqlite::{Connection, params};
 
 use super::{
@@ -6,14 +10,8 @@ use super::{
     members::{member, members, save_member},
     receipts, records,
 };
-use crate::{
-    domain::{
-        AttemptId, DesiredState, Instance, InstanceId, LeaseId, ObservedState, PoolId, RequestId,
-        restart::BootTime,
-    },
-    pool::{
-        self, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Pool, Selection, State,
-    },
+use crate::pool::{
+    self, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Pool, Selection, State,
 };
 
 const OWNING_MEMBER: &str = "

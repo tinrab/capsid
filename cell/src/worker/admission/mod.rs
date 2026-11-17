@@ -10,8 +10,9 @@ use std::{
     },
 };
 
+use cell_model::{EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runtime};
+
 use crate::{
-    domain::{EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runtime},
     egress,
     error::{Error, Result},
 };

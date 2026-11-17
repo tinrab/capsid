@@ -2,6 +2,7 @@ mod runtime;
 
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+use cell_model::{AgentTag, NodeId};
 pub use runtime::{Connectivity, Status, serve, status};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,6 @@ use crate::{
         Availability, PeerDigest, Role, digest, now, peers,
         registry::{Registry, authorize_proxy},
     },
-    domain::{AgentTag, NodeId},
     error::{Error, Result},
     host,
     node::{Capability, Ingress, NodeAddress},

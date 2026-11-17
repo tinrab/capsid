@@ -239,8 +239,10 @@ impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for Framed<R, W> {
 mod tests {
     use std::time::Duration;
 
+    use cell_model::Category;
+
     use super::*;
-    use crate::{error::Category, testing};
+    use crate::testing;
 
     #[tokio::test]
     async fn test_half_close_preserves_return_data_and_completion_receipts() -> testing::Result {

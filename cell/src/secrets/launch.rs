@@ -5,10 +5,10 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, InstanceId, InstanceSpec, private_network::Attachment};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    domain::{self, AttemptId, InstanceId, InstanceSpec, private_network::Attachment},
     error::{Error, Result},
     versions,
 };
@@ -94,7 +94,7 @@ impl LaunchEnvironment {
         settings: &cell_protocol::ProcessSettings,
         workspaces: &[cell_protocol::workspace::RequiredMount],
     ) -> Result<()> {
-        domain::validate_process_input(argv, &self.values)?;
+        cell_model::validate_process_input(argv, &self.values)?;
         if argv.is_empty() || argv[0].is_empty() {
             return Err(Error::invalid("invalid application command"));
         }
@@ -251,7 +251,7 @@ fn launch_environment(
         ));
     }
 
-    domain::validate_secret_bindings(&spec.secret_environment, &spec.environment)?;
+    cell_model::validate_secret_bindings(&spec.secret_environment, &spec.environment)?;
     if incoming.env.len() != spec.environment.len() + spec.secret_environment.len()
         || spec
             .environment

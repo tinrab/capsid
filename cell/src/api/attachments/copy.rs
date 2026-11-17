@@ -5,6 +5,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use cell_model::AttemptId;
 use cell_protocol::{ErrorReport, copy};
 use hyper::upgrade::Upgraded;
 use tokio::{
@@ -24,7 +25,6 @@ use crate::{
     },
     cluster::attachments::{self as transport, Operation, Target},
     diagnostic,
-    domain::AttemptId,
     error::{Error, Result},
     host, reason,
     runtime::CopyOpening,

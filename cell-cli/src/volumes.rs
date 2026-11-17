@@ -2,13 +2,13 @@ use std::{io::Write, process::ExitCode, time::Duration};
 
 use cell::{
     client::{Client, route},
-    domain::{IdempotentRequest, NodeId, Runtime},
     error::{Error, Result},
     volume::{
         CreateRequest, Filesystem, Inspection, Ownership, Volume, VolumeSpec, VolumeState,
         parse_size,
     },
 };
+use cell_model::{IdempotentRequest, NodeId, Runtime};
 use clap::Subcommand;
 
 use crate::{

@@ -1,15 +1,15 @@
+use cell_model::{
+    Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind,
+    restart::BootTime,
+};
+
 use super::*;
 use crate::{
     cluster::{Availability, Node},
-    domain::{
-        EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind,
-        restart::BootTime,
-    },
     egress::{
         access::{Definition, Destination, Limits, Operation, Permission, Policy},
         grants::{Handle, Issue, Scope, Target},
     },
-    error::Category,
     host::StateLayout,
     runtime::RuntimeMode,
     store::{NewInstance, Placement},
@@ -17,7 +17,7 @@ use crate::{
 };
 
 #[cfg(feature = "fault-injection")]
-use crate::domain::PendingReason;
+use cell_model::PendingReason;
 #[cfg(feature = "fault-injection")]
 use std::fs;
 use std::{path::PathBuf, slice, time::Instant};

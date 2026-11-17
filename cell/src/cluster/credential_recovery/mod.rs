@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cell_model::{ClusterId, NodeId, RequestId};
 use rcgen::KeyPair;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,6 @@ use super::{
     registry::Registry,
 };
 use crate::{
-    domain::{ClusterId, NodeId, RequestId},
     error::{Error, Result},
     host::{self, StateLayout},
 };

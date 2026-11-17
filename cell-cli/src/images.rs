@@ -2,8 +2,7 @@ use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use cell::{
     client::{Client, route},
-    domain::{RequestId, Runtime},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     preparation::{
         Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, PreparationState,
     },
@@ -11,6 +10,7 @@ use cell::{
     pull::{PullOperation, PullRequest, PullState},
     storage::CacheUsage,
 };
+use cell_model::{Category, RequestId, Runtime};
 use cell_registry::RegistryReference;
 use clap::{Args, Subcommand};
 

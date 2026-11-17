@@ -1,11 +1,11 @@
 use std::{num::NonZeroU64, path::Path};
 
+use cell_model::{AttemptId, EgressPolicy, InstanceId, NodeId, ProcessIdentity};
 use serde::{Deserialize, Serialize};
 
 use super::{registry::Registry, sessions::Session};
 use crate::{
     cluster::PeerDigest,
-    domain::{AttemptId, EgressPolicy, InstanceId, NodeId, ProcessIdentity},
     egress::grants::{self, Handle, Scope},
     error::{Error, Result},
     host,

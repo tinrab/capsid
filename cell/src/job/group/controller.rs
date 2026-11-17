@@ -1,7 +1,8 @@
+use cell_model::{Instance, ObservedState};
+
 use super::State;
 use crate::{
     controller::Context,
-    domain::{Instance, ObservedState},
     error::{Error, Result},
     store::job_groups::Observation,
     workload::{Lifecycle, Workload},

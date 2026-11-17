@@ -3,10 +3,10 @@ use std::{
     path::Path,
 };
 
+use cell_model::{AttemptId, ProcessIdentity, WorkloadId, restart::BootTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AttemptId, ProcessIdentity, WorkloadId, restart::BootTime},
     error::{Error, Result},
     host,
     publication::routing::MAX_ROUTED_ATTEMPTS,

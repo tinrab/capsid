@@ -7,6 +7,10 @@ use axum::{
     http::HeaderMap,
     routing::{get, post},
 };
+use cell_model::{
+    AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources,
+    ledger::{Access, Binding},
+};
 use cell_protocol::{
     ErrorReport,
     guest::{REQUEST_HEADER, VERSION},
@@ -20,10 +24,6 @@ use super::{
     MAX_COMMAND_BYTES, MAX_DECISION_WAIT, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, authority,
 };
 use crate::{
-    domain::{
-        AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources,
-        ledger::{Access, Binding},
-    },
     error::{Error, Result},
     ledger::{
         AppendRequest, LeaseRequest, LeaseToken, LedgerOperation, LedgerReply, MAX_ENTRY_BYTES,

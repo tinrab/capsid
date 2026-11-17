@@ -148,7 +148,7 @@ mod tests {
         let cache = crate::storage::ArtifactCache::configure(root.path(), None)?;
         let (objects, metadata) = crate::image::manifest_requirements(&id, &bytes)?;
         let publication = cache.reserve(
-            crate::domain::TransferId::new(),
+            cell_model::TransferId::new(),
             objects,
             Some(metadata),
             crate::storage::WriterKind::Transfer,

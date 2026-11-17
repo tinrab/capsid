@@ -3,15 +3,15 @@ mod http;
 
 use std::collections::BTreeMap;
 
+use cell_model::{
+    AttemptId, Instance, InstanceId, InstanceSpec, JobRunId, Launch, ProcessIdentity, ReplicaId,
+    RequestId, RevisionId, RunSpec, Source, TemplateId, VolumeMount, WorkloadId, WorkspaceMount,
+    is_default, one, restart::BootTime,
+};
 pub use http::{Http, HttpInspection};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{
-        AttemptId, Instance, InstanceId, InstanceSpec, JobRunId, Launch, ProcessIdentity,
-        ReplicaId, RequestId, RevisionId, RunSpec, Source, TemplateId, VolumeMount, WorkloadId,
-        WorkspaceMount, is_default, one, restart::BootTime,
-    },
     drain::Migration,
     error::{Error, Result},
     failure::Retirement,
@@ -305,7 +305,7 @@ impl Template {
                 "filesystem templates require local placement; remote placement requires an image",
             ));
         }
-        self.run_for_name(self.name.clone()).validate()
+        Ok(self.run_for_name(self.name.clone()).validate()?)
     }
 
     pub(crate) fn run(&self, revision: RevisionId) -> RunSpec {

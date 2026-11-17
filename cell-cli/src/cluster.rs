@@ -15,10 +15,10 @@ use cell::{
         peers::{BindRequest, Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
-    domain::{IdempotentRequest, NodeId, RequestId},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     error::{Error, Result},
 };
+use cell_model::{IdempotentRequest, NodeId, RequestId};
 use clap::Subcommand;
 
 use crate::{

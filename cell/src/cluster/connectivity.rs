@@ -1,5 +1,6 @@
 use std::{io, path::Path, time::Duration};
 
+use cell_model::Category;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt as _},
@@ -8,10 +9,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::Endpoint;
-use crate::{
-    error::{Category, Result},
-    host,
-};
+use crate::{error::Result, host};
 
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(3);
 

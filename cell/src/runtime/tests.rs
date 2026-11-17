@@ -1,7 +1,7 @@
+use cell_model::EgressPolicy;
 use cell_protocol::boot::Network;
 
 use super::guest_network;
-use crate::domain::EgressPolicy;
 
 #[test]
 fn test_egress_takes_the_default_route_and_private_services_alone_take_their_range() {

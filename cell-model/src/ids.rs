@@ -42,6 +42,25 @@ macro_rules! identity {
                 Uuid::parse_str(input).map(Self)
             }
         }
+
+        #[cfg(feature = "sql")]
+        impl rusqlite::ToSql for $name {
+            fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+                Ok(rusqlite::types::ToSqlOutput::from(self.to_string()))
+            }
+        }
+
+        #[cfg(feature = "sql")]
+        impl rusqlite::types::FromSql for $name {
+            fn column_result(
+                value: rusqlite::types::ValueRef<'_>,
+            ) -> rusqlite::types::FromSqlResult<Self> {
+                value
+                    .as_str()?
+                    .parse()
+                    .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
+            }
+        }
     )+};
 }
 
@@ -82,7 +101,7 @@ pub struct AgentTag {
 }
 
 impl RequestId {
-    pub(crate) fn internal() -> Self {
+    pub fn internal() -> Self {
         let mut bytes = *Uuid::new_v4().as_bytes();
         bytes[..4].copy_from_slice(b"cell");
         bytes[6] = (bytes[6] & 0x0f) | 0x80;

@@ -1,14 +1,15 @@
 use std::{collections::BTreeMap, path::Path};
 
+use cell_model::{
+    Category, DesiredState, Instance, ObservedState, RequestId,
+    restart::{BootTime, Control, Phase, Plan, Waiting},
+};
+
 use super::{Decision, RESET_AFTER_MS, decision, delay_ms};
 use crate::{
     cluster::{placement_candidates, require_worker},
     controller::Context,
-    domain::{
-        DesiredState, Instance, ObservedState, RequestId,
-        restart::{BootTime, Control, Phase, Plan, Waiting},
-    },
-    error::{Category, Error, Result},
+    error::{Error, Result},
     fault, management,
     placement::Candidate,
     reason,

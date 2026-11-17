@@ -6,13 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{InstanceSpec, RunSpec, TemplateId};
 use sha2::{Digest as _, Sha256};
 
 use super::{DISK_HEADROOM, Manifest, Template};
 use crate::{
     checkpoint::{Artifact, open_file},
     disk::{Disk, DiskLease},
-    domain::{InstanceSpec, RunSpec, TemplateId},
     error::{Error, Result},
     fault,
     host::{self, IgnoreNotFound},

@@ -1,7 +1,7 @@
+use cell_model::NamedCreation;
+
 use super::*;
-use crate::{
-    domain::NamedCreation, host::StateLayout, store::NewInstance, testing::Result, workload::Spec,
-};
+use crate::{host::StateLayout, store::NewInstance, testing::Result, workload::Spec};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(

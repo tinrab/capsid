@@ -1,12 +1,12 @@
+use cell_model::{Instance, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId};
 use rusqlite::Connection;
 
 use super::{
     ControllerStore, Receipt, StoreError, accepts_attachment, attachment, attachments, conflict,
     find, insert_attachment, insert_receipt, receipt, records, save_attachment,
 };
-use crate::{
-    domain::{Instance, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId},
-    workspace::{self, Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
+use crate::workspace::{
+    self, Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace,
 };
 
 impl ControllerStore {

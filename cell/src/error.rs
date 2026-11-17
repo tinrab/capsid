@@ -1,12 +1,13 @@
 use std::{borrow::Cow, error::Error as StdError, io};
 
+use cell_model::{Category, PendingReason};
 use cell_protocol::{
     ErrorReport,
     image::{FailureCategory, ImageFailure},
 };
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::{domain::PendingReason, image::ImageError, store::StoreError};
+use crate::{image::ImageError, store::StoreError};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -14,131 +15,25 @@ const MAX_CHAIN_DEPTH: usize = 16;
 
 pub(crate) const MISDIRECTED_REQUEST: u16 = 421;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Category {
-    NotFound,
-
-    Conflict,
-
-    Busy,
-
-    QuotaExceeded,
-
-    StorageFull,
-
-    InvalidInput,
-
-    PermissionDenied,
-
-    TimedOut,
-
-    Unsupported,
-
-    Internal,
+pub fn io_category(error: &io::Error) -> Category {
+    retained_category(error).unwrap_or_else(|| Category::from_io_kind(error.kind()))
 }
 
-impl Category {
-    pub(crate) fn is_terminal_startup_rejection(self) -> bool {
-        matches!(
-            self,
-            Self::PermissionDenied
-                | Self::InvalidInput
-                | Self::Conflict
-                | Self::NotFound
-                | Self::QuotaExceeded
-        )
-    }
-
-    pub fn status(self) -> u16 {
-        match self {
-            Self::InvalidInput => 400,
-            Self::PermissionDenied => 403,
-            Self::NotFound => 404,
-            Self::Conflict => 409,
-            Self::QuotaExceeded => 429,
-            Self::Internal => 500,
-            Self::Unsupported => 501,
-            Self::Busy => 503,
-            Self::TimedOut => 504,
-            Self::StorageFull => 507,
+pub(crate) fn retained_category(error: &(dyn StdError + 'static)) -> Option<Category> {
+    chain(error).find_map(|error| {
+        if let Some(store) = error.downcast_ref::<StoreError>() {
+            return Some(store.category());
         }
-    }
 
-    pub fn from_status(status: u16) -> Self {
-        match status {
-            400 | 411 | 413 | 415 | 422 => Self::InvalidInput,
-            401 | 403 => Self::PermissionDenied,
-            404 => Self::NotFound,
-            409 => Self::Conflict,
-            429 => Self::QuotaExceeded,
-            501 => Self::Unsupported,
-            421 | 503 => Self::Busy,
-            408 | 504 => Self::TimedOut,
-            507 => Self::StorageFull,
-            _ => Self::Internal,
+        if let Some(model) = error.downcast_ref::<cell_model::Error>() {
+            return Some(model.category());
         }
-    }
 
-    fn io_kind(self) -> io::ErrorKind {
-        match self {
-            Self::NotFound => io::ErrorKind::NotFound,
-            Self::Conflict => io::ErrorKind::AlreadyExists,
-            Self::Busy => io::ErrorKind::WouldBlock,
-            Self::QuotaExceeded => io::ErrorKind::QuotaExceeded,
-            Self::StorageFull => io::ErrorKind::StorageFull,
-            Self::InvalidInput => io::ErrorKind::InvalidInput,
-            Self::PermissionDenied => io::ErrorKind::PermissionDenied,
-            Self::TimedOut => io::ErrorKind::TimedOut,
-            Self::Unsupported => io::ErrorKind::Unsupported,
-            Self::Internal => io::ErrorKind::Other,
+        match error.downcast_ref::<Error>()? {
+            Error::Io(_) => None,
+            error => Some(error.category()),
         }
-    }
-
-    fn from_kind(kind: io::ErrorKind) -> Self {
-        match kind {
-            io::ErrorKind::NotFound => Self::NotFound,
-            io::ErrorKind::AlreadyExists => Self::Conflict,
-            io::ErrorKind::WouldBlock => Self::Busy,
-            io::ErrorKind::QuotaExceeded => Self::QuotaExceeded,
-            io::ErrorKind::StorageFull => Self::StorageFull,
-            io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData => Self::InvalidInput,
-            io::ErrorKind::PermissionDenied => Self::PermissionDenied,
-            io::ErrorKind::TimedOut => Self::TimedOut,
-            io::ErrorKind::Unsupported => Self::Unsupported,
-            _ => Self::Internal,
-        }
-    }
-
-    pub fn from_failure(category: FailureCategory) -> Self {
-        match category {
-            FailureCategory::InvalidInput | FailureCategory::ResourceLimit => Self::InvalidInput,
-            FailureCategory::GuestIncompatible => Self::Unsupported,
-            FailureCategory::DeadlineExceeded => Self::TimedOut,
-            FailureCategory::Unclassified
-            | FailureCategory::ContentUnavailable
-            | FailureCategory::ConversionFailed
-            | FailureCategory::Interrupted
-            | FailureCategory::UnknownOutcome => Self::Internal,
-        }
-    }
-
-    pub fn from_io(error: &io::Error) -> Self {
-        Self::retained(error).unwrap_or_else(|| Self::from_kind(error.kind()))
-    }
-
-    pub(crate) fn retained(error: &(dyn StdError + 'static)) -> Option<Self> {
-        chain(error).find_map(|error| {
-            if let Some(store) = error.downcast_ref::<StoreError>() {
-                return Some(store.category());
-            }
-
-            match error.downcast_ref::<Error>()? {
-                Error::Io(_) => None,
-                error => Some(error.category()),
-            }
-        })
-    }
+    })
 }
 
 fn chain<'a>(
@@ -201,6 +96,9 @@ pub enum Error {
 
     #[error(transparent)]
     Pending(#[from] PendingReason),
+
+    #[error(transparent)]
+    Model(#[from] cell_model::Error),
 
     #[error(transparent)]
     Io(io::Error),
@@ -319,7 +217,8 @@ impl Error {
         match self {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
             Self::NotLeader { .. } | Self::Pending(_) => Category::Busy,
-            Self::Io(error) => Category::from_io(error),
+            Self::Model(error) => error.category(),
+            Self::Io(error) => io_category(error),
             Self::Store(error) => error.category(),
             Self::Image(error) => Category::from_failure(error.category()),
             Self::PreparedImage(error) => error.category(),
@@ -327,7 +226,7 @@ impl Error {
             Self::Registry(error) => Category::from_failure(error.category()),
             Self::Protocol(cell_protocol::Error::Rejected) => Category::Internal,
             Self::Protocol(_) | Self::Digest(_) => Category::InvalidInput,
-            Self::Files(error) => Category::from_kind(error.kind()),
+            Self::Files(error) => Category::from_io_kind(error.kind()),
             Self::Raft(cell_raft::Error::NotLeader { .. }) => Category::Busy,
             Self::Raft(_) | Self::Peer(_) => Category::Internal,
             Self::Docker(bollard::errors::Error::DockerResponseServerError {
@@ -346,6 +245,7 @@ impl Error {
             Self::Rejected { .. } | Self::NotLeader { .. } => None,
             Self::Context { source, .. } => Some(source.as_ref()),
             Self::Pending(reason) => Some(reason),
+            Self::Model(error) => Some(error),
             Self::Io(error) => Some(error),
             Self::Store(error) => Some(error),
             Self::Image(error) => Some(error),
@@ -494,13 +394,13 @@ mod tests {
     #[test]
     fn test_a_wrapped_store_rejection_keeps_its_category() {
         let wrapped = io::Error::other(StoreError::Conflict("taken".into()));
-        assert_eq!(Category::from_io(&wrapped), Category::Conflict);
+        assert_eq!(io_category(&wrapped), Category::Conflict);
         let twice = io::Error::other(io::Error::other(StoreError::Busy("full")));
-        assert_eq!(Category::from_io(&twice), Category::Busy);
+        assert_eq!(io_category(&twice), Category::Busy);
         let converted: io::Error = StoreError::QuotaExceeded("spent").into();
-        assert_eq!(Category::from_io(&converted), Category::QuotaExceeded);
+        assert_eq!(io_category(&converted), Category::QuotaExceeded);
         assert_eq!(
-            Category::from_io(&io::Error::other("unclassified")),
+            io_category(&io::Error::other("unclassified")),
             Category::Internal
         );
     }
@@ -508,7 +408,7 @@ mod tests {
     #[test]
     fn test_an_error_survives_an_io_round_trip() {
         let quota: io::Error = Error::quota("spent").into();
-        assert_eq!(Category::from_io(&quota), Category::QuotaExceeded);
+        assert_eq!(io_category(&quota), Category::QuotaExceeded);
         let back = Error::from(quota);
         assert!(matches!(
             back,
@@ -519,7 +419,7 @@ mod tests {
         ));
         let invalid: io::Error = Error::invalid("bad name").into();
         assert_eq!(invalid.kind(), io::ErrorKind::InvalidInput);
-        assert_eq!(Category::from_io(&invalid).status(), 400);
+        assert_eq!(io_category(&invalid).status(), 400);
     }
 
     #[test]

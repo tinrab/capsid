@@ -1,8 +1,9 @@
 use std::{fs, num::NonZeroU64, path::Path};
 
+use cell_model::{NodeId, ObservedState, OperationKind, RequestId};
+
 use super::*;
 use crate::{
-    domain::{NodeId, ObservedState, OperationKind, RequestId},
     execution::{Observation, command_receipt},
     host::StateLayout,
     logs::{COMPLETION_RETENTION, LogStream},

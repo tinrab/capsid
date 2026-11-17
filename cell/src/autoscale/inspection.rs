@@ -1,10 +1,8 @@
+use cell_model::{DesiredState, Instance, ObservedState};
 use serde::{Deserialize, Serialize};
 
 use super::{Control, Mode, Progress, queue};
-use crate::{
-    domain::{DesiredState, Instance, ObservedState},
-    workload::{Lifecycle, State, Workload},
-};
+use crate::workload::{Lifecycle, State, Workload};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

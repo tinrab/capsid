@@ -12,6 +12,7 @@ pub(crate) use authority::{
     Connection as Replicated, FIRST_MEMBER, Leadership, NOT_LEADER, check_recovery_projection,
     prepare_join, registry_path, serve_raft,
 };
+use cell_model::Category;
 pub(crate) use controller::{
     Backend, Backends, GrantReport, Placement, PoolAccess, drain, failure, find_volume,
     has_local_instances, job_groups, management_reservations, recovery_ownership,
@@ -26,7 +27,7 @@ pub use worker::WorkerJournal;
 pub(crate) use worker::{check_enrollment_state, check_worker_cluster, cluster_worker};
 
 use crate::{
-    error::{Category, Error},
+    error::{Error, io_category},
     host::StateLayout,
     versions,
 };
@@ -82,6 +83,12 @@ impl From<Error> for StoreError {
     }
 }
 
+impl From<cell_model::Error> for StoreError {
+    fn from(error: cell_model::Error) -> Self {
+        Self::Rejected(Box::new(error.into()))
+    }
+}
+
 impl From<cell_protocol::Error> for StoreError {
     fn from(error: cell_protocol::Error) -> Self {
         Self::Io(error.into())
@@ -107,7 +114,7 @@ impl StoreError {
             Self::QuotaExceeded(_) => Category::QuotaExceeded,
             Self::Conflict(_) => Category::Conflict,
             Self::Denied(_) => Category::PermissionDenied,
-            Self::Io(error) => Category::from_io(error),
+            Self::Io(error) => io_category(error),
             Self::Sqlite(error)
                 if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
             {

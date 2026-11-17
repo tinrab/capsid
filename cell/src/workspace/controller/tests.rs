@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
+use cell_model::{Instance, InstanceSpec, RequestId, Runtime, VolumeMount};
+
 use super::*;
 use crate::{
-    domain::{Instance, InstanceSpec, RequestId, Runtime, VolumeMount},
     host::StateLayout,
     runtime::Channel,
     store::NewInstance,

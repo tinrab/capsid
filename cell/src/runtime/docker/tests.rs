@@ -1,11 +1,10 @@
 use std::path::Path;
 
 use bollard::models::MountType;
+use cell_model::{AttemptId, Category, InstanceId, InstanceSpec, Isolation, Resources, Runtime};
 
 use super::{Docker, INSTANCE_LABEL, ROOT_LABEL, driver_version, spec};
 use crate::{
-    domain::{AttemptId, InstanceId, InstanceSpec, Isolation, Resources, Runtime},
-    error::Category,
     runtime::{LaunchSpec, Purpose, RuntimeConfig, RuntimeMode},
     testing::Result,
 };

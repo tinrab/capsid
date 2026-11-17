@@ -8,11 +8,11 @@ use std::{
 
 use cell::{
     client::{Client, route},
-    domain::IdempotentRequest,
     error::Result,
     job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
     workload::{Inspection as WorkloadInspection, Spec as WorkloadSpec},
 };
+use cell_model::IdempotentRequest;
 use clap::Subcommand;
 
 use crate::{

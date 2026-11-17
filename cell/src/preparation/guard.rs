@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, ProcessIdentity};
 use cell_protocol::image::{FailureCategory, ImageFailure};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,6 @@ use super::{
     executor::{self, Config, FormatterState, Snapshot},
 };
 use crate::{
-    domain::{AttemptId, ProcessIdentity},
     error::{Error, Result},
     host::{
         self, IgnoreNotFound,

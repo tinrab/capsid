@@ -4,6 +4,7 @@ mod status;
 
 use std::{net::SocketAddr, path::Path};
 
+use cell_model::NodeId;
 use cell_raft::Request;
 pub(crate) use connections::Connections;
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,6 @@ use super::{
 };
 use crate::{
     cluster::transport::Route,
-    domain::NodeId,
     error::{Error, Result},
     host::{self, StateLayout},
     store::{ControllerStore, Replicated, WorkerJournal, has_local_instances, prepare_join},

@@ -1,11 +1,12 @@
 use std::{path::Path, sync::atomic::AtomicUsize};
 
+use cell_model::{EgressPolicy, InstanceSpec, NodeId, Resources};
+
 use super::{
     Action, Arc, AtomicBool, Authority, Duration, Grant, Instant, Mutex, Ordering, Pending,
     RequestId, Target, collect_cleanup, io, lock, monitor, watch,
 };
 use crate::{
-    domain::{EgressPolicy, InstanceSpec, NodeId, Resources},
     egress::{
         access::{Definition, Destination, Limits, Operation, Permission, Policy},
         gateway::Authorized,

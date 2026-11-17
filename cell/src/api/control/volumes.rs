@@ -1,8 +1,9 @@
+use cell_model::RequestId;
+
 use super::{Owners, Request};
 use crate::{
     cluster,
     disk::{Disk, DiskLease},
-    domain::RequestId,
     error::{Error, Result},
     node::Capability,
     volume::{

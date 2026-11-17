@@ -1,4 +1,4 @@
-use crate::domain::{Instance, ObservedState, OperationSource, StartupStage, restart::Policy};
+use cell_model::{Instance, ObservedState, OperationSource, StartupStage, restart::Policy};
 
 pub const INITIAL_DELAY_MS: u64 = 1_000;
 

@@ -1,3 +1,7 @@
+use cell_model::{
+    DesiredState, Instance, InstanceId, ObservedState, RequestId, RevisionId, TemplateId,
+    WorkloadId,
+};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
@@ -8,10 +12,6 @@ use super::{
     workloads,
 };
 use crate::{
-    domain::{
-        DesiredState, Instance, InstanceId, ObservedState, RequestId, RevisionId, TemplateId,
-        WorkloadId,
-    },
     runs::RunSource,
     template::{
         CreateRequest, Defaults, Inspection, MAX_REQUESTS, MAX_TEMPLATES, RevisionConsumer,
@@ -166,9 +166,9 @@ fn revision_consumers(
 }
 
 fn validate_create_request(request: &CreateRequest) -> Result<(), StoreError> {
-    crate::domain::SELECTOR.validate(&request.instance)?;
+    cell_model::SELECTOR.validate(&request.instance)?;
     if let Some(name) = &request.name {
-        crate::domain::NAME.validate(name)?;
+        cell_model::NAME.validate(name)?;
         if name.parse::<TemplateId>().is_ok() {
             return Err(StoreError::Conflict(
                 "template names cannot be UUIDs; use a descriptive name or omit it".into(),

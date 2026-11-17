@@ -4,11 +4,8 @@ use cell_protocol::ExitOutcome;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{
-        AttemptId, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId, OperationId,
-        WorkloadId, is_default, restart::Control,
-    },
-    error::{self, Category},
+    AttemptId, Category, InstanceId, InstanceSpec, JobGroupId, NamedCreation, NodeId, OperationId,
+    WorkloadId, is_default, restart::Control,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,12 +73,6 @@ pub enum PendingReason {
 
     #[error("instance preparation is temporarily unavailable")]
     PreparationUnavailable,
-}
-
-impl PendingReason {
-    pub(crate) fn find(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
-        error::find::<Self>(error).copied()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,7 +236,7 @@ impl Instance {
     }
 }
 
-pub(crate) fn accepts_observation(
+pub fn accepts_observation(
     instance: &Instance,
     attempt: AttemptId,
     observed: &ObservedState,

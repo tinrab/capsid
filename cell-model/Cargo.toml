@@ -1,0 +1,24 @@
+[package]
+name = "cell-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "IDs, instance specs, error categories, and validation shared by the Cell CLI, daemon, and manifests."
+repository.workspace = true
+license-file.workspace = true
+
+[features]
+sql = ["dep:rusqlite"]
+
+[dependencies]
+cell-protocol.workspace = true
+rusqlite = { workspace = true, optional = true }
+serde.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

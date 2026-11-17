@@ -1,8 +1,9 @@
 use std::{num::NonZeroU64, path::PathBuf};
 
+use cell_model::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState};
+
 use crate::{
     checkpoint::{RestoreSource, State},
-    domain::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState},
     egress::grants::{Handle, Scope},
     error::{Error, Result},
     host,
@@ -35,7 +36,7 @@ pub trait IntentStore {
         ))
     }
 
-    fn template_source(&self, _instance: InstanceId) -> Result<Option<crate::domain::TemplateId>> {
+    fn template_source(&self, _instance: InstanceId) -> Result<Option<cell_model::TemplateId>> {
         Ok(None)
     }
 
@@ -119,7 +120,7 @@ impl IntentStore for ControllerStore {
         })
     }
 
-    fn template_source(&self, instance: InstanceId) -> Result<Option<crate::domain::TemplateId>> {
+    fn template_source(&self, instance: InstanceId) -> Result<Option<cell_model::TemplateId>> {
         self.get_template_launch_source(instance)
             .map_err(Error::from)
     }

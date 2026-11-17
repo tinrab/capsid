@@ -3,12 +3,12 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
+use cell_model::{IdempotentRequest, JobRunId};
 
 use super::{ApiState, control::workloads as control};
 use crate::{
     autoscale::{self, queue},
     client::route,
-    domain::{IdempotentRequest, JobRunId},
     error::{Error, Result},
     job::{RetryRequest, Run},
     workload::{

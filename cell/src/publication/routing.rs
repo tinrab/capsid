@@ -4,10 +4,11 @@ use std::{
     sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard},
 };
 
+use cell_model::{AttemptId, PublishedPort};
+
 use crate::{
     client::Attachment,
     cluster::ingress::Remote,
-    domain::{AttemptId, PublishedPort},
     error::{Error, Result},
     host::lock,
     runtime::Channel,

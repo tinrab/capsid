@@ -7,9 +7,9 @@ use std::{
 use cell::{
     checkpoint::{Checkpoint, CreateRequest, RestoreReply, State},
     client::{Client, route},
-    domain::{IdempotentRequest, OperationState, RequestId},
-    error::{Category, Error, Result},
+    error::{Error, Result},
 };
+use cell_model::{Category, IdempotentRequest, OperationState, RequestId};
 use clap::{Args, Subcommand};
 
 use crate::{

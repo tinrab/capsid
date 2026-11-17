@@ -1,3 +1,4 @@
+use cell_model::{RequestId, WorkloadId, restart::BootTime};
 use rusqlite::{Connection, params};
 
 use super::{
@@ -7,7 +8,6 @@ use super::{
 };
 use crate::{
     autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress, Source},
-    domain::{RequestId, WorkloadId, restart::BootTime},
     workload::{DesiredSelection, Lifecycle, Workload},
 };
 

@@ -2,11 +2,11 @@ mod catalogue;
 mod claims;
 mod members;
 
-use rusqlite::{Connection, params};
-use serde::{Deserialize, Serialize};
-
+use cell_model::{PoolId, RequestId, TemplateId};
 pub(crate) use claims::{PoolAccess, access};
 pub(crate) use members::launch_source;
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 
 use super::{
     ControllerStore, INSTANCE_BY_CREATION, Resource, Selector, StoreError, find_instance,
@@ -15,10 +15,7 @@ use super::{
     records::{self, Named},
     templates,
 };
-use crate::{
-    domain::{PoolId, RequestId, TemplateId},
-    pool::{self, Pool, State},
-};
+use crate::pool::{self, Pool, State};
 
 const TEMPLATE_CONSUMERS: &str = "
     SELECT id FROM sandbox_pools WHERE template = ?1 AND name IS NOT NULL ORDER BY id";

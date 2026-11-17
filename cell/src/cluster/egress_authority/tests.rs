@@ -1,13 +1,15 @@
 use std::{mem, path::Path};
 
+use cell_model::{
+    AgentId, AgentTag, Category, EgressPolicy, Instance, NodeId, ObservedState, OperationKind,
+    RequestId,
+};
+
 use super::*;
 use crate::{
     cluster::{self, Enrollment, PeerDigest, Role, pki, sessions},
-    domain::{
-        AgentId, AgentTag, EgressPolicy, Instance, NodeId, ObservedState, OperationKind, RequestId,
-    },
     egress::access,
-    error::{self, Category},
+    error,
     execution::{self, Command},
     host,
     host::StateLayout,
@@ -114,7 +116,7 @@ impl Fixture {
         )?;
         let spec = serde_json::from_value(serde_json::json!({
             "name":"agent", "image":"fixture", "argv":["/bin/true"], "environment":{},
-            "resources":crate::domain::Resources::default(),
+            "resources":cell_model::Resources::default(),
             "egress":EgressPolicy::Restricted(policy.reference)
         }))?;
         let instance = store
@@ -580,7 +582,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
 #[test]
 fn test_enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another_request() -> Result
 {
-    use crate::error::Category;
+    use cell_model::Category;
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let handle: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;

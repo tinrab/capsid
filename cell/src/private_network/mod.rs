@@ -4,13 +4,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cell_model::{
+    AttemptId, Instance, InstanceId, NetworkId, NodeId, RequestId, ServiceId,
+    private_network::{Attachment, Name, ServicePort},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{
-        AttemptId, Instance, InstanceId, NetworkId, NodeId, RequestId, ServiceId,
-        private_network::{Attachment, Name, ServicePort},
-    },
     error::{Error, Result},
     host::StateLayout,
     runtime::{Channel, Purpose},
@@ -33,7 +33,7 @@ impl NetworkSpec {
                 "private network requires between 1 and 64 service ports",
             ));
         }
-        ServicePort::validate_distinct(&self.services)
+        Ok(ServicePort::validate_distinct(&self.services)?)
     }
 }
 
@@ -107,7 +107,7 @@ pub struct ConnectionStatus {
 }
 
 pub(crate) fn active(instance: &Instance) -> bool {
-    use crate::domain::{DesiredState, ObservedState, StartupStage};
+    use cell_model::{DesiredState, ObservedState, StartupStage};
     instance.desired == DesiredState::Running
         && matches!(
             instance.observed,
@@ -182,8 +182,9 @@ pub(crate) fn verify_source(
     instance: &Instance,
     request: &ConnectRequest,
 ) -> Result<()> {
+    use cell_model::{DesiredState, ObservedState, StartupStage};
+
     use crate::{
-        domain::{DesiredState, ObservedState, StartupStage},
         host,
         supervisor::{self, ProcessState, SupervisorConfig},
     };
@@ -252,8 +253,8 @@ mod tests {
 
     #[test]
     fn test_combined_port_limit_is_checked_before_image_acquisition() -> Result {
-        let mut run: crate::domain::RunSpec = serde_json::from_value(serde_json::json!({
-            "name":"ports", "image":"hello", "resources":crate::domain::Resources::default(),
+        let mut run: cell_model::RunSpec = serde_json::from_value(serde_json::json!({
+            "name":"ports", "image":"hello", "resources":cell_model::Resources::default(),
             "private_network":{"network":NetworkId::new(), "provide":["db:5432"]}
         }))?;
         run.launch.published_ports = (1..=16)
@@ -263,7 +264,7 @@ mod tests {
         run.launch.published_ports[0].guest_port = 5432.try_into()?;
         run.validate()?;
         assert_eq!(
-            crate::domain::private_network::tcp_ports(
+            cell_model::private_network::tcp_ports(
                 &run.launch.published_ports,
                 run.launch.private_network.as_ref()
             )?

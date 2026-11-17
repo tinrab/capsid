@@ -1,10 +1,10 @@
 use std::path::Path;
 
+use cell_model::TransferId;
 use cell_protocol::ErrorReport;
 
 use crate::{
     diagnostic,
-    domain::TransferId,
     error::{Error, Result},
     image,
     runtime::ManagementRuntime,

@@ -1,5 +1,8 @@
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path, time::Duration};
 
+use cell_model::{
+    AgentTag, AttemptId, Category, NodeId, ProcessIdentity, PublishedPort, WorkloadId,
+};
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -13,8 +16,7 @@ use crate::{
         p2p::{Network, PeerTraffic},
         transport::Route,
     },
-    domain::{AgentTag, AttemptId, NodeId, ProcessIdentity, PublishedPort, WorkloadId},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
     publication::{
         TcpPorts,
@@ -155,7 +157,7 @@ fn validate(
             ));
         }
     }
-    PublishedPort::validate_all(ports)
+    Ok(PublishedPort::validate_all(ports)?)
 }
 
 pub async fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> Result<()> {

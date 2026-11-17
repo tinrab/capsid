@@ -1,8 +1,9 @@
 use std::{collections::BTreeSet, fs, slice};
 
+use cell_model::{ClusterId, OperationKind, RequestId, Runtime};
+
 use super::*;
 use crate::{
-    domain::{ClusterId, OperationKind, RequestId, Runtime},
     execution::{Command, Delivery},
     host::StateLayout,
     node::{Capability, Capacity, Scheduling},

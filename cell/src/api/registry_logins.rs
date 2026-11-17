@@ -45,7 +45,7 @@ pub(crate) async fn put(
     Json(mut login): Json<RegistryLogin>,
 ) -> Result<Json<RegistryLogin>, Error> {
     login.registry = normalize(&login.registry)?;
-    crate::domain::SECRET_NAME.validate(&login.secret)?;
+    cell_model::SECRET_NAME.validate(&login.secret)?;
     state.call(control::Put { login }).await.map(Json)
 }
 

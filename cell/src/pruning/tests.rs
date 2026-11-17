@@ -3,12 +3,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{Category, InstanceSpec, ObservedState, Runtime, TransferId};
 use cell_protocol::ContentDigest;
 
 use super::*;
 use crate::{
-    domain::{InstanceSpec, ObservedState, Runtime, TransferId},
-    error::Category,
     host::StateLayout,
     runtime::{Firecracker, Purpose, RuntimeConfig, RuntimeMode},
     storage::{ObjectSpec, WriterKind},

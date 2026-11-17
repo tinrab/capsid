@@ -5,6 +5,7 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
+use cell_model::{AttemptId, RequestId};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -13,7 +14,6 @@ use super::{
 };
 use crate::{
     client::route,
-    domain::{AttemptId, RequestId},
     error::Result,
     pool::{ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, End, Inspection, Pool},
     store::{ControllerStore, StoreError},

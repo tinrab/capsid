@@ -1,12 +1,12 @@
 use std::path::Path;
 
+use cell_model::{
+    AttemptId, Category, IdempotentRequest, Instance, InstanceSpec, NodeId, OperationKind,
+    RequestId, Runtime,
+};
+
 use super::*;
 use crate::{
-    domain::{
-        AttemptId, IdempotentRequest, Instance, InstanceSpec, NodeId, OperationKind, RequestId,
-        Runtime,
-    },
-    error::Category,
     guest::{GuestCall, GuestOperation, GuestReply},
     host::StateLayout,
     ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, SnapshotRequest},

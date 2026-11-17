@@ -1,3 +1,4 @@
+use cell_model::{DesiredState, Instance, JobRunId, ObservedState, restart::BootTime};
 use rusqlite::{Transaction, params};
 
 use super::{
@@ -5,7 +6,6 @@ use super::{
     save, workloads,
 };
 use crate::{
-    domain::{DesiredState, Instance, JobRunId, ObservedState, restart::BootTime},
     job::{
         Run, State as JobState,
         group::{self, Group, State},

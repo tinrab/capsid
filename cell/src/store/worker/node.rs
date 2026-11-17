@@ -1,13 +1,10 @@
 use std::{fs, io::ErrorKind, path::Path};
 
+use cell_model::{ClusterId, NodeId};
 use rusqlite::{Connection, OptionalExtension};
 
 use super::{StoreError, Transactions, WorkerJournal, records};
-use crate::{
-    cluster::Role,
-    domain::{ClusterId, NodeId},
-    host::StateLayout,
-};
+use crate::{cluster::Role, host::StateLayout};
 
 pub(crate) fn read_identity(connection: &Connection) -> Result<NodeId, StoreError> {
     connection

@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::TransferId;
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +14,6 @@ use super::Connections;
 use crate::{
     cluster::{Identity, dispatch::CHUNK_BYTES, private_read, transport::Route},
     diagnostic,
-    domain::TransferId,
     error::{Error, Result},
     host::StateLayout,
     image::{checksum, import_manifest, transfer_objects, valid_content_id},

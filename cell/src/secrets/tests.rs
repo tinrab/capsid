@@ -10,8 +10,9 @@ use std::{
     path::PathBuf,
 };
 
+use cell_model::{AttemptId, InstanceId, InstanceSpec, SecretReference};
+
 use super::*;
-use crate::domain::{AttemptId, InstanceId, InstanceSpec, SecretReference};
 
 fn context() -> Result<Context> {
     Context::create(Uuid::from_u128(1), Uuid::from_u128(2), 1)

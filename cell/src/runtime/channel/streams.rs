@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use cell_model::AttemptId;
 use cell_protocol::{
     copy, ports,
     session::{self, Event, Rejection},
@@ -8,7 +9,6 @@ use tokio::net::UnixStream;
 
 use super::Channel;
 use crate::{
-    domain::AttemptId,
     error::{Error, Result},
     host, net,
 };

@@ -3,12 +3,10 @@ use std::{
     net::SocketAddr,
 };
 
+use cell_model::{Isolation, NodeId, Runtime};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    domain::{Isolation, NodeId, Runtime},
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,7 +67,7 @@ pub struct Inspection {
 
     pub diagnostic_unjailed: bool,
 
-    #[serde(default, skip_serializing_if = "crate::domain::is_default")]
+    #[serde(default, skip_serializing_if = "cell_model::is_default")]
     pub minimum_isolation: Isolation,
 
     pub capacity: Capacity,

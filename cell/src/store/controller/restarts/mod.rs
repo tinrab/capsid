@@ -1,9 +1,10 @@
+use cell_model::{
+    AttemptId, DesiredState, InstanceId, OperationKind,
+    restart::{BootTime, Control, Phase, Plan},
+};
+
 use super::{ControllerStore, StoreError, put_instance, request_in_transaction};
 use crate::{
-    domain::{
-        AttemptId, DesiredState, InstanceId, OperationKind,
-        restart::{BootTime, Control, Phase, Plan},
-    },
     placement::{self, Candidate},
     restart::{Decision, Origin, decision},
 };

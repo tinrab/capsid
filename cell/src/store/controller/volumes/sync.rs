@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
+use cell_model::{ClusterId, NodeId, ObservedState};
+
 use super::{ControllerStore, StoreError, management_reservations, records, reservations};
 use crate::{
-    domain::{ClusterId, NodeId, ObservedState},
     node::Inspection,
     store::worker::volumes::compatible,
     versions,

@@ -5,13 +5,15 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use cell_model::{
+    Category, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings,
+};
 use cell_protocol::{ContentDigest, DigestError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    domain::{InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings},
-    error::{Category, Error, Result},
+    error::{Error, Result, io_category},
     host,
     runtime::ManagementRuntime,
 };
@@ -47,10 +49,16 @@ impl From<Error> for ImageError {
     }
 }
 
+impl From<cell_model::Error> for ImageError {
+    fn from(error: cell_model::Error) -> Self {
+        Self::Rejected(Box::new(error.into()))
+    }
+}
+
 impl ImageError {
     pub(crate) fn category(&self) -> Category {
         match self {
-            Self::Io { source, .. } => Category::from_io(source),
+            Self::Io { source, .. } => io_category(source),
             Self::Invalid(_) | Self::Json(_) | Self::Digest(_) | Self::Protocol(_) => {
                 Category::InvalidInput
             }

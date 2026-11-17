@@ -6,10 +6,10 @@ use std::{
 
 use cell::{
     client::{Client, route},
-    domain::IdempotentRequest,
-    error::{Category, Error, Result},
+    error::{Error, Result},
     template::{CreateRequest, Inspection, State},
 };
+use cell_model::{Category, IdempotentRequest};
 use cell_protocol::ErrorReport;
 use clap::Subcommand;
 

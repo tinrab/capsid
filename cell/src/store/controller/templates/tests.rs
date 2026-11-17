@@ -1,12 +1,7 @@
+use cell_model::{Instance, InstanceSpec, OperationKind, RunSpec};
+
 use super::*;
-use crate::{
-    domain::{Instance, InstanceSpec, OperationKind, RunSpec},
-    host::StateLayout,
-    store::NewInstance,
-    template::Manifest,
-    testing::Result,
-    versions,
-};
+use crate::{host::StateLayout, store::NewInstance, template::Manifest, testing::Result, versions};
 
 fn stopped(store: &mut ControllerStore) -> Result<Instance> {
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -207,7 +202,7 @@ fn test_created_and_stopped_clones_pin_template_until_instance_removal() -> Resu
     )?;
     let clone = store
         .create_instance(
-            NewInstance::new(request, spec).run(crate::domain::NamedCreation { run, manifest }),
+            NewInstance::new(request, spec).run(cell_model::NamedCreation { run, manifest }),
         )?
         .instance;
     store.request_operation(clone.id, RequestId::new(), OperationKind::Stop)?;
@@ -282,7 +277,7 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
     )?;
     let second = ready(&mut store, &second)?;
     let (_, selection) = job_source(&store, &second, "workers")?;
-    definition.template.launch.source = crate::domain::Source::Template("python-v2".into());
+    definition.template.launch.source = cell_model::Source::Template("python-v2".into());
     let updated =
         store.deploy_workload_with_source(RequestId::new(), definition, Some(selection))?;
     assert_ne!(updated.revision, first.revision);
@@ -436,7 +431,7 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
             false,
             &Default::default(),
         ) {
-            Err(error) if error.category() == crate::error::Category::Busy => {}
+            Err(error) if error.category() == cell_model::Category::Busy => {}
             Err(error) => return Err(error.into()),
             Ok(_) => return Err("capacity wait unexpectedly accepted a launch".into()),
         }
@@ -481,8 +476,7 @@ fn test_job_template_reference_survives_stopping_and_releases_after_removal() ->
     store.remove_template("python", RequestId::new())?;
     let instance = store
         .create_instance(
-            NewInstance::new(request, *resolved)
-                .run(crate::domain::NamedCreation { run, manifest }),
+            NewInstance::new(request, *resolved).run(cell_model::NamedCreation { run, manifest }),
         )?
         .instance;
     assert_eq!(

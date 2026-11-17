@@ -1,9 +1,7 @@
 use std::{io, path::Path};
 
-use cell::{
-    disk::{Disk, DiskLease},
-    domain::{AttemptId, InstanceId, ProcessIdentity, VolumeId},
-};
+use cell::disk::{Disk, DiskLease};
+use cell_model::{AttemptId, InstanceId, ProcessIdentity, VolumeId};
 
 fn main() -> io::Result<()> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();

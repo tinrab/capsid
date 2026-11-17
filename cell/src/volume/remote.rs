@@ -1,7 +1,7 @@
+use cell_model::{ClusterId, NodeId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{ClusterId, NodeId},
     error::{Error, Result},
     reason, versions,
     volume::Volume,

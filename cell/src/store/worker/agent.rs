@@ -1,12 +1,10 @@
 use std::num::NonZeroU64;
 
+use cell_model::{AgentId, AgentTag};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{StoreError, Transactions, WorkerJournal};
-use crate::{
-    cluster::Role,
-    domain::{AgentId, AgentTag},
-};
+use crate::cluster::Role;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AgentState {
@@ -134,11 +132,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let path = root.path().worker_db();
         let mut journal = WorkerJournal::open(&path)?;
-        journal.join_cluster(
-            crate::domain::ClusterId::new(),
-            &"a".repeat(64),
-            Role::Worker,
-        )?;
+        journal.join_cluster(cell_model::ClusterId::new(), &"a".repeat(64), Role::Worker)?;
         let first = journal.begin_agent()?;
         assert_eq!((first.tag.generation.get(), first.controller_epoch), (1, 0));
         journal.accept_controller_epoch(NonZeroU64::new(4).ok_or("zero")?)?;

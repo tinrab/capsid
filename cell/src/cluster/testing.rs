@@ -1,12 +1,12 @@
 use std::{collections::BTreeSet, net::SocketAddr};
 
+use cell_model::{NodeId, Runtime};
 use rcgen::KeyPair;
 
 use super::{
     Certificate, Endpoint, Enrollment, Grant, Identity, Role, now, pki, registry::Registry,
 };
 use crate::{
-    domain::{NodeId, Runtime},
     error::Result,
     node::{Capability, Capacity, Inspection},
 };

@@ -1,8 +1,9 @@
 use std::{fs, io, os::unix::fs::PermissionsExt};
 
+use cell_model::{InstanceId, Runtime};
+
 use super::*;
 use crate::{
-    domain::{InstanceId, Runtime},
     host::{self, StateLayout, private_directory},
     runtime::{Firecracker, RuntimeConfig},
 };

@@ -1,9 +1,9 @@
 use std::{num::NonZeroU16, os::unix::net::UnixStream, path::Path};
 
+use cell_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId};
 use cell_protocol::{forwarding, read_frame, write_frame};
 
 use crate::{
-    domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId},
     error::{Error, Result},
     host::{self, StateLayout},
     runtime::Channel,

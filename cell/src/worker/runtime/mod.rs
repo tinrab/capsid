@@ -9,13 +9,13 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState};
 use cell_protocol::ErrorReport;
 pub(crate) use management::Handle as ManagementHandle;
 
 use super::{IntentStore, Worker};
 use crate::{
     diagnostic,
-    domain::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState},
     egress::grants::{Handle, Scope},
     error::{Error, Result},
     host::StateLayout,

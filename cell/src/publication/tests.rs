@@ -1,5 +1,6 @@
+use cell_model::{AttemptId, InstanceId, RevisionId};
+
 use super::*;
-use crate::domain::{AttemptId, InstanceId, RevisionId};
 
 fn target() -> PublicationTarget {
     PublicationTarget {

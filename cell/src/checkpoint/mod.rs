@@ -12,12 +12,12 @@ use std::{
 };
 
 pub(crate) use capture::{cancel_capture, capture};
+use cell_model::{AttemptId, InstanceId, InstanceSpec, Operation, RequestId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    domain::{AttemptId, InstanceId, InstanceSpec, Operation, RequestId},
     error::{Error, Result},
     image::PreparedImage,
     runtime::{Purpose, RuntimeMode},
@@ -375,8 +375,9 @@ pub struct RestoreSource {
 mod tests {
     use std::os::unix::fs::symlink;
 
+    use cell_model::Category;
+
     use super::*;
-    use crate::error::Category;
 
     #[test]
     fn test_checkpoint_artifact_rejects_mutation_and_symlink() -> Result<()> {

@@ -8,16 +8,14 @@ use std::{
     str::FromStr,
 };
 
+use cell_model::{
+    AttemptId, InstanceId, NAME, NodeId, RequestId, Runtime, VolumeId, WorkloadId, WorkspaceId,
+};
 pub(crate) use controller::Controller;
 pub use provision::provision;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    domain::{
-        AttemptId, InstanceId, NAME, NodeId, RequestId, Runtime, VolumeId, WorkloadId, WorkspaceId,
-    },
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 const EXT4_MAGIC: u64 = 0xef53;
 const XFS_MAGIC: u64 = 0x5846_5342;

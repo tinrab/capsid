@@ -6,11 +6,12 @@ use std::{
     str,
 };
 
+use cell_model::Category;
 use cell_protocol::read_bounded;
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-use crate::error::{Category, Error, Result};
+use crate::error::{Error, Result};
 
 const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
 

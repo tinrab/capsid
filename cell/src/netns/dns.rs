@@ -1,9 +1,10 @@
 use std::{os::unix::process::CommandExt, path::Path, process::Command};
 
+use cell_model::AttemptId;
 use rustix::process::Resource;
 
 use super::{Budget, daemons};
-use crate::{domain::AttemptId, error::Result};
+use crate::error::Result;
 
 const MIB: u64 = 1024 * 1024;
 

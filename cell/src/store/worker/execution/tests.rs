@@ -1,11 +1,12 @@
 use std::fs;
 
+use cell_model::{
+    ClusterId, DesiredState, InstanceSpec, NodeId, OperationId, RequestId, Resources, StartupStage,
+    WorkspaceAttachmentId,
+};
+
 use super::*;
 use crate::{
-    domain::{
-        ClusterId, DesiredState, InstanceSpec, NodeId, OperationId, RequestId, Resources,
-        StartupStage, WorkspaceAttachmentId,
-    },
     execution::Command,
     store::{ControllerStore, NewInstance, check_controller_binding},
     testing::Result,
@@ -42,7 +43,7 @@ struct Fixture {
 #[test]
 fn test_pending_diagnostics_survive_worker_reopen_and_only_changes_advance_observation_order()
 -> Result {
-    use crate::domain::PendingReason;
+    use cell_model::PendingReason;
     let mut f = Fixture::create()?;
     f.journal.accept_execution(&f.delivery)?;
     let instance = &f.delivery.command.instance;

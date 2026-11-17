@@ -1,11 +1,12 @@
 use std::path::Path;
 
+use cell_model::{EgressPolicy, InstanceSpec, OperationKind};
+
 use super::{
     ControllerStore, Definition, EgressGrantId, Fixture, Handle, Issue, Limits, OperationState,
     Outcome, RequestId, Result, Scope, Usage, fixture, fixture_with_requests, params, target,
 };
 use crate::{
-    domain::{EgressPolicy, InstanceSpec, OperationKind},
     egress::{
         access::Destination,
         grants::{Allowance, Authorization, OperationFilter},
@@ -160,7 +161,7 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
     );
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"other", "image":"fixture", "argv":["/bin/true"], "environment":{},
-        "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(grant.policy)
+        "resources":cell_model::Resources::default(), "egress":EgressPolicy::Restricted(grant.policy)
     }))?;
     let other = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
@@ -262,7 +263,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
     )?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"with-api", "image":"fixture", "argv":["/bin/true"], "environment":{},
-        "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(selected.reference)
+        "resources":cell_model::Resources::default(), "egress":EgressPolicy::Restricted(selected.reference)
     }))?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?

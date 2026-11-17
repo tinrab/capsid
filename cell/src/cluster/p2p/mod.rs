@@ -9,6 +9,7 @@ use std::{
 };
 
 pub(crate) use authority::{Origin, with_authority};
+use cell_model::ClusterId;
 use cell_p2p::{Config, Identity, Incoming, LocalServer, Management, PeerId, Runtime};
 use serde::Deserialize;
 use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
@@ -23,7 +24,6 @@ use super::{
 use crate::{
     client::Attachment,
     diagnostic,
-    domain::ClusterId,
     error::{Error, Result},
     host::{self, StateLayout},
     netns::protection,

@@ -25,20 +25,22 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::{Action, Request, Termination};
+use crate::error::retained_category;
 #[cfg(feature = "fault-injection")]
 use crate::fault;
+use cell_model::{AttemptId, Instance, InstanceId, PendingReason};
+
 use crate::{
     cluster::{
         membership::load_membership,
         sessions::Session,
         transport::{self, Route},
     },
-    domain::{AttemptId, Instance, InstanceId, PendingReason},
     egress::{
         gateway,
         grants::{Handle, Scope},
     },
-    error::{Category, Error, Result},
+    error::{Error, Result},
     host::{self, ServiceTask},
     net, versions,
     worker::{CleanupState, WorkerRecord},
@@ -243,7 +245,7 @@ impl Source {
                     // Only an explicit controller rejection can end preparation.
                     // Cleanup keeps retrying until the original owner acknowledges it.
                     if key.command.is_some()
-                        && let Some(code) = Category::retained(&error)
+                        && let Some(code) = retained_category(&error)
                         && code.is_terminal_startup_rejection()
                     {
                         return Err(Error::new(

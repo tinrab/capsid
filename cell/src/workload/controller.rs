@@ -1,5 +1,6 @@
 use std::{io, path::Path};
 
+use cell_model::{Category, RequestId, WorkloadId};
 use cell_protocol::ErrorReport;
 
 use super::{
@@ -10,8 +11,7 @@ use crate::{
     autoscale::{self, Control, ExecutionLifecycle, Source},
     cluster,
     controller::Context,
-    domain::{RequestId, WorkloadId},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     fault, host, management, reason,
     store::{ControllerStore, StoreError},
 };

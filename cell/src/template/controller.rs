@@ -3,10 +3,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::Category;
+
 use super::{Manifest, State, Template, files};
 use crate::{
     controller::Context,
-    error::{Category, Error, Result},
+    error::{Error, Result},
     reason,
 };
 

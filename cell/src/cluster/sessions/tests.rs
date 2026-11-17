@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 
+use cell_model::{AgentId, Category, RequestId, Runtime};
+
 use super::{
     super::{Enrollment, initialize, now, pki},
     *,
 };
 use crate::{
     cluster::{Identity, PeerDigest, peers},
-    domain::{AgentId, RequestId, Runtime},
-    error::{Category, Error},
+    error::Error,
     testing::Result,
 };
 

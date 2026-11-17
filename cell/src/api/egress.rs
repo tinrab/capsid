@@ -7,12 +7,12 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId};
 use serde::Deserialize;
 
 use super::{ApiState, Message, control::egress as control};
 use crate::{
     client::route,
-    domain::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId},
     egress::{
         access::{Entry, PutRequest, RemoveRequest},
         grants::{

@@ -10,6 +10,7 @@ use std::{
 };
 
 pub(crate) use api::{VmState, create_snapshot, load_snapshot, set_state, state};
+use cell_model::{DiskStagingId, EgressPolicy};
 use cell_protocol::boot::Platform;
 pub(crate) use config::{Drive, VmConfig};
 use rustix::fs::MetadataExt;
@@ -17,7 +18,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     disk::DiskClaims,
-    domain::{DiskStagingId, EgressPolicy},
     error::{Error, Result},
     host::{
         self, StateLayout,

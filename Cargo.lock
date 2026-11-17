@@ -645,6 +645,7 @@ dependencies = [
  "bollard",
  "cell-files",
  "cell-image",
+ "cell-model",
  "cell-p2p",
  "cell-protocol",
  "cell-raft",
@@ -719,6 +720,7 @@ name = "cell-cli"
 version = "0.1.0-alpha.3"
 dependencies = [
  "cell",
+ "cell-model",
  "cell-p2p",
  "cell-protocol",
  "cell-registry",
@@ -774,6 +776,18 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cell-model"
+version = "0.1.0"
+dependencies = [
+ "cell-protocol",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

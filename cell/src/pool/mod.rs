@@ -2,14 +2,14 @@ pub(crate) mod controller;
 
 use std::{collections::BTreeMap, path::Path};
 
+use cell_model::{
+    AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, NAME, PoolId,
+    PullPolicy, RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, one,
+    restart::BootTime,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{
-        AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, NAME, PoolId,
-        PullPolicy, RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, one,
-        restart::BootTime,
-    },
     error::{Error, Result},
     host,
     runs::RunIntent,
@@ -107,7 +107,7 @@ impl Spec {
                 "pool requires ready <= max_total, max_total 1..16, and 0 < lease_ms <= max_lease_ms <= 86400000",
             ));
         }
-        self.run().validate()
+        Ok(self.run().validate()?)
     }
 
     pub(crate) fn run(&self) -> RunSpec {

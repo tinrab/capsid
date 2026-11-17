@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::PublishedPort;
 use http_body_util::{BodyExt, Full};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode, Version,
@@ -18,7 +19,6 @@ use tokio::time::{Instant, Sleep};
 
 use super::{Admission, Clock, Failure, Shared};
 use crate::{
-    domain::PublishedPort,
     error::{Error, Result},
     host::lock,
     net::{Framed, hop},

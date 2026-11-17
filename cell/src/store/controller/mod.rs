@@ -28,6 +28,7 @@ mod workspaces;
 
 use std::{path::Path, sync::Arc};
 
+use cell_model::{Instance, InstanceId, VolumeId};
 pub(crate) use dispatch::{recovery_ownership, referenced_images};
 pub use instances::Creation;
 pub(crate) use instances::find_volume;
@@ -48,12 +49,7 @@ pub(crate) use workspaces::GrantReport;
 use super::{
     AuthorityEpoch, Leadership, Resource, Selector, StoreError, authority, receipts, records,
 };
-use crate::{
-    cluster::controllers::Status,
-    domain::{Instance, InstanceId, VolumeId},
-    ledger::Commits,
-    volume::Volume,
-};
+use crate::{cluster::controllers::Status, ledger::Commits, volume::Volume};
 
 pub struct ControllerStore {
     pub(crate) connection: authority::Connection,

@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cell_model::{AttemptId, InstanceId, NodeId, ServiceId};
 use cell_protocol::forwarding;
 use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};
@@ -15,7 +16,6 @@ use super::{
 use crate::{
     client::Stream,
     cluster::{PeerDigest, transport::Route},
-    domain::{AttemptId, InstanceId, NodeId, ServiceId},
     error::{Error, Result},
     host::{self, ServiceTask, StateLayout},
     net::{self, read_frame, write_frame},

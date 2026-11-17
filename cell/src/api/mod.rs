@@ -56,12 +56,12 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use cell_model::{AttemptId, InstanceSpec, NodeId, RequestId, RunSpec, TransferId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::{
     cluster::{ControlRequest, Service},
-    domain::{AttemptId, InstanceSpec, NodeId, RequestId, RunSpec, TransferId},
     egress::grants::CredentialRequest,
     error::{Error, Result},
     ledger::Commits,

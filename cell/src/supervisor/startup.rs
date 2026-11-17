@@ -1,9 +1,9 @@
 use std::path::Path;
 
+use cell_model::{AttemptId, restart::BootTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AttemptId, restart::BootTime},
     error::{Error, Result},
     host, versions,
 };

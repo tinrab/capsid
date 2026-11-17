@@ -1,11 +1,10 @@
+use cell_model::{AgentId, Category, RequestId};
 use rcgen::KeyPair;
 
 use super::*;
 use crate::{
     cluster::{self, Enrollment, PeerDigest, pki},
-    domain::{AgentId, RequestId},
-    error::{self, Category},
-    host,
+    error, host,
     host::StateLayout,
     node::NodeAddress,
     testing::{Result, free_address},

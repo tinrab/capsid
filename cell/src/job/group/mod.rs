@@ -1,9 +1,9 @@
 use std::num::NonZeroU16;
 
+use cell_model::{AttemptId, InstanceId, JobGroupId, NodeId, RequestId, WorkloadId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{self, AttemptId, InstanceId, JobGroupId, NodeId, RequestId, WorkloadId},
     error::{Error, Result},
     job::Run,
 };
@@ -32,7 +32,7 @@ pub struct Spec {
 
 impl Spec {
     pub fn validate(&self) -> Result<()> {
-        domain::NAME.validate(&self.name)?;
+        cell_model::NAME.validate(&self.name)?;
         if self.concurrency.get() > MAX_CONCURRENCY {
             return Err(Error::invalid("group concurrency must be 1..16"));
         }
@@ -139,8 +139,10 @@ pub(crate) mod controller;
 
 #[cfg(test)]
 mod tests {
+    use cell_model::Category;
+
     use super::*;
-    use crate::{error::Category, testing::Result};
+    use crate::testing::Result;
 
     #[test]
     fn test_concurrency_limit_is_reported_as_invalid_input() -> Result {

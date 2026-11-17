@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    domain::{AttemptId, InstanceId, OperationId, RequestId, is_default},
-    error::Category,
-};
+use crate::{AttemptId, InstanceId, OperationId, RequestId, error::Category, is_default};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

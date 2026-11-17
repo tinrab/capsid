@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+use cell_model::{RequestId, SECRET_NAME, SecretBindings, SecretReference};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -8,10 +9,7 @@ use super::{
     receipts::{self, RequestKind},
     records,
 };
-use crate::{
-    domain::{RequestId, SECRET_NAME, SecretBindings, SecretReference},
-    secrets::{Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Metadata, Value},
-};
+use crate::secrets::{Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Metadata, Value};
 
 const KEY_CHECK: &[u8] = b"cell-managed-secret-key-v1";
 
@@ -135,7 +133,7 @@ impl ControllerStore {
         bindings: &SecretBindings,
         ordinary: &BTreeMap<String, String>,
     ) -> Result<LaunchEnvironment, StoreError> {
-        crate::domain::validate_secret_bindings(bindings, ordinary)?;
+        cell_model::validate_secret_bindings(bindings, ordinary)?;
         let mut environment = LaunchEnvironment::new(ordinary);
         if !bindings.is_empty() {
             let key = key.ok_or(StoreError::Busy("managed secret key is unavailable"))?;

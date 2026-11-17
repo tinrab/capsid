@@ -1,11 +1,11 @@
+use cell_model::{
+    DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState, OperationKind,
+    PreparationId, ReplicaId, Source,
+};
 use serde_json::{Value, json};
 
 use super::{rollout::insert_launch, scaling::desired, *};
 use crate::{
-    domain::{
-        DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState, OperationKind,
-        PreparationId, ReplicaId, Source,
-    },
     host::StateLayout,
     ledger::{Limits, Query, Writer},
     runs::{RunSource, RunStage, RunState},
@@ -34,7 +34,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
     definition.template.placement = Placement::Cluster {
         labels: Default::default(),
     };
-    definition.template.launch.mounts = vec![crate::domain::VolumeMountRequest {
+    definition.template.launch.mounts = vec![cell_model::VolumeMountRequest {
         volume: local.id.to_string(),
         target: "/data".into(),
         read_only: false,

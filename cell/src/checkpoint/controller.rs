@@ -1,11 +1,11 @@
 use std::{fs, io, path::Path};
 
+use cell_model::ObservedState;
 use cell_protocol::ErrorReport;
 
 use super::{CaptureFailure, CaptureIntent, Checkpoint, Manifest, State, directory};
 use crate::{
     controller::Context,
-    domain::ObservedState,
     error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
     supervisor::{ProcessState, Snapshot, SupervisorConfig},

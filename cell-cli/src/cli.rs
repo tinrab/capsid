@@ -1,9 +1,7 @@
 use std::{ffi::OsString, path::PathBuf};
 
-use cell::{
-    domain::RequestId,
-    error::{Error, Result},
-};
+use cell::error::{Error, Result};
+use cell_model::RequestId;
 use clap::{Args, Parser, Subcommand};
 
 use crate::{

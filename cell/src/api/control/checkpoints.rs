@@ -1,7 +1,8 @@
+use cell_model::{DesiredState, IdempotentRequest, OperationKind, RequestId};
+
 use super::{Owners, Request};
 use crate::{
     checkpoint::{self, Checkpoint, RestoreReply, State, quota},
-    domain::{DesiredState, IdempotentRequest, OperationKind, RequestId},
     error::{Error, Result},
     host::{self, StateLayout},
     store::PoolAccess,

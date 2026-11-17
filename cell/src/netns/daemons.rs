@@ -9,11 +9,11 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, ProcessIdentity};
 use rustix::process::{Resource, Rlimit};
 
 use super::lease::LeaseRecord;
 use crate::{
-    domain::{AttemptId, ProcessIdentity},
     error::{Error, Result},
     host::{
         self, AttemptDir, StateLayout,

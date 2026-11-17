@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use cell_model::{AttemptId, ProcessIdentity};
+
 use super::{
     Checkpoint,
     command::{self, Link, Namespace},
@@ -7,7 +9,6 @@ use super::{
     lease::LeaseRecord,
 };
 use crate::{
-    domain::{AttemptId, ProcessIdentity},
     error::{Error, Result},
     host::{self, AttemptDir},
 };

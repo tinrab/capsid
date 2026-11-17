@@ -11,14 +11,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{
+    AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     disk::{Disk, DiskLease},
-    domain::{
-        AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId,
-        Runtime,
-    },
     error::{Error, Result},
     fault, host,
     host::{StateLayout, systemd},

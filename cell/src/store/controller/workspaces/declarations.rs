@@ -1,12 +1,12 @@
 use std::str::FromStr;
 
+use cell_model::{
+    Instance, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest,
+};
 use rusqlite::Connection;
 
 use super::{State, StoreError, attach, find, records};
-use crate::{
-    domain::{Instance, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest},
-    workspace,
-};
+use crate::workspace;
 
 const RUN_REFERENCES: &str = "
     SELECT DISTINCT request
@@ -46,7 +46,7 @@ pub(crate) fn resolve(
 pub(crate) fn validate(
     connection: &Connection,
     mounts: &[WorkspaceMount],
-    blocks: &[crate::domain::VolumeMount],
+    blocks: &[cell_model::VolumeMount],
 ) -> Result<(), StoreError> {
     WorkspaceMount::validate_all(mounts)?;
     for mount in mounts {

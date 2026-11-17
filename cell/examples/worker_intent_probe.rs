@@ -4,12 +4,12 @@ use std::{
 };
 
 use cell::{
-    domain::{AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId},
     execution::Delivery,
     host::StateLayout,
     runtime::Channel,
     store::{ControllerStore, NewInstance, WorkerJournal},
 };
+use cell_model::{AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId};
 use serde::Deserialize;
 
 #[derive(Deserialize)]

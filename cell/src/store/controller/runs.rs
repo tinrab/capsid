@@ -1,3 +1,8 @@
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId,
+    ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
+    RequestId, RunSpec, StartupStage, restart::Control,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
@@ -7,11 +12,6 @@ use super::{
     resolve_mounts, save_intent, templates, validate_placed_mounts, workloads, workspaces,
 };
 use crate::{
-    domain::{
-        AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId,
-        ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
-        RequestId, RunSpec, StartupStage, restart::Control,
-    },
     execution::ACTIVE_CAPACITY,
     placement::{self, Candidate},
     runs::{RunIntent, RunSource, RunStage, RunState},

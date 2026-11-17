@@ -4,11 +4,11 @@ use axum::{
     extract::{Path, State},
     response::Response,
 };
+use cell_model::NodeId;
 
 use super::{ApiState, switching_protocols};
 use crate::{
     client::PEER_DATA_UPGRADE,
-    domain::NodeId,
     error::{Error, Result},
     net::hop,
 };

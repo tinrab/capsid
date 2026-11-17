@@ -1,5 +1,9 @@
 use std::str::FromStr;
 
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationKind,
+    OperationState, RequestId, restart::Phase,
+};
 use rusqlite::{
     Connection, ToSql, params,
     types::{ToSqlOutput, Value},
@@ -16,10 +20,6 @@ use super::{
 };
 use crate::{
     checkpoint::{Checkpoint, CreateRequest, State},
-    domain::{
-        AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationKind,
-        OperationState, RequestId, restart::Phase,
-    },
     restart::Origin,
 };
 
@@ -600,13 +600,10 @@ impl ControllerStore {
 
 #[cfg(test)]
 mod tests {
+    use cell_model::{Instance, InstanceSpec, Runtime, restart::Policy};
+
     use super::*;
-    use crate::{
-        domain::{Instance, InstanceSpec, Runtime, restart::Policy},
-        host::StateLayout,
-        store::NewInstance,
-        testing::Result,
-    };
+    use crate::{host::StateLayout, store::NewInstance, testing::Result};
 
     fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {
         let spec = InstanceSpec {

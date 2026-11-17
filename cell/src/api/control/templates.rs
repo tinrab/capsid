@@ -1,6 +1,7 @@
+use cell_model::{DesiredState, IdempotentRequest, ObservedState, RequestId};
+
 use super::{Owners, Request};
 use crate::{
-    domain::{DesiredState, IdempotentRequest, ObservedState, RequestId},
     error::{Error, Result},
     storage::ArtifactCache,
     store::PoolAccess,

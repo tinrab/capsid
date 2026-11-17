@@ -8,7 +8,6 @@ use std::{
 use cell::{
     api,
     cluster::{Endpoint, connectivity::Connectivity},
-    domain::Isolation,
     error::{Error, Result},
     netns::NetworkOptions,
     preparation::BuilderConcurrency,
@@ -16,6 +15,7 @@ use cell::{
     runtime::{Docker, RuntimeMode},
     worker::DriverPaths,
 };
+use cell_model::Isolation;
 use clap::Args;
 
 use crate::{

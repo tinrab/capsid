@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use cell_model::{AgentId, RequestId, Runtime};
 use rcgen::KeyPair;
 
 use super::*;
@@ -10,7 +11,6 @@ use crate::{
         sessions::{Connect, Heartbeat},
         transport::Route,
     },
-    domain::{AgentId, RequestId, Runtime},
     error::Error,
     node::{Capability, Capacity, Ingress, Inspection, NodeAddress},
     testing::{Result, free_address},

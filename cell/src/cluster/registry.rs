@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cell_model::NodeId;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
@@ -12,7 +13,6 @@ use super::{
 };
 use crate::{
     cluster::PeerDigest,
-    domain::NodeId,
     error::{Error, Result},
     store::{FIRST_MEMBER, Replicated, registry_path},
 };

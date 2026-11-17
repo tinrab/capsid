@@ -8,7 +8,7 @@ use cell_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{SELECTOR, VolumeId, WorkspaceId},
+    SELECTOR, VolumeId, WorkspaceId,
     error::{Error, Result},
 };
 
@@ -69,7 +69,7 @@ impl WorkspaceMountRequest {
 }
 
 impl WorkspaceMount {
-    pub(crate) fn validate_all(mounts: &[Self]) -> Result<()> {
+    pub fn validate_all(mounts: &[Self]) -> Result<()> {
         validate_workspace_targets(mounts.iter().map(|mount| mount.target.as_str()))
     }
 }
@@ -89,7 +89,7 @@ impl VolumeMountRequest {
 }
 
 impl VolumeMount {
-    pub(crate) fn validate_all(mounts: &[Self]) -> Result<()> {
+    pub fn validate_all(mounts: &[Self]) -> Result<()> {
         cell_protocol::volume::validate_targets(mounts.iter().map(|mount| mount.target.as_str()))?;
         Ok(())
     }

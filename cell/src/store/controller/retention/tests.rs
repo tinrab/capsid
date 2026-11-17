@@ -1,6 +1,7 @@
+use cell_model::{InstanceSpec, ObservedState, OperationKind, RequestId};
+
 use super::*;
 use crate::{
-    domain::{InstanceSpec, ObservedState, OperationKind, RequestId},
     host::StateLayout,
     restart::Origin,
     store::{NewInstance, controller::request_in_transaction},
@@ -14,7 +15,7 @@ fn test_collection_batches_rotate_between_owners_with_large_histories() -> Resul
     for name in ["one", "two"] {
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":name, "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
-            "resources":crate::domain::Resources::default()
+            "resources":cell_model::Resources::default()
         }))?;
         let instance = store
             .create_instance(NewInstance::new(RequestId::new(), spec))?
@@ -52,7 +53,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     let mut store = ControllerStore::open(&path)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
-        "resources":crate::domain::Resources::default(), "restart":"on_failure"
+        "resources":cell_model::Resources::default(), "restart":"on_failure"
     }))?;
     let creation = store.create_instance(NewInstance::new(RequestId::new(), spec))?;
     let id = creation.instance.id;
@@ -132,7 +133,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     );
     assert_eq!(
         store.find_instance("history")?.desired,
-        crate::domain::DesiredState::Running
+        cell_model::DesiredState::Running
     );
     assert!(store.find_operation(creation.operation.id).is_ok());
     assert!(

@@ -1,11 +1,11 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
+use cell_model::{Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use super::{StoreError, Transactions, WorkerJournal, agent, node, records};
 use crate::{
-    domain::{Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState},
     execution::{self, Completion, Delivery, Observation, Receipt},
     logs::RetainedLog,
     versions,
@@ -320,7 +320,7 @@ impl WorkerJournal {
         let tx = self.connection.write()?;
         let mut value = intent(&tx, id)?;
         if value.instance.observed == state
-            || !crate::domain::accepts_observation(&value.instance, attempt, &state)
+            || !cell_model::accepts_observation(&value.instance, attempt, &state)
         {
             return Ok(());
         }

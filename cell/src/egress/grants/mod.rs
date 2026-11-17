@@ -2,6 +2,9 @@ mod inspection;
 
 use std::collections::BTreeMap;
 
+use cell_model::{
+    AttemptId, ClusterId, EgressGrantId, InstanceId, NodeId, PolicyReference, RequestId,
+};
 pub use inspection::{
     Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
 };
@@ -9,9 +12,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::access::{Destination, Operation};
-use crate::domain::{
-    AttemptId, ClusterId, EgressGrantId, InstanceId, NodeId, PolicyReference, RequestId,
-};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

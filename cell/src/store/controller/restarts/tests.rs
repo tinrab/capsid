@@ -1,18 +1,14 @@
 use std::collections::BTreeSet;
 
+use cell_model::{Instance, InstanceSpec, ObservedState, RequestId, Runtime, restart::Policy};
+
 use super::*;
-use crate::{
-    domain::{Instance, InstanceSpec, ObservedState, RequestId, Runtime, restart::Policy},
-    host::StateLayout,
-    restart::delay_ms,
-    store::NewInstance,
-    testing::Result,
-};
+use crate::{host::StateLayout, restart::delay_ms, store::NewInstance, testing::Result};
 
 fn instance(store: &mut ControllerStore, policy: Policy) -> Result<Instance> {
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"retry", "image":"a".repeat(64), "argv":["/bin/true"], "environment":{},
-        "resources":crate::domain::Resources::default(), "restart":policy
+        "resources":cell_model::Resources::default(), "restart":policy
     }))?;
     Ok(store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
@@ -128,7 +124,7 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -
         store
             .find_operation(store.find_instance("retry")?.operation)?
             .state,
-        crate::domain::OperationState::Pending
+        cell_model::OperationState::Pending
     );
     assert!(matches!(
         store.request_operation(first.id, plan.stop_request, OperationKind::Stop),
@@ -152,7 +148,7 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -
     Ok(())
 }
 
-fn worker(node: crate::domain::NodeId) -> Candidate {
+fn worker(node: cell_model::NodeId) -> Candidate {
     use crate::node::{Capability, Capacity, Inspection, Scheduling};
     Candidate {
         node,
@@ -190,8 +186,9 @@ fn worker(node: crate::domain::NodeId) -> Candidate {
 fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_termination() -> Result {
     use std::num::NonZeroU64;
 
+    use cell_model::NodeId;
+
     use crate::{
-        domain::NodeId,
         execution::{Observation, command_receipt},
         worker::{CleanupState, WorkerRecord},
     };

@@ -1,3 +1,6 @@
+use cell_model::{
+    AttemptId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+};
 use rusqlite::{Connection, params};
 
 use super::{
@@ -5,9 +8,6 @@ use super::{
     records, save, save_attachment,
 };
 use crate::{
-    domain::{
-        AttemptId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
-    },
     reason,
     workspace::{Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
 };

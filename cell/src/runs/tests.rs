@@ -1,6 +1,7 @@
+use cell_model::{InstanceSpec, ObservedState, OperationKind};
+
 use super::*;
 use crate::{
-    domain::{InstanceSpec, ObservedState, OperationKind},
     host::StateLayout,
     runtime::RuntimeMode,
     template::{CreateRequest, Manifest, State},
@@ -51,7 +52,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
                 "defaults":{"entrypoint":["/app"],"command":[],"environment":{},"working_directory":"/","user":"0:0","stop_signal":"SIGTERM"}}
         });
         let mut preparation = serde_json::json!({
-            "id":id,"attempt":crate::domain::AttemptId::new(),
+            "id":id,"attempt":cell_model::AttemptId::new(),
             "request":{"request_id":RequestId::new(),"archive":format!("sha256:{}", "c".repeat(64)),"name":"cached","reference":null},
             "state":if cached { prepared.clone() } else { serde_json::json!({"kind":"queued"}) },
             "cleanup":"resources_removed"

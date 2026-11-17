@@ -5,6 +5,7 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
+use cell_model::{IdempotentRequest, NodeId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -17,7 +18,6 @@ use crate::{
         peers::{Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership},
     },
-    domain::{IdempotentRequest, NodeId},
     drain::{DrainRequest, Inspection as Drain, Mode},
     error::{Error, Result},
     node,

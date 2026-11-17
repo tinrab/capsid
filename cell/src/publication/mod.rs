@@ -15,6 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{
+    Instance, InstanceId, ProcessIdentity, PublishedPort, WorkloadId, restart::BootTime,
+};
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 pub(crate) use tcp::TcpPorts;
@@ -28,7 +31,6 @@ use crate::{
     cluster::{self, ingress::Remote, proxy::routes},
     controller::Context,
     diagnostic,
-    domain::{Instance, InstanceId, ProcessIdentity, PublishedPort, WorkloadId, restart::BootTime},
     error::{Error, Result},
     fault,
     host::{
@@ -58,7 +60,7 @@ pub(crate) struct ConnectionSample {
     pub process: ProcessIdentity,
     pub route_generation: u64,
     pub targets: Vec<PublicationTarget>,
-    pub connections: BTreeMap<crate::domain::AttemptId, u32>,
+    pub connections: BTreeMap<cell_model::AttemptId, u32>,
     pub collected_at: BootTime,
 }
 
@@ -573,10 +575,7 @@ impl Ports {
     fn sample(
         &mut self,
         policy_path: &Path,
-    ) -> Result<(
-        BTreeMap<crate::domain::AttemptId, u32>,
-        Option<HttpInspection>,
-    )> {
+    ) -> Result<(BTreeMap<cell_model::AttemptId, u32>, Option<HttpInspection>)> {
         match self {
             Self::Tcp(ports) => {
                 ports.check()?;

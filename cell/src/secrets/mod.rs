@@ -10,6 +10,7 @@ use std::{
 };
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey};
+use cell_model::SecretReference;
 pub use launch::LaunchEnvironment;
 pub(crate) use launch::{
     decode_launch_environment, encode_launch_environment, receive_launch_environment,
@@ -18,10 +19,7 @@ pub(crate) use launch::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::{
-    domain::SecretReference,
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 pub(crate) const REQUEST_HEADER: &str = "x-cell-secret-request";
 pub(crate) const EXPECTED_HEADER: &str = "x-cell-secret-expected";

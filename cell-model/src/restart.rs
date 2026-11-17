@@ -3,7 +3,7 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AttemptId, ObservedState, RequestId},
+    AttemptId, ObservedState, RequestId,
     error::{Error, Result},
 };
 

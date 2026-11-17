@@ -1,7 +1,8 @@
+use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId};
+
 use super::{Owners, Request};
 use crate::{
     api::egress::local_owner,
-    domain::{self, EgressGrantId, IdempotentRequest, PolicyReference, RequestId},
     egress::{
         access::{Entry, PutRequest, RemoveRequest},
         grants::{self, Grant, Inspection, OperationFilter, OperationPage, Response},
@@ -125,7 +126,7 @@ impl Request for Status {
     type Reply = Inspection;
 
     fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Inspection> {
-        domain::SELECTOR.validate(&self.target)?;
+        cell_model::SELECTOR.validate(&self.target)?;
         let instance = store.find_instance(&self.target)?;
         let grant = store
             .get_attempt_egress_grant(instance.attempt)?

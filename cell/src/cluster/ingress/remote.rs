@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cell_model::{NodeId, WorkloadId};
 use cell_protocol::forwarding;
 
 use super::{
@@ -12,7 +13,6 @@ use super::{
 use crate::{
     client::Attachment,
     cluster::{now, p2p, pki, private_read},
-    domain::{NodeId, WorkloadId},
     error::{Error, Result},
     host,
     workload::PublicationTarget,

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use cell_model::{EgressGrantId, RequestId};
 use rusqlite::{Connection, params};
 
 use super::{
@@ -10,7 +11,6 @@ use super::{
     records, release, resolve, save, save_operation, target_limits, validate_selection,
 };
 use crate::{
-    domain::{EgressGrantId, RequestId},
     egress::{
         access::Definition,
         grants::{

@@ -1,9 +1,9 @@
+use cell_model::{InstanceId, RevisionId};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
 use super::StoreError;
 use crate::{
-    domain::{InstanceId, RevisionId},
     store::controller::ledgers::{events_name, record_event},
     workload::{Replica, State, Workload},
 };

@@ -1,3 +1,7 @@
+use cell_model::{
+    DesiredState, Instance, InstanceId, JobRunId, ObservedState, Operation, OperationId,
+    OperationKind, RequestId, restart::BootTime,
+};
 use rusqlite::{Connection, Transaction, params};
 
 use super::{
@@ -6,10 +10,6 @@ use super::{
     records, workloads,
 };
 use crate::{
-    domain::{
-        DesiredState, Instance, InstanceId, JobRunId, ObservedState, Operation, OperationId,
-        OperationKind, RequestId, restart::BootTime,
-    },
     job::{Outcome, RetryPlan, RetryRequest, Run, State},
     placement::{self, Candidate},
     restart::Origin,

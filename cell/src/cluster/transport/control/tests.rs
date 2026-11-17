@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{Category, NodeId, RequestId};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::oneshot,
@@ -19,8 +20,7 @@ use crate::{
         testing::{authority, enrollment},
         transport::{Context, Operations},
     },
-    domain::{NodeId, RequestId},
-    error::{Category, Error},
+    error::Error,
     host,
     testing::Result,
 };

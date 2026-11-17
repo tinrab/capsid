@@ -1,16 +1,16 @@
 use std::path::Path;
 
+use cell_model::{
+    Category, InstanceId, InstanceSpec, NamedCreation, NodeId, PreparationId, PullPolicy,
+    RequestId, RunSpec, Source, TemplateId, VolumeMount, WorkspaceMount,
+};
 use cell_protocol::{ErrorReport, image::ImageFailure};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{self, private_services},
     controller::Context,
-    domain::{
-        InstanceId, InstanceSpec, NamedCreation, NodeId, PreparationId, PullPolicy, RequestId,
-        RunSpec, Source, TemplateId, VolumeMount, WorkspaceMount,
-    },
-    error::{Category, Error, Result},
+    error::{Error, Result},
     fault,
     host::IgnoreNotFound,
     image,

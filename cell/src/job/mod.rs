@@ -1,10 +1,10 @@
+use cell_model::{
+    AttemptId, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId, WorkloadId,
+    restart::BootTime,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{
-        AttemptId, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId,
-        WorkloadId, restart::BootTime,
-    },
     error::{Error, Result},
     failure::Uncertainty,
     reason,
@@ -87,7 +87,7 @@ pub enum Outcome {
         reason: String,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<crate::error::Category>,
+        code: Option<cell_model::Category>,
     },
 
     TimedOut {
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn test_explicit_startup_rejections_do_not_spend_the_remaining_retry_budget() {
-        use crate::error::Category;
+        use cell_model::Category;
         let settings = Settings {
             retry: RetryPolicy::OnFailure,
             max_attempts: 3,

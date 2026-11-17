@@ -5,6 +5,7 @@ mod server;
 
 use std::{future::Future, io, path::PathBuf, time::Duration};
 
+use cell_model::{EgressPolicy, RequestId, Runtime};
 pub use credit::Metered;
 pub use server::{Listeners, serve, serve_public};
 use tokio::time::Instant;
@@ -12,7 +13,6 @@ use tokio::time::Instant;
 use super::grants::{Action, Handle, Reply, Response};
 use crate::{
     client::Client,
-    domain::{EgressPolicy, RequestId, Runtime},
     error::{Error, Result},
     secrets::Value,
     versions,

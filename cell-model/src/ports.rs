@@ -78,7 +78,7 @@ impl From<PublishedPort> for String {
 }
 
 impl PublishedPort {
-    pub(crate) fn same_bindings(left: &[Self], right: &[Self]) -> bool {
+    pub fn same_bindings(left: &[Self], right: &[Self]) -> bool {
         left.len() == right.len()
             && left.iter().all(|binding| {
                 right.iter().any(|other| {

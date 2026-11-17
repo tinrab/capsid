@@ -3,8 +3,9 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{EgressPolicy, InstanceSpec, is_default},
+    EgressPolicy, InstanceSpec,
     error::{Error, Result},
+    is_default,
 };
 
 #[derive(
@@ -37,7 +38,7 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn validate(self, spec: &InstanceSpec) -> Result<()> {
+    pub fn validate(self, spec: &InstanceSpec) -> Result<()> {
         self.validate_isolation(spec.isolation)?;
         let missing = match self {
             Self::Firecracker if spec.resources.gpus > 0 => Some("gpus"),

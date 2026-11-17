@@ -1,11 +1,11 @@
 use std::path::Path;
 
+use cell_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId, VolumeId};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
 use super::{Blocker, RecordKey, records};
 use crate::{
-    domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId, VolumeId},
     error::{Error, Result},
     host::StateLayout,
     store::{self, ManagementLease},

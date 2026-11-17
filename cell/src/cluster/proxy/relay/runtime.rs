@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{AgentTag, Category, NodeId, ProcessIdentity};
 use cell_p2p::Incoming;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -36,8 +37,7 @@ use crate::{
         pki, private_read, private_services,
         transport::{self, Route},
     },
-    domain::{AgentTag, NodeId, ProcessIdentity},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     host::{self, StateLayout},
     net::{ErrorLog, SESSION_LIFETIME},
     node::{Ingress, NodeAddress},

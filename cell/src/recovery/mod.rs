@@ -13,6 +13,10 @@ use std::{
     process,
 };
 
+use cell_model::{
+    Attempt, AttemptId, Instance, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId,
+    WorkloadId,
+};
 use cell_protocol::ErrorReport;
 pub use remote::{RemoteInstance, RemoteVolume};
 use rusqlite::{Connection, OpenFlags};
@@ -20,10 +24,6 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     disk::RecoveryInventory,
-    domain::{
-        Attempt, AttemptId, Instance, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId,
-        WorkloadId,
-    },
     error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
     management,

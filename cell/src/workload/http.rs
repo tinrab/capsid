@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
+use cell_model::AttemptId;
 use serde::{Deserialize, Serialize};
 
-use crate::{domain::AttemptId, error::Error};
+use crate::error::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

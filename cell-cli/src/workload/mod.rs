@@ -6,7 +6,6 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use cell::{
     client::{Client, route},
-    domain::{IdempotentRequest, JobRunId, RevisionId},
     error::{Error, Result},
     job::{RetryRequest, Run as JobRun},
     workload::{
@@ -14,6 +13,7 @@ use cell::{
         Spec, Workload,
     },
 };
+use cell_model::{IdempotentRequest, JobRunId, RevisionId};
 use clap::{Args, Subcommand};
 
 use crate::{

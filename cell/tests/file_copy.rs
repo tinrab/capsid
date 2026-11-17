@@ -5,8 +5,9 @@ use std::{
     thread,
 };
 
-use cell::{api::CopyRequest, client::Client, domain::RequestId};
+use cell::{api::CopyRequest, client::Client};
 use cell_files::{Root, Snapshot};
+use cell_model::RequestId;
 use cell_protocol::{
     copy::{Ack, Action, Receipt, Response},
     read_frame, write_frame,

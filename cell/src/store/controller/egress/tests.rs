@@ -1,8 +1,9 @@
 use std::{fs, path::Path};
 
+use cell_model::{NamedCreation, PreparationId, SecretReference};
+
 use super::*;
 use crate::{
-    domain::{NamedCreation, PreparationId, SecretReference},
     egress::access::{Destination, Limits, Operation, Permission, Policy},
     host::StateLayout,
     store::NewInstance,
@@ -200,10 +201,9 @@ fn test_catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
 
 #[test]
 fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_changes() -> Result {
-    use crate::{
-        domain::{EgressPolicy, InstanceSpec, RunSpec},
-        runs::RunSource,
-    };
+    use cell_model::{EgressPolicy, InstanceSpec, RunSpec};
+
+    use crate::runs::RunSource;
 
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let first = store.put_egress(
@@ -214,7 +214,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     )?;
     let selection = EgressPolicy::Restricted(first.reference);
     let run: RunSpec = serde_json::from_value(serde_json::json!({
-        "name":"agent", "image":"fixture", "resources":crate::domain::Resources::default(),
+        "name":"agent", "image":"fixture", "resources":cell_model::Resources::default(),
         "egress":selection
     }))?;
     let request = RequestId::new();
@@ -259,7 +259,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     assert_eq!(reapplied.revision, workload.revision);
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"agent", "image":"fixture", "argv":["/bin/true"], "environment":{},
-        "resources":crate::domain::Resources::default(), "egress":selection
+        "resources":cell_model::Resources::default(), "egress":selection
     }))?;
     let input = NamedCreation {
         run,
@@ -301,10 +301,9 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
 
 #[test]
 fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -> Result {
-    use crate::{
-        domain::{EgressPolicy, PolicyReference, RunSpec},
-        runs::RunSource,
-    };
+    use cell_model::{EgressPolicy, PolicyReference, RunSpec};
+
+    use crate::runs::RunSource;
 
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let selected = PolicyReference {
@@ -312,7 +311,7 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
         revision: NonZeroU64::MIN,
     };
     let run: RunSpec = serde_json::from_value(serde_json::json!({
-        "name":"agent", "image":"fixture", "resources":crate::domain::Resources::default(),
+        "name":"agent", "image":"fixture", "resources":cell_model::Resources::default(),
         "egress":EgressPolicy::Restricted(selected)
     }))?;
     let request = RequestId::new();

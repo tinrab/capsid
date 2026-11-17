@@ -1,9 +1,10 @@
 use std::{fs, num::NonZeroU64};
 
+use cell_model::{ObservedState, OperationKind, RequestId};
+
 use super::*;
 use crate::{
     disk::{Disk, DiskClaims},
-    domain::{ObservedState, OperationKind, RequestId},
     execution::{Observation, command_receipt},
     host::StateLayout,
     recovery::{self, Blocker, tests},

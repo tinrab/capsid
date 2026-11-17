@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, fs, future, io, time::Duration};
 
+use cell_model::{Category, NodeId, RequestId};
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
 use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, configure};
@@ -8,8 +9,7 @@ use crate::{
         self, Role, Service,
         transport::{Route, Traffic},
     },
-    domain::{NodeId, RequestId},
-    error::{self, Category, Error},
+    error::{self, Error},
     host::{self, StateLayout},
     node::{Ingress, NodeAddress},
     testing::{Result, free_address},

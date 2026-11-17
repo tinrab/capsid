@@ -4,6 +4,7 @@ use std::{
     time::Instant,
 };
 
+use cell_model::{NodeId, WorkspaceGrantId};
 use serde::{Deserialize, Serialize};
 use tokio::{io::DuplexStream, sync::oneshot};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -15,7 +16,6 @@ use super::{
 };
 use crate::{
     cluster::sessions::Session,
-    domain::{NodeId, WorkspaceGrantId},
     error::{Error, Result},
     host,
     node::Inspection,

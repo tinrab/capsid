@@ -28,12 +28,13 @@ use crate::{
         registry::Registry,
         sessions::{Connect, Disconnect, Heartbeat},
     },
-    error::{self, Category, Error, Result},
+    error::{self, Error, Result},
     guest::{GuestReply, attach, decide_waiting},
     host, versions,
 };
 #[cfg(feature = "fault-injection")]
-use crate::{domain::AttemptId, egress::grants::Handle, fault};
+use crate::{egress::grants::Handle, fault};
+use cell_model::{AttemptId, Category};
 
 struct SecretBytes {
     bytes: Zeroizing<Vec<u8>>,

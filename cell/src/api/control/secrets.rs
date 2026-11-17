@@ -1,6 +1,7 @@
+use cell_model::{RequestId, SecretReference};
+
 use super::{Owners, Request};
 use crate::{
-    domain::{RequestId, SecretReference},
     error::{Error, Result},
     secrets::{Metadata, Value},
 };

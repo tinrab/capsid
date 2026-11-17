@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{Category, ObservedState, Runtime, VolumeId};
+
 use super::{
     Volume, VolumeState, check_backend, directory,
     provision::{self, Config, PROCESS_MEMORY_MIB, Publication},
@@ -14,8 +16,7 @@ use super::{
 use crate::{
     controller::Context,
     disk::{Disk, DiskLease},
-    domain::{ObservedState, Runtime, VolumeId},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     fault, host,
     host::internal::{Invocation, Task},
     reason,
@@ -318,10 +319,11 @@ impl Controller {
 mod tests {
     use std::process::Command;
 
+    use cell_model::{AttemptId, NodeId, ProcessIdentity, RequestId};
+
     use super::*;
     use crate::{
         disk::DiskClaims,
-        domain::{AttemptId, NodeId, ProcessIdentity, RequestId},
         host::StateLayout,
         testing::Result,
         volume::{Filesystem, VolumeSpec, provision::WorkerStatus},

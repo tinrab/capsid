@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, Category, DesiredState, Instance, ObservedState};
 use cell_protocol::{ErrorReport, copy, forwarding};
 use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
@@ -22,8 +23,7 @@ use crate::{
         transport::{self, Route},
     },
     diagnostic,
-    domain::{AttemptId, DesiredState, Instance, ObservedState},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     host::{self, StateLayout},
     logs::RetainedLog,
     management::remote::{self, Desired},

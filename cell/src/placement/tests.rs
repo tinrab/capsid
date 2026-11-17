@@ -1,11 +1,12 @@
 use std::{fs, num::NonZeroU64, path::Path, slice};
 
+use cell_model::{
+    DesiredState, EgressPolicy, NamedCreation, NetworkId, OperationKind, PreparationId, RunSpec,
+    Runtime, SecretReference, VolumeId, private_network::Attachment,
+};
+
 use super::*;
 use crate::{
-    domain::{
-        DesiredState, EgressPolicy, NamedCreation, NetworkId, OperationKind, PreparationId,
-        RunSpec, Runtime, SecretReference, VolumeId, private_network::Attachment,
-    },
     drain::DrainRequest,
     host::StateLayout,
     job::Outcome,
@@ -88,7 +89,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let target = candidate(0);
     let (named, mut spec) = input("invalid-storage")?;
-    spec.mounts.push(crate::domain::VolumeMount {
+    spec.mounts.push(cell_model::VolumeMount {
         volume: VolumeId::new(),
         target: "/data".into(),
         read_only: false,
@@ -478,10 +479,9 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
 
 #[test]
 fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Result {
-    use crate::{
-        domain::VolumeMount,
-        volume::{VolumeSpec, VolumeState},
-    };
+    use cell_model::VolumeMount;
+
+    use crate::volume::{VolumeSpec, VolumeState};
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;

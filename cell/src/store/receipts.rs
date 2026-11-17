@@ -1,3 +1,4 @@
+use cell_model::RequestId;
 use rusqlite::{
     Connection, ToSql, params,
     types::{ToSqlOutput, ValueRef},
@@ -5,7 +6,6 @@ use rusqlite::{
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{StoreError, records};
-use crate::domain::RequestId;
 
 const SELECT: &str = "SELECT record FROM requests WHERE kind=?1 AND request=?2";
 

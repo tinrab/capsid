@@ -4,10 +4,9 @@ use std::{
     process::Command,
 };
 
-use crate::{
-    domain::AttemptId,
-    error::{Error, Result},
-};
+use cell_model::AttemptId;
+
+use crate::error::{Error, Result};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const SLICE: &str = "system.slice";

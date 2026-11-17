@@ -1,5 +1,6 @@
 use std::{fs, net::TcpListener, slice};
 
+use cell_model::{AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId};
 use rcgen::KeyPair;
 
 use super::{
@@ -8,7 +9,6 @@ use super::{
 };
 use crate::{
     cluster::{ControlTransport, Endpoint, Identity, Role, initialize, now, pki, private_read},
-    domain::{AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId},
     node::Ingress,
     testing::Result,
     versions,

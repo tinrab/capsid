@@ -1,3 +1,4 @@
+use cell_model::{JobGroupId, OperationKind, RequestId};
 use rusqlite::Connection;
 
 use super::{
@@ -5,7 +6,6 @@ use super::{
     save, workloads,
 };
 use crate::{
-    domain::{JobGroupId, OperationKind, RequestId},
     job::{
         Outcome, Run, State as JobState,
         group::{Group, Inspection, Member, Progress, State},

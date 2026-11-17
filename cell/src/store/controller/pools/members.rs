@@ -1,8 +1,8 @@
+use cell_model::{PoolId, RequestId, RunSpec, Source, restart::BootTime};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{ControllerStore, Resource, StoreError, find_pool, records};
 use crate::{
-    domain::{PoolId, RequestId, RunSpec, Source, restart::BootTime},
     pool::{self, Member, MemberState, State},
     runs::RunSource,
 };

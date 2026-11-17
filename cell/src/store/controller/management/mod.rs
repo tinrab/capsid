@@ -1,11 +1,11 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
+use cell_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, Resource, StoreError, records};
 use crate::{
-    domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId},
     management::remote::{self as protocol, Desired, Intent, Observation, State},
     node::{Capability, Inspection},
     worker::admission::Reservations,

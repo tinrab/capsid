@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 
+use cell_model::{AgentTag, Category, NodeId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -9,8 +10,7 @@ use super::{
 };
 use crate::{
     cluster::PeerDigest,
-    domain::{AgentTag, NodeId},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     failure::Loss,
     host,
     node::{Capability, Ingress, Inspection},

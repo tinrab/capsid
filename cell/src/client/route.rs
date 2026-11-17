@@ -1,11 +1,9 @@
 use std::fmt::Display;
 
+use cell_model::{IMAGE_ALIAS, LedgerId, NAME, PolicyReference, SECRET_NAME, SELECTOR};
 use cell_registry::RegistryReference;
 
-use crate::{
-    domain::{IMAGE_ALIAS, LedgerId, NAME, PolicyReference, SECRET_NAME, SELECTOR},
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 pub const HEALTH: &str = "/v1/health";
 

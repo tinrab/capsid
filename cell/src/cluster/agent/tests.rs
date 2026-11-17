@@ -1,13 +1,13 @@
 use std::{collections::BTreeSet, net::SocketAddr};
 
+use cell_model::{Category, Runtime as InstanceRuntime};
+
 use super::{
     super::{Endpoint, Enrollment, Role, Service, membership::Membership, pki, registry::Registry},
     *,
 };
 use crate::{
     cluster::{Availability, Certificate, Renewal, digest, require_worker, transport::Route},
-    domain::Runtime as InstanceRuntime,
-    error::Category,
     host::StateLayout,
     node::Capacity,
     testing::{Result, free_address},
@@ -190,7 +190,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
     let before = load_membership(&worker)?;
     let key = rcgen::KeyPair::generate()?;
     let request = Renewal {
-        request_id: crate::domain::RequestId::new(),
+        request_id: cell_model::RequestId::new(),
         csr: pki::csr(&key)?,
     };
     host::atomic_json(

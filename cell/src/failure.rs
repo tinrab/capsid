@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{AttemptId, NodeId, RequestId, restart::BootTime};
+use cell_model::{AttemptId, NodeId, RequestId, restart::BootTime};
 
 pub const GRACE_MILLIS: u64 = 30_000;
 

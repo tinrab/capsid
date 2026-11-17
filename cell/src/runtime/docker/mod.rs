@@ -21,6 +21,7 @@ use bollard::{
         RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
     },
 };
+use cell_model::{InstanceId, Isolation, PendingReason, VolumeId};
 use cell_protocol::{
     ContentDigest, ErrorReport,
     boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Platform},
@@ -30,7 +31,6 @@ use serde::{Deserialize, Serialize};
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    domain::{InstanceId, Isolation, PendingReason, VolumeId},
     error::{Error, Result},
     host::{self, IgnoreNotFound},
     image::ContainerImage,

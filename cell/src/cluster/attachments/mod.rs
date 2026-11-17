@@ -8,6 +8,9 @@ use std::{num::NonZeroU16, path::Path, time::Duration};
 pub use broker::Usage;
 pub(crate) use broker::{Broker, Claimed};
 use broker::{Entry, at_capacity};
+use cell_model::{
+    AttemptId, DesiredState, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
+};
 use channel::Registration;
 pub(crate) use channel::{Channel, read, result};
 use serde::{Deserialize, Serialize};
@@ -15,9 +18,6 @@ use uuid::Uuid;
 
 use super::sessions::Session;
 use crate::{
-    domain::{
-        AttemptId, DesiredState, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
-    },
     error::{Error, Result},
     host,
     logs::LogStream,
@@ -223,7 +223,7 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
             .published_ports
             .iter()
             .any(|declared| declared.guest_port == port)
-            || !matches!(instance.observed, crate::domain::ObservedState::Running { application_ready, .. }
+            || !matches!(instance.observed, cell_model::ObservedState::Running { application_ready, .. }
                 if application_ready || instance.spec.process.readiness.is_none()))
     {
         return Err(Error::denied(
@@ -235,11 +235,9 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
         || (access != Access::Logs
             && (instance.attempt != target.attempt
                 || instance.desired != DesiredState::Running
-                || !(matches!(
-                    instance.observed,
-                    crate::domain::ObservedState::Running { .. }
-                ) || (access == Access::WorkspaceClient
-                    && crate::workspace::client_ready(&instance)))))
+                || !(matches!(instance.observed, cell_model::ObservedState::Running { .. })
+                    || (access == Access::WorkspaceClient
+                        && crate::workspace::client_ready(&instance)))))
         || !store
             .list_execution_attempts(instance.id)?
             .iter()

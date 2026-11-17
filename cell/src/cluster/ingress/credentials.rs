@@ -5,12 +5,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cell_model::{
+    AttemptId, Category, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{Identity, Info, now, pki, private_read},
-    domain::{AttemptId, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     host::{self, IgnoreNotFound},
     node::Ingress,
     versions,

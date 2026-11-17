@@ -1,3 +1,4 @@
+use cell_model::{JobRunId, RequestId, RevisionId, Source, VolumeMount, WorkloadId};
 use rusqlite::{Connection, Transaction, params};
 
 use super::{
@@ -6,7 +7,6 @@ use super::{
     scaling::{desired, increment, reconcile_slots, start_rollout, validate_template_change},
 };
 use crate::{
-    domain::{JobRunId, RequestId, RevisionId, Source, VolumeMount, WorkloadId},
     runs::RunSource,
     store::{
         controller::{

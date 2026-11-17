@@ -1,11 +1,8 @@
 use std::borrow::Cow;
 
-use rusqlite::{
-    Connection, ToSql, Transaction, TransactionBehavior,
-    types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef},
-};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use crate::domain::{
+use cell_model::{
     AgentId, AttemptId, ClusterId, DiskStagingId, EgressGrantId, InstanceId, JobGroupId, JobRunId,
     LeaseId, LedgerId, NetworkId, NodeId, OperationId, PoolId, PreparationId, ReplicaId, RequestId,
     RevisionId, ServiceId, TemplateId, TransferId, VolumeId, WorkloadId, WorkspaceAttachmentId,
@@ -16,54 +13,35 @@ pub trait Selector {
     fn selector(&self) -> Cow<'_, str>;
 }
 
-impl<T: AsRef<str> + ?Sized> Selector for T {
+impl Selector for str {
     fn selector(&self) -> Cow<'_, str> {
-        Cow::Borrowed(self.as_ref())
+        Cow::Borrowed(self)
     }
 }
 
-pub(crate) trait Transactions {
-    fn write(&mut self) -> rusqlite::Result<Transaction<'_>>;
-
-    fn snapshot(&self) -> rusqlite::Result<Transaction<'_>>;
-}
-
-impl Transactions for Connection {
-    fn write(&mut self) -> rusqlite::Result<Transaction<'_>> {
-        self.transaction_with_behavior(TransactionBehavior::Immediate)
-    }
-
-    fn snapshot(&self) -> rusqlite::Result<Transaction<'_>> {
-        self.unchecked_transaction()
+impl Selector for String {
+    fn selector(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self)
     }
 }
 
-macro_rules! sql_identity {
+impl<T: Selector + ?Sized> Selector for &T {
+    fn selector(&self) -> Cow<'_, str> {
+        (**self).selector()
+    }
+}
+
+macro_rules! identity_selector {
     ($($name:ident),+ $(,)?) => {$(
         impl Selector for $name {
             fn selector(&self) -> Cow<'_, str> {
                 Cow::Owned(self.to_string())
             }
         }
-
-        impl ToSql for $name {
-            fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-                Ok(ToSqlOutput::from(self.to_string()))
-            }
-        }
-
-        impl FromSql for $name {
-            fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-                value
-                    .as_str()?
-                    .parse()
-                    .map_err(|error| FromSqlError::Other(Box::new(error)))
-            }
-        }
     )+};
 }
 
-sql_identity!(
+identity_selector!(
     AgentId,
     AttemptId,
     ClusterId,
@@ -91,3 +69,19 @@ sql_identity!(
     WorkspaceGrantId,
     WorkspaceId,
 );
+
+pub(crate) trait Transactions {
+    fn write(&mut self) -> rusqlite::Result<Transaction<'_>>;
+
+    fn snapshot(&self) -> rusqlite::Result<Transaction<'_>>;
+}
+
+impl Transactions for Connection {
+    fn write(&mut self) -> rusqlite::Result<Transaction<'_>> {
+        self.transaction_with_behavior(TransactionBehavior::Immediate)
+    }
+
+    fn snapshot(&self) -> rusqlite::Result<Transaction<'_>> {
+        self.unchecked_transaction()
+    }
+}

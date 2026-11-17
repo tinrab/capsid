@@ -2,9 +2,9 @@ use std::{io::Write, process::ExitCode};
 
 use cell::{
     client::{Client, route},
-    domain::{Attempt, AttemptId, Instance, ObservedState, RequestId},
     error::{Error, Result},
 };
+use cell_model::{Attempt, AttemptId, Instance, ObservedState, RequestId};
 use cell_protocol::{GuestResult, LOG_RETENTION_BYTES};
 use clap::Args;
 use tokio::signal::unix::{SignalKind, signal};

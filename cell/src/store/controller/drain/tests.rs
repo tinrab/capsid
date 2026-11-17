@@ -1,8 +1,9 @@
 use std::fs;
 
+use cell_model::{DesiredState, Instance, NamedCreation, OperationKind, RunSpec};
+
 use super::*;
 use crate::{
-    domain::{DesiredState, Instance, NamedCreation, OperationKind, RunSpec},
     host::{StateLayout, boot_time, unix_millis},
     job::{Outcome, RetryRequest},
     runs::RunSource,

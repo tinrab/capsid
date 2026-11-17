@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{AttemptId, Instance, NodeId, WorkspaceId};
 use cell_protocol::{
     ErrorReport, VERSION,
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
@@ -15,7 +16,6 @@ use super::{State, Workspace};
 use crate::{
     cluster::attachments::{self, Access, Broker, Operation, Target},
     controller::Context,
-    domain::{AttemptId, Instance, NodeId, WorkspaceId},
     error::{Error, Result},
     fault,
     node::Capability,

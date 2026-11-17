@@ -1,3 +1,4 @@
+use cell_model::{JobGroupId, RequestId};
 use rusqlite::{Connection, params};
 
 use super::{
@@ -5,7 +6,6 @@ use super::{
     workloads,
 };
 use crate::{
-    domain::{JobGroupId, RequestId},
     job::group::{self, Group, State},
     runs::RunSource,
     store::{ControllerStore, StoreError, receipts::RequestKind},

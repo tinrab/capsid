@@ -1,11 +1,11 @@
 use std::path::Path;
 
+use cell_model::{ClusterId, NodeId};
 use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{self, Role, connectivity::Connectivity, membership, p2p::PeerTraffic, private_read},
-    domain::{ClusterId, NodeId},
     error::{Error, Result},
     host,
     host::StateLayout,

@@ -74,7 +74,7 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> io::Resu
         attempt: AttemptId::new(),
         host_boot_id: host::boot_id()?,
         supervisor: None,
-        observed: crate::domain::ObservedState::Stopped { outcome: None },
+        observed: cell_model::ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
     };
     let mut worker = store::WorkerJournal::open(&root.path().worker_db())?;
@@ -149,13 +149,13 @@ fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> io::Resu
 fn test_the_current_attempt_need_not_already_be_in_history() -> io::Result<()> {
     let root = node()?;
     let mut controller = store::ControllerStore::open(&root.path().controller_db())?;
-    let spec: crate::domain::InstanceSpec = serde_json::from_value(serde_json::json!({
+    let spec: cell_model::InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"example","image":"image","argv":["/app"],"environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))
     .map_err(io::Error::other)?;
     let instance = controller
-        .create_instance(NewInstance::new(crate::domain::RequestId::new(), spec))?
+        .create_instance(NewInstance::new(cell_model::RequestId::new(), spec))?
         .instance;
     let mut worker = store::WorkerJournal::open(&root.path().worker_db())?;
     worker.put(&WorkerRecord {
@@ -163,7 +163,7 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> io::Result<()> {
         attempt: instance.attempt,
         host_boot_id: host::boot_id()?,
         supervisor: None,
-        observed: crate::domain::ObservedState::Stopped { outcome: None },
+        observed: cell_model::ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
     })?;
     assert!(inspect(root.path())?.quiescent);

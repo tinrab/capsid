@@ -4,10 +4,10 @@ use std::{
     num::NonZeroU16,
 };
 
+use cell_model::{NAME, PolicyReference, RequestId, SecretReference};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{NAME, PolicyReference, RequestId, SecretReference},
     error::{Error, Result},
     net::hop,
 };

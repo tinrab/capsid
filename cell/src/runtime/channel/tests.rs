@@ -6,11 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::AttemptId;
 use cell_protocol::GuestAction;
 use socket2::{Domain, SockAddr, Socket, Type};
 
 use super::{Channel, DeadlineStream};
-use crate::domain::AttemptId;
 
 #[test]
 fn test_partial_progress_does_not_extend_a_guest_operation_deadline() -> io::Result<()> {

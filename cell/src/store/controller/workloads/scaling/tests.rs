@@ -1,6 +1,7 @@
+use cell_model::{DesiredState, NamedCreation, ObservedState, OperationKind};
+
 use super::*;
 use crate::{
-    domain::{DesiredState, NamedCreation, ObservedState, OperationKind},
     host::{StateLayout, unix_millis},
     store::{ControllerStore, NewInstance},
     testing::Result,
@@ -17,12 +18,12 @@ fn bind(
     store: &mut ControllerStore,
     workload: &Workload,
     index: usize,
-) -> Result<crate::domain::Instance> {
+) -> Result<cell_model::Instance> {
     let replica = &workload.replicas[index];
     let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{}", replica.run_request);
-    let mut resolved: crate::domain::InstanceSpec = crate::testing::small_spec(run.name.as_str());
+    let mut resolved: cell_model::InstanceSpec = crate::testing::small_spec(run.name.as_str());
     resolved.restart = revision.spec.launch.restart;
     let created = store
         .create_instance(
@@ -113,7 +114,7 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut definition = spec(1)?;
-    definition.template.launch.restart = crate::domain::restart::Policy::UnlessStopped;
+    definition.template.launch.restart = cell_model::restart::Policy::UnlessStopped;
     let first = store.deploy_workload(RequestId::new(), definition)?;
     let instance = bind(&mut store, &first, 0)?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;

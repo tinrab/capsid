@@ -1,9 +1,10 @@
+use cell_model::{
+    InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
+    RunSpec, Runtime, Source,
+};
+
 use super::*;
 use crate::{
-    domain::{
-        InstanceSpec, Launch, NamedCreation, OperationKind, PreparationId, PullPolicy, RequestId,
-        RunSpec, Runtime, Source,
-    },
     host::StateLayout,
     runs::{RunSource, RunStage, RunState},
     testing::Result,

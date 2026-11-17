@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{AttemptId, InstanceId, ObservedState, ProcessIdentity};
+use cell_model::{AttemptId, InstanceId, ObservedState, ProcessIdentity};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

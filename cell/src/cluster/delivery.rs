@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, DesiredState, InstanceId, TransferId};
 use cell_protocol::ErrorReport;
 use tokio::task::JoinSet;
 
@@ -17,7 +18,6 @@ use super::{
 };
 use crate::{
     diagnostic,
-    domain::{AttemptId, DesiredState, InstanceId, TransferId},
     error::{Error, Result},
     host::{self, StateLayout},
     management::remote::Desired,
@@ -449,9 +449,9 @@ mod tests {
             install(
                 &directory,
                 Session {
-                    node: crate::domain::NodeId::new(),
-                    agent: crate::domain::AgentTag {
-                        id: crate::domain::AgentId::new(),
+                    node: cell_model::NodeId::new(),
+                    agent: cell_model::AgentTag {
+                        id: cell_model::AgentId::new(),
                         generation: std::num::NonZeroU64::MIN,
                     },
                     controller_epoch: std::num::NonZeroU64::MIN,

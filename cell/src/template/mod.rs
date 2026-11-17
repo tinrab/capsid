@@ -1,16 +1,15 @@
 pub(crate) mod controller;
 pub(crate) mod files;
 
+use cell_model::{
+    AttemptId, InstanceId, InstanceSpec, PoolId, RequestId, RevisionId, RunSpec, TemplateId,
+    WorkloadId,
+};
 pub(crate) use controller::Controller;
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
     checkpoint::Artifact,
-    domain::{
-        AttemptId, InstanceId, InstanceSpec, PoolId, RequestId, RevisionId, RunSpec, TemplateId,
-        WorkloadId,
-    },
     error::{Error, Result},
     image::PreparedImage,
 };

@@ -4,6 +4,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use cell_model::{AgentId, AgentTag, AttemptId, Category, InstanceId};
 use rcgen::KeyPair;
 
 use super::*;
@@ -12,8 +13,7 @@ use crate::{
         Enrollment, PeerDigest, Role, attachments::MAX_STREAMS_PER_NODE, registry::Registry,
         testing::reporting,
     },
-    domain::{AgentId, AgentTag, AttemptId, InstanceId},
-    error::{self, Category},
+    error,
     logs::LogStream,
     net::{read_frame, write_frame},
     node::{Capability, NodeAddress},

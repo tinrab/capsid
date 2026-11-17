@@ -2,9 +2,9 @@ use std::{ffi::OsString, os::unix::ffi::OsStrExt, path::PathBuf, str};
 
 use cell::{
     client::{Client, route},
-    domain::{AttemptId, Instance},
     error::{Error, Result},
 };
+use cell_model::{AttemptId, Instance};
 use clap::Args;
 
 use super::path;

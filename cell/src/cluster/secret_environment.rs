@@ -6,13 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{AttemptId, Instance, InstanceId};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::sessions::Session;
 use crate::{
     cluster::transport::Route,
-    domain::{AttemptId, Instance, InstanceId},
     error::{Error, Result},
     host::{self, StateLayout},
     secrets::LaunchEnvironment,

@@ -6,11 +6,11 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, Category, ProcessIdentity, RequestId, TransferId, WorkloadId};
 use serde::Serialize;
 
 use crate::{
-    domain::{AttemptId, ProcessIdentity, RequestId, TransferId, WorkloadId},
-    error::{Category, Error, Result},
+    error::{Error, Result},
     host,
 };
 

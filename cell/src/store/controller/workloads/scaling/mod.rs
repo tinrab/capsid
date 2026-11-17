@@ -1,5 +1,8 @@
 use std::cmp::Reverse;
 
+use cell_model::{
+    DesiredState, ObservedState, OperationKind, ReplicaId, RequestId, restart::Phase,
+};
 use rusqlite::{Connection, Transaction};
 
 use super::{
@@ -7,7 +10,6 @@ use super::{
     rollout::{begin_rollout, insert_launch},
 };
 use crate::{
-    domain::{DesiredState, ObservedState, OperationKind, ReplicaId, RequestId, restart::Phase},
     runs::RunState,
     store::controller::{failure, find_instance, find_intent, put_instance, save_intent},
     workload::{
@@ -68,7 +70,7 @@ pub(crate) fn validate_template_change(
         ));
     }
 
-    if !crate::domain::PublishedPort::same_bindings(
+    if !cell_model::PublishedPort::same_bindings(
         &current.launch.published_ports,
         &next.launch.published_ports,
     ) {

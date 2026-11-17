@@ -1,5 +1,6 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
+use cell_model::{AttemptId, Instance, RequestId};
 use cell_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -8,7 +9,6 @@ use super::{ChildOperation, GuestReply};
 use crate::{
     api::{Purpose, Selection, select},
     cluster::attachments::{Broker, Operation, Target, result},
-    domain::{AttemptId, Instance, RequestId},
     error::{Error, Result},
     logs::{LogStream, local},
     store::ControllerStore,

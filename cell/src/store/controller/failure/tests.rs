@@ -1,9 +1,12 @@
 use std::{fs, slice};
 
+use cell_model::{
+    DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind,
+};
+
 use super::*;
 use crate::{
     cluster::{Availability, Node},
-    domain::{DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind},
     host::{StateLayout, unix_millis},
     store::NewInstance,
     testing::Result,

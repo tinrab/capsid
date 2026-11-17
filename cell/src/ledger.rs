@@ -4,15 +4,13 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, InstanceId, LedgerId, NAME, RequestId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::{
-    domain::{AttemptId, InstanceId, LedgerId, NAME, RequestId},
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 pub const MAX_READ_WAIT: Duration = Duration::from_secs(30);
 

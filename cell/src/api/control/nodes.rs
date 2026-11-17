@@ -1,7 +1,8 @@
+use cell_model::{IdempotentRequest, NodeId};
+
 use super::{Owners, Request};
 use crate::{
     cluster::controllers::{self, Status},
-    domain::{IdempotentRequest, NodeId},
     drain::{DrainRequest, Inspection as Drain, Policy},
     error::Result,
     failure::Loss,

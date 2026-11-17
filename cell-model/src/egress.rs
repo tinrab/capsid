@@ -96,9 +96,9 @@ impl FromStr for EgressPolicy {
                 let (policy, reference) = value
                     .split_once(':')
                     .ok_or_else(|| Error::invalid(EXPECTED))?;
-                let reference = reference.parse().map_err(|error| {
-                    Error::invalid("invalid egress policy reference").with_source(error)
-                })?;
+                let reference = reference
+                    .parse()
+                    .map_err(|error| Error::PolicyReference(Box::new(error)))?;
                 match policy {
                     "restricted" => Ok(Self::Restricted(reference)),
                     "brokered" => Ok(Self::Brokered(reference)),

@@ -2,9 +2,9 @@ use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
 
 use cell::{
     cluster::proxy::{self, relay},
-    domain::PublishedPort,
     error::{Error, Result},
 };
+use cell_model::PublishedPort;
 use clap::Subcommand;
 use serde::Serialize;
 

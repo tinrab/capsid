@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
 
+use cell_model::restart::BootTime;
+
 use super::{Control, Demand, Direction, Progress, Source, ready_targets, step};
 use crate::{
     autoscale::queue::{Observation, Phase, Retirement},
-    domain::restart::BootTime,
     error::{Error, Result},
     store::ControllerStore,
     workload::Workload,

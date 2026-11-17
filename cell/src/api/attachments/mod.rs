@@ -9,6 +9,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use cell_model::{AttemptId, Instance, NodeId, ObservedState};
 pub(crate) use copy::open_copy;
 use hyper::upgrade::OnUpgrade;
 use serde::{Deserialize, Serialize};
@@ -20,7 +21,6 @@ use crate::{
         attachments::{self as transport, Operation, Target},
         proxy::relay::Plan,
     },
-    domain::{AttemptId, Instance, NodeId, ObservedState},
     error::{Error, Result},
     host::{self, StateLayout},
     logs::LogStream,

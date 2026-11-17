@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, fmt, str::FromStr};
 
+use cell_model::{PolicyReference, RequestId};
 use serde::{Deserialize, Serialize};
 
 use super::{Grant, Reservation, Usage};
 use crate::{
-    domain::{PolicyReference, RequestId},
     egress::access::{BrokerRoute, Policy},
     error::Error,
 };

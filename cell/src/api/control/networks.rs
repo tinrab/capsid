@@ -1,6 +1,7 @@
+use cell_model::RequestId;
+
 use super::{Owners, Request};
 use crate::{
-    domain::RequestId,
     error::{Error, Result},
     host::{self, StateLayout},
     private_network::{self, ConnectRequest, Inspection, Network, Route},

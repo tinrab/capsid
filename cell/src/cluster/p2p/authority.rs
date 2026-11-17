@@ -78,7 +78,7 @@ impl Origin {
         self.member(cluster::Role::Worker, None, Some(fingerprint))
     }
 
-    pub fn proxy(&self, node: Option<crate::domain::NodeId>) -> Result<()> {
+    pub fn proxy(&self, node: Option<cell_model::NodeId>) -> Result<()> {
         self.member(cluster::Role::Proxy, node, None)
     }
 
@@ -94,7 +94,7 @@ impl Origin {
     fn member(
         &self,
         role: cluster::Role,
-        node: Option<crate::domain::NodeId>,
+        node: Option<cell_model::NodeId>,
         fingerprint: Option<&PeerDigest>,
     ) -> Result<()> {
         if let Some(binding) = &self.0
@@ -112,12 +112,10 @@ impl Origin {
 
 #[cfg(test)]
 mod tests {
+    use cell_model::{Category, ClusterId, NodeId};
+
     use super::*;
-    use crate::{
-        domain::{ClusterId, NodeId},
-        error::Category,
-        testing, versions,
-    };
+    use crate::{testing, versions};
 
     fn member(role: cluster::Role) -> Origin {
         Origin(Some(peers::Binding {

@@ -2,9 +2,10 @@ mod declarations;
 
 use std::fs;
 
+use cell_model::{NodeId, VolumeMount, WorkspaceGrantId};
+
 use super::*;
 use crate::{
-    domain::{NodeId, VolumeMount, WorkspaceGrantId},
     host::StateLayout,
     store::NewInstance,
     testing::{Result, spec},
@@ -14,7 +15,7 @@ use crate::{
 
 #[test]
 fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
-    use crate::domain::{ObservedState, OperationKind};
+    use cell_model::{ObservedState, OperationKind};
 
     let mut f = Fixture::create()?;
     let value = f
@@ -404,7 +405,7 @@ fn test_backing_volume_prevents_competing_storage_and_preserves_uid_lineage() ->
 
 #[test]
 fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files() -> Result {
-    use crate::domain::{ObservedState, OperationKind};
+    use cell_model::{ObservedState, OperationKind};
     let mut f = Fixture::create()?;
     let binding = f.mount()?;
     f.store.observe_instance(
@@ -599,10 +600,9 @@ fn test_endpoint_cleanup_pins_attempts_until_actual_release() -> Result {
 
 #[test]
 fn test_data_admission_rejects_foreign_source_grant_and_attempt() -> Result {
-    use crate::{
-        domain::ObservedState,
-        workspace::data::{self, Source},
-    };
+    use cell_model::ObservedState;
+
+    use crate::workspace::data::{self, Source};
     let mut f = Fixture::create()?;
     let mount = f.mount()?;
     for instance in [&f.client, &f.storage] {
@@ -647,10 +647,9 @@ fn test_data_admission_rejects_foreign_source_grant_and_attempt() -> Result {
 
 #[test]
 fn test_data_stream_survives_unknown_client_observation_but_new_admission_waits() -> Result {
-    use crate::{
-        domain::ObservedState,
-        workspace::data::{self, Source},
-    };
+    use cell_model::ObservedState;
+
+    use crate::workspace::data::{self, Source};
     let mut f = Fixture::create()?;
     let mount = f.mount()?;
     for instance in [&f.client, &f.storage] {
@@ -681,7 +680,7 @@ fn test_data_stream_survives_unknown_client_observation_but_new_admission_waits(
     f.store.request_operation(
         f.client.id,
         RequestId::new(),
-        crate::domain::OperationKind::Stop,
+        cell_model::OperationKind::Stop,
     )?;
     assert!(data::authorize(&f.store, source, None, false).is_err());
     Ok(())

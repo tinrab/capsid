@@ -1,18 +1,13 @@
 use std::num::NonZeroU64;
 
+use cell_model::{
+    AttemptId, ChildBudget, InstanceSpec, Isolation, NamedCreation, OperationKind, Runtime, Source,
+    ledger::Binding,
+};
 use serde_json::json;
 
 use super::*;
-use crate::{
-    domain::{
-        AttemptId, ChildBudget, InstanceSpec, Isolation, NamedCreation, OperationKind, Runtime,
-        Source, ledger::Binding,
-    },
-    host::StateLayout,
-    store::NewInstance,
-    testing::Result,
-    workload::AcquisitionState,
-};
+use crate::{host::StateLayout, store::NewInstance, testing::Result, workload::AcquisitionState};
 
 fn parent(
     store: &mut ControllerStore,
@@ -118,7 +113,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     image.template.launch.source = Source::Image("other:1".into());
     assert!(denied(store.spawn_child(&parent, RequestId::new(), image)));
     let mut wider = child("wider")?;
-    wider.template.launch.egress = crate::domain::EgressPolicy::Public;
+    wider.template.launch.egress = cell_model::EgressPolicy::Public;
     assert!(denied(store.spawn_child(&parent, RequestId::new(), wider)));
     let mut writer = child("writer")?;
     writer.template.launch.ledgers = vec![Binding {
@@ -349,7 +344,7 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
 
 #[test]
 fn test_children_never_reach_policies_or_brokers_their_parent_lacks() {
-    use crate::domain::{EgressPolicy, PolicyReference};
+    use cell_model::{EgressPolicy, PolicyReference};
     let reference = |id| PolicyReference {
         id: uuid::Uuid::from_u128(id),
         revision: NonZeroU64::MIN,
@@ -377,10 +372,9 @@ fn test_children_never_reach_policies_or_brokers_their_parent_lacks() {
 
 #[test]
 fn test_commands_reach_only_a_parents_own_running_children_in_their_current_attempt() -> Result {
-    use crate::{
-        error::Category,
-        guest::{ChildOperation, GuestCall, GuestOperation, execute},
-    };
+    use cell_model::Category;
+
+    use crate::guest::{ChildOperation, GuestCall, GuestOperation, execute};
 
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;

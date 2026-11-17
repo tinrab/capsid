@@ -1,12 +1,9 @@
 use std::path::Path;
 
+use cell_model::{InstanceSpec, NamedCreation, OperationKind, Runtime, StartupStage};
+
 use super::*;
-use crate::{
-    domain::{self, InstanceSpec, NamedCreation, OperationKind, Runtime, StartupStage},
-    host::StateLayout,
-    store::NewInstance,
-    testing::Result,
-};
+use crate::{host::StateLayout, store::NewInstance, testing::Result};
 
 #[test]
 fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Result {
@@ -18,7 +15,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         "private_network":{"network":network.id,"provide":["db:5432"],"allow":["db:5432"]}
     }))?;
     let bind = |store: &mut ControllerStore,
-                revision: domain::RevisionId,
+                revision: cell_model::RevisionId,
                 request: RequestId|
      -> Result<Instance> {
         let revision = store.find_workload_revision(revision)?;
@@ -26,7 +23,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         run.name = format!("wl-{request}");
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":run.name,"image":"a".repeat(64),"argv":["application"],"environment":{},
-            "resources":domain::Resources::default(),"private_network":revision.spec.launch.private_network
+            "resources":cell_model::Resources::default(),"private_network":revision.spec.launch.private_network
         }))?;
         let source = store.request_revision_source(revision.id)?;
         let manifest = cell_protocol::ContentDigest::read(b"private rollout".as_slice())?;
@@ -129,7 +126,7 @@ fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt
      -> Result<InstanceSpec, serde_json::Error> {
         serde_json::from_value(
             serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["app"],"environment":{},
-            "resources":domain::Resources::default(),"private_network":{"network":network.id,"provide":provide,"allow":allow}}),
+            "resources":cell_model::Resources::default(),"private_network":{"network":network.id,"provide":provide,"allow":allow}}),
         )
     };
     let source = store
@@ -219,7 +216,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
      -> Result<InstanceSpec, serde_json::Error> {
         serde_json::from_value(serde_json::json!({
             "name": name, "image":format!("sha256:{}", "a".repeat(64)), "argv":["app"], "environment":{},
-            "resources":domain::Resources::default(),
+            "resources":cell_model::Resources::default(),
             "private_network":{"network":network.id,"provide":provide,"allow":allow}
         }))
     };

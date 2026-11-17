@@ -1,6 +1,7 @@
+use cell_model::{PreparationId, RequestId, TransferId};
+
 use super::{Owners, Request};
 use crate::{
-    domain::{PreparationId, RequestId, TransferId},
     error::Result,
     preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation},
     pruning::{PruneOperation, PruneRequest},

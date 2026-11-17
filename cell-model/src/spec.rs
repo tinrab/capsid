@@ -8,16 +8,15 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{
-        EgressPolicy, Isolation, NAME, PublishedPort, Resources, Runtime, SELECTOR, SecretBindings,
-        VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, is_default,
-        ledger::Binding,
-        mounts::{Access, validate_disjoint},
-        private_network::{Attachment, tcp_ports},
-        restart::Policy,
-        validate_secret_bindings,
-    },
+    EgressPolicy, Isolation, NAME, PublishedPort, Resources, Runtime, SELECTOR, SecretBindings,
+    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
     error::{Error, Result},
+    is_default,
+    ledger::Binding,
+    mounts::{Access, validate_disjoint},
+    private_network::{Attachment, tcp_ports},
+    restart::Policy,
+    validate_secret_bindings,
 };
 
 pub const MAX_ARGS: usize = 128;
@@ -265,7 +264,7 @@ impl Launch {
         }
     }
 
-    pub(crate) fn has_exclusive_storage(&self) -> bool {
+    pub fn has_exclusive_storage(&self) -> bool {
         exclusive_storage(
             self.mounts.len(),
             self.workspaces.iter().map(|mount| mount.access),
@@ -390,7 +389,7 @@ pub struct InstanceSpec {
 }
 
 impl InstanceSpec {
-    pub(crate) fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         NAME.validate(&self.name)?;
         self.resources.validate()?;
         validate_process_input(&self.argv, &self.environment)?;
@@ -412,14 +411,14 @@ impl InstanceSpec {
         Ok(())
     }
 
-    pub(crate) fn has_exclusive_storage(&self) -> bool {
+    pub fn has_exclusive_storage(&self) -> bool {
         exclusive_storage(
             self.mounts.len(),
             self.workspaces.iter().map(|mount| mount.access),
         )
     }
 
-    pub(crate) fn tcp_ports(&self) -> Result<BTreeSet<NonZeroU16>> {
+    pub fn tcp_ports(&self) -> Result<BTreeSet<NonZeroU16>> {
         tcp_ports(&self.published_ports, self.private_network.as_ref())
     }
 }

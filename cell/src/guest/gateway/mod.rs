@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime};
 use cell_protocol::{ErrorReport, ports};
 use hyper::server::conn::http1;
 use hyper_util::{
@@ -27,7 +28,6 @@ use crate::{
     client::Client,
     cluster::{guest_calls, sessions::Session},
     diagnostic,
-    domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime},
     error::{Error, Result},
     host,
     ledger::MAX_ENTRY_BYTES,

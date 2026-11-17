@@ -1,9 +1,10 @@
 use std::path::Path;
 
+use cell_model::{IdempotentRequest, JobRunId, RequestId};
+
 use super::{Owners, Request};
 use crate::{
     autoscale::{self, queue},
-    domain::{IdempotentRequest, JobRunId, RequestId},
     error::Result,
     host,
     job::{RetryRequest, Run},

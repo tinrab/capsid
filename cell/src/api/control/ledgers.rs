@@ -1,6 +1,7 @@
+use cell_model::RequestId;
+
 use super::{Owners, Request};
 use crate::{
-    domain::RequestId,
     error::Result,
     guest::{self, GuestCall, GuestReply},
     host,

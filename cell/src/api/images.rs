@@ -8,6 +8,7 @@ use axum::{
     routing::{get, post, put},
 };
 use cell_image::MAX_SOURCE_BYTES;
+use cell_model::{PreparationId, RequestId, TransferId};
 use serde::Serialize;
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -18,7 +19,6 @@ use super::{
 };
 use crate::{
     client::route,
-    domain::{PreparationId, RequestId, TransferId},
     error::{Error, Result},
     image,
     preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation},

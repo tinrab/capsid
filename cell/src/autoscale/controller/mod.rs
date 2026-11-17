@@ -6,13 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{DesiredState, ObservedState, restart::BootTime};
 use cell_protocol::ErrorReport;
 
 use super::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window};
 use crate::{
     controller::Context,
     diagnostic,
-    domain::{DesiredState, ObservedState, restart::BootTime},
     error::{Error, Result},
     publication, reason,
     store::ControllerStore,

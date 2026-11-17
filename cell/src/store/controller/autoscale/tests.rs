@@ -1,7 +1,8 @@
+use cell_model::ProcessIdentity;
+
 use super::*;
 use crate::{
     autoscale::{ConnectionDemand, Demand},
-    domain::ProcessIdentity,
     host::StateLayout,
     testing::Result,
     workload::{Spec, State},

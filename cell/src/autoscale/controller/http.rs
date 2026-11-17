@@ -1,8 +1,9 @@
 use std::{cmp::Ordering, path::Path};
 
+use cell_model::restart::BootTime;
+
 use crate::{
     autoscale::{Control, Demand, Direction, HttpDemand, Progress, Source},
-    domain::restart::BootTime,
     error::{Error, Result},
     publication,
     store::ControllerStore,
@@ -116,10 +117,11 @@ pub(crate) fn observe(
 
 #[cfg(test)]
 mod tests {
+    use cell_model::RequestId;
+
     use super::*;
     use crate::{
         autoscale::controller::Controller,
-        domain::RequestId,
         host::{self, StateLayout},
         testing::Result,
         versions,
@@ -198,7 +200,7 @@ mod tests {
         Ok(())
     }
 
-    fn store_policy(store: &ControllerStore, id: crate::domain::WorkloadId) -> Result<Control> {
+    fn store_policy(store: &ControllerStore, id: cell_model::WorkloadId) -> Result<Control> {
         store
             .get_autoscale(id)?
             .ok_or_else(|| "missing policy".into())

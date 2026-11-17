@@ -1,8 +1,9 @@
 use std::path::Path;
 
+use cell_model::{AttemptId, RequestId};
+
 use super::{Owners, Reply, Request};
 use crate::{
-    domain::{AttemptId, RequestId},
     error::{Error, Result},
     host,
     pool::{

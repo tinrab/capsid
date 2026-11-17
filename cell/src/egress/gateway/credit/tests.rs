@@ -6,16 +6,16 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{Category, EgressGrantId};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
 use crate::{
-    domain::EgressGrantId,
     egress::{
         access::{Destination, Operation},
         grants::{Response, Target},
     },
-    error::Category,
+    error::io_category,
     testing::Result,
 };
 
@@ -104,7 +104,7 @@ async fn test_read_and_write_share_one_credit_pool_and_cannot_forward_an_extra_b
         .await
         .err()
         .ok_or("extra byte was forwarded")?;
-    assert_eq!(Category::from_io(&error), Category::QuotaExceeded);
+    assert_eq!(io_category(&error), Category::QuotaExceeded);
     let mut extra = [0; 1];
     assert!(
         tokio::time::timeout(Duration::from_millis(20), peer.read(&mut extra))

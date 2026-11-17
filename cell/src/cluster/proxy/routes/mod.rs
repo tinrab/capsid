@@ -2,6 +2,7 @@ pub(crate) mod fencing;
 
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 
+use cell_model::{AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +13,6 @@ use crate::{
         now, present, private_read, registry,
         registry::{Registry, controllers},
     },
-    domain::{AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId},
     error::{Error, Result},
     host::IgnoreNotFound,
     publication::wire::Route,

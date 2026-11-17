@@ -3,10 +3,11 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
+use cell_model::TransferId;
 use serde::Serialize;
 
 use super::{ApiState, Error};
-use crate::{client::route, domain::TransferId, error::Result, storage::CacheUsage};
+use crate::{client::route, error::Result, storage::CacheUsage};
 
 pub(crate) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<CacheUsage>, Error> {
     let cache = state.cache;

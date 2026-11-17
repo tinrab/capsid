@@ -6,13 +6,13 @@ use std::{
 
 use cell::{
     client::{Client, route},
-    domain::IdempotentRequest,
     error::{Error, Result},
     ledger::{
         AppendRequest, Appended, CreateRequest, Ledger, Limits, Page, Snapshot, SnapshotRequest,
         Spec,
     },
 };
+use cell_model::IdempotentRequest;
 use cell_protocol::ErrorReport;
 use clap::Subcommand;
 

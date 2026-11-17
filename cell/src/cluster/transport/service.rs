@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::NodeId;
 use cell_p2p::PeerId;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
@@ -24,7 +25,6 @@ use crate::{
         proxy::{self, FenceReceipt, FenceRequest, Ownership, relay},
         registry::Registry,
     },
-    domain::NodeId,
     error::{Error, Result},
     host,
     net::ErrorLog,

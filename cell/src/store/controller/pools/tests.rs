@@ -1,9 +1,10 @@
+use cell_model::{
+    AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
+};
+
 use super::*;
 use crate::{
     checkpoint::Artifact,
-    domain::{
-        AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
-    },
     host::{self, StateLayout},
     pool::{Change, Claim, ClaimRequest, ClaimState, End, Member, MemberState},
     runs::RunSource,

@@ -2,11 +2,11 @@ use std::{process::ExitCode, time::Duration};
 
 use cell::{
     client::{Client, route},
-    domain::{JobRunId, ObservedState, WorkloadId},
     error::{Error, Result},
     job::{Outcome, Run, State as JobState},
     workload::{Inspection, Lifecycle, State, UpdatePhase, Workload},
 };
+use cell_model::{JobRunId, ObservedState, WorkloadId};
 
 use super::display;
 use crate::{exit, instances, wait};
@@ -253,11 +253,8 @@ fn converged(inspection: &Inspection) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use cell::{
-        domain::{AttemptId, RequestId},
-        host::StateLayout,
-        store::ControllerStore,
-    };
+    use cell::{host::StateLayout, store::ControllerStore};
+    use cell_model::{AttemptId, RequestId};
 
     use super::*;
     use crate::testing::Result;

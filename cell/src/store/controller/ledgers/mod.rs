@@ -1,3 +1,7 @@
+use cell_model::{
+    DesiredState, Instance, LedgerId, NAME, RequestId,
+    ledger::{Access, Binding},
+};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -9,16 +13,10 @@ use super::{
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::{
-    domain::{
-        DesiredState, Instance, LedgerId, NAME, RequestId,
-        ledger::{Access, Binding},
-    },
-    ledger::{
-        AppendRequest, Appended, Entry, Lease, LeaseRequest, LeaseToken, Ledger, LedgerOperation,
-        LedgerReply, MAX_LEASE_MS, MAX_LEDGERS, MAX_READ_BYTES, MAX_READ_ENTRIES, Page, Query,
-        Snapshot, SnapshotRequest, Spec, State, Writer,
-    },
+use crate::ledger::{
+    AppendRequest, Appended, Entry, Lease, LeaseRequest, LeaseToken, Ledger, LedgerOperation,
+    LedgerReply, MAX_LEASE_MS, MAX_LEDGERS, MAX_READ_BYTES, MAX_READ_ENTRIES, Page, Query,
+    Snapshot, SnapshotRequest, Spec, State, Writer,
 };
 
 const EVENTS_KEPT: u64 = 1000;

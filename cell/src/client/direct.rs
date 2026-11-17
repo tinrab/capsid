@@ -1,5 +1,6 @@
 use std::{num::NonZeroU16, time::Duration};
 
+use cell_model::{InstanceId, NodeId};
 use http_body_util::Full;
 use hyper::{Method, Request, StatusCode, body::Bytes, header::HOST};
 use tokio::io::AsyncReadExt as _;
@@ -14,7 +15,6 @@ use crate::{
         connect_destination,
         peers::DATA_PROTOCOL,
     },
-    domain::{InstanceId, NodeId},
     error::{Error, Result},
     host,
     net::{read_frame, write_frame},

@@ -1,9 +1,11 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
+use cell_model::Category;
+
 use super::*;
 use crate::{
     cluster::{BODY_LIMIT, testing::reporting},
-    error::{self, Category},
+    error,
     host::StateLayout,
     store::NewInstance,
     testing::Result,
@@ -20,8 +22,8 @@ fn target() -> Target {
 fn session(node: NodeId) -> Session {
     Session {
         node,
-        agent: crate::domain::AgentTag {
-            id: crate::domain::AgentId::new(),
+        agent: cell_model::AgentTag {
+            id: cell_model::AgentId::new(),
             generation: NonZeroU64::MIN,
         },
         controller_epoch: NonZeroU64::MIN,
@@ -118,7 +120,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
             let attachment = WorkspaceAttachmentId::new();
             let id = WorkspaceGrantId::new();
             let grant = cell_protocol::workspace::GrantSpec {
-                workspace: crate::domain::WorkspaceId::new().to_string(),
+                workspace: cell_model::WorkspaceId::new().to_string(),
                 attachment: attachment.to_string(),
                 id: id.to_string(),
                 generation: 1,
@@ -396,7 +398,7 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
 #[test]
 fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_stopped_execution()
 -> Result {
-    use crate::domain::{InstanceSpec, ObservedState, OperationKind, RequestId};
+    use cell_model::{InstanceSpec, ObservedState, OperationKind, RequestId};
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     let node = NodeId::new();
@@ -448,7 +450,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
 
 #[test]
 fn test_workspace_startup_admits_workspace_control_without_application_access() -> Result {
-    use crate::domain::{ObservedState, RequestId, StartupStage};
+    use cell_model::{ObservedState, RequestId, StartupStage};
 
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().controller_db())?;

@@ -7,7 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cell::{domain::RequestId, error::Error};
+use cell::error::Error;
+use cell_model::RequestId;
 use serde::Serialize;
 
 #[derive(Debug)]

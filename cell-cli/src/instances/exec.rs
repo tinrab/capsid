@@ -7,9 +7,9 @@ use std::{
 use cell::{
     api::{ExecRequest, ExecSessionRequest},
     client::{Client, route},
-    domain::{AttemptId, Instance, RequestId},
     error::{Error, Result},
 };
+use cell_model::{AttemptId, Instance, RequestId};
 use cell_protocol::{ExecOverrides, ExecState, GuestResult, session};
 use clap::Args;
 

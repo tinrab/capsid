@@ -1,3 +1,4 @@
+use cell_model::{InstanceSpec, ObservedState, PoolId, TemplateId};
 use rusqlite::params;
 
 use super::{
@@ -5,7 +6,6 @@ use super::{
     claims, find_intent, find_pool, members, previous, receipts, records, save, templates,
 };
 use crate::{
-    domain::{InstanceSpec, ObservedState, PoolId, TemplateId},
     pool::{self, Change, ClaimState, MemberState, Pool, State},
     runs::{RunSource, RunStage, RunState},
 };

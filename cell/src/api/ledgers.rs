@@ -5,12 +5,12 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
+use cell_model::IdempotentRequest;
 use serde::Deserialize;
 
 use super::{ApiState, control::ledgers as control};
 use crate::{
     client::route,
-    domain::IdempotentRequest,
     error::{Error, Result},
     guest::{GuestCall, GuestReply, attach, decide_waiting},
     ledger::{

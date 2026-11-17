@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use cell_model::TransferId;
 use futures_util::{Stream, StreamExt};
 use hyper::body::Bytes;
 use sha2::{Digest, Sha256};
@@ -11,7 +12,6 @@ use tokio::io::AsyncWriteExt;
 
 use super::{ArtifactCache, ObjectSpec, TransferReceipt, Writer, WriterKind};
 use crate::{
-    domain::TransferId,
     error::{Error, Result},
     fault,
 };

@@ -1,5 +1,6 @@
 use std::{fs, io, net::SocketAddr, sync::Arc};
 
+use cell_model::Category;
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode},
     rr::{RData, Record, rdata::A},
@@ -7,7 +8,7 @@ use hickory_resolver::proto::{
 use tokio::net::UdpSocket;
 
 use super::*;
-use crate::{error::Category, testing::Result};
+use crate::testing::Result;
 
 fn destination() -> crate::error::Result<Destination> {
     Destination::authority("api.example.com:443", None)

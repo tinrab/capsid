@@ -1,10 +1,9 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
 
+use cell_model::AttemptId;
+
 use super::*;
-use crate::{
-    domain::AttemptId,
-    netns::{Uplink, lease::LeaseRecord},
-};
+use crate::netns::{Uplink, lease::LeaseRecord};
 
 #[test]
 fn test_snapshot_retains_old_addresses_and_rejects_dns_conflicts() -> Result<()> {

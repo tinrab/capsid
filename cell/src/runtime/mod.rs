@@ -8,6 +8,7 @@ use std::{
     process::{Child, ExitStatus},
 };
 
+use cell_model::{AttemptId, EgressPolicy, InstanceId, InstanceSpec};
 use cell_protocol::boot::{self, BootConfig, Network, Platform};
 pub use channel::Channel;
 pub(crate) use channel::{CopyOpening, DeadlineStream, attached, label};
@@ -16,7 +17,6 @@ pub use firecracker::Firecracker;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AttemptId, EgressPolicy, InstanceId, InstanceSpec},
     error::{Error, Result},
     preparation::assets::Asset,
     private_network,

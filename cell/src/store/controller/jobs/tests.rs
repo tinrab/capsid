@@ -1,6 +1,7 @@
+use cell_model::{Instance, OperationKind};
+
 use super::*;
 use crate::{
-    domain::{Instance, OperationKind},
     host::StateLayout,
     node::Capability,
     store::{NewInstance, Placement},
@@ -8,7 +9,7 @@ use crate::{
     workload::Spec,
 };
 
-fn capacity(node: crate::domain::NodeId, cpu: usize, memory: u64) -> Result<Vec<Candidate>> {
+fn capacity(node: cell_model::NodeId, cpu: usize, memory: u64) -> Result<Vec<Candidate>> {
     Ok(vec![Candidate {
         node,
         report: serde_json::from_value(serde_json::json!({
@@ -37,7 +38,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         ("authority", 4, 1050, 1),
     ] {
         let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
-        let node = crate::domain::NodeId::new();
+        let node = cell_model::NodeId::new();
         let (_, workload, instance) = setup_on(&mut store, true, Some(node))?;
         let now = crate::host::boot_time()?;
         let command = store.worker_command(node, None)?.ok_or("missing command")?;
@@ -163,7 +164,7 @@ fn setup_job(
 fn setup_on(
     store: &mut ControllerStore,
     grouped: bool,
-    worker: Option<crate::domain::NodeId>,
+    worker: Option<cell_model::NodeId>,
 ) -> Result<(RequestId, Workload, Instance)> {
     let spec: Spec = serde_json::from_value(
         serde_json::json!({"name":"batch","kind":"job","image":"hello","egress":"none"}),
@@ -203,7 +204,7 @@ fn setup_on(
         .create_instance(NewInstance {
             placement: Placement::from_worker(worker),
             ..NewInstance::new(workload.replicas[0].run_request, resolved).run(
-                crate::domain::NamedCreation {
+                cell_model::NamedCreation {
                     run,
                     manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
                 },
@@ -341,7 +342,7 @@ fn test_group_cancellation_suppresses_an_already_accepted_retry_without_replacin
 #[test]
 fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt() -> Result {
     let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
-    let node = crate::domain::NodeId::new();
+    let node = cell_model::NodeId::new();
     let (_, _, instance) = setup_on(&mut store, true, Some(node))?;
     let now = crate::host::boot_time()?;
     let workload = store.retry_job("batch", &retry(RequestId::new()), &now)?;

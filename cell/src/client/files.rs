@@ -11,6 +11,7 @@ use std::{
 };
 
 use cell_files::{Root, Snapshot};
+use cell_model::{AttemptId, RequestId};
 use cell_protocol::{
     copy::{Ack, Action, Receipt, Response},
     read_frame, write_frame,
@@ -30,7 +31,6 @@ use tokio_util::{
 use super::{Client, exchange};
 use crate::{
     api::{CopyRequest, FILES_PROTOCOL},
-    domain::{AttemptId, RequestId},
     error::{Error, Result},
     host,
 };

@@ -1,5 +1,6 @@
 use std::{fmt::Display, str::FromStr, sync::Arc};
 
+use cell_model::{Category, ClusterId, NodeId};
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
     DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
@@ -14,11 +15,7 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 use x509_parser::extensions::GeneralName;
 
 use super::{CERT_SECONDS, Certificate, Endpoint, Identity, Info, MemberInfo, PeerDigest, Role};
-use crate::{
-    domain::{ClusterId, NodeId},
-    error::Category,
-    versions,
-};
+use crate::versions;
 
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 

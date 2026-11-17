@@ -3,11 +3,11 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
+use cell_model::IdempotentRequest;
 
 use super::{ApiState, Error, control::networks as control};
 use crate::{
     client::route,
-    domain::IdempotentRequest,
     error::Result,
     private_network::{ConnectRequest, CreateRequest, Inspection, Network, Route},
 };

@@ -8,12 +8,12 @@ use std::{
     time::Duration,
 };
 
+use cell_model::{AttemptId, ProcessIdentity, VolumeId};
 use serde::{Deserialize, Serialize};
 
 use super::{Filesystem, Volume, VolumeSpec, check_backend, directory};
 use crate::{
     disk::{Disk, DiskClaims},
-    domain::{AttemptId, ProcessIdentity, VolumeId},
     error::{Error, Result},
     fault, host, reason,
     runtime::RuntimeMode,
