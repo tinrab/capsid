@@ -16,6 +16,7 @@ use crate::{
     pruning, pull,
     runs::RunResponse,
     store::{ControllerStore, NewInstance},
+    testing,
 };
 
 #[expect(
@@ -50,12 +51,11 @@ fn dispatch<R: Request>(
 }
 
 #[test]
-fn test_creation_retry_does_not_require_artifacts_to_still_exist()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let paths = crate::testing::driver_paths();
-    let mut worker = crate::testing::worker(&root)?;
+    let paths = testing::driver_paths();
+    let mut worker = testing::worker(&root)?;
     let mut images = Images::open(
         root.clone(),
         None,

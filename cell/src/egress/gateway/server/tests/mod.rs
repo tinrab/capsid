@@ -1,15 +1,13 @@
 mod lifecycle;
 
-use std::error::Error as StdError;
-
 use tokio::io::AsyncReadExt as _;
 
 use super::*;
-use crate::{domain::EgressGrantId, egress::gateway::authority_error, store::StoreError};
+use crate::{domain::EgressGrantId, egress::gateway::authority_error, store::StoreError, testing};
 
 #[test]
 fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transport_hops()
--> Result<(), Box<dyn StdError>> {
+-> testing::Result {
     for (error, category, code) in [
         (
             StoreError::QuotaExceeded("restricted budget exhausted"),
@@ -53,7 +51,7 @@ fn test_missing_authority_socket_is_unavailable_while_a_missing_grant_keeps_its_
 
 #[tokio::test]
 async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailable()
--> Result<(), Box<dyn StdError>> {
+-> testing::Result {
     use crate::egress::{
         gateway::Authorized,
         grants::{Reservation, Response},
@@ -154,7 +152,7 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
 
 #[tokio::test]
 async fn test_tunnel_half_close_cannot_hold_the_other_direction_open_indefinitely()
--> Result<(), Box<dyn StdError>> {
+-> testing::Result {
     let (guest, mut client) = tokio::io::duplex(128);
     let (upstream, mut application) = tokio::io::duplex(128);
     let forwarding = relay(guest, upstream);
