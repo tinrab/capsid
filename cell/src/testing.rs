@@ -15,13 +15,13 @@ use cell_model::{
     time::{BootTime, UnixMillis},
 };
 use cell_protocol::ContentDigest;
+use cell_vmm::{Drivers, Firecracker};
 
 use crate::{
     controller::Core,
     management::{self, Disposal},
     preparation::{self, BuilderConcurrency},
     pruning, pull,
-    runtime::{Drivers, Firecracker},
     storage::ArtifactCache,
     store::{ControllerStore, StoreError, WorkerJournal},
     worker::{Worker, WorkerConfig},

@@ -127,6 +127,7 @@ Keep responsibilities in the existing workspace packages:
 | `cell-client`    | The daemon API client over the Unix socket or SSH; the CLI talks to the daemon only through it.                                 |
 | `cell-host`      | Host primitives below `cell`: durable files, the state layout, processes, deadlines, diagnostics, and stream relays.            |
 | `cell-egress`    | Egress access policies, grants, the egress gateway, and its DNS resolver; the store and controllers in `cell` keep the records. |
+| `cell-vmm`       | Instance runtimes: Firecracker commands and snapshots, the Docker engine, guest channels, drivers, and boot artifacts.          |
 | `cell`           | Host control API, persistence, reconciliation, workers, supervision, storage, networking, and cluster coordination.             |
 | `cell-model`     | Instance specs, lifecycle types, API types and routes, time types, error categories, and their validation.                      |
 | `cell-protocol`  | Bounded, versioned messages shared by the host and guests, typed IDs, content digests, and base64 byte fields.                  |

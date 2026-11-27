@@ -9,12 +9,10 @@ use cell_model::{
     AttemptId, Instance, InstanceId, ServiceId,
     private_network::{Attachment, Network},
 };
+use cell_vmm::{Channel, Purpose};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    error::{Error, Result},
-    runtime::{Channel, Purpose},
-};
+use crate::error::{Error, Result};
 
 pub(crate) fn active(instance: &Instance) -> bool {
     use cell_model::{DesiredState, ObservedState, StartupStage};

@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(crate) enum CopyOpening {
+pub enum CopyOpening {
     Ready(UnixStream),
 
     Answered(copy::Response),
@@ -21,7 +21,7 @@ pub(crate) enum CopyOpening {
 
 impl Channel {
     // Attaches to a running command's session; output bytes follow at once.
-    pub(crate) async fn attach_session(
+    pub async fn attach_session(
         &self,
         attempt: AttemptId,
         exec_id: String,
@@ -47,7 +47,7 @@ impl Channel {
 
     // Opens a copy. A completed copy is acknowledged here, so a later retry
     // of the same request finds no receipt left to deliver.
-    pub(crate) async fn open_copy(
+    pub async fn open_copy(
         &self,
         attempt: AttemptId,
         request_id: RequestId,
@@ -89,7 +89,7 @@ impl Channel {
     }
 }
 
-pub(crate) fn attached(event: Event) -> Result<()> {
+pub fn attached(event: Event) -> Result<()> {
     match event {
         Event::Attached => Ok(()),
         Event::Error { message } => Err(Error::internal(message)),

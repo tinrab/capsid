@@ -6,10 +6,10 @@ use cell_model::{
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota},
 };
+use cell_vmm::Channel;
 
 use super::*;
 use crate::{
-    runtime::Channel,
     store::NewInstance,
     testing::{Result, valid_name},
     workspace::STORAGE_TARGET,

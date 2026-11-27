@@ -326,7 +326,7 @@ async fn connect(endpoint: &Endpoint, port: NonZeroU16) -> Result<tokio::net::Un
     let Upstream::Local(channel) = &endpoint.upstream else {
         return Err(Error::unsupported("HTTP activation is local only"));
     };
-    channel.connect_forwarding(endpoint.attempt, port).await
+    Ok(channel.connect_forwarding(endpoint.attempt, port).await?)
 }
 
 async fn forward(

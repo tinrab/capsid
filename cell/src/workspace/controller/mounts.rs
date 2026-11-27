@@ -9,6 +9,7 @@ use cell_protocol::{
     GuestAction, GuestResult,
     workspace::{self, MountStatus},
 };
+use cell_vmm::Channel;
 use tokio::sync::oneshot;
 
 use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
@@ -19,7 +20,6 @@ use crate::{
     error::{Error, Result},
     fault,
     node::Capability,
-    runtime::Channel,
     store::ControllerStore,
     workspace::{client_ready, storage},
 };

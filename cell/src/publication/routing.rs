@@ -12,11 +12,9 @@ use cell_model::{
     AttemptId, NodeId, PublishedPort, WorkloadId, publication::PublicationTarget,
     workload::MAX_REPLICAS,
 };
+use cell_vmm::Channel;
 
-use crate::{
-    error::{Error, Result},
-    runtime::Channel,
-};
+use crate::error::{Error, Result};
 
 pub(crate) const MAX_ROUTED_ATTEMPTS: usize = MAX_REPLICAS as usize;
 

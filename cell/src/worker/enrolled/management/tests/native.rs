@@ -15,6 +15,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_protocol::ContentDigest;
+use cell_vmm::{Channel, Drivers, Firecracker};
 
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,
@@ -25,7 +26,6 @@ use crate::{
     execution::Delivery,
     image::PreparedImage,
     node::Capability,
-    runtime::{Channel, Drivers, Firecracker},
     store::{ControllerStore, NewInstance, StoreError},
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     testing::Result,

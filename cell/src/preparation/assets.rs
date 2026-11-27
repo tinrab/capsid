@@ -1,11 +1,12 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use cell_protocol::ContentDigest;
+use cell_vmm::Artifact;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    image::{self, Artifact},
+    image,
 };
 
 const MAX_ASSET_BYTES: u64 = 512 * 1024 * 1024;

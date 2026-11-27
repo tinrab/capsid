@@ -19,6 +19,7 @@ sha2.workspace = true
 cell-protocol.workspace = true
 cell-client.workspace = true
 cell-egress.workspace = true
+cell-vmm.workspace = true
 cell-files.workspace = true
 cell-host.workspace = true
 cell-image.workspace = true
@@ -48,7 +49,6 @@ tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 futures-util.workspace = true
 tar.workspace = true
 tempfile.workspace = true
-bollard.workspace = true
 cell-p2p.workspace = true
 aws-lc-rs.workspace = true
 zeroize.workspace = true

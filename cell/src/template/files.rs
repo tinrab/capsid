@@ -20,7 +20,7 @@ use crate::{
     disk::{Disk, DiskLease},
     error::{Error, Result},
     fault,
-    image::{self, PreparedImage},
+    image::PreparedImage,
     storage::ArtifactCache,
     store::ControllerStore,
     versions,
@@ -93,7 +93,7 @@ impl Drop for Lock {
     }
 }
 
-fn artifact(image: &image::Artifact) -> Result<Artifact> {
+fn artifact(image: &cell_vmm::Artifact) -> Result<Artifact> {
     Ok(Artifact {
         size_bytes: open_file(&image.path)?.metadata()?.len(),
         digest: image.digest.clone(),

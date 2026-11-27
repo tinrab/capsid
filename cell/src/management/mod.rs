@@ -15,6 +15,7 @@ use cell_model::{
     AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
     RuntimeMode, time::UnixMillis,
 };
+use cell_vmm::{Channel, Drivers, ManagementRuntime, Purpose};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -22,10 +23,8 @@ use crate::{
     disk::{Disk, DiskLease},
     error::{Error, Result},
     fault,
-    image::ManagementRuntime,
     management::remote::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
     recovery,
-    runtime::{Channel, Drivers, Purpose},
     supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
     versions,
     worker::{

@@ -2,10 +2,10 @@ use cell_model::{
     RequestId, WorkspaceGrantId,
     workspace::{Access, AttachRequest},
 };
+use cell_vmm::Channel;
 
 use super::*;
 use crate::{
-    runtime::Channel,
     store::NewInstance,
     testing::{Result, valid_name},
     workspace::controller::tests::fixture as workspace_fixture,

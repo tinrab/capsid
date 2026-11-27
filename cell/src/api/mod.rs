@@ -47,7 +47,6 @@ use crate::{
     controller::{self, Request},
     error::{Error, Result},
     ledger::Commits,
-    runtime,
     storage::ArtifactCache,
 };
 
@@ -72,7 +71,7 @@ pub struct Health {
 }
 
 pub(crate) struct GuestEndpoint {
-    pub(crate) channel: runtime::Channel,
+    pub(crate) channel: cell_vmm::Channel,
 
     pub(crate) attempt: AttemptId,
 }

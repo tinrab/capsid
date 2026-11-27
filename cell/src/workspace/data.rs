@@ -7,6 +7,7 @@ use cell_model::{
     workspace::{self, DetachMode, Grant, Intent, MountState},
 };
 use cell_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
+use cell_vmm::Channel;
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
     body::Bytes,
@@ -21,7 +22,6 @@ use crate::{
     cluster,
     error::{Error, Result},
     node::Capability,
-    runtime::Channel,
     store::ControllerStore,
 };
 

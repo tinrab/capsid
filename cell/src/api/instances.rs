@@ -14,6 +14,7 @@ use cell_model::{
         FILES_PROTOCOL, InstanceRequest, RunRequest, VERSION, route,
     },
 };
+use cell_vmm::label;
 use serde::Deserialize;
 
 use super::{
@@ -28,7 +29,6 @@ use crate::{
     logs::{self, LogStream},
     publication::routing::MAX_ROUTED_ATTEMPTS,
     runs::{RunIntent, RunResponse},
-    runtime::label,
     worker::HISTORY_CAPACITY,
 };
 

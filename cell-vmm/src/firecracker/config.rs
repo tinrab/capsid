@@ -10,7 +10,7 @@ const KERNEL_ARGUMENTS: &str = "console=ttyS0 reboot=k panic=1 pci=off root=/dev
 
 #[derive(Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) struct VmConfig {
+pub struct VmConfig {
     boot_source: BootSource,
     machine_config: MachineConfig,
     drives: Vec<Drive>,
@@ -32,7 +32,7 @@ struct MachineConfig {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Drive {
+pub struct Drive {
     drive_id: String,
     path_on_host: String,
     is_root_device: bool,
@@ -61,7 +61,7 @@ struct NetworkInterface {
 }
 
 impl Drive {
-    pub(crate) fn root(id: &str, path: String) -> Self {
+    pub fn root(id: &str, path: String) -> Self {
         Self {
             drive_id: id.to_owned(),
             path_on_host: path,
@@ -71,7 +71,7 @@ impl Drive {
         }
     }
 
-    pub(crate) fn read_only(id: &str, path: String) -> Self {
+    pub fn read_only(id: &str, path: String) -> Self {
         Self {
             drive_id: id.to_owned(),
             path_on_host: path,
@@ -81,11 +81,11 @@ impl Drive {
         }
     }
 
-    pub(crate) fn writable(id: &str, path: String) -> Self {
+    pub fn writable(id: &str, path: String) -> Self {
         Self::cached(id, path, false)
     }
 
-    pub(crate) fn cached(id: &str, path: String, read_only: bool) -> Self {
+    pub fn cached(id: &str, path: String, read_only: bool) -> Self {
         Self {
             drive_id: id.to_owned(),
             path_on_host: path,
@@ -97,7 +97,7 @@ impl Drive {
 }
 
 impl VmConfig {
-    pub(crate) fn create(
+    pub fn create(
         kernel: String,
         boot_argument: &str,
         vcpus: u64,
@@ -122,7 +122,7 @@ impl VmConfig {
         }
     }
 
-    pub(crate) fn drive(mut self, drive: Drive) -> Self {
+    pub fn drive(mut self, drive: Drive) -> Self {
         self.drives.push(drive);
         self
     }
@@ -136,7 +136,7 @@ impl VmConfig {
         self
     }
 
-    pub(crate) fn write(&self, path: &Path) -> Result<()> {
+    pub fn write(&self, path: &Path) -> Result<()> {
         cell_host::atomic_json(path, self)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o444))?;
         Ok(())

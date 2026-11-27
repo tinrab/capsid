@@ -8,8 +8,8 @@ use cell_protocol::boot::Network;
 
 use super::{Docker, INSTANCE_LABEL, ROOT_LABEL, driver_version, spec};
 use crate::{
-    runtime::{DiskSource, LaunchSpec, Purpose, RuntimeConfig},
-    testing::{Result, valid_name},
+    DiskSource, LaunchSpec, Purpose, RuntimeConfig,
+    testing::{self, Result, valid_name},
 };
 
 fn instance_spec() -> InstanceSpec {
@@ -27,7 +27,7 @@ fn instance_spec() -> InstanceSpec {
         egress: Default::default(),
         published_ports: Vec::new(),
         name: valid_name("web"),
-        image: crate::testing::image_id('0'),
+        image: testing::image_id('0'),
         argv: vec!["/bin/server".to_owned(), "/host/secret".to_owned()],
         environment: [("HOST_PATH".to_owned(), "/etc/shadow".to_owned())].into(),
         process: Default::default(),

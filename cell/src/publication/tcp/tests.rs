@@ -16,11 +16,11 @@ use cell_protocol::{
     write_frame,
 };
 use cell_relay::StopFlag;
+use cell_vmm::Channel;
 
 use super::*;
 use crate::{
     publication::routing::MAX_ROUTED_ATTEMPTS,
-    runtime::Channel,
     testing::{self, Result},
 };
 

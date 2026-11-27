@@ -13,10 +13,11 @@ use std::{
 };
 
 use cell_protocol::ErrorReport;
+use cell_vmm::docker::Engine;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::{image::FIRECRACKER_VERSION, runtime::docker::Engine, versions};
+use crate::{image::FIRECRACKER_VERSION, versions};
 
 #[derive(Debug)]
 pub struct DoctorOptions {

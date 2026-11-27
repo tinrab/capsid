@@ -33,11 +33,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio_util::io::ReaderStream;
 
-use crate::{
-    error::{Error, Result},
-    image::ContainerImage,
-    runtime::{self, DiskSource, Exit, LaunchSpec},
-};
+use crate::{DiskSource, Error, Exit, LaunchSpec, Result, boot_config};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const AGENT: &str = "/.cell/agent";
@@ -73,6 +69,12 @@ pub struct Docker {
     pub gpus: Vec<String>,
 }
 
+pub struct ContainerImage {
+    pub manifest: ContentDigest,
+
+    pub archive: PathBuf,
+}
+
 pub(crate) fn channel_directory(state: &Path, instance: InstanceId) -> PathBuf {
     state
         .join("instances")
@@ -85,12 +87,12 @@ fn container_name(instance: InstanceId) -> String {
 }
 
 #[derive(Clone)]
-pub(crate) struct Engine {
+pub struct Engine {
     client: Client,
 }
 
 impl Engine {
-    pub(crate) fn connect(socket: &Path) -> Result<Self> {
+    pub fn connect(socket: &Path) -> Result<Self> {
         let socket = socket.to_string_lossy().into_owned();
         let client = block_on(async move {
             Ok(Client::connect_with_unix(
@@ -110,7 +112,7 @@ impl Engine {
         block_on(exchange(self.client.clone()))
     }
 
-    pub(crate) fn prepare(
+    pub fn prepare(
         &self,
         state: &Path,
         launch: &LaunchSpec<'_>,
@@ -128,7 +130,7 @@ impl Engine {
 
         cell_host::atomic_json(
             &channel.join(BOOT_FILE),
-            &runtime::boot_config(launch, Platform::Container)?,
+            &boot_config(launch, Platform::Container)?,
         )?;
         let reference = image.manifest.to_string();
         let name = container_name(launch.instance);
@@ -204,7 +206,7 @@ impl Engine {
     }
 }
 
-pub(crate) fn spec(
+pub fn spec(
     state: &Path,
     launch: &LaunchSpec<'_>,
     docker: &Docker,
@@ -288,7 +290,7 @@ pub(crate) fn spec(
 }
 
 impl Engine {
-    pub(crate) fn start(&self, instance: InstanceId) -> Result<Container> {
+    pub fn start(&self, instance: InstanceId) -> Result<Container> {
         let name = container_name(instance);
         let pid = self.call(move |client| async move {
             client.start_container(&name, None).await?;
@@ -304,12 +306,12 @@ impl Engine {
         })
     }
 
-    pub(crate) fn exists(&self, instance: InstanceId) -> Result<bool> {
+    pub fn exists(&self, instance: InstanceId) -> Result<bool> {
         let name = container_name(instance);
         self.call(move |client| async move { Ok(inspect(&client, &name).await?.is_some()) })
     }
 
-    pub(crate) fn kill(&self, instance: InstanceId) -> Result<()> {
+    pub fn kill(&self, instance: InstanceId) -> Result<()> {
         Container {
             engine: self.clone(),
             name: container_name(instance),
@@ -318,7 +320,7 @@ impl Engine {
         .kill()
     }
 
-    pub(crate) fn remove(&self, instance: InstanceId) -> Result<()> {
+    pub fn remove(&self, instance: InstanceId) -> Result<()> {
         let name = container_name(instance);
         self.call(move |client| async move {
             match client
@@ -339,7 +341,7 @@ impl Engine {
         })
     }
 
-    pub(crate) fn gpus(&self) -> Result<Vec<String>> {
+    pub fn gpus(&self) -> Result<Vec<String>> {
         self.call(|client| async move {
             let info = client.info().await?;
             let mut gpus: Vec<_> = info
@@ -392,7 +394,7 @@ async fn assigned_gpus(client: &Client, owner: &str) -> Result<Vec<String>> {
 }
 
 impl Engine {
-    pub(crate) fn instances(&self, state: &Path) -> Result<Vec<InstanceId>> {
+    pub fn instances(&self, state: &Path) -> Result<Vec<InstanceId>> {
         let owner = format!("{ROOT_LABEL}={}", state.to_string_lossy());
         self.call(move |client| async move {
             let containers = client
@@ -437,7 +439,7 @@ async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest)
 }
 
 impl Engine {
-    pub(crate) fn gvisor_arguments(&self, runtime: &str, gpu: bool) -> Result<String> {
+    pub fn gvisor_arguments(&self, runtime: &str, gpu: bool) -> Result<String> {
         let runtime = runtime.to_owned();
         let host_driver = if gpu { Some(nvidia_driver()?) } else { None };
         self.call(move |client| async move {
@@ -474,7 +476,7 @@ impl Engine {
         })
     }
 
-    pub(crate) fn describe(&self) -> Result<String> {
+    pub fn describe(&self) -> Result<String> {
         self.call(|client| async move {
             let version = client.version().await?;
             let info = client.info().await?;
@@ -502,7 +504,7 @@ impl Engine {
         })
     }
 
-    pub(crate) fn collect_images(&self, state: &Path) -> Result<()> {
+    pub fn collect_images(&self, state: &Path) -> Result<()> {
         let directory = forgotten_images(state);
         let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
             return Ok(());
@@ -536,7 +538,7 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn create_volume(&self, state: &Path, id: VolumeId) -> Result<()> {
+    pub fn create_volume(&self, state: &Path, id: VolumeId) -> Result<()> {
         let options = VolumeCreateRequest {
             name: Some(volume_name(id)),
             labels: Some(HashMap::from([
@@ -551,7 +553,7 @@ impl Engine {
         })
     }
 
-    pub(crate) fn remove_volume(&self, id: VolumeId) -> Result<bool> {
+    pub fn remove_volume(&self, id: VolumeId) -> Result<bool> {
         let name = volume_name(id);
         self.call(move |client| async move {
             match client
@@ -566,7 +568,7 @@ impl Engine {
         })
     }
 
-    pub(crate) fn volume_exists(&self, id: VolumeId) -> Result<bool> {
+    pub fn volume_exists(&self, id: VolumeId) -> Result<bool> {
         let name = volume_name(id);
         self.call(move |client| async move {
             match client.inspect_volume(&name).await {
@@ -607,11 +609,7 @@ fn forgotten_images(state: &Path) -> PathBuf {
     state.join("docker-images")
 }
 
-pub(crate) fn forget_image(
-    state: &Path,
-    id: &ContentDigest,
-    manifest: &ContentDigest,
-) -> Result<()> {
+pub fn forget_image(state: &Path, id: &ContentDigest, manifest: &ContentDigest) -> Result<()> {
     let directory = forgotten_images(state);
     cell_host::private_directory(&directory)?;
     Ok(fs::write(directory.join(id.hex()), manifest.to_string())?)
@@ -621,18 +619,18 @@ fn volume_name(id: VolumeId) -> String {
     format!("cell-volume-{id}")
 }
 
-pub(crate) struct Container {
+pub struct Container {
     engine: Engine,
     name: String,
     pid: u32,
 }
 
 impl Container {
-    pub(crate) fn id(&self) -> u32 {
+    pub fn id(&self) -> u32 {
         self.pid
     }
 
-    pub(crate) fn try_wait(&mut self) -> Result<Option<Exit>> {
+    pub fn try_wait(&mut self) -> Result<Option<Exit>> {
         let name = self.name.clone();
         let state = self
             .engine
@@ -644,7 +642,7 @@ impl Container {
         })
     }
 
-    pub(crate) fn kill(&mut self) -> Result<()> {
+    pub fn kill(&mut self) -> Result<()> {
         let name = self.name.clone();
         self.engine.call(move |client| async move {
             match client
@@ -663,7 +661,7 @@ impl Container {
         })
     }
 
-    pub(crate) fn wait(&mut self) -> Result<Exit> {
+    pub fn wait(&mut self) -> Result<Exit> {
         cell_host::poll_until(TIMEOUT, POLL, || self.try_wait())?
             .ok_or_else(|| Error::timed_out("container exit timed out"))
     }

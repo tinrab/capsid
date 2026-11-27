@@ -12,6 +12,7 @@ use cell_model::{
     Category, ObservedState, Runtime, RuntimeMode, VolumeId,
     volume::{State, Volume},
 };
+use cell_vmm::Drivers;
 
 use super::{
     check_backend, directory,
@@ -23,7 +24,6 @@ use crate::{
     error::{Error, Result},
     fault,
     internal::{Invocation, Task},
-    runtime::Drivers,
     store::{ControllerStore, WorkerJournal},
     worker::admission::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},
 };

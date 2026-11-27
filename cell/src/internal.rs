@@ -235,7 +235,7 @@ impl Invocation {
     }
 }
 
-pub(crate) fn executable() -> io::Result<PathBuf> {
+pub fn executable() -> io::Result<PathBuf> {
     fs::read_link(SELF_EXECUTABLE)
 }
 

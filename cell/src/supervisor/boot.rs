@@ -17,6 +17,11 @@ use cell_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
 };
 use cell_protocol::ErrorReport;
+use cell_vmm::{
+    BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
+    docker::Engine,
+    firecracker::{self, VmmFiles},
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -34,11 +39,6 @@ use crate::{
     logs::LogStream,
     netns::{NetworkLease, NetworkPlan, Uplink},
     publication::TcpPorts,
-    runtime::{
-        self, BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
-        docker::Engine,
-        firecracker::{self, VmmFiles},
-    },
     secrets::{self, LaunchEnvironment},
     template::files,
     versions, volume,
@@ -354,7 +354,7 @@ impl Attempt<'_> {
         });
         startup::record(self.directory, self.id(), startup::Boundary::FilesReady)?;
         self.status.write()?;
-        let root = runtime::directory(self.state, &self.config.launch());
+        let root = cell_vmm::directory(self.state, &self.config.launch());
         let mut network = match self.start_network() {
             Ok(network) => network,
             Err(error) => {
@@ -406,8 +406,9 @@ impl Attempt<'_> {
             },
             RuntimeConfig::Docker(settings) => {
                 let image = image::container_image(self.state, &self.config.spec.image)?;
-                self.engine()?
-                    .prepare(self.state, &self.config.launch(), settings, &image)
+                Ok(self
+                    .engine()?
+                    .prepare(self.state, &self.config.launch(), settings, &image)?)
             }
         }
     }
@@ -424,7 +425,7 @@ impl Attempt<'_> {
 
         let disk = private.join("private.ext4");
         self.ensure_private_disk(claims, &private, &disk)?;
-        firecracker::configure(&launch, &files, &root, &disk)
+        Ok(firecracker::configure(&launch, &files, &root, &disk)?)
     }
 
     fn ensure_private_disk(

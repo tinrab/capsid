@@ -9,15 +9,16 @@ use cell::{
     cluster::{self, connectivity::Connectivity},
     daemon::{self, Host},
     error::{Error, Result},
+    internal,
     netns::{DEFAULT_DNS_UPSTREAM, NetworkOptions},
     preparation::{self, BuilderConcurrency},
     pull,
-    runtime::{Docker, Drivers},
 };
 use cell_model::{
     Isolation, RuntimeMode,
     cluster::{Endpoint, Labels},
 };
+use cell_vmm::{Docker, Drivers};
 use clap::Args;
 
 use crate::{
@@ -137,7 +138,7 @@ impl RuntimeArgs {
             host: Host {
                 root,
                 mode: RuntimeMode::selected(self.diagnostic_unjailed),
-                drivers: Drivers::discover(bundled.as_deref(), docker)?,
+                drivers: Drivers::discover(internal::executable()?, bundled.as_deref(), docker)?,
                 network: NetworkOptions {
                     dns_upstream: self.dns_upstream,
                     protected_addresses: self.egress_deny,

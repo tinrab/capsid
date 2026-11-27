@@ -7,10 +7,10 @@ use cell_protocol::{
     ports::WORKSPACE_CONTROL,
     workspace::{StorageRequest, StorageResponse},
 };
+use cell_vmm::Channel;
 
 use crate::{
     error::{Error, Result},
-    runtime::Channel,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
 };
 

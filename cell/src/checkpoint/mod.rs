@@ -17,13 +17,13 @@ use cell_model::{
     checkpoint::{Artifact, Compatibility, Manifest},
 };
 use cell_protocol::{ContentDigest, Hasher};
+use cell_vmm::Purpose;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     error::{Error, Result},
     image::PreparedImage,
-    runtime::Purpose,
     supervisor::SupervisorConfig,
     versions,
 };

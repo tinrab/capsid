@@ -1,7 +1,11 @@
+mod artifact;
 mod channel;
 pub mod docker;
 mod drivers;
+mod error;
 pub mod firecracker;
+#[cfg(test)]
+mod testing;
 
 use std::{
     fmt,
@@ -9,24 +13,19 @@ use std::{
     process::{Child, ExitStatus},
 };
 
+pub use artifact::{Artifact, ArtifactError, ManagementRuntime};
 use cell_model::{AttemptId, EgressPolicy, InstanceId, InstanceSpec, RuntimeMode};
 use cell_protocol::boot::{self, BootConfig, Network, Platform};
-pub use channel::Channel;
-pub(crate) use channel::{CopyOpening, DeadlineStream, attached, label};
-pub use docker::Docker;
-pub(crate) use drivers::DockerDriver;
-pub use drivers::Drivers;
+pub use channel::{Channel, CopyOpening, DeadlineStream, attached, label};
+pub use docker::{ContainerImage, Docker};
+pub use drivers::{DockerDriver, Drivers};
+pub use error::{Error, Result};
 pub use firecracker::Firecracker;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    error::{Error, Result},
-    image::{Artifact, ManagementRuntime},
-};
-
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum Purpose {
+pub enum Purpose {
     #[default]
     Application,
 
@@ -38,7 +37,7 @@ pub(crate) enum Purpose {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DiskSource {
+pub enum DiskSource {
     Empty,
 
     Template,
@@ -49,7 +48,7 @@ pub(crate) enum DiskSource {
 }
 
 // Host files a VM attempt boots from, resolved by its supervisor.
-pub(crate) struct BootFiles {
+pub struct BootFiles {
     pub kernel: Artifact,
 
     pub runtime: Artifact,
@@ -62,24 +61,24 @@ pub(crate) struct BootFiles {
 
 // What a runtime reads to prepare and start one attempt.
 pub struct LaunchSpec<'a> {
-    pub(crate) instance: InstanceId,
+    pub instance: InstanceId,
 
-    pub(crate) attempt: AttemptId,
+    pub attempt: AttemptId,
 
-    pub(crate) mode: RuntimeMode,
+    pub mode: RuntimeMode,
 
-    pub(crate) spec: &'a InstanceSpec,
+    pub spec: &'a InstanceSpec,
 
-    pub(crate) runtime: &'a RuntimeConfig,
+    pub runtime: &'a RuntimeConfig,
 
-    pub(crate) purpose: &'a Purpose,
+    pub purpose: &'a Purpose,
 
-    pub(crate) network: Network,
+    pub network: Network,
 
-    pub(crate) disk: DiskSource,
+    pub disk: DiskSource,
 }
 
-pub(crate) fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
+pub fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
     match launch.runtime {
         RuntimeConfig::Firecracker(_) => firecracker::directory(state, launch),
         RuntimeConfig::Docker(_) => docker::channel_directory(state, launch.instance),
@@ -95,7 +94,7 @@ pub enum RuntimeConfig {
 }
 
 impl RuntimeConfig {
-    pub(crate) fn firecracker(&self) -> Result<&Firecracker> {
+    pub fn firecracker(&self) -> Result<&Firecracker> {
         match self {
             Self::Firecracker(firecracker) => Ok(firecracker),
             Self::Docker(_) => Err(Error::unsupported(
@@ -106,34 +105,34 @@ impl RuntimeConfig {
 }
 
 #[derive(Debug)]
-pub(crate) enum Process {
+pub enum Process {
     Child(Child),
     Container(docker::Container),
 }
 
 impl Process {
-    pub(crate) fn id(&self) -> u32 {
+    pub fn id(&self) -> u32 {
         match self {
             Self::Child(child) => child.id(),
             Self::Container(container) => container.id(),
         }
     }
 
-    pub(crate) fn try_wait(&mut self) -> Result<Option<Exit>> {
+    pub fn try_wait(&mut self) -> Result<Option<Exit>> {
         match self {
             Self::Child(child) => Ok(child.try_wait()?.map(Exit::from)),
             Self::Container(container) => container.try_wait(),
         }
     }
 
-    pub(crate) fn kill(&mut self) -> Result<()> {
+    pub fn kill(&mut self) -> Result<()> {
         match self {
             Self::Child(child) => Ok(child.kill()?),
             Self::Container(container) => container.kill(),
         }
     }
 
-    pub(crate) fn wait(&mut self) -> Result<Exit> {
+    pub fn wait(&mut self) -> Result<Exit> {
         match self {
             Self::Child(child) => Ok(child.wait()?.into()),
             Self::Container(container) => container.wait(),
@@ -142,13 +141,13 @@ impl Process {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Exit {
+pub struct Exit {
     code: Option<i32>,
     description: String,
 }
 
 impl Exit {
-    pub(crate) fn code(code: Option<i32>) -> Self {
+    pub fn code(code: Option<i32>) -> Self {
         Self {
             description: code.map_or_else(
                 || "exit status unknown".to_owned(),
@@ -158,7 +157,7 @@ impl Exit {
         }
     }
 
-    pub(crate) fn exit_code(&self) -> Option<i32> {
+    pub fn exit_code(&self) -> Option<i32> {
         self.code
     }
 }
@@ -199,7 +198,7 @@ pub(crate) fn boot_config(launch: &LaunchSpec<'_>, platform: Platform) -> Result
     Ok(boot)
 }
 
-pub(crate) fn guest_network(egress: EgressPolicy, private: bool) -> Network {
+pub fn guest_network(egress: EgressPolicy, private: bool) -> Network {
     if egress != EgressPolicy::None {
         Network::Egress
     } else if private {

@@ -18,41 +18,38 @@ use cell_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
-pub(crate) use streams::{CopyOpening, attached};
+pub use streams::{CopyOpening, attached};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::{
-    error::{Error, Result},
-    runtime::{self, LaunchSpec, RuntimeConfig},
-};
+use crate::{Error, LaunchSpec, Result, RuntimeConfig, directory};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 // Request IDs the host uses for its own guest requests.
-pub(crate) mod label {
-    pub(crate) const MANAGEMENT_STOP: &str = "management-stop";
+pub mod label {
+    pub const MANAGEMENT_STOP: &str = "management-stop";
 
-    pub(crate) const MANAGEMENT_HELLO: &str = "management-hello";
+    pub const MANAGEMENT_HELLO: &str = "management-hello";
 
-    pub(crate) const MANAGEMENT_ENABLE: &str = "management-enable";
+    pub const MANAGEMENT_ENABLE: &str = "management-enable";
 
-    pub(crate) const STOP: &str = "stop";
+    pub const STOP: &str = "stop";
 
-    pub(crate) const STATUS: &str = "status";
+    pub const STATUS: &str = "status";
 
-    pub(crate) const WORKSPACE_CAPABILITIES: &str = "workspace-capabilities";
+    pub const WORKSPACE_CAPABILITIES: &str = "workspace-capabilities";
 
-    pub(crate) const MAIN_LAUNCH: &str = "main-launch";
+    pub const MAIN_LAUNCH: &str = "main-launch";
 
-    pub(crate) const LOGS: &str = "logs";
+    pub const LOGS: &str = "logs";
 
-    pub(crate) const EXIT_ACK: &str = "exit-ack";
+    pub const EXIT_ACK: &str = "exit-ack";
 
-    pub(crate) const VOLUME_MOUNTS: &str = "volume-mounts";
+    pub const VOLUME_MOUNTS: &str = "volume-mounts";
 
-    pub(crate) const CHECKPOINT_BARRIER: &str = "checkpoint-barrier";
+    pub const CHECKPOINT_BARRIER: &str = "checkpoint-barrier";
 
-    pub(crate) const EXEC_STATUS: &str = "exec-status";
+    pub const EXEC_STATUS: &str = "exec-status";
 }
 
 const MAX_SOCKET_PATH: usize = 108;
@@ -69,20 +66,20 @@ pub enum Channel {
 
 impl Channel {
     pub fn of(state: &Path, launch: &LaunchSpec<'_>) -> Self {
-        let directory = runtime::directory(state, launch);
+        let directory = directory(state, launch);
         match launch.runtime {
             RuntimeConfig::Firecracker(_) => Self::in_directory(&directory),
             RuntimeConfig::Docker(_) => Self::Unix { directory },
         }
     }
 
-    pub(crate) fn in_directory(directory: &Path) -> Self {
+    pub fn in_directory(directory: &Path) -> Self {
         Self::Vsock {
             socket: directory.join("vsock.sock"),
         }
     }
 
-    pub(crate) fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         let longest = match self {
             Self::Vsock { .. } => self.listener(u32::from(u16::MAX)),
             Self::Unix { directory } => guest_socket(directory, u32::from(u16::MAX)),
@@ -99,7 +96,7 @@ impl Channel {
         Ok(())
     }
 
-    pub(crate) fn listener(&self, port: u32) -> PathBuf {
+    pub fn listener(&self, port: u32) -> PathBuf {
         match self {
             Self::Vsock { socket } => {
                 let mut path = socket.clone().into_os_string();
@@ -110,7 +107,7 @@ impl Channel {
         }
     }
 
-    pub(crate) fn connect(&self, port: u32, timeout: Duration) -> io::Result<DeadlineStream> {
+    pub fn connect(&self, port: u32, timeout: Duration) -> io::Result<DeadlineStream> {
         if timeout.is_zero() {
             return Err(Error::timed_out("guest request deadline expired").into());
         }
@@ -179,7 +176,7 @@ impl Channel {
 
     // Opens the guest's forwarding port for `port` and completes the handshake;
     // payload bytes may follow at once.
-    pub(crate) async fn connect_forwarding(
+    pub async fn connect_forwarding(
         &self,
         attempt: AttemptId,
         port: NonZeroU16,
@@ -252,28 +249,28 @@ fn oversized_acknowledgement() -> io::Error {
     Error::invalid("oversized vsock acknowledgement").into()
 }
 
-pub(crate) struct DeadlineStream {
+pub struct DeadlineStream {
     stream: UnixStream,
     deadline: Instant,
 }
 
 impl DeadlineStream {
-    pub(crate) fn try_clone(&self) -> Result<Self> {
+    pub fn try_clone(&self) -> Result<Self> {
         Ok(Self {
             stream: self.stream.try_clone()?,
             deadline: self.deadline,
         })
     }
 
-    pub(crate) fn shutdown(&self, direction: Shutdown) -> io::Result<()> {
+    pub fn shutdown(&self, direction: Shutdown) -> io::Result<()> {
         self.stream.shutdown(direction)
     }
 
-    pub(crate) fn into_socket(self) -> Socket {
+    pub fn into_socket(self) -> Socket {
         OwnedFd::from(self.stream).into()
     }
 
-    pub(crate) fn set_deadline(&mut self, deadline: Instant) {
+    pub fn set_deadline(&mut self, deadline: Instant) {
         self.deadline = deadline;
     }
 

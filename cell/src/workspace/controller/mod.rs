@@ -17,6 +17,7 @@ use cell_protocol::{
     VERSION,
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
 };
+use cell_vmm::Channel;
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 use crate::{
@@ -26,7 +27,6 @@ use crate::{
     error::{Error, Result},
     fault,
     node::Capability,
-    runtime::Channel,
     store::ControllerStore,
 };
 

@@ -11,6 +11,7 @@ use std::{
 use cell_host::reason;
 use cell_model::{ObservedState, StartupStage, pool::Deadline, time::UnixMillis};
 use cell_protocol::{GuestAction, GuestResult, GuestState};
+use cell_vmm::{Channel, Exit, Process, RuntimeConfig, label};
 
 use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, boot::Attempt, startup};
 use crate::{
@@ -21,7 +22,6 @@ use crate::{
     netns::NetworkLease,
     pool::controller::DEADLINE_FILE,
     publication::TcpPorts,
-    runtime::{Channel, Exit, Process, RuntimeConfig, label},
     secrets::LaunchEnvironment,
     versions,
 };
@@ -325,8 +325,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 limit.saturating_duration_since(Instant::now())
             })
             .min(REQUEST_TIMEOUT);
-        self.channel
-            .request_timeout(self.attempt.id(), id, action, timeout)
+        Ok(self
+            .channel
+            .request_timeout(self.attempt.id(), id, action, timeout)?)
     }
 
     fn kill(&mut self, observed: ObservedState) -> Result<ControlFlow<()>> {

@@ -19,6 +19,7 @@ members = [
     "cell-raft",
     "cell-registry",
     "cell-relay",
+    "cell-vmm",
     "cell-workspace",
     "xtask",
 ]
@@ -41,6 +42,7 @@ default-members = [
     "cell-raft",
     "cell-registry",
     "cell-relay",
+    "cell-vmm",
     "cell-workspace",
 ]
 
@@ -66,6 +68,7 @@ cell-protocol = { path = "cell-protocol" }
 cell-raft = { path = "cell-raft" }
 cell-registry = { path = "cell-registry" }
 cell-relay = { path = "cell-relay" }
+cell-vmm = { path = "cell-vmm" }
 
 aws-lc-rs = "1.18.2"
 axum = "0.8"

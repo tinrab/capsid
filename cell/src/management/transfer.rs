@@ -15,16 +15,14 @@ use cell_protocol::{
     copy::{self, Ack, Action as CopyAction, Receipt, Response},
     read_frame, write_frame,
 };
+use cell_vmm::{Channel, DeadlineStream};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     time::Sleep,
 };
 use tokio_util::{io::SyncIoBridge, sync::CancellationToken};
 
-use crate::{
-    error::{Error, Result},
-    runtime::{Channel, DeadlineStream},
-};
+use crate::error::{Error, Result};
 
 const SENDER_STACK_BYTES: usize = 256 * 1024;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);

@@ -14,6 +14,11 @@ use cell_protocol::{
     CheckpointId, GuestAction, GuestResult,
     checkpoint::{Action, Phase},
 };
+use cell_vmm::{
+    Channel,
+    firecracker::{self, VmState},
+    label,
+};
 
 use super::{
     CaptureIntent, TIMEOUT, compatibility, directory, inspect_artifact, open_file, quota, validate,
@@ -21,11 +26,6 @@ use super::{
 use crate::{
     error::{Error, Result},
     image::PreparedImage,
-    runtime::{
-        Channel,
-        firecracker::{self, VmState},
-        label,
-    },
     supervisor::SupervisorConfig,
     versions,
 };

@@ -4,7 +4,7 @@ use std::{
     fs::{self, File},
     io,
     os::unix::fs::PermissionsExt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use cell_client::Client;
@@ -13,6 +13,7 @@ use cell_model::{
     Category, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings,
 };
 use cell_protocol::{ContentDigest, DigestError, image::ImageFailure, read_bounded};
+use cell_vmm::{Artifact, ArtifactError, ContainerImage, ManagementRuntime};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -34,18 +35,6 @@ const CONTAINER_SCHEMA: u32 = 2;
 pub enum ImageError {
     #[error("{path}")]
     Io { path: PathBuf, source: io::Error },
-
-    #[error("prepared image artifact paths must stay within the prepared directory")]
-    ArtifactPath,
-
-    #[error("prepared image artifact symlink escapes the prepared directory")]
-    ArtifactEscape,
-
-    #[error("{path}: prepared image artifact size or file type does not match")]
-    ArtifactSize { path: PathBuf },
-
-    #[error("{path}: prepared image artifact checksum mismatch")]
-    Checksum { path: PathBuf },
 
     #[error("prepared image artifact path must equal its content identity")]
     Uncached,
@@ -81,6 +70,9 @@ pub enum ImageError {
     Model(#[from] cell_model::Error),
 
     #[error(transparent)]
+    Artifact(#[from] ArtifactError),
+
+    #[error(transparent)]
     Archive(#[from] cell_image::Error),
 
     #[error(transparent)]
@@ -90,7 +82,9 @@ pub enum ImageError {
 impl ImageError {
     pub(crate) fn category(&self) -> Category {
         match self {
-            Self::Io { source, .. } => io_category(source),
+            Self::Io { source, .. } | Self::Artifact(ArtifactError::Io { source, .. }) => {
+                io_category(source)
+            }
             Self::Model(error) => error.category(),
             Self::Archive(error) => Category::from_failure(error.category()),
             Self::Failure(failure) => Category::from_failure(failure.category),
@@ -101,6 +95,7 @@ impl ImageError {
     // The wrapped error of a transparent variant, so error chains reach it.
     pub(crate) fn inner(&self) -> &(dyn StdError + 'static) {
         match self {
+            Self::Artifact(error) => error,
             Self::Archive(error) => error,
             Self::Failure(failure) => failure,
             error => error,
@@ -113,113 +108,6 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ImageError + '_ {
         path: path.to_owned(),
         source,
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Artifact {
-    pub path: PathBuf,
-
-    pub digest: ContentDigest,
-
-    pub size_bytes: u64,
-}
-
-impl Artifact {
-    // A cached artifact is stored under the hex form of its digest.
-    pub(crate) fn cached(digest: ContentDigest, size_bytes: u64) -> Self {
-        Self {
-            path: digest.hex().into(),
-            digest,
-            size_bytes,
-        }
-    }
-
-    fn transport(&self) -> Self {
-        Self::cached(self.digest.clone(), self.size_bytes)
-    }
-
-    fn is_cached(&self) -> bool {
-        self.path == Path::new(self.digest.hex())
-    }
-
-    fn object(&self) -> ObjectSpec {
-        ObjectSpec {
-            digest: self.digest.clone(),
-            bytes: self.size_bytes,
-        }
-    }
-
-    // Returns the artifact with its path resolved inside `root`, after checking
-    // the file type and size but not the content.
-    pub(crate) fn resolve(&self, root: &Path) -> Result<Self, ImageError> {
-        if self.path.as_os_str().is_empty()
-            || self
-                .path
-                .components()
-                .any(|part| !matches!(part, Component::Normal(_)))
-        {
-            return Err(ImageError::ArtifactPath);
-        }
-
-        let input = root.join(&self.path);
-        let path = fs::canonicalize(&input).map_err(io_error(&input))?;
-        if !path.starts_with(root) {
-            return Err(ImageError::ArtifactEscape);
-        }
-
-        let metadata = fs::metadata(&path).map_err(io_error(&path))?;
-        if !metadata.is_file() || self.size_bytes == 0 || metadata.len() != self.size_bytes {
-            return Err(ImageError::ArtifactSize { path });
-        }
-        Ok(Self {
-            path,
-            digest: self.digest.clone(),
-            size_bytes: self.size_bytes,
-        })
-    }
-
-    pub fn verify(&self) -> Result<(), ImageError> {
-        let mut source = File::open(&self.path).map_err(io_error(&self.path))?;
-        let metadata = source.metadata().map_err(io_error(&self.path))?;
-        if !metadata.is_file() || metadata.len() != self.size_bytes {
-            return Err(ImageError::ArtifactSize {
-                path: self.path.clone(),
-            });
-        }
-
-        if ContentDigest::read(&mut source).map_err(io_error(&self.path))? != self.digest {
-            return Err(ImageError::Checksum {
-                path: self.path.clone(),
-            });
-        }
-        Ok(())
-    }
-
-    pub fn install(&self, target: &Path) -> Result<(), ImageError> {
-        match fs::hard_link(&self.path, target) {
-            Ok(()) => Ok(()),
-            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::XDEV.raw_os_error()) => {
-                fs::copy(&self.path, target).map_err(io_error(target))?;
-                let installed = Self {
-                    path: target.to_owned(),
-                    ..self.clone()
-                };
-                installed.verify()?;
-                File::open(target)
-                    .and_then(|file| file.sync_all())
-                    .map_err(io_error(target))
-            }
-            Err(source) => Err(io_error(target)(source)),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ManagementRuntime {
-    pub kernel: Artifact,
-
-    pub runtime: Artifact,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -376,12 +264,6 @@ pub(crate) fn container_manifest(
     .map_err(ImageError::from)
 }
 
-pub(crate) struct ContainerImage {
-    pub manifest: ContentDigest,
-
-    pub archive: PathBuf,
-}
-
 enum Prepared {
     Vm(Box<Manifest>),
     Container(ContainerManifest),
@@ -412,6 +294,13 @@ impl Prepared {
             Self::Vm(manifest) => vec![&manifest.kernel, &manifest.runtime, &manifest.application],
             Self::Container(manifest) => vec![&manifest.archive],
         }
+    }
+}
+
+fn object(artifact: &Artifact) -> ObjectSpec {
+    ObjectSpec {
+        digest: artifact.digest.clone(),
+        bytes: artifact.size_bytes,
     }
 }
 
@@ -464,7 +353,7 @@ fn cache_object(artifact: &Artifact) -> Result<ObjectSpec, ImageError> {
     if !artifact.is_cached() {
         return Err(ImageError::Uncached);
     }
-    Ok(artifact.object())
+    Ok(object(artifact))
 }
 
 pub(crate) fn management_runtime(
@@ -475,7 +364,7 @@ pub(crate) fn management_runtime(
     let root = fs::canonicalize(root).map_err(io_error(root))?;
     let resolve = |artifact: &Artifact| {
         cache_object(artifact)?;
-        artifact.resolve(&root)
+        Ok::<_, ImageError>(artifact.resolve(&root)?)
     };
     Ok(ManagementRuntime {
         kernel: resolve(&manifest.kernel)?,
@@ -570,7 +459,7 @@ pub(crate) fn transfer_objects(
     let manifest = transport_manifest(id, bytes)?;
     let mut objects = BTreeMap::new();
     for artifact in manifest.artifacts() {
-        objects.insert(artifact.digest.clone(), artifact.object());
+        objects.insert(artifact.digest.clone(), object(artifact));
     }
     Ok(objects.into_values().collect())
 }
@@ -656,11 +545,7 @@ pub(crate) fn manifest_requirements(
     bytes: &[u8],
 ) -> Result<(Vec<ObjectSpec>, ManifestSpec), ImageError> {
     let manifest = transport_manifest(id, bytes)?;
-    let objects = manifest
-        .artifacts()
-        .into_iter()
-        .map(Artifact::object)
-        .collect();
+    let objects = manifest.artifacts().into_iter().map(object).collect();
     Ok((
         objects,
         ManifestSpec {
@@ -759,7 +644,7 @@ mod tests {
         parse_manifest(&read_manifest_file(&path)?)?;
         assert!(matches!(
             PreparedImage::load(&path),
-            Err(ImageError::Io { .. })
+            Err(ImageError::Artifact(ArtifactError::Io { .. }))
         ));
         Ok(())
     }
@@ -801,7 +686,7 @@ mod tests {
         )?;
         assert!(matches!(
             management_runtime(root.path(), &bytes),
-            Err(ImageError::ArtifactEscape)
+            Err(ImageError::Artifact(ArtifactError::Escape))
         ));
         Ok(())
     }
@@ -830,7 +715,7 @@ mod tests {
         fs::write(root.path().join("data"), b"changed test fixture")?;
         assert!(matches!(
             PreparedImage::load(&path),
-            Err(ImageError::Checksum { .. })
+            Err(ImageError::Artifact(ArtifactError::Checksum { .. }))
         ));
         Ok(())
     }
@@ -844,7 +729,7 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&manifest)?)?;
         assert!(matches!(
             PreparedImage::load(&path),
-            Err(ImageError::ArtifactPath)
+            Err(ImageError::Artifact(ArtifactError::Path))
         ));
         Ok(())
     }

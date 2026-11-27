@@ -24,6 +24,7 @@ use cell_model::{
     private_network::Network, time::BootId,
 };
 use cell_protocol::ErrorReport;
+use cell_vmm::{DockerDriver, Drivers};
 pub(crate) use enrolled::{Authority, Enrolled, ManagementHandle};
 pub use intent::IntentStore;
 pub use record::{CleanupState, WorkerRecord};
@@ -36,7 +37,6 @@ use crate::{
     netns::{self, Budget, NetworkOptions, protection},
     node::{Capability, Capacity, Report, Scheduling},
     private_network::GatewayKind,
-    runtime::{DockerDriver, Drivers},
     secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
     workspace,
@@ -62,7 +62,7 @@ fn probe_docker(probes: &Path, docker: &mut DockerDriver) {
     if let Some(runtime) = settings.gvisor_gpu.clone() {
         let probed = match settings.gpus.first() {
             Some(gpu) => engine.probe(probes, settings, &runtime, Some(gpu)),
-            None => Err(Error::unsupported("docker has no GPUs")),
+            None => Err(cell_vmm::Error::unsupported("docker has no GPUs")),
         };
         if let Err(error) = probed {
             diagnostic::warning!(

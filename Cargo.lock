@@ -642,7 +642,6 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
- "bollard",
  "cell-client",
  "cell-egress",
  "cell-files",
@@ -654,6 +653,7 @@ dependencies = [
  "cell-raft",
  "cell-registry",
  "cell-relay",
+ "cell-vmm",
  "futures-util",
  "goblin",
  "hickory-resolver",
@@ -729,6 +729,7 @@ dependencies = [
  "cell-p2p",
  "cell-protocol",
  "cell-registry",
+ "cell-vmm",
  "clap",
  "futures-util",
  "rustix",
@@ -956,6 +957,28 @@ version = "0.1.0"
 dependencies = [
  "cell-protocol",
  "socket2",
+]
+
+[[package]]
+name = "cell-vmm"
+version = "0.1.0"
+dependencies = [
+ "bollard",
+ "cell-host",
+ "cell-model",
+ "cell-protocol",
+ "futures-util",
+ "hyper",
+ "rustix",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "uuid",
 ]
 
 [[package]]

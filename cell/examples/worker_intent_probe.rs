@@ -5,11 +5,11 @@ use std::{
 
 use cell::{
     execution::Delivery,
-    runtime::Channel,
     store::{ControllerStore, NewInstance, WorkerJournal},
 };
 use cell_host::StateLayout;
 use cell_model::{AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId};
+use cell_vmm::Channel;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

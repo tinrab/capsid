@@ -3,6 +3,7 @@ use std::{path::PathBuf, time::Duration};
 use cell_host::diagnostic;
 use cell_model::{AttemptId, api::CopyRequest};
 use cell_protocol::ErrorReport;
+use cell_vmm::Channel;
 use hyper_util::rt::TokioIo;
 use tokio_util::sync::CancellationToken;
 
@@ -13,7 +14,6 @@ use super::{
 use crate::{
     error::{Error, Result},
     management,
-    runtime::Channel,
 };
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);

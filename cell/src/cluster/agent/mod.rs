@@ -12,6 +12,7 @@ use cell_model::{
     time::{BootId, UnixMillis},
 };
 use cell_protocol::ErrorReport;
+use cell_vmm::Drivers;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -35,7 +36,6 @@ use crate::{
     node::{Capability, Ingress, Report},
     private_network::GatewayKind,
     recovery,
-    runtime::Drivers,
     store::WorkerJournal,
     versions,
     worker::{Authority, Enrolled, PrivateGateway, Worker, WorkerConfig},

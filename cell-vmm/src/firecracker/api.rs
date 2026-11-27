@@ -16,7 +16,7 @@ const MAX_RESPONSE_BODY_BYTES: usize = 32 * 1024;
 
 // Firecracker spells its states in PascalCase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum VmState {
+pub enum VmState {
     Paused,
 
     Resumed,
@@ -72,16 +72,16 @@ struct SnapshotLoad<'a> {
     vsock_override: VsockOverride<'a>,
 }
 
-pub(crate) fn state(socket: &Path) -> Result<Option<VmState>> {
+pub fn state(socket: &Path) -> Result<Option<VmState>> {
     let info: InstanceInfo = serde_json::from_value(send(socket, "GET", "/", None)?)?;
     Ok(info.state)
 }
 
-pub(crate) fn set_state(socket: &Path, state: VmState) -> Result<()> {
+pub fn set_state(socket: &Path, state: VmState) -> Result<()> {
     put(socket, "PATCH", "/vm", &VmStateBody { state })
 }
 
-pub(crate) fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()> {
+pub fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()> {
     put(
         socket,
         "PUT",
@@ -94,7 +94,7 @@ pub(crate) fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Res
     )
 }
 
-pub(crate) fn load_snapshot(socket: &Path, machine: &str, memory: &str, vsock: &str) -> Result<()> {
+pub fn load_snapshot(socket: &Path, machine: &str, memory: &str, vsock: &str) -> Result<()> {
     put(
         socket,
         "PUT",

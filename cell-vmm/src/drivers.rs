@@ -5,24 +5,20 @@ use std::{
 
 use cell_model::{Isolation, Runtime};
 
-use crate::{
-    error::{Error, Result},
-    internal,
-    runtime::{Docker, Firecracker, RuntimeConfig, docker::Engine},
-};
+use crate::{Docker, Error, Firecracker, Result, RuntimeConfig, docker::Engine};
 
 // The runtimes this process can drive and the executable it starts helpers from.
 #[derive(Clone)]
 pub struct Drivers {
-    pub(crate) executable: PathBuf,
+    pub executable: PathBuf,
 
-    pub(crate) firecracker: Option<Firecracker>,
+    pub firecracker: Option<Firecracker>,
 
-    pub(crate) docker: Option<DockerDriver>,
+    pub docker: Option<DockerDriver>,
 }
 
 #[derive(Clone)]
-pub(crate) struct DockerDriver {
+pub struct DockerDriver {
     pub settings: Docker,
 
     pub engine: Engine,
@@ -30,7 +26,11 @@ pub(crate) struct DockerDriver {
 
 impl Drivers {
     // A Docker-only host may lack Firecracker; any other host needs it.
-    pub fn discover(bundled: Option<&Path>, docker: Option<Docker>) -> Result<Self> {
+    pub fn discover(
+        executable: PathBuf,
+        bundled: Option<&Path>,
+        docker: Option<Docker>,
+    ) -> Result<Self> {
         let firecracker = match Firecracker::locate(bundled) {
             Ok(tools) => Some(tools),
             Err(error) if docker.is_none() => return Err(error),
@@ -38,13 +38,13 @@ impl Drivers {
         };
         let docker = docker.map(DockerDriver::connect).transpose()?;
         Ok(Self {
-            executable: internal::executable()?,
+            executable,
             firecracker,
             docker,
         })
     }
 
-    pub(crate) fn runtime(&self, runtime: Runtime) -> Result<RuntimeConfig> {
+    pub fn runtime(&self, runtime: Runtime) -> Result<RuntimeConfig> {
         match runtime {
             Runtime::Firecracker => self
                 .firecracker
@@ -57,41 +57,41 @@ impl Drivers {
         }
     }
 
-    pub(crate) fn docker(&self) -> Result<&DockerDriver> {
+    pub fn docker(&self) -> Result<&DockerDriver> {
         self.docker.as_ref().ok_or_else(|| {
             Error::unsupported("this worker is not configured for the docker runtime")
         })
     }
 
-    pub(crate) fn engine(&self) -> Result<&Engine> {
+    pub fn engine(&self) -> Result<&Engine> {
         Ok(&self.docker()?.engine)
     }
 
-    pub(crate) fn minimum_isolation(&self) -> Isolation {
+    pub fn minimum_isolation(&self) -> Isolation {
         self.docker.as_ref().map_or(Isolation::Standard, |docker| {
             docker.settings.minimum_isolation
         })
     }
 
-    pub(crate) fn gpus(&self) -> &[String] {
+    pub fn gpus(&self) -> &[String] {
         self.docker
             .as_ref()
             .map_or(&[][..], |docker| docker.settings.gpus.as_slice())
     }
 
-    pub(crate) fn gvisor(&self) -> bool {
+    pub fn gvisor(&self) -> bool {
         self.docker
             .as_ref()
             .is_some_and(|docker| docker.settings.gvisor.is_some())
     }
 
-    pub(crate) fn gvisor_gpu(&self) -> bool {
+    pub fn gvisor_gpu(&self) -> bool {
         self.docker
             .as_ref()
             .is_some_and(|docker| docker.settings.gvisor_gpu.is_some())
     }
 
-    pub(crate) fn runtimes(&self) -> BTreeSet<Runtime> {
+    pub fn runtimes(&self) -> BTreeSet<Runtime> {
         let mut runtimes = BTreeSet::new();
         if self.firecracker.is_some() {
             runtimes.insert(Runtime::Firecracker);

@@ -37,6 +37,13 @@ pub(crate) fn retained_category(error: &(dyn StdError + 'static)) -> Option<Cate
             };
         }
 
+        if let Some(vmm) = error.downcast_ref::<cell_vmm::Error>() {
+            return match vmm {
+                cell_vmm::Error::Io(_) => None,
+                vmm => Some(vmm.category()),
+            };
+        }
+
         if let Some(egress) = error.downcast_ref::<cell_egress::Error>() {
             return match egress {
                 cell_egress::Error::Io(_) => None,
@@ -75,6 +82,10 @@ fn next<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + '
 
     if let Some(egress) = error.downcast_ref::<cell_egress::Error>() {
         return egress.inner();
+    }
+
+    if let Some(vmm) = error.downcast_ref::<cell_vmm::Error>() {
+        return vmm.inner();
     }
 
     match error.downcast_ref::<Error>() {
@@ -173,9 +184,6 @@ pub enum Error {
     Peer(#[from] cell_p2p::Error),
 
     #[error(transparent)]
-    Docker(#[from] bollard::errors::Error),
-
-    #[error(transparent)]
     Client(#[from] cell_client::Error),
 
     #[error(transparent)]
@@ -183,6 +191,30 @@ pub enum Error {
 
     #[error(transparent)]
     Egress(cell_egress::Error),
+
+    #[error(transparent)]
+    Vmm(cell_vmm::Error),
+}
+
+impl From<cell_vmm::Error> for Error {
+    fn from(error: cell_vmm::Error) -> Self {
+        match error {
+            cell_vmm::Error::Io(error) => error.into(),
+            cell_vmm::Error::Pending(reason) => Self::Pending(reason),
+            cell_vmm::Error::Model(error) => Self::Model(error),
+            cell_vmm::Error::Protocol(error) => Self::Protocol(error),
+            cell_vmm::Error::Digest(error) => Self::Digest(error),
+            cell_vmm::Error::Host(error) => error.into(),
+            cell_vmm::Error::Artifact(error) => error.into(),
+            error => Self::Vmm(error),
+        }
+    }
+}
+
+impl From<cell_vmm::ArtifactError> for Error {
+    fn from(error: cell_vmm::ArtifactError) -> Self {
+        Self::Image(error.into())
+    }
 }
 
 impl From<cell_egress::Error> for Error {
@@ -319,17 +351,10 @@ impl Error {
             Self::Files(error) => files_category(error),
             Self::Raft(cell_raft::Error::NotLeader { .. }) => Category::Busy,
             Self::Raft(_) | Self::Peer(_) => Category::Internal,
-            Self::Docker(bollard::errors::Error::DockerResponseServerError {
-                status_code, ..
-            }) => match Category::from_status(*status_code) {
-                Category::NotFound => Category::NotFound,
-                Category::Conflict => Category::Conflict,
-                _ => Category::Internal,
-            },
-            Self::Docker(_) => Category::Internal,
             Self::Client(error) => error.category(),
             Self::Host(error) => error.category(),
             Self::Egress(error) => error.category(),
+            Self::Vmm(error) => error.category(),
         }
     }
 
@@ -348,10 +373,10 @@ impl Error {
             Self::Files(error) => Some(error),
             Self::Raft(error) => Some(error),
             Self::Peer(error) => Some(error),
-            Self::Docker(error) => Some(error),
             Self::Client(error) => Some(error),
             Self::Host(error) => Some(error),
             Self::Egress(error) => Some(error),
+            Self::Vmm(error) => error.inner(),
         }
     }
 
@@ -528,6 +553,19 @@ mod tests {
             io::ErrorKind::NotFound,
         )));
         assert!(matches!(io, Error::Io(_)));
+    }
+
+    #[test]
+    fn test_a_wrapped_vmm_error_keeps_its_category() {
+        let wrapped: io::Error = cell_vmm::Error::conflict("command already attached").into();
+        assert_eq!(io_category(&wrapped), Category::Conflict);
+        let moved = Error::from(cell_vmm::Error::unsupported("no docker runtime"));
+        assert_eq!(moved.category(), Category::Unsupported);
+        let pending = Error::from(cell_vmm::Error::from(PendingReason::GpuCapacity));
+        assert!(matches!(
+            pending,
+            Error::Pending(PendingReason::GpuCapacity)
+        ));
     }
 
     #[test]

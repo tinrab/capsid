@@ -2,12 +2,10 @@ use std::{fs, os::unix::fs::PermissionsExt};
 
 use cell_host::{StateLayout, private_directory};
 use cell_model::{InstanceId, Runtime, time::UnixMillis};
+use cell_vmm::{Firecracker, RuntimeConfig};
 
 use super::*;
-use crate::{
-    runtime::{Firecracker, RuntimeConfig},
-    testing::{Result, valid_name},
-};
+use crate::testing::{Result, valid_name};
 
 #[test]
 fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {

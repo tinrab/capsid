@@ -9,11 +9,11 @@ use std::{
 };
 
 use cell_relay::StopFlag;
+use cell_vmm::Channel;
 
 use super::*;
 use crate::{
     publication::routing::{Backends, Upstream},
-    runtime::Channel,
     testing::{self, Result, free_address},
 };
 

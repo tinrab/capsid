@@ -9,16 +9,16 @@ use std::{
 use cell_host::{IgnoreNotFound, StateLayout, diagnostic, reason};
 use cell_model::{AttemptId, time::UnixMillis};
 use cell_protocol::{ContentDigest, ErrorReport};
+use cell_vmm::{Channel, ManagementRuntime};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     error::{Error, Result},
-    image::{self, ManagementRuntime},
+    image,
     management::{
         self, Controller,
         remote::{self as protocol, Desired, Intent, Observation, State},
     },
-    runtime::Channel,
     store::WorkerJournal,
     worker::Worker,
 };

@@ -10,14 +10,11 @@ use cell_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort,
     RuntimeMode, WorkloadId, checkpoint::RestoreSource, time::BootId,
 };
+use cell_vmm::{DiskSource, LaunchSpec, Purpose, RuntimeConfig};
 pub(crate) use monitor::capture;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    netns::NetworkOptions,
-    private_network,
-    runtime::{self, DiskSource, LaunchSpec, Purpose, RuntimeConfig},
-};
+use crate::{netns::NetworkOptions, private_network};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,7 +73,7 @@ impl SupervisorConfig {
             spec: &self.spec,
             runtime: &self.runtime,
             purpose: &self.purpose,
-            network: runtime::guest_network(self.spec.egress, self.private_context.is_some()),
+            network: cell_vmm::guest_network(self.spec.egress, self.private_context.is_some()),
             disk: if self.restore.is_some() {
                 DiskSource::Checkpoint
             } else if self.require_existing_disk {

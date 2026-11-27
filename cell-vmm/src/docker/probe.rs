@@ -40,7 +40,7 @@ const UNREACHABLE: &str =
     "the container cannot reach the host over its channel; the runtime needs --host-uds=all";
 
 impl Engine {
-    pub(crate) fn probe(
+    pub fn probe(
         &self,
         directory: &Path,
         docker: &Docker,

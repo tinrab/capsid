@@ -8,17 +8,14 @@ use std::{
     process::Command,
 };
 
-pub(crate) use api::{VmState, create_snapshot, load_snapshot, set_state, state};
+pub use api::{VmState, create_snapshot, load_snapshot, set_state, state};
 use cell_host::{StateLayout, systemd};
 use cell_model::{AttemptId, RuntimeMode};
 use cell_protocol::boot::{Network, Platform};
-pub(crate) use config::{Drive, VmConfig};
+pub use config::{Drive, VmConfig};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    error::{Error, Result},
-    runtime::{self, BootFiles, LaunchSpec},
-};
+use crate::{BootFiles, Error, LaunchSpec, Result, boot_config};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +27,7 @@ pub struct Firecracker {
 
 impl Firecracker {
     // Tools bundled with an installed release win over those on PATH.
-    pub fn locate(bundled: Option<&Path>) -> Result<Self> {
+    pub(crate) fn locate(bundled: Option<&Path>) -> Result<Self> {
         Ok(Self {
             firecracker: executable("firecracker", bundled)?,
             jailer: executable("jailer", bundled)?,
@@ -58,7 +55,7 @@ fn executable(name: &str, bundled: Option<&Path>) -> Result<PathBuf> {
     )))
 }
 
-pub(crate) fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
+pub fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
     match launch.mode {
         RuntimeMode::Jailed => state
             .join("jails/firecracker")
@@ -69,7 +66,7 @@ pub(crate) fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
 }
 
 // Creates the VM root with its boot files and returns it.
-pub(crate) fn stage(state: &Path, launch: &LaunchSpec<'_>, files: &BootFiles) -> Result<PathBuf> {
+pub fn stage(state: &Path, launch: &LaunchSpec<'_>, files: &BootFiles) -> Result<PathBuf> {
     let root = directory(state, launch);
     cell_host::private_directory(&root)?;
     for (artifact, name) in [
@@ -86,7 +83,7 @@ pub(crate) fn stage(state: &Path, launch: &LaunchSpec<'_>, files: &BootFiles) ->
 }
 
 // Links the private disk into the VM root and writes the VMM configuration.
-pub(crate) fn configure(
+pub fn configure(
     launch: &LaunchSpec<'_>,
     files: &BootFiles,
     root: &Path,
@@ -108,7 +105,7 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
             name.to_owned()
         }
     };
-    let boot = runtime::boot_config(launch, Platform::Vm)?.kernel_argument()?;
+    let boot = boot_config(launch, Platform::Vm)?.kernel_argument()?;
     let resources = &launch.spec.resources;
     let mut vm = VmConfig::create(
         path("vmlinux"),
@@ -145,14 +142,14 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
 
 // The VMM files a command names: jailed VMMs see them at the chroot root.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct VmmFiles {
+pub struct VmmFiles {
     pub api_socket: bool,
 
     pub config_file: bool,
 }
 
 impl Firecracker {
-    pub(crate) fn command(
+    pub fn command(
         &self,
         state: &Path,
         mode: RuntimeMode,
@@ -202,7 +199,7 @@ impl Firecracker {
     }
 }
 
-pub(crate) fn flush(private: &Path, volumes: &[PathBuf]) -> Result<()> {
+pub fn flush(private: &Path, volumes: &[PathBuf]) -> Result<()> {
     // Flush the owned backing file after the VMM has ceased writing. This
     // also makes a completed receipt durable when a new management boot
     // retrieves it without publishing another file.

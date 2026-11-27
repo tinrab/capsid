@@ -7,11 +7,11 @@ use cell_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, RuntimeMode,
     time::UnixMillis,
 };
+use cell_vmm::Drivers;
 
 use super::*;
 use crate::{
     execution::Delivery,
-    runtime::Drivers,
     store::NewInstance,
     testing::{self, Result},
     worker::{CleanupState, Enrolled, WorkerConfig, WorkerRecord},

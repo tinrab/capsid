@@ -12,6 +12,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_protocol::forwarding;
+use cell_vmm::Purpose;
 use tokio::{net::TcpListener, sync::watch};
 use tokio_rustls::TlsAcceptor;
 
@@ -30,7 +31,6 @@ use crate::{
         private_services,
     },
     error::{Error, Result},
-    runtime::Purpose,
 };
 
 const MAX_CONNECTIONS: usize = 16;

@@ -10,6 +10,7 @@ use std::{
 use cell_host::{IgnoreNotFound, StateLayout, reason};
 use cell_model::{AttemptId, PreparationId, RequestId, api::CacheUsage, template};
 use cell_protocol::{ContentDigest, read_bounded};
+use cell_vmm::docker;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -18,7 +19,6 @@ use crate::{
     fault, image,
     preparation::{self, PreparedRecord},
     runs,
-    runtime::docker,
     storage::{ArtifactCache, CacheLock, Roots},
     store::{ControllerStore, PruneJournal},
     supervisor::SupervisorConfig,

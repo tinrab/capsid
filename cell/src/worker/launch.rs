@@ -13,6 +13,7 @@ use cell_model::{
     AttemptId, Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
     Runtime, RuntimeMode, private_network::Network,
 };
+use cell_vmm::{Channel, Purpose};
 
 use super::Worker;
 use crate::{
@@ -21,7 +22,6 @@ use crate::{
     internal::{Invocation, Task},
     netns,
     private_network::{self, GatewayKind},
-    runtime::{Channel, Purpose},
     secrets::{self, LaunchEnvironment},
     supervisor::{self, SupervisorConfig},
     volume,

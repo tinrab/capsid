@@ -7,6 +7,7 @@ use cell_model::{
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
 };
 use cell_protocol::copy;
+use cell_vmm::Channel;
 
 use crate::{
     api::{GuestEndpoint, Purpose, Selection, attachments},
@@ -21,7 +22,6 @@ use crate::{
     },
     node::Capability,
     runs::{self, RunIntent, RunResponse},
-    runtime::Channel,
     storage::ArtifactCache,
     store::{NewInstance, Placement},
     supervisor::SupervisorConfig,

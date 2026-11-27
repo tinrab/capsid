@@ -6,7 +6,6 @@ use cell_model::Category;
 use super::{DISK_HEADROOM, STORAGE_BUDGET, open_file};
 use crate::{
     error::{Error, Result},
-    runtime,
     supervisor::SupervisorConfig,
 };
 
@@ -61,7 +60,7 @@ pub(crate) fn used(root: &Path) -> Result<u64> {
             else {
                 continue;
             };
-            let vm = runtime::directory(root, &config.launch());
+            let vm = cell_vmm::directory(root, &config.launch());
             for name in [
                 "checkpoint-stage/memory",
                 "checkpoint-stage/machine",

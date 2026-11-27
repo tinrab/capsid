@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, net::TcpListener as StdTcpListener, num::NonZer
 use cell_host::net;
 use cell_model::{AttemptId, PublishedPort};
 use cell_protocol::forwarding;
+use cell_vmm::Channel;
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
@@ -10,7 +11,7 @@ use super::{
     listener::{self, ServerThread},
     routing::{Backends, ConnectionCount, Connections, Endpoint, Routing, Upstream},
 };
-use crate::{error::Result, runtime::Channel};
+use crate::error::Result;
 
 // Published TCP ports that relay each connection to one routed attempt.
 pub(crate) struct TcpPorts {

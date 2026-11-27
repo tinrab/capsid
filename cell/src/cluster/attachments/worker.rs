@@ -18,6 +18,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_protocol::{ErrorReport, copy, forwarding};
+use cell_vmm::{Channel, DeadlineStream};
 use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
@@ -34,7 +35,6 @@ use crate::{
     error::{Error, Result},
     logs::RetainedLog,
     management::remote::{self, Desired},
-    runtime::{Channel, DeadlineStream},
     store::WorkerJournal,
     supervisor::{Snapshot, SupervisorConfig},
     worker::ManagementHandle,

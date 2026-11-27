@@ -145,15 +145,10 @@ mod tests {
     use cell_model::{
         InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,
     };
+    use cell_vmm::{Drivers, Firecracker};
 
     use super::*;
-    use crate::{
-        runtime::{Drivers, Firecracker},
-        store::NewInstance,
-        supervisor,
-        testing::Result,
-        worker::WorkerConfig,
-    };
+    use crate::{store::NewInstance, supervisor, testing::Result, worker::WorkerConfig};
 
     #[test]
     fn test_collection_requires_journal_proof_and_actual_process_death_and_preserves_current_files()

@@ -10,6 +10,7 @@ use std::{
 use cell_host::StateLayout;
 use cell_model::RuntimeMode;
 use cell_registry::RegistryOptions;
+use cell_vmm::Drivers;
 use tokio::{signal::unix::SignalKind, sync::Semaphore};
 
 use crate::{
@@ -27,7 +28,6 @@ use crate::{
     preparation::{self, BuilderConcurrency},
     private_network::GatewayKind,
     pruning, pull, recovery,
-    runtime::Drivers,
     secrets::HostKey,
     storage::ArtifactCache,
     store::{self, Authority, ControllerStore},

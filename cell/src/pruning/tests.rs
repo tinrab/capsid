@@ -5,10 +5,10 @@ use std::{
 
 use cell_host::StateLayout;
 use cell_model::{Category, InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId};
+use cell_vmm::{Firecracker, Purpose, RuntimeConfig};
 
 use super::*;
 use crate::{
-    runtime::{Firecracker, Purpose, RuntimeConfig},
     storage::{ObjectSpec, WriterKind},
     store::NewInstance,
     testing::{Result, valid_name},

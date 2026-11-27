@@ -11,6 +11,7 @@ use cell_model::{
     AttemptId, Instance, PublishedPort, WorkloadId,
     publication::{HttpInspection, PublicationTarget},
 };
+use cell_vmm::{Channel, Purpose};
 use rusqlite::OptionalExtension;
 
 use super::{
@@ -23,7 +24,6 @@ use super::{
 use crate::{
     error::{Error, Result},
     fault,
-    runtime::{Channel, Purpose},
     supervisor::SupervisorConfig,
     versions,
 };

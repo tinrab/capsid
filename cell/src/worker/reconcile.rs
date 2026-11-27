@@ -86,7 +86,7 @@ impl Worker {
                 engine.remove(orphan)?;
             }
         }
-        engine.collect_images(&self.root)
+        Ok(engine.collect_images(&self.root)?)
     }
 
     pub(crate) fn reconcile_one(

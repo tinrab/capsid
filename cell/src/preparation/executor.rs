@@ -24,6 +24,10 @@ use cell_protocol::{
     image::{FailureCategory, ImageFailure},
     ports, read_frame, write_frame,
 };
+use cell_vmm::{
+    Artifact, Channel, DeadlineStream, Firecracker,
+    firecracker::{Drive, VmConfig, VmmFiles},
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -34,13 +38,8 @@ use super::{
 use crate::{
     disk::{self, Ext4},
     error::{Error, Result},
-    fault,
-    image::{self, Artifact},
+    fault, image,
     logs::RetainedLog,
-    runtime::{
-        Channel, DeadlineStream, Firecracker,
-        firecracker::{Drive, VmConfig, VmmFiles},
-    },
     storage::{ArtifactCache, Writer, WriterKind},
     supervisor::{self, ProcessState},
     versions,

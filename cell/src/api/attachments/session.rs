@@ -10,7 +10,6 @@ use crate::{
     api::ApiState,
     attachment::{self, Operation},
     error::{Error, Result},
-    runtime,
 };
 
 const REMOTE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -40,7 +39,7 @@ pub(crate) async fn attach_session(
                 attachment::read(&mut channel),
             )
             .await??;
-            runtime::attached(event)?;
+            cell_vmm::attached(event)?;
             Box::new(channel)
         }
         Selection::Local {

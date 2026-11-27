@@ -3,10 +3,11 @@ use std::path::Path;
 use cell_host::{StateLayout, diagnostic};
 use cell_model::TransferId;
 use cell_protocol::{ContentDigest, ErrorReport};
+use cell_vmm::ManagementRuntime;
 
 use crate::{
     error::{Error, Result},
-    image::{self, ManagementRuntime, PreparedImage},
+    image::{self, PreparedImage},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
 };
 

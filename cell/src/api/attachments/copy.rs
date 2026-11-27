@@ -11,6 +11,7 @@ use cell_model::{
     api::{CopyRequest, FILES_PROTOCOL},
 };
 use cell_protocol::{ErrorReport, copy};
+use cell_vmm::CopyOpening;
 use hyper::upgrade::Upgraded;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -26,7 +27,6 @@ use crate::{
     },
     attachment::{self, Operation, Target},
     error::{Error, Result},
-    runtime::CopyOpening,
 };
 
 const STOPPED_WAIT: Duration = Duration::from_secs(5);

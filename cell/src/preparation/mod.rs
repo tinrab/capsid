@@ -25,6 +25,7 @@ use cell_protocol::{
     ContentDigest,
     image::{FailureCategory, ImageDefaults, ImageFailure},
 };
+use cell_vmm::{Drivers, ManagementRuntime};
 pub(crate) use executor::run as run_executor;
 use executor::{Config, ExecutionState, Snapshot};
 pub(crate) use guard::{recovery_blockers, run as run_guard};
@@ -35,10 +36,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    image::ManagementRuntime,
     internal::{Invocation, Task},
     pull,
-    runtime::Drivers,
     storage::Roots,
     store::{ImageCatalog, ImageTransaction},
     supervisor::{self, ProcessState},
