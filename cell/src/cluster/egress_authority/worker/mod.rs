@@ -9,10 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::{
+    api::route,
+    cluster::{Role, WorkerSession},
+};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
-    http::{HeaderValue, Method, AuthorityRequest as HttpRequest, Response, StatusCode},
+    http::{AuthorityRequest as HttpRequest, HeaderValue, Method, Response, StatusCode},
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -23,8 +27,6 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
-use cell_model::cluster::{Role, WorkerSession};
-use cell_model::api::route;
 
 use super::{Action, AuthorityRequest, Termination};
 use crate::error::retained_category;

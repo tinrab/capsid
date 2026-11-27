@@ -1,9 +1,13 @@
-use std::{error::Error, path::Path, process::Command};
+mod testing;
+
+use std::{path::Path, process::Command};
 
 use serde_json::Value;
 
+use crate::testing::Result;
+
 #[test]
-fn test_missing_storage_fails_without_creating_the_directory() -> Result<(), Box<dyn Error>> {
+fn test_missing_storage_fails_without_creating_the_directory() -> Result {
     let path = std::env::temp_dir().join(format!(
         "cell-doctor-absent-{}-{}",
         std::process::id(),
@@ -34,7 +38,7 @@ fn test_missing_storage_fails_without_creating_the_directory() -> Result<(), Box
 }
 
 #[test]
-fn test_missing_binaries_have_independent_actionable_failures() -> Result<(), Box<dyn Error>> {
+fn test_missing_binaries_have_independent_actionable_failures() -> Result {
     let output = Command::new(env!("CARGO_BIN_EXE_cell"))
         .args(["doctor", "--json"])
         .env("PATH", "")

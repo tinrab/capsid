@@ -175,6 +175,7 @@ pub(crate) fn protection(table: &str, protected: &BTreeSet<Ipv4Addr>) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
     fn test_embedded_limits_parse() {
@@ -182,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn test_templates_leave_no_placeholders() -> Result<()> {
+    fn test_templates_leave_no_placeholders() -> Result {
         let protected = BTreeSet::from([Ipv4Addr::new(192, 0, 2, 1)]);
         let node = Node {
             table: "cell_example",

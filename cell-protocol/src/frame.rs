@@ -99,7 +99,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     use super::*;
-    use crate::{GuestRequest, session::Input};
+    use crate::{GuestRequest, session::Input, testing::Result};
 
     #[test]
     fn test_rejects_an_oversized_length_before_reading_the_body() {
@@ -130,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn test_bounded_reads_accept_the_limit_and_reject_one_more_byte() -> io::Result<()> {
+    fn test_bounded_reads_accept_the_limit_and_reject_one_more_byte() -> Result {
         assert_eq!(read_bounded(b"four".as_slice(), 4)?, b"four");
         assert_eq!(
             read_bounded(b"fives".as_slice(), 4).err().map(|e| e.kind()),
@@ -140,8 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn test_fragmented_frames_survive_nonblocking_reads_and_reject_oversized_headers()
-    -> io::Result<()> {
+    fn test_fragmented_frames_survive_nonblocking_reads_and_reject_oversized_headers() -> Result {
         let (mut sender, mut receiver) = UnixStream::pair()?;
         receiver.set_nonblocking(true)?;
         let bytes = encode_frame(&Input::Data {

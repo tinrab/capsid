@@ -17,20 +17,21 @@ use std::{
 use assets::Assets;
 pub use cache::ConversionKey;
 use cell_image::MAX_SOURCE_BYTES;
-use cell_model::{AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime, time::BootId};
+use cell_model::{
+    AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime, RuntimeMode,
+    time::BootId,
+};
 use cell_protocol::{
     ContentDigest,
     image::{FailureCategory, ImageDefaults, ImageFailure},
 };
-pub(crate) use executor::run as run_executor;
 use executor::{Config, ExecutionState, Snapshot};
-pub(crate) use guard::recovery_blockers;
-pub(crate) use guard::run as run_guard;
+pub(crate) use executor::run as run_executor;
+pub(crate) use guard::{recovery_blockers, run as run_guard};
 pub use inspection::{
     CacheFootprint, CachedPreparation, CachedSource, ImageCacheInspection, ImageInspection,
 };
 use serde::{Deserialize, Serialize};
-use cell_model::RuntimeMode;
 
 use crate::{
     error::{Error, Result},

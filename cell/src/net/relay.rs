@@ -55,9 +55,9 @@ impl Activity {
     ) -> Result<T, E> {
         tokio::select! {
             result = tokio::time::timeout(SESSION_LIFETIME, transfer) => {
-                result.map_err(|_| timed_out("relay session lifetime"))?
+                result.map_err(|_| io::Error::from(timed_out("relay session lifetime")))?
             }
-            () = self.idle() => Err(timed_out("relay idle deadline").into()),
+            () = self.idle() => Err(io::Error::from(timed_out("relay idle deadline")).into()),
         }
     }
 }

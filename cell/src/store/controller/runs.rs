@@ -1,21 +1,22 @@
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId,
     ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
-    RequestId, RunSpec, StartupStage, restart::Control,
+    RequestId, RunSpec, StartupStage,
+    api::Creation,
+    restart::Control,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use cell_model::api::Creation;
 
 use super::{
-    ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST,
-    Resource, StoreError, drain, egress, failure, find_creation, find_intent, insert_instance,
+    ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
+    StoreError, drain, egress, failure, find_creation, find_intent, insert_instance,
     insert_operation, job_groups, ledgers, placement, pools, private_network, put_instance, records,
     resolve_mounts, save_intent, templates, validate_placed_mounts, workloads, workspaces,
 };
 use crate::{
     execution::ACTIVE_CAPACITY,
     placement::Candidate,
-    runs::{RunIntent, RunSource, RunStage, self},
+    runs::{self, RunIntent, RunSource, RunStage},
 };
 
 const MAX_PENDING_RUNS: u64 = 128;

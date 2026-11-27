@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     host::StateLayout,
     store::NewInstance,
-    testing::{Result, valid_name},
+    testing::{self, Result, valid_name},
 };
 
 fn spec(name: &str) -> Result<group::Spec> {
@@ -54,7 +54,7 @@ fn submit(store: &mut ControllerStore, group: &Group, count: usize) -> Result {
 
 #[test]
 fn test_per_group_limits_and_stale_dispatch_snapshots_preserve_one_owner() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let mut first = spec("first")?;
     first.concurrency = 2.try_into()?;
     let first = store.create_job_group(RequestId::new(), first)?;
@@ -87,7 +87,7 @@ fn test_per_group_limits_and_stale_dispatch_snapshots_preserve_one_owner() -> Re
 
 #[test]
 fn test_dispatch_is_bounded_and_round_robin_across_groups() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     for name in ["first", "second"] {
         let mut configuration = spec(name)?;
         configuration.concurrency = 16.try_into()?;
@@ -102,7 +102,7 @@ fn test_dispatch_is_bounded_and_round_robin_across_groups() -> Result {
 
 #[test]
 fn test_release_requires_fresh_termination_evidence() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let group = store.create_job_group(RequestId::new(), spec("batch")?)?;
     submit(&mut store, &group, 6)?;
     let now = crate::host::boot_time()?;
@@ -153,7 +153,7 @@ fn test_release_requires_fresh_termination_evidence() -> Result {
 
 #[test]
 fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let group = store.create_job_group(RequestId::new(), spec("batch")?)?;
     submit(&mut store, &group, 6)?;
     let now = crate::host::boot_time()?;
@@ -243,7 +243,7 @@ fn test_replay_and_reopen_keep_membership_and_launch_denied_without_a_slot() -> 
 
 #[test]
 fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     store.create_job_group(RequestId::new(), spec("batch")?)?;
     store.submit_group_job("batch", RequestId::new(), job("member")?)?;
     let now = crate::host::boot_time()?;
@@ -312,7 +312,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
 
 #[test]
 fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let group = store.create_job_group(RequestId::new(), spec("batch")?)?;
     let original = RequestId::new();
     let workload = store.submit_group_job("batch", original, job("member")?)?;
@@ -358,7 +358,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
 
 #[test]
 fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     store.create_job_group(RequestId::new(), spec("batch")?)?;
     let first = RequestId::new();
     let original = store.submit_group_job("batch", first, job("first")?)?;
@@ -387,7 +387,7 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
 
 #[test]
 fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     store.create_job_group(RequestId::new(), spec("batch")?)?;
     let workload = store.submit_group_job("batch", RequestId::new(), job("member")?)?;
     let now = crate::host::boot_time()?;
@@ -423,7 +423,7 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
 
 #[test]
 fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let group = store.create_job_group(RequestId::new(), spec("batch")?)?;
     let mut service = job("service")?;
     service.template.kind = Kind::Service;

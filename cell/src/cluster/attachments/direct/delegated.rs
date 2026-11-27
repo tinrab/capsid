@@ -17,7 +17,7 @@ const RECEIPT_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
 // The CLI has no peer runtime of its own, so a caller outside the daemon
 // reaches libp2p destinations through the local daemon.
-pub(crate) trait PeerData {
+pub(crate) trait PeerDialer {
     async fn peer_data(&self, proxy: NodeId, peer: cell_p2p::PeerId) -> Result<Attachment>;
 }
 
@@ -32,7 +32,7 @@ fn incompatible(what: &str) -> Error {
     ))
 }
 
-pub(crate) async fn control(dialer: &impl PeerData, bytes: &[u8]) -> Result<Vec<u8>> {
+pub(crate) async fn control(dialer: &impl PeerDialer, bytes: &[u8]) -> Result<Vec<u8>> {
     let delegation: Delegation = serde_json::from_slice(bytes)?;
     if !matches!(
         delegation.ticket.operation,
@@ -47,7 +47,7 @@ pub(crate) async fn control(dialer: &impl PeerData, bytes: &[u8]) -> Result<Vec<
     Ok(serde_json::to_vec(&result)?)
 }
 
-pub(crate) async fn attach(dialer: &impl PeerData, bytes: &[u8]) -> Result<Attachment> {
+pub(crate) async fn attach(dialer: &impl PeerDialer, bytes: &[u8]) -> Result<Attachment> {
     use cell_protocol::session::{Event, Rejection};
 
     let delegation: Delegation = serde_json::from_slice(bytes)?;
@@ -75,7 +75,7 @@ pub(crate) async fn attach(dialer: &impl PeerData, bytes: &[u8]) -> Result<Attac
 }
 
 pub(crate) async fn tcp(
-    dialer: &impl PeerData,
+    dialer: &impl PeerDialer,
     bytes: &[u8],
     instance: InstanceId,
     port: NonZeroU16,
@@ -92,7 +92,7 @@ pub(crate) async fn tcp(
 }
 
 pub(crate) async fn copy(
-    dialer: &impl PeerData,
+    dialer: &impl PeerDialer,
     bytes: &[u8],
     expected: &CopyRequest,
 ) -> Result<Copy> {
@@ -153,7 +153,7 @@ pub(crate) async fn copy(
 }
 
 async fn connect(
-    dialer: &impl PeerData,
+    dialer: &impl PeerDialer,
     delegation: &Delegation,
 ) -> Result<tokio_rustls::client::TlsStream<Attachment>> {
     delegation.validate()?;

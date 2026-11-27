@@ -306,9 +306,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[tokio::test]
-    async fn test_binary_half_close_keeps_upload_open_and_observes_completion() -> io::Result<()> {
+    async fn test_binary_half_close_keeps_upload_open_and_observes_completion() -> Result {
         let (mut local, client) = tokio::io::duplex(64);
         let (mut remote, mut application) = tokio::io::duplex(64);
         let server = tokio::spawn(async move { serve(&mut local, &mut remote).await });
@@ -329,8 +330,8 @@ mod tests {
             .await?;
         client.shutdown().await?;
         client.finish().await?;
-        app.await.map_err(io::Error::other)??;
-        server.await.map_err(io::Error::other)??;
+        app.await??;
+        server.await??;
         Ok(())
     }
 
@@ -365,7 +366,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_peer_io_failure_is_an_error_instead_of_successful_eof() -> io::Result<()> {
+    async fn test_peer_io_failure_is_an_error_instead_of_successful_eof() -> Result {
         let (mut local, client) = tokio::io::duplex(128);
         let server = tokio::spawn(async move { serve(&mut local, &mut FailedPeer).await });
         let mut client = Tunnel::new(client);
@@ -375,12 +376,12 @@ mod tests {
             result.err().map(|error| error.kind()),
             Some(io::ErrorKind::ConnectionAborted)
         );
-        server.await.map_err(io::Error::other)??;
+        server.await??;
         Ok(())
     }
 
     #[tokio::test]
-    async fn test_private_transport_broken_pipe_is_not_a_stdout_closure() -> io::Result<()> {
+    async fn test_private_transport_broken_pipe_is_not_a_stdout_closure() -> Result {
         let (server, client) = tokio::io::duplex(64);
         drop(server);
         let mut client = Tunnel::new(client);
@@ -393,8 +394,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_late_failure_after_read_half_close_is_not_successful_completion() -> io::Result<()>
-    {
+    async fn test_late_failure_after_read_half_close_is_not_successful_completion() -> Result {
         let (mut server, client) = tokio::io::duplex(128);
         send(&mut server, FIN, &[]).await?;
         send(&mut server, FAILED, b"failure").await?;
@@ -410,8 +410,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_oversized_local_stream_frame_is_rejected_before_payload_allocation()
-    -> io::Result<()> {
+    async fn test_oversized_local_stream_frame_is_rejected_before_payload_allocation() -> Result {
         let (mut server, client) = tokio::io::duplex(64);
         server.write_u8(DATA).await?;
         server.write_u32(u32::MAX).await?;

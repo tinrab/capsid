@@ -1,11 +1,10 @@
 use cell_model::{
-    DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId, time::UnixMillis,
-};
-use rusqlite::{Connection, OptionalExtension, params};
-use cell_model::{
+    DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId,
     job::State,
+    time::UnixMillis,
     workload::{Lifecycle, Placement, UpdatePhase, Workload},
 };
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     ControllerStore, StoreError,

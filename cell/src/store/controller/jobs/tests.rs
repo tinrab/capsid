@@ -5,7 +5,7 @@ use crate::{
     host::StateLayout,
     node::Capability,
     store::{NewInstance, Placement},
-    testing::{Result, valid_name},
+    testing::{self, Result, valid_name},
 };
 
 fn capacity(node: cell_model::NodeId, cpu: usize, memory: u64) -> Result<Vec<Candidate>> {
@@ -36,7 +36,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         ("peer", 4, 1050, 1),
         ("authority", 4, 1050, 1),
     ] {
-        let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+        let mut store = testing::store()?;
         let node = cell_model::NodeId::new();
         let (_, workload, instance) = setup_on(&mut store, true, Some(node))?;
         let now = crate::host::boot_time()?;
@@ -242,7 +242,7 @@ fn setup_on(
 #[test]
 fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_cancellation()
 -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let (_, _, instance) = setup_job(&mut store, true)?;
     assert!(
         store
@@ -306,7 +306,7 @@ fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_ca
 #[test]
 fn test_group_cancellation_suppresses_an_already_accepted_retry_without_replacing_its_attempt()
 -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let (_, initial, instance) = setup_job(&mut store, true)?;
     let now = crate::host::boot_time()?;
     let selected = store.retry_job("batch", &retry(RequestId::new()), &now)?;
@@ -340,7 +340,7 @@ fn test_group_cancellation_suppresses_an_already_accepted_retry_without_replacin
 
 #[test]
 fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let node = cell_model::NodeId::new();
     let (_, _, instance) = setup_on(&mut store, true, Some(node))?;
     let now = crate::host::boot_time()?;
@@ -372,7 +372,7 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
 
 #[test]
 fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let (deploy, initial, instance) = setup_job(&mut store, true)?;
     let now = crate::host::boot_time()?;
     let mut selected = initial;

@@ -3,8 +3,7 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use cell_model::IdempotentRequest;
-use cell_model::api::route;
+use cell_model::{IdempotentRequest, api::route};
 
 use super::{ApiState, control::groups as control};
 use crate::{

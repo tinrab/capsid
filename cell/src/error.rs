@@ -403,6 +403,7 @@ impl Serialize for Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
     fn test_a_wrapped_store_rejection_keeps_its_category() {
@@ -436,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_response_body_round_trips() -> Result<(), serde_json::Error> {
+    fn test_a_response_body_round_trips() -> Result {
         let bytes = serde_json::to_vec(&Error::conflict("taken"))?;
         let error = Error::response(503, &bytes);
         assert_eq!(error.category(), Category::Conflict);
@@ -447,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_response_body_reports_the_whole_chain() -> Result<(), serde_json::Error> {
+    fn test_a_response_body_reports_the_whole_chain() -> Result {
         let error = Error::internal("outer")
             .with_source(io::Error::other(StoreError::conflict("taken")));
         assert_eq!(error.to_string(), "outer");

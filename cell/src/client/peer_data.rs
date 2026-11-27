@@ -6,7 +6,7 @@ use hyper::{Method, Request, StatusCode, body::Bytes, header::HOST};
 
 use super::{Client, PEER_DATA_UPGRADE, exchange};
 use crate::{
-    cluster::attachments::direct::delegated::PeerData,
+    cluster::attachments::direct::delegated::PeerDialer,
     error::Result,
     host,
     net::Attachment,
@@ -14,7 +14,7 @@ use crate::{
 
 const PEER_DATA_TIMEOUT: Duration = Duration::from_secs(5);
 
-impl PeerData for Client {
+impl PeerDialer for Client {
     async fn peer_data(&self, proxy: NodeId, peer: cell_p2p::PeerId) -> Result<Attachment> {
         let request = exchange::build(
             exchange::upgrade_request(

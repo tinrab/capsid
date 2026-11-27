@@ -129,7 +129,7 @@ async fn test_a_single_handler_slot_is_reused_after_truncated_frames() -> Result
 }
 
 #[test]
-fn test_object_replies_distinguish_payloads_and_bounded_failures() -> io::Result<()> {
+fn test_object_replies_distinguish_payloads_and_bounded_failures() -> Result {
     let payload = b"opaque\0\xffobject";
     assert_eq!(
         object_payload(&object_reply(ObjectStatus::Found, payload))?,

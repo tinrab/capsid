@@ -432,10 +432,10 @@ pub struct NamedCreation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_run_specs_reject_unknown_fields_and_conflicting_sources()
-    -> Result<(), serde_json::Error> {
+    fn test_run_specs_reject_unknown_fields_and_conflicting_sources() -> Result {
         let spec: RunSpec = serde_json::from_value(serde_json::json!({
             "name": "web", "image": "alpine", "argv": ["sh"], "published_ports": ["8080:80"],
             "resources": {"vcpus": 2}
@@ -462,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn test_template_sources_require_firecracker() -> Result<(), serde_json::Error> {
+    fn test_template_sources_require_firecracker() -> Result {
         let mut spec: RunSpec = serde_json::from_value(serde_json::json!({
             "name": "sandbox", "template": "python"
         }))?;

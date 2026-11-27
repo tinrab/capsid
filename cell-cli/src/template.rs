@@ -10,11 +10,11 @@ use cell::{
 };
 use cell_model::{
     Category, IdempotentRequest,
+    api::route,
     template::{CreateRequest, Inspection, State},
 };
 use cell_protocol::ErrorReport;
 use clap::Subcommand;
-use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

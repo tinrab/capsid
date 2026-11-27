@@ -2,7 +2,7 @@ use cell_model::{Category, ObservedState, StartupStage};
 use cell_model::volume::Ownership;
 
 use super::*;
-use crate::{supervisor, versions};
+use crate::{supervisor, testing::Result, versions};
 
 fn departed_owner() -> io::Result<Owner> {
     Ok(Owner {
@@ -16,8 +16,7 @@ fn departed_owner() -> io::Result<Owner> {
 }
 
 #[test]
-fn test_stale_reserved_group_cannot_hide_a_formatter_published_before_parent_death()
--> io::Result<()> {
+fn test_stale_reserved_group_cannot_hide_a_formatter_published_before_parent_death() -> Result {
     let root = tempfile::tempdir()?;
     let owner = departed_owner()?;
     let disks = vec![Disk::Instance(InstanceId::new())];
@@ -48,7 +47,7 @@ fn test_stale_reserved_group_cannot_hide_a_formatter_published_before_parent_dea
 }
 
 #[test]
-fn test_stale_single_disk_reservation_cannot_hide_its_live_child() -> io::Result<()> {
+fn test_stale_single_disk_reservation_cannot_hide_its_live_child() -> Result {
     let root = tempfile::tempdir()?;
     let disk = Disk::Volume(VolumeId::new());
     let owner = departed_owner()?;
@@ -75,8 +74,7 @@ fn test_stale_single_disk_reservation_cannot_hide_its_live_child() -> io::Result
 }
 
 #[test]
-fn test_missing_claimed_receipt_is_not_equivalent_to_never_authorizing_preparation()
--> io::Result<()> {
+fn test_missing_claimed_receipt_is_not_equivalent_to_never_authorizing_preparation() -> Result {
     let root = tempfile::tempdir()?;
     let owner = departed_owner()?;
     let instance = InstanceId::new();
@@ -99,7 +97,7 @@ fn test_missing_claimed_receipt_is_not_equivalent_to_never_authorizing_preparati
 }
 
 #[test]
-fn test_historical_receipts_are_retired_without_erasing_a_new_live_owner() -> io::Result<()> {
+fn test_historical_receipts_are_retired_without_erasing_a_new_live_owner() -> Result {
     let root = tempfile::tempdir()?;
     let disk = Disk::Instance(InstanceId::new());
     let attempt = AttemptId::new();
@@ -132,8 +130,7 @@ fn test_historical_receipts_are_retired_without_erasing_a_new_live_owner() -> io
 }
 
 #[test]
-fn test_historical_receipt_collection_clears_old_disk_references_before_unlinking() -> io::Result<()>
-{
+fn test_historical_receipt_collection_clears_old_disk_references_before_unlinking() -> Result {
     let root = tempfile::tempdir()?;
     let disk = Disk::Volume(VolumeId::new());
     let attempt = AttemptId::new();
@@ -172,7 +169,7 @@ fn sleeping() -> Command {
 }
 
 #[test]
-fn test_one_process_receipt_fences_every_disk_after_group_handles_are_lost() -> io::Result<()> {
+fn test_one_process_receipt_fences_every_disk_after_group_handles_are_lost() -> Result {
     let root = tempfile::tempdir()?;
     let disks = vec![
         Disk::Instance(InstanceId::new()),
@@ -213,8 +210,7 @@ fn test_one_process_receipt_fences_every_disk_after_group_handles_are_lost() -> 
 }
 
 #[test]
-fn test_a_failed_partial_group_claim_leaves_no_reservation_and_duplicate_disks_are_rejected()
--> io::Result<()> {
+fn test_a_failed_partial_group_claim_leaves_no_reservation_and_duplicate_disks_are_rejected() -> Result {
     let root = tempfile::tempdir()?;
     let private = Disk::Instance(InstanceId::new());
     let volume = Disk::Volume(VolumeId::new());
@@ -232,7 +228,7 @@ fn test_a_failed_partial_group_claim_leaves_no_reservation_and_duplicate_disks_a
 }
 
 #[test]
-fn test_missing_or_inconsistent_shared_receipts_never_authorize_attachment() -> io::Result<()> {
+fn test_missing_or_inconsistent_shared_receipts_never_authorize_attachment() -> Result {
     let root = tempfile::tempdir()?;
     let disk = Disk::Volume(VolumeId::new());
     let attempt = AttemptId::new();
@@ -250,8 +246,7 @@ fn test_missing_or_inconsistent_shared_receipts_never_authorize_attachment() -> 
 }
 
 #[test]
-fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disks() -> io::Result<()>
-{
+fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disks() -> Result {
     let root = tempfile::tempdir()?;
     let disk = Disk::Volume(VolumeId::new());
     let attempt = AttemptId::new();
@@ -305,7 +300,7 @@ fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disk
 }
 
 #[test]
-fn test_failed_group_spawn_can_release_but_unknown_spawn_fences_every_member() -> io::Result<()> {
+fn test_failed_group_spawn_can_release_but_unknown_spawn_fences_every_member() -> Result {
     let root = tempfile::tempdir()?;
     let disks = vec![
         Disk::Volume(VolumeId::new()),
@@ -332,8 +327,7 @@ fn test_failed_group_spawn_can_release_but_unknown_spawn_fences_every_member() -
 }
 
 #[test]
-fn test_live_child_blocks_new_writers_and_removal_after_the_lease_handle_is_lost() -> io::Result<()>
-{
+fn test_live_child_blocks_new_writers_and_removal_after_the_lease_handle_is_lost() -> Result {
     let root = tempfile::tempdir()?;
     let disk = Disk::Instance(InstanceId::new());
     let mut lease = DiskLease::acquire(root.path(), disk, AttemptId::new())?;
@@ -350,7 +344,7 @@ fn test_live_child_blocks_new_writers_and_removal_after_the_lease_handle_is_lost
 }
 
 #[test]
-fn test_removal_is_repeatable_and_prevents_delayed_launches() -> io::Result<()> {
+fn test_removal_is_repeatable_and_prevents_delayed_launches() -> Result {
     let root = tempfile::tempdir()?;
     let disk = Disk::Instance(InstanceId::new());
     let mut first = DiskLease::acquire(root.path(), disk, AttemptId::new())?;
@@ -368,12 +362,12 @@ fn test_removal_is_repeatable_and_prevents_delayed_launches() -> io::Result<()> 
 }
 
 #[test]
-fn test_uncertain_spawn_keeps_ownership_until_a_different_host_boot() -> io::Result<()> {
+fn test_uncertain_spawn_keeps_ownership_until_a_different_host_boot() -> Result {
     let root = tempfile::tempdir()?;
     let disk = Disk::Instance(InstanceId::new());
     let mut lease = DiskLease::acquire(root.path(), disk, AttemptId::new())?;
     let State::Reserved { mut owner } = lease.record.state.clone() else {
-        return Err(io::Error::other("missing reservation"));
+        return Err("missing reservation".into());
     };
     lease.save(State::Starting {
         owner: owner.clone(),
@@ -394,13 +388,13 @@ fn test_uncertain_spawn_keeps_ownership_until_a_different_host_boot() -> io::Res
 }
 
 #[test]
-fn test_dead_reservation_owner_can_be_reclaimed_without_spawning_a_vm() -> io::Result<()> {
+fn test_dead_reservation_owner_can_be_reclaimed_without_spawning_a_vm() -> Result {
     let root = tempfile::tempdir()?;
     let disk = Disk::Instance(InstanceId::new());
     let mut owner_process = ChildGuard(sleeping().spawn()?);
     let mut lease = DiskLease::acquire(root.path(), disk, AttemptId::new())?;
     let State::Reserved { mut owner } = lease.record.state.clone() else {
-        return Err(io::Error::other("missing reservation"));
+        return Err("missing reservation".into());
     };
     owner.supervisor = host::process_identity(owner_process.0.id())?;
     let attempt = owner.attempt;
@@ -427,7 +421,7 @@ fn test_dead_reservation_owner_can_be_reclaimed_without_spawning_a_vm() -> io::R
 }
 
 #[test]
-fn test_failed_spawn_releases_without_claiming_an_unknown_vm() -> io::Result<()> {
+fn test_failed_spawn_releases_without_claiming_an_unknown_vm() -> Result {
     let root = tempfile::tempdir()?;
     let disk = Disk::Instance(InstanceId::new());
     let mut lease = DiskLease::acquire(root.path(), disk, AttemptId::new())?;

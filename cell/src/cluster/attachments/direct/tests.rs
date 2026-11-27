@@ -11,7 +11,10 @@ use cell_model::cluster::Role;
 use super::*;
 use crate::{
     attachment::MAX_STREAMS_PER_NODE,
-    cluster::{Enrollment, PeerDigest, registry::Registry, testing::reporting},
+    cluster::{
+        PeerDigest,
+        testing::{Cluster, reporting},
+    },
     error,
     logs::LogStream,
     net::{read_frame, write_frame},
@@ -26,8 +29,8 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
     let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let delegation = fixture.delegate(&broker, Box::new(()))?;
-    let server = pki::server(&fixture.identity, cluster::now()?)?;
-    let client = pki::client(&fixture.identity.info, Some(delegation.credentials()))?;
+    let server = pki::server(&fixture.cluster.identity, cluster::now()?)?;
+    let client = pki::client(&fixture.cluster.identity.info, Some(delegation.credentials()))?;
     let (client_socket, server_socket) = tokio::io::duplex(32 * 1024);
     let serving = async {
         let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(server))
@@ -46,7 +49,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
         ] {
             let origin = cluster::p2p::Origin::from_test_binding(cluster::peers::Binding {
                 version: versions::CLUSTER_PROTOCOL,
-                cluster: fixture.identity.info.id,
+                cluster: fixture.cluster.identity.info.id,
                 node,
                 role,
                 peer: cell_p2p::PeerId::random(),
@@ -88,54 +91,34 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
 }
 
 struct Fixture {
-    _root: tempfile::TempDir,
-    identity: cluster::Identity,
+    cluster: Cluster,
     plan: Plan,
 }
 
 impl Fixture {
     fn create() -> Result<Self> {
-        let root = tempfile::tempdir()?;
-        let identity = cluster::initialize(
-            root.path(),
-            NodeId::new(),
-            "127.0.0.1:39999".parse()?,
-            cluster::ControlTransport::Tcp,
-        )?;
-        let mut registry = Registry::open(root.path(), identity.clone())?;
-        let proxy = NodeId::new();
+        let cluster = Cluster::create()?;
+        let proxy = cluster.proxy()?;
         let worker = NodeId::new();
-        let token = registry.token(Role::Proxy, 900, cluster::now()?)?;
-        let cert = registry.enroll(
-            &Enrollment {
-                cluster: identity.info.id,
-                node: proxy,
-                role: Role::Proxy,
-                token: token.token,
-                csr: pki::csr(&KeyPair::generate()?)?,
-            },
-            cluster::now()?,
-        )?;
-        let epoch = registry.next_controller_epoch()?;
+        let epoch = cluster.registry()?.next_controller_epoch()?;
         Ok(Self {
-            _root: root,
-            identity,
             plan: Plan {
-                proxy,
+                proxy: proxy.node,
                 worker,
                 agent: tag(1)?,
-                peer: cert.member.certificate_sha256,
+                peer: proxy.peer,
                 destination: NodeAddress::Tcp {
                     endpoint: "127.0.0.1:45555".parse()?,
                 },
                 epoch,
             },
+            cluster,
         })
     }
 
     fn delegate(&self, broker: &Arc<Broker>, scope: Box<dyn Send>) -> error::Result<Delegation> {
         broker.delegate(
-            &self.identity,
+            &self.cluster.identity,
             self.plan.clone(),
             Target {
                 node: self.plan.worker,
@@ -154,7 +137,7 @@ impl Fixture {
         let leaf = pki::certificates(&value.certificate)?.remove(0);
         Ok(DirectRequest {
             session: WorkerSession {
-                cluster: self.identity.info.id,
+                cluster: self.cluster.identity.info.id,
                 node: self.plan.worker,
                 agent: tag(1)?,
                 controller_epoch: self.plan.epoch,
@@ -215,7 +198,7 @@ async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticke
     let usage = cert.extended_key_usage()?.ok_or("missing EKU")?;
     assert!(usage.value.client_auth && !usage.value.server_auth);
     let ordinary = pki::sign(
-        &fixture.identity,
+        &fixture.cluster.identity,
         NodeId::new(),
         Role::Worker,
         &pki::csr(&KeyPair::generate()?)?,

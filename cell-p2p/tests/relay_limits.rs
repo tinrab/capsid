@@ -1,4 +1,4 @@
-mod common;
+mod testing;
 
 use std::{
     collections::BTreeSet,
@@ -8,7 +8,7 @@ use std::{
 };
 
 use cell_p2p::{Config, Identity, Incoming, Limits, Multiaddr, Peer, PeerId, RelayLimits, Runtime};
-use common::Result;
+use crate::testing::Result;
 use libp2p::multiaddr::Protocol;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -18,7 +18,7 @@ use tokio::{
 };
 
 fn permission(id: PeerId, addresses: Vec<Multiaddr>) -> Peer {
-    common::peer(id, addresses)
+    testing::peer(id, addresses)
 }
 
 fn config(peers: Vec<Peer>) -> Config {
@@ -32,7 +32,7 @@ fn config(peers: Vec<Peer>) -> Config {
             bulk_bytes_per_second: 1024 * 1024 * 1024,
             ..Limits::default()
         },
-        ..common::config("relay-budget-tests", peers)
+        ..testing::config("relay-budget-tests", peers)
     }
 }
 

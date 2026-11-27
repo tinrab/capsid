@@ -134,10 +134,9 @@ impl<T: AsyncRead + Unpin> AsyncRead for Recording<T> {
         if self.recording && matches!(result, Poll::Ready(Ok(()))) {
             let bytes = &buffer.filled()[before..];
             if self.bytes.len().saturating_add(bytes.len()) > MAX_HELLO_BYTES {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "relay TLS hello exceeds 64 KiB",
-                )));
+                return Poll::Ready(Err(
+                    Error::invalid("relay TLS hello exceeds 64 KiB").into()
+                ));
             }
 
             self.bytes.extend_from_slice(bytes);
@@ -466,6 +465,7 @@ impl<'a> Relay<'a> {
                 self.status.error = Some(reason::of(&error));
             }
         }
+
         if let Some(error) = self.renewer.error() {
             self.status.error = Some(error.to_owned());
         }

@@ -112,10 +112,7 @@ impl Channel {
 
     pub(crate) fn connect(&self, port: u32, timeout: Duration) -> io::Result<DeadlineStream> {
         if timeout.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "guest request deadline expired",
-            ));
+            return Err(Error::timed_out("guest request deadline expired").into());
         }
 
         let deadline = Instant::now() + timeout;
@@ -244,18 +241,16 @@ fn accepted(acknowledgement: &[u8]) -> io::Result<()> {
     if acknowledgement.starts_with(b"OK ") {
         Ok(())
     } else {
+        // The builder poll retries a refused connection while the guest starts.
         Err(io::Error::new(
             io::ErrorKind::ConnectionRefused,
-            "vsock connection was not accepted",
+            Error::internal("vsock connection was not accepted"),
         ))
     }
 }
 
 fn oversized_acknowledgement() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "oversized vsock acknowledgement",
-    )
+    Error::invalid("oversized vsock acknowledgement").into()
 }
 
 pub(crate) struct DeadlineStream {
@@ -294,7 +289,7 @@ impl DeadlineStream {
 }
 
 fn deadline_expired() -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, "guest operation deadline expired")
+    Error::timed_out("guest operation deadline expired").into()
 }
 
 fn expired(error: io::Error) -> io::Error {

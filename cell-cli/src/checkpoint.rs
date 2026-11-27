@@ -10,10 +10,10 @@ use cell::{
 };
 use cell_model::{
     Category, IdempotentRequest, OperationState, RequestId,
+    api::route,
     checkpoint::{Checkpoint, CreateRequest, RestoreReply, State},
 };
 use clap::{Args, Subcommand};
-use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

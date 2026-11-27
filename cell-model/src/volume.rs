@@ -184,9 +184,10 @@ pub fn parse_size(value: &str) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_capacity_parser_rejects_ambiguous_overflowing_or_out_of_range_sizes() -> Result<()> {
+    fn test_capacity_parser_rejects_ambiguous_overflowing_or_out_of_range_sizes() -> Result {
         assert_eq!(parse_size("10GiB")?, 10240);
         assert_eq!(parse_size("1TiB")?, MAX_SIZE_MIB);
         for value in [

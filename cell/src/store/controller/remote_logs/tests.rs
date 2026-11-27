@@ -1,4 +1,4 @@
-use std::{fs, num::NonZeroU64, path::Path};
+use std::{fs, num::NonZeroU64};
 
 use cell_model::{NodeId, ObservedState, OperationKind, RequestId};
 
@@ -8,7 +8,7 @@ use crate::{
     host::StateLayout,
     logs::{COMPLETION_RETENTION, LogStream},
     store::NewInstance,
-    testing::{Result, small_spec},
+    testing::{self, Result, small_spec},
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -142,7 +142,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
 
 #[test]
 fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let first = store
         .create_instance(NewInstance::new(RequestId::new(), small_spec("one")).on(NodeId::new()))?
         .instance;

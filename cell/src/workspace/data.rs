@@ -1,6 +1,9 @@
 use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
-use cell_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId};
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
+    workspace::{Attachment, DetachMode, Grant, Intent, MountState},
+};
 use cell_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
@@ -10,12 +13,11 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
-use cell_model::workspace::{Attachment, DetachMode, Grant, Intent, MountState};
 
 use crate::{
     attachment::{Broker, Operation, Target},
     cluster,
-    error::Error,
+    error::{Error, Result},
     net::{Attachment, hop},
     node::Capability,
     runtime::Channel,
@@ -226,10 +228,7 @@ where
 {
     let bytes = serde_json::to_vec(body).map_err(io::Error::other)?;
     if bytes.len() > 4096 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "workspace source request exceeds bound",
-        ));
+        return Err(Error::invalid("workspace source request exceeds bound").into());
     }
 
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
@@ -271,12 +270,9 @@ where
     )))
 }
 
-pub(crate) fn require_upgrade(headers: &hyper::http::HeaderMap) -> io::Result<()> {
+pub(crate) fn require_upgrade(headers: &hyper::http::HeaderMap) -> Result<()> {
     if !hop::requests_upgrade(headers, PROTOCOL) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "workspace data requires its HTTP upgrade protocol",
-        ));
+        return Err(Error::invalid("workspace data requires its HTTP upgrade protocol"));
     }
     Ok(())
 }

@@ -1,16 +1,17 @@
 use std::collections::HashSet;
 
-use cell_model::{DesiredState, Instance, NodeId, VolumeId, cluster::WorkerSession};
+use cell_model::{
+    DesiredState, Instance, NodeId, VolumeId,
+    cluster::WorkerSession,
+    volume::{State, Volume},
+};
 use rusqlite::{Connection, params};
-use cell_model::volume::{Volume, State};
 
 use super::{StoreError, Transactions, WorkerJournal, agent, node};
 use crate::{
     store::records,
     versions,
-    volume::{
-        remote::{self as protocol, Report, Snapshot},
-    },
+    volume::remote::{self as protocol, Report, Snapshot},
 };
 
 const UPSERT_WORKER_VOLUME: &str = "

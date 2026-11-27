@@ -7,16 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{AttemptId, ClusterId, InstanceId, NodeId};
+use cell_model::{AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession};
 use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
-use cell_model::cluster::WorkerSession;
 
 use crate::{
-    attachment::{
-        self, Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket,
-    },
+    attachment::{self, Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket},
     cluster::{
         self, Info, PeerDigest,
         pki::{self, Credentials, ScopedGrant},

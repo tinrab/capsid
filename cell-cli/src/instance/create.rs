@@ -9,22 +9,20 @@ use std::{
 use cell::{
     client::Client,
     error::{Error, Result},
-    runs::{RunResponse, RunStage, self},
+    runs::{self, RunResponse, RunStage},
 };
 use cell_model::{
-    EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ObservedState,
-    PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime, SecretBindings, Source,
-    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, NodeId,
+    ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime,
+    SecretBindings, Source, VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    api::{CreateRequest, Creation, RunRequest, route},
     ledger::Binding,
     private_network::{Attachment, ServicePort},
     restart::Policy,
-    volume, workspace,
-    validate_secret_bindings,
-    Name,
+    validate_secret_bindings, volume, workspace,
 };
 use cell_protocol::{ReadinessProbe, StopSignal};
 use clap::Args;
-use cell_model::api::{CreateRequest, Creation, RunRequest, route};
 
 use super::logs::{self, Follow};
 use crate::{cli::RequestArgs, egress, output, private_network, secret, wait};

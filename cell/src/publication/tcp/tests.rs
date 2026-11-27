@@ -18,7 +18,11 @@ use cell_protocol::{
 use cell_relay::StopFlag;
 
 use super::*;
-use crate::{publication::routing::MAX_ROUTED_ATTEMPTS, runtime::Channel, testing};
+use crate::{
+    publication::routing::MAX_ROUTED_ATTEMPTS,
+    runtime::Channel,
+    testing::{self, Result},
+};
 
 fn endpoint(attempt: AttemptId, ports: Vec<PublishedPort>) -> Endpoint {
     Endpoint {
@@ -31,7 +35,7 @@ fn endpoint(attempt: AttemptId, ports: Vec<PublishedPort>) -> Endpoint {
 }
 
 #[test]
-fn test_round_robin_is_independent_per_binding_and_excludes_unmapped_targets() -> io::Result<()> {
+fn test_round_robin_is_independent_per_binding_and_excludes_unmapped_targets() -> Result {
     let first: PublishedPort = "18080:80".parse().map_err(io::Error::other)?;
     let second: PublishedPort = "18081:81".parse().map_err(io::Error::other)?;
     let ids = [AttemptId::new(), AttemptId::new(), AttemptId::new()];
@@ -68,7 +72,7 @@ fn test_round_robin_is_independent_per_binding_and_excludes_unmapped_targets() -
 }
 
 #[test]
-fn test_duplicate_attempts_and_unbounded_target_sets_are_rejected() -> io::Result<()> {
+fn test_duplicate_attempts_and_unbounded_target_sets_are_rejected() -> Result {
     let port: PublishedPort = "18080:80".parse().map_err(io::Error::other)?;
     let id = AttemptId::new();
     assert!(
@@ -217,8 +221,7 @@ fn exchange(publication: &TcpPorts, bytes: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 #[test]
-fn test_actual_listener_distributes_connections_and_keeps_withdrawn_attempt_streams()
--> io::Result<()> {
+fn test_actual_listener_distributes_connections_and_keeps_withdrawn_attempt_streams() -> Result {
     let root = tempfile::tempdir()?;
     let mut publication = publications()?;
     let binding = publication.bindings[0].clone();
@@ -252,7 +255,7 @@ fn test_actual_listener_distributes_connections_and_keeps_withdrawn_attempt_stre
     let deadline = Instant::now() + Duration::from_secs(2);
     while publication.connections().get(&a.endpoint.attempt) != Some(&1) {
         if Instant::now() > deadline {
-            return Err(io::Error::other("held connection was not counted"));
+            return Err("held connection was not counted".into());
         }
         thread::sleep(Duration::from_millis(1));
     }
@@ -270,7 +273,7 @@ fn test_actual_listener_distributes_connections_and_keeps_withdrawn_attempt_stre
 }
 
 #[test]
-fn test_route_withdrawal_fences_an_already_captured_handshake() -> io::Result<()> {
+fn test_route_withdrawal_fences_an_already_captured_handshake() -> Result {
     let root = tempfile::tempdir()?;
     let mut publication = publications()?;
     let guest = Guest::create(root.path(), b"old:", publication.bindings[0].clone(), true)?;
@@ -299,8 +302,7 @@ fn test_route_withdrawal_fences_an_already_captured_handshake() -> io::Result<()
 }
 
 #[test]
-fn test_a_failed_selected_backend_never_replays_the_connection_on_another_target() -> io::Result<()>
-{
+fn test_a_failed_selected_backend_never_replays_the_connection_on_another_target() -> Result {
     let root = tempfile::tempdir()?;
     let mut publication = publications()?;
     let binding = publication.bindings[0].clone();

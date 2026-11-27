@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use cell_model::{NamedCreation, PreparationId, SecretReference, workload::Spec};
 
@@ -7,7 +7,7 @@ use crate::{
     egress::access::{Destination, Limits, Operation, Permission, Policy},
     host::StateLayout,
     store::NewInstance,
-    testing::Result,
+    testing::{self, Result},
     workload::AcquisitionState,
 };
 
@@ -79,7 +79,7 @@ fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> 
 
 #[test]
 fn test_changed_replays_and_stale_mutations_leave_current_policy_intact() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let request = RequestId::new();
     let first = store.put_egress(request, "agent", None, policy("example.com:443")?)?;
     let second = store.put_egress(
@@ -115,7 +115,7 @@ fn test_changed_replays_and_stale_mutations_leave_current_policy_intact() -> Res
 
 #[test]
 fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let request = RequestId::new();
     let mut invalid = policy("example.com:443")?;
     let Definition::Policy(ref mut spec) = invalid else {
@@ -181,7 +181,7 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
 
 #[test]
 fn test_catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     for index in 0..65 {
         store.put_egress(
             RequestId::new(),
@@ -205,7 +205,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
 
     use crate::runs::RunSource;
 
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let first = store.put_egress(
         RequestId::new(),
         "agent-policy",
@@ -257,10 +257,11 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     );
     let reapplied = store.deploy_workload(RequestId::new(), declaration.clone())?;
     assert_eq!(reapplied.revision, workload.revision);
-    let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"agent", "image":"fixture", "argv":["/bin/true"], "environment":{},
-        "resources":cell_model::Resources::default(), "egress":selection
-    }))?;
+    let spec = InstanceSpec {
+        argv: vec!["/bin/true".to_owned()],
+        egress: selection,
+        ..testing::spec("agent")
+    };
     let input = NamedCreation {
         run,
         manifest: cell_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
@@ -305,7 +306,7 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
 
     use crate::runs::RunSource;
 
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let selected = PolicyReference {
         id: Uuid::new_v4(),
         revision: NonZeroU64::MIN,

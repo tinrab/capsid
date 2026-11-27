@@ -200,6 +200,8 @@ fn parse_headers(bytes: &[u8]) -> Option<CheckResult> {
 mod tests {
     use std::net::TcpListener;
 
+    use cell_guest::Result;
+
     use super::*;
 
     fn server(response: &[u8], trickle: bool) -> io::Result<(u16, JoinHandle<()>)> {
@@ -225,8 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn test_http_checks_reject_redirects_invalid_headers_and_oversized_responses() -> io::Result<()>
-    {
+    fn test_http_checks_reject_redirects_invalid_headers_and_oversized_responses() -> Result<()> {
         for (bytes, expected) in [
             (
                 b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n".as_slice(),
@@ -289,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn test_interrupted_sleep_does_not_start_checks_before_the_interval() -> io::Result<()> {
+    fn test_interrupted_sleep_does_not_start_checks_before_the_interval() -> Result<()> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         let (send, receive) = std::sync::mpsc::channel();
@@ -325,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn test_slow_trickles_share_one_absolute_deadline() -> io::Result<()> {
+    fn test_slow_trickles_share_one_absolute_deadline() -> Result<()> {
         let (port, worker) = server(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true)?;
         let start = Instant::now();
         assert_eq!(

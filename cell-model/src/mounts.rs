@@ -207,10 +207,10 @@ impl FromStr for VolumeMountRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_mount_boundary_rejects_host_paths_sharing_duplicates_and_escaping_targets() -> Result<()>
-    {
+    fn test_mount_boundary_rejects_host_paths_sharing_duplicates_and_escaping_targets() -> Result {
         for input in [
             "source=/home/user,target=/data",
             "volume=data,target=/data,mode=shared",

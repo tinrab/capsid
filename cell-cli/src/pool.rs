@@ -7,10 +7,10 @@ use cell::{
 };
 use cell_model::{
     AttemptId, RequestId,
+    api::{ClaimRelease, route},
     pool::{Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Pool},
 };
 use clap::Subcommand;
-use cell_model::api::{ClaimRelease, route};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

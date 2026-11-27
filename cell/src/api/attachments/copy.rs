@@ -5,22 +5,22 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use cell_model::AttemptId;
+use cell_model::{
+    AttemptId,
+    api::{CopyRequest, FILES_PROTOCOL},
+};
 use cell_protocol::{ErrorReport, copy};
 use hyper::upgrade::Upgraded;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::OwnedSemaphorePermit,
 };
-use cell_model::api::{CopyRequest, FILES_PROTOCOL};
 
 use super::{Client, UPGRADE_TIMEOUT};
 use crate::{
     api::{
         ApiState, GuestEndpoint, client_disconnected,
-        control::instances::{
-            CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted,
-        },
+        control::instances::{CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted},
         files, proxy_session, switching_protocols,
     },
     attachment::{Operation, Target},
@@ -219,6 +219,7 @@ impl Drop for ManagementScope {
         {
             diagnostic::warning!("remote management close remains pending until grant expiry");
         }
+
         host::lock(&self.state.management_attachments).remove(&self.id);
     }
 }

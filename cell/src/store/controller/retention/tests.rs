@@ -5,7 +5,7 @@ use crate::{
     host::StateLayout,
     restart::Origin,
     store::{NewInstance, controller::request_in_transaction},
-    testing::Result,
+    testing::{self, Result},
 };
 
 #[test]
@@ -146,7 +146,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
 
 #[test]
 fn test_current_attempt_lookup_uses_an_index() -> Result {
-    let store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let store = testing::store()?;
     let mut query = store
         .connection
         .prepare("EXPLAIN QUERY PLAN SELECT 1 FROM instances WHERE attempt = ?1")?;

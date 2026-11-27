@@ -109,7 +109,7 @@ impl Client {
                 expected_pid,
             } => {
                 let stream = UnixStream::connect(socket).await.map_err(|error| {
-                    io::Error::new(error.kind(), format!("{}: {error}", socket.display()))
+                    Error::from(error).context(format!("connect to {}", socket.display()))
                 })?;
                 if let Some(expected) = expected_pid {
                     let actual = stream
@@ -191,7 +191,7 @@ impl Client {
 
     pub async fn upload_image(&self, path: &Path) -> Result<ContentDigest> {
         let path = path.to_owned();
-        let (file, digest, length) = tokio::task::spawn_blocking(move || -> io::Result<_> {
+        let (file, digest, length) = tokio::task::spawn_blocking(move || -> Result<_> {
             let mut file = if path.is_dir() {
                 let mut file = tempfile::tempfile()?;
                 pack_layout(&path, &mut file, MAX_SOURCE_BYTES).map_err(Error::from)?;
@@ -209,8 +209,7 @@ impl Client {
             };
             let length = file.metadata()?.len();
             if !file.metadata()?.is_file() || length == 0 || length > MAX_SOURCE_BYTES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
+                return Err(Error::invalid(
                     "select an OCI layout directory or archive between 1 byte and 4 GiB",
                 ));
             }

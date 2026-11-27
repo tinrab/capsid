@@ -11,7 +11,10 @@ use std::{
 };
 
 use cell_files::{Root, Snapshot};
-use cell_model::{AttemptId, RequestId};
+use cell_model::{
+    AttemptId, RequestId,
+    api::{CopyRequest, FILES_PROTOCOL},
+};
 use cell_protocol::{
     copy::{Ack, Action, Receipt, Response},
     read_frame, write_frame,
@@ -27,7 +30,6 @@ use tokio_util::{
     io::SyncIoBridge,
     sync::{CancellationToken, WaitForCancellationFutureOwned},
 };
-use cell_model::api::{CopyRequest, FILES_PROTOCOL};
 
 use super::{Client, exchange};
 use crate::{
@@ -206,13 +208,10 @@ impl Client {
     }
 }
 
-fn expect_eof(wire: &mut impl io::Read) -> io::Result<()> {
+fn expect_eof(wire: &mut impl io::Read) -> Result<()> {
     let mut byte = [0; 1];
     if wire.read(&mut byte)? != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unexpected bytes after copy acknowledgement",
-        ));
+        return Err(Error::invalid("unexpected bytes after copy acknowledgement"));
     }
     Ok(())
 }

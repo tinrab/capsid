@@ -1,9 +1,8 @@
 use std::path::Path;
 
-use cell_model::{ClusterId, NodeId};
+use cell_model::{ClusterId, NodeId, cluster::Role};
 use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
-use cell_model::cluster::Role;
 
 use crate::{
     cluster::{self, connectivity::Connectivity, membership, p2p::PeerTraffic, private_read},

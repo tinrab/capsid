@@ -190,9 +190,10 @@ impl<W: Write> Write for HashingWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_digests_parse_only_prefixed_lowercase_sha256() -> Result<(), DigestError> {
+    fn test_digests_parse_only_prefixed_lowercase_sha256() -> Result {
         let hex = "a".repeat(64);
         let digest: ContentDigest = format!("sha256:{hex}").parse()?;
         assert_eq!(digest.hex(), hex);
@@ -212,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn test_readers_writers_and_slices_agree() -> io::Result<()> {
+    fn test_readers_writers_and_slices_agree() -> Result {
         let expected = ContentDigest::of(b"payload");
         assert_eq!(ContentDigest::read(b"payload".as_slice())?, expected);
         let mut writer = HashingWriter::new(Vec::new());
@@ -225,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn test_oci_digests_convert_only_for_sha256() -> Result<(), Box<dyn std::error::Error>> {
+    fn test_oci_digests_convert_only_for_sha256() -> Result {
         let oci: OciDigest = format!("sha256:{}", "b".repeat(64)).parse()?;
         assert_eq!(ContentDigest::try_from(&oci)?.to_string(), oci.to_string());
         let other: OciDigest = format!("sha512:{}", "b".repeat(128)).parse()?;

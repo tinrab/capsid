@@ -1,7 +1,6 @@
 use std::{collections::BTreeSet, fs, slice};
 
-use cell_model::{ClusterId, OperationKind, RequestId, Runtime, time::UnixMillis};
-use cell_model::cluster::WorkerSession;
+use cell_model::{InstanceSpec, OperationKind, RequestId, Runtime, time::UnixMillis};
 
 use super::*;
 use crate::{
@@ -10,7 +9,7 @@ use crate::{
     node::{Capability, Capacity, Scheduling},
     placement::Candidate,
     store::{NewInstance, WorkerJournal, controller::placement, worker::execution},
-    testing::Result,
+    testing::{Result, enrolled_journal, small_spec},
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -26,15 +25,12 @@ impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let mut source = ControllerStore::open(&root.path().controller_db())?;
-        let mut worker = WorkerJournal::open(&root.path().worker_db())?;
-        let node = worker.node_id()?;
-        let cluster = ClusterId::new();
-        worker.join_cluster(cluster, &"c".repeat(64), cell_model::cluster::Role::Worker)?;
-        let agent = worker.begin_agent()?.tag;
-        worker.accept_controller_epoch(NonZeroU64::MIN)?;
-        let spec = serde_json::from_value(
-            serde_json::json!({"name":"managed","image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/application"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
-        )?;
+        let (mut worker, session) = enrolled_journal(&root.path().worker_db())?;
+        let node = session.node;
+        let spec = InstanceSpec {
+            argv: vec!["/bin/application".to_owned()],
+            ..small_spec("managed")
+        };
         let parent = source
             .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
             .instance;
@@ -42,15 +38,7 @@ impl Fixture {
         let command = source
             .worker_command(node, None)?
             .ok_or("no stopped command")?;
-        let delivery = Delivery {
-            session: WorkerSession {
-                cluster,
-                node,
-                agent,
-                controller_epoch: NonZeroU64::MIN,
-            },
-            command,
-        };
+        let delivery = Delivery { session, command };
         worker.accept_execution(&delivery)?;
         source.worker_command(node, worker.get_execution_receipt()?.as_ref())?;
         worker.put(&WorkerRecord {

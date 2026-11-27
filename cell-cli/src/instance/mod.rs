@@ -10,14 +10,14 @@ use std::{io::Write, process::ExitCode, time::Duration};
 use cell::{
     client::Client,
     error::{Error, Result},
-    runs::{RunIntent, RunResponse, self},
+    runs::{self, RunIntent, RunResponse},
 };
 use cell_model::{
     Attempt, AttemptId, Category, Instance, Isolation, ObservedState, Operation, OperationKind,
     OperationState, RequestId, StartupStage,
+    api::{InstanceRequest, route},
 };
 use clap::Subcommand;
-use cell_model::api::{InstanceRequest, route};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

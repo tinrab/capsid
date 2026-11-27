@@ -2,12 +2,9 @@ use std::collections::BTreeSet;
 
 use cell_model::{AgentId, Category, RequestId, Runtime, time::BootId};
 
-use super::{
-    super::{Enrollment, initialize, now, pki},
-    *,
-};
+use super::*;
 use crate::{
-    cluster::{Identity, PeerDigest, peers, registry::Registry},
+    cluster::{PeerDigest, now, peers, testing::Cluster},
     error::Error,
     host::StateLayout,
     node::{Capacity, Ingress},
@@ -17,7 +14,7 @@ use crate::{
 #[test]
 fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_report() -> Result {
     let fixture = Fixture::create()?;
-    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
+    let mut registry = fixture.cluster.registry()?;
     let epoch = registry.next_controller_epoch()?;
     let hello = fixture.hello();
     let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
@@ -51,8 +48,7 @@ fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_repo
 }
 
 struct Fixture {
-    root: tempfile::TempDir,
-    identity: Identity,
+    cluster: Cluster,
     peer: PeerDigest,
     node: NodeId,
     tag: AgentTag,
@@ -61,32 +57,13 @@ struct Fixture {
 
 impl Fixture {
     fn create() -> Result<Self> {
-        let root = tempfile::tempdir()?;
-        let identity = initialize(
-            root.path(),
-            NodeId::new(),
-            "127.0.0.1:39999".parse()?,
-            crate::cluster::ControlTransport::Tcp,
-        )?;
+        let cluster = Cluster::create()?;
         let current = now()?;
-        let node = NodeId::new();
-        let mut registry = Registry::open(root.path(), identity.clone())?;
-        let grant = registry.token(Role::Worker, 900, current)?;
-        let certificate = registry.enroll(
-            &Enrollment {
-                cluster: identity.info.id,
-                node,
-                role: Role::Worker,
-                token: grant.token,
-                csr: pki::csr(&rcgen::KeyPair::generate()?)?,
-            },
-            current,
-        )?;
+        let worker = cluster.worker()?;
         Ok(Self {
-            root,
-            identity,
-            peer: certificate.member.certificate_sha256,
-            node,
+            peer: worker.peer,
+            node: worker.node,
+            cluster,
             tag: AgentTag {
                 id: AgentId::new(),
                 generation: NonZeroU64::new(1).ok_or("zero")?,
@@ -139,11 +116,11 @@ impl Fixture {
 #[test]
 fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
     let fixture = Fixture::create()?;
-    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
+    let mut registry = fixture.cluster.registry()?;
     let epoch = registry.next_controller_epoch()?;
     let hello = fixture.hello();
     let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
-    let identity = cell_p2p::Identity::create(&fixture.root.path().peer_directory())?;
+    let identity = cell_p2p::Identity::create(&fixture.cluster.path().peer_directory())?;
     let mut report = fixture.report(connected.session, &hello.boot_id, 1)?;
     report.report.peer_network = Some(cell_p2p::MemoryReservation {
         version: cell_p2p::MEMORY_RESERVATION_VERSION,
@@ -181,7 +158,7 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
 fn test_duplicate_reports_do_not_refresh_liveness_and_stale_or_conflicting_reports_are_refused()
 -> Result {
     let fixture = Fixture::create()?;
-    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
+    let mut registry = fixture.cluster.registry()?;
     let epoch = registry.next_controller_epoch()?;
     let hello = fixture.hello();
     let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
@@ -230,7 +207,7 @@ fn test_duplicate_reports_do_not_refresh_liveness_and_stale_or_conflicting_repor
 fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_cannot_revive()
 -> Result {
     let fixture = Fixture::create()?;
-    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
+    let mut registry = fixture.cluster.registry()?;
     let epoch = registry.next_controller_epoch()?;
     let mut hello = fixture.hello();
     let first = registry
@@ -305,7 +282,7 @@ fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_can
 fn test_controller_incarnations_require_reconnection_and_reject_a_worker_with_later_history()
 -> Result {
     let fixture = Fixture::create()?;
-    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
+    let mut registry = fixture.cluster.registry()?;
     let first_epoch = registry.next_controller_epoch()?;
     let mut hello = fixture.hello();
     let first = registry

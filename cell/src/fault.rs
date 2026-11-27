@@ -1,6 +1,5 @@
 use std::{
     fmt::Display,
-    io,
     path::{Path, PathBuf},
     process, thread,
     time::Duration,
@@ -211,11 +210,7 @@ pub(crate) async fn reply(root: &Path, name: &str, binding: &str) -> Result<()> 
         return Ok(());
     }
 
-    Err(io::Error::new(
-        io::ErrorKind::ConnectionReset,
-        "injected lost response after owner side effect",
-    )
-    .into())
+    Err(Error::internal("injected lost response after owner side effect"))
 }
 
 #[cfg(feature = "fault-injection")]

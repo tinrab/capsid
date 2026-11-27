@@ -7,10 +7,10 @@ use cell::{
 };
 use cell_model::{
     JobRunId, ObservedState, WorkloadId,
+    api::route,
+    job::{Outcome, Run, State as JobState},
     workload::{Lifecycle, State, UpdatePhase, Workload},
 };
-use cell_model::api::route;
-use cell_model::job::{Outcome, Run, State as JobState};
 
 use super::display;
 use crate::{exit, instance, wait};
@@ -257,24 +257,54 @@ fn converged(inspection: &Inspection) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use cell::{host::StateLayout, store::ControllerStore};
-    use cell_model::{AttemptId, RequestId};
+    use cell_model::{AttemptId, ReplicaId, RequestId, RevisionId, workload::Replica};
 
     use super::*;
     use crate::testing::Result;
 
+    // A deployed job whose only replica is waiting for placement.
+    fn pending() -> (Workload, Run) {
+        let id = JobRunId::new();
+        let revision = RevisionId::new();
+        let workload = Workload {
+            failover: Default::default(),
+            generation: 1,
+            template_generation: 1,
+            update: Default::default(),
+            job: Some(id),
+            replicas: vec![Replica {
+                failure: None,
+                generation: 1,
+                id: ReplicaId::new(),
+                ordinal: 0,
+                run_request: RequestId::new(),
+                revision,
+                state: State::Pending,
+                blocked: None,
+                rollout: None,
+            }],
+            desired_replicas: 1,
+            id: WorkloadId::new(),
+            name: "pending".to_owned(),
+            revision,
+            state: Lifecycle::Active,
+        };
+        let run = Run {
+            unavailability: None,
+            id,
+            workload: workload.id,
+            revision,
+            attempts: 0,
+            last_failure: None,
+            state: JobState::Pending,
+        };
+        (workload, run)
+    }
+
     #[test]
     fn test_pending_placement_identifies_the_original_run_and_tracks_changed_blockers() -> Result {
-        let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&root.path().controller_db())?;
-        let mut workload = store.deploy_workload(
-            RequestId::new(),
-            serde_json::from_value(serde_json::json!({
-                "name":"pending", "kind":"job", "image":"fixture", "egress":"none"
-            }))?,
-        )?;
-        let id = workload.job.ok_or("missing finite run")?;
-        let mut run = store.find_job_run(&workload.id.to_string(), id)?;
+        let (mut workload, mut run) = pending();
+        let id = run.id;
         assert!(pending_placement(&run, &workload).is_none());
         workload.replicas[0].blocked = Some("worker CPU capacity is unavailable".into());
         let first = pending_placement(&run, &workload).ok_or("missing CPU diagnostic")?;

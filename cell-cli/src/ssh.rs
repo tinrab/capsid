@@ -1,5 +1,4 @@
 use std::{
-    io,
     path::Path,
     process::{Command, ExitCode},
 };
@@ -84,13 +83,10 @@ pub(crate) async fn transport(args: TransportArgs, socket: Option<&Path>) -> Res
     let mut stream = tokio::net::UnixStream::connect(socket)
         .await
         .map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!(
-                    "remote daemon socket {}: {error}; the SSH login must have socket access",
-                    socket.display()
-                ),
-            )
+            Error::from(error).context(format!(
+                "remote daemon socket {}; the SSH login must have socket access",
+                socket.display()
+            ))
         })?;
     let mut framed = Framed::new(tokio::io::stdin(), tokio::io::stdout());
     tokio::io::copy_bidirectional(&mut stream, &mut framed).await?;

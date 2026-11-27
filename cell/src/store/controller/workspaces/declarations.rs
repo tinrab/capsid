@@ -1,8 +1,10 @@
 use std::str::FromStr;
 
-use cell_model::{Instance, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest};
+use cell_model::{
+    Instance, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest,
+    workspace::AttachRequest,
+};
 use rusqlite::Connection;
-use cell_model::workspace::AttachRequest;
 
 use super::{State, StoreError, attach, find, records};
 

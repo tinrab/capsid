@@ -263,9 +263,10 @@ pub(crate) fn reserved_memory_mib(spec: &InstanceSpec) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_staging_promise_becomes_a_fully_allocated_file_before_it_is_released() -> Result<()> {
+    fn test_staging_promise_becomes_a_fully_allocated_file_before_it_is_released() -> Result {
         let mut budget = UploadBudget::default();
         let claim = budget.claim(4097, 8192)?;
         assert_eq!(budget.reservations().disk_bytes, 8192);
@@ -278,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn test_failed_allocation_abandons_only_its_own_future_promise() -> Result<()> {
+    fn test_failed_allocation_abandons_only_its_own_future_promise() -> Result {
         let mut budget = UploadBudget::default();
         let retained = budget.claim(4096, 4096)?;
         let failed = budget.claim(8192, 8192)?;

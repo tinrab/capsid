@@ -15,11 +15,13 @@ use cell::{
     netns::{NetworkLease, NetworkOptions, NetworkPlan, Uplink},
     store::{ControllerStore, NewInstance},
 };
-use cell_model::{EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources};
+use cell_model::{
+    EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources,
+    api::route,
+};
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
 use tokio_util::sync::CancellationToken;
-use cell_model::api::route;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

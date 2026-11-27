@@ -1,12 +1,11 @@
 use cell_model::{
     DesiredState, Instance, InstanceId, JobRunId, ObservedState, Operation, OperationId,
-    OperationKind, RequestId, time::BootTime,
-};
-use rusqlite::{Connection, Transaction, params};
-use cell_model::{
+    OperationKind, RequestId,
     job::{Outcome, RetryPlan, RetryRequest, Run, State},
+    time::BootTime,
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
+use rusqlite::{Connection, Transaction, params};
 
 use super::{
     ControllerStore, Resource, StoreError, find_instance, placement,

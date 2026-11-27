@@ -8,9 +8,10 @@ use std::{
 use cell_protocol::boot::{guest_socket, host_socket};
 
 use super::Transport;
+use crate::Result;
 
 #[test]
-fn test_unix_transport_listens_and_connects_by_port() -> io::Result<()> {
+fn test_unix_transport_listens_and_connects_by_port() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let transport = Transport::Unix(directory.path().to_owned());
     let listener = transport.listen(1024)?;
@@ -36,7 +37,7 @@ fn test_unix_transport_listens_and_connects_by_port() -> io::Result<()> {
 }
 
 #[test]
-fn test_a_stale_guest_socket_is_replaced() -> io::Result<()> {
+fn test_a_stale_guest_socket_is_replaced() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let transport = Transport::Unix(directory.path().to_owned());
     drop(transport.listen(1024)?);

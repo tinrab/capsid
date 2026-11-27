@@ -261,6 +261,7 @@ mod tests {
     use clap::CommandFactory;
 
     use super::*;
+    use crate::testing::Result;
 
     #[test]
     fn test_command_tree_is_consistent() {
@@ -268,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn test_host_commands_refuse_a_daemon_selection() -> std::result::Result<(), clap::Error> {
+    fn test_host_commands_refuse_a_daemon_selection() -> Result {
         let cli = Cli::try_parse_from(["cell", "--socket", "/run/api.sock", "version"])?;
         assert!(cli.validate_target().is_err());
         let cli = Cli::try_parse_from(["cell", "--socket", "/run/api.sock", "node", "inspect"])?;

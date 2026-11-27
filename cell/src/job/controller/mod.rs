@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
 
 use cell_model::{
-    AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage, time::BootTime,
-};
-use cell_model::failure::{Retirement, Uncertainty};
-use cell_model::{
+    AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage,
+    failure::{Retirement, Uncertainty},
     job::{Outcome, RetryPlan, Run, Settings, State},
+    time::BootTime,
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
 

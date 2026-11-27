@@ -7,13 +7,16 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, Category, DesiredState, Instance, ObservedState, RequestId, time::UnixMillis};
+use cell_model::{
+    AttemptId, Category, DesiredState, Instance, ObservedState, RequestId,
+    cluster::{Role, WorkerSession},
+    time::UnixMillis,
+};
 use cell_protocol::{ErrorReport, copy, forwarding};
 use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-use cell_model::cluster::{Role, WorkerSession};
 
 use super::{AttachmentPoll, Failure, direct, direct::Handshake};
 use crate::{

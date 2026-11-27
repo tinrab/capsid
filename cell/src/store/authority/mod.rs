@@ -4,7 +4,6 @@ mod status;
 
 use std::{
     collections::BTreeMap,
-    io::{Error, ErrorKind},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak, atomic::AtomicBool},
     time::Duration,
@@ -109,6 +108,7 @@ pub(crate) fn check_recovery_projection(
             "controller log is missing; restore its accepted history before offline recovery inspection",
         ));
     }
+
     // A single controller's logged entries are all committed when it starts.
     if !caught_up(&path, CONTROLLER, source)? {
         return Err(StoreError::authority("controller database has not applied the accepted history; start the controller before offline recovery inspection"));
@@ -143,7 +143,7 @@ pub(crate) async fn serve_raft(controller: &Path, request: Request) -> std::io::
             .and_then(|slot| slot.try_lock().ok().and_then(|group| group.upgrade()))
             .map(|group| group.group.raft.clone())
     }
-    .ok_or_else(|| Error::new(ErrorKind::NotConnected, "controller group is not running"))?;
+    .ok_or_else(|| StoreError::authority("controller group is not running"))?;
     Ok(cell_raft::serve(&raft, request).await)
 }
 
@@ -187,10 +187,7 @@ impl Transport for Isolated {
         _node: &BasicNode,
         _request: Request,
     ) -> std::io::Result<Response> {
-        Err(Error::new(
-            ErrorKind::NotConnected,
-            "controller has no peer transport",
-        ))
+        Err(StoreError::authority("controller has no peer transport").into())
     }
 }
 

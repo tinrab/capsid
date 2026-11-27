@@ -2,11 +2,10 @@ mod runtime;
 
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use cell_model::{AgentTag, NodeId};
+use cell_model::{AgentTag, NodeId, cluster::Role};
 pub use runtime::{RelayConnectivity, RelayStatus, serve, status};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use cell_model::cluster::Role;
 
 use crate::{
     cluster::{

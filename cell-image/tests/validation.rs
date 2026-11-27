@@ -4,7 +4,9 @@ use cell_image::{ImageLimits, VerifiedImage, unpack_transport};
 use cell_protocol::ContentDigest;
 use serde_json::{Value, json};
 
-fn blob(root: &Path, bytes: &[u8], media: &str) -> Result<Value, Box<dyn std::error::Error>> {
+type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
+fn blob(root: &Path, bytes: &[u8], media: &str) -> Result<Value> {
     let digest = ContentDigest::read(bytes)?;
     fs::create_dir_all(root.join("blobs/sha256"))?;
     fs::write(root.join("blobs/sha256").join(digest.hex()), bytes)?;
@@ -15,7 +17,7 @@ fn fixture(
     root: &Path,
     architecture: &str,
     diff_id: Option<&str>,
-) -> Result<Value, Box<dyn std::error::Error>> {
+) -> Result<Value> {
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_ustar();
     header.set_size(5);
@@ -43,8 +45,7 @@ fn fixture(
 }
 
 #[test]
-fn test_verifies_content_chain_and_preserves_process_metadata()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_verifies_content_chain_and_preserves_process_metadata() -> Result {
     let root = tempfile::tempdir()?;
     fixture(root.path(), "amd64", None)?;
     let image = VerifiedImage::load(root.path(), None, &ImageLimits::default())?;
@@ -67,7 +68,7 @@ fn test_verifies_content_chain_and_preserves_process_metadata()
 }
 
 #[test]
-fn test_modified_blob_and_wrong_diff_id_are_rejected() -> Result<(), Box<dyn std::error::Error>> {
+fn test_modified_blob_and_wrong_diff_id_are_rejected() -> Result {
     let root = tempfile::tempdir()?;
     let index = fixture(root.path(), "amd64", None)?;
     let manifest = index["manifests"][0]["digest"]
@@ -92,8 +93,7 @@ fn test_modified_blob_and_wrong_diff_id_are_rejected() -> Result<(), Box<dyn std
 }
 
 #[test]
-fn test_platform_and_expansion_limits_fail_before_unpacking()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_platform_and_expansion_limits_fail_before_unpacking() -> Result {
     let root = tempfile::tempdir()?;
     fixture(root.path(), "arm64", None)?;
     assert!(VerifiedImage::load(root.path(), None, &ImageLimits::default()).is_err());
@@ -110,8 +110,8 @@ fn with_config(
     root: &Path,
     original: &Value,
     changes: Value,
-) -> Result<Value, Box<dyn std::error::Error>> {
-    let read = |descriptor: &Value| -> Result<Value, Box<dyn std::error::Error>> {
+) -> Result<Value> {
+    let read = |descriptor: &Value| -> Result<Value> {
         let digest = descriptor["digest"].as_str().ok_or("missing digest")?;
         Ok(serde_json::from_slice(&fs::read(
             root.join("blobs/sha256")
@@ -142,8 +142,7 @@ fn with_config(
 }
 
 #[test]
-fn test_unsupported_config_profiles_do_not_hide_the_supported_index_entry()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_unsupported_config_profiles_do_not_hide_the_supported_index_entry() -> Result {
     for changes in [
         json!({"variant":"v3"}),
         json!({"os.features":["required-feature"]}),
@@ -164,8 +163,7 @@ fn test_unsupported_config_profiles_do_not_hide_the_supported_index_entry()
 }
 
 #[test]
-fn test_unsupported_descriptor_features_do_not_create_ambiguous_selection()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_unsupported_descriptor_features_do_not_create_ambiguous_selection() -> Result {
     let root = tempfile::tempdir()?;
     let mut index = fixture(root.path(), "amd64", None)?;
     let supported = index["manifests"][0].clone();
@@ -183,8 +181,7 @@ fn test_unsupported_descriptor_features_do_not_create_ambiguous_selection()
 }
 
 #[test]
-fn test_transport_links_cannot_write_outside_its_owned_layout()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_transport_links_cannot_write_outside_its_owned_layout() -> Result {
     let temporary = tempfile::tempdir()?;
     let outside = temporary.path().join("outside");
     fs::write(&outside, b"preserve")?;
@@ -211,8 +208,7 @@ fn test_transport_links_cannot_write_outside_its_owned_layout()
 }
 
 #[test]
-fn test_command_overrides_preserve_argument_arrays_and_clear_entrypoint_defaults()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_command_overrides_preserve_argument_arrays_and_clear_entrypoint_defaults() -> Result {
     let root = tempfile::tempdir()?;
     fixture(root.path(), "amd64", None)?;
     let image = VerifiedImage::load(root.path(), None, &ImageLimits::default())?;
@@ -234,8 +230,7 @@ fn test_command_overrides_preserve_argument_arrays_and_clear_entrypoint_defaults
 }
 
 #[test]
-fn test_docker_save_archives_have_an_explicit_unsupported_format_error()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_docker_save_archives_have_an_explicit_unsupported_format_error() -> Result {
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_ustar();
     header.set_size(2);
@@ -258,8 +253,7 @@ fn test_docker_save_archives_have_an_explicit_unsupported_format_error()
 }
 
 #[test]
-fn test_docker_schema_two_adapts_only_private_metadata_for_umoci()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_docker_schema_two_adapts_only_private_metadata_for_umoci() -> Result {
     use std::io::Write;
     let root = tempfile::tempdir()?;
     let index = fixture(root.path(), "amd64", None)?;

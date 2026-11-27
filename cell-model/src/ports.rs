@@ -116,7 +116,7 @@ mod tests {
     use crate::testing::Result;
 
     #[test]
-    fn test_cli_defaults_to_loopback_and_requires_explicit_external_address() -> Result<()> {
+    fn test_cli_defaults_to_loopback_and_requires_explicit_external_address() -> Result {
         let local: PublishedPort = "8080:80".parse()?;
         assert_eq!(local.bind_address, Ipv4Addr::LOCALHOST);
         let external: PublishedPort = "0.0.0.0:8080:80/tcp".parse()?;

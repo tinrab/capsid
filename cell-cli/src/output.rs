@@ -151,32 +151,33 @@ mod tests {
     use std::os::unix::net::UnixStream;
 
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_transport_failure_is_not_a_successful_stdout_close() -> io::Result<()> {
+    fn test_transport_failure_is_not_a_successful_stdout_close() -> Result {
         let (mut stream, peer) = UnixStream::pair()?;
         drop(peer);
         let error = stream
             .write_all(b"transport")
             .err()
-            .ok_or_else(|| io::Error::other("expected broken connection"))?;
+            .ok_or("expected broken connection")?;
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
         assert!(!closed_io(&error));
         let error = Output(stream)
             .write_all(b"stdout")
             .err()
-            .ok_or_else(|| io::Error::other("expected closed stdout"))?;
+            .ok_or("expected closed stdout")?;
         assert!(closed(&error.into()));
         Ok(())
     }
 
     #[test]
-    fn test_json_output_does_not_erase_the_stdout_close_marker() -> io::Result<()> {
+    fn test_json_output_does_not_erase_the_stdout_close_marker() -> Result {
         let (stream, peer) = UnixStream::pair()?;
         drop(peer);
         let error = json(&mut Output(stream), &vec![1, 2, 3], false)
             .err()
-            .ok_or_else(|| io::Error::other("expected closed stdout"))?;
+            .ok_or("expected closed stdout")?;
         assert!(closed(&error.into()));
         Ok(())
     }

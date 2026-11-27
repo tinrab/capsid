@@ -224,9 +224,10 @@ fn check_directory(directory: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_identity_survives_restart_without_recreation() -> Result<()> {
+    fn test_identity_survives_restart_without_recreation() -> Result {
         let temporary = tempfile::tempdir()?;
         let directory = temporary.path().join("peer");
         let peer = Identity::create(&directory)?.peer_id();
@@ -250,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn test_identity_rejects_public_key_file_and_inconsistent_id() -> Result<()> {
+    fn test_identity_rejects_public_key_file_and_inconsistent_id() -> Result {
         let temporary = tempfile::tempdir()?;
         let directory = temporary.path().join("peer");
         Identity::create(&directory)?;
@@ -266,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn test_peer_proof_rejects_a_substituted_identity_or_binding() -> Result<()> {
+    fn test_peer_proof_rejects_a_substituted_identity_or_binding() -> Result {
         let temporary = tempfile::tempdir()?;
         let identity = Identity::create(&temporary.path().join("peer"))?;
         let binding = b"cell-peer-binding-v1\0cluster/node/worker/request";

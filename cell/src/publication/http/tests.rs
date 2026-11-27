@@ -14,7 +14,7 @@ use super::*;
 use crate::{
     publication::routing::{Backends, Upstream},
     runtime::Channel,
-    testing::{self, free_address},
+    testing::{self, Result, free_address},
 };
 
 struct TestGuest {
@@ -80,8 +80,7 @@ impl Drop for TestGuest {
 }
 
 #[test]
-fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately() -> io::Result<()>
-{
+fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("guest.sock");
     let guest = UnixListener::bind(&path)?;
@@ -120,7 +119,7 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
 }
 
 #[test]
-fn test_http_preserves_chunked_request_and_response_trailers() -> io::Result<()> {
+fn test_http_preserves_chunked_request_and_response_trailers() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("guest.sock");
     let guest = UnixListener::bind(&path)?;
@@ -218,7 +217,7 @@ fn headers(reader: &mut impl BufRead) -> io::Result<String> {
 }
 
 #[test]
-fn test_http_waiting_client_disconnect_releases_demand_and_body_reservation() -> io::Result<()> {
+fn test_http_waiting_client_disconnect_releases_demand_and_body_reservation() -> Result {
     let binding = binding()?;
     let ports = HttpPorts::bind(
         slice::from_ref(&binding),
@@ -242,7 +241,7 @@ fn test_http_waiting_client_disconnect_releases_demand_and_body_reservation() ->
 }
 
 #[test]
-fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> io::Result<()> {
+fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("guest.sock");
     let guest = UnixListener::bind(&path)?;
@@ -293,8 +292,7 @@ fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> i
 }
 
 #[test]
-fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_is_ready()
--> io::Result<()> {
+fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_is_ready() -> Result {
     let binding = binding()?;
     let first = Endpoint {
         upstream: Upstream::Local(Channel::Vsock {
@@ -355,8 +353,7 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
 }
 
 #[test]
-fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_reads()
--> io::Result<()> {
+fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_reads() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("guest.sock");
     let guest = UnixListener::bind(&path)?;

@@ -4,9 +4,8 @@ use cell::{
     client::Client,
     error::{Error, Result},
 };
-use cell_model::{AttemptId, Instance};
+use cell_model::{AttemptId, Instance, api::route};
 use clap::Args;
-use cell_model::api::route;
 
 use super::path;
 use crate::{cli::RequestArgs, output};

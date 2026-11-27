@@ -13,14 +13,11 @@ use std::{
     time::Duration,
 };
 
-use tokio::sync::Semaphore;
-
+use cell_model::{Category, cluster::Endpoint};
 pub(crate) use client::{any_controller, attachment_connect, request, request_bytes};
 pub(crate) use route::{Route, Traffic};
 pub use service::Service;
-
-use cell_model::Category;
-use cell_model::cluster::Endpoint;
+use tokio::sync::Semaphore;
 
 use super::{Identity, Info, p2p, peers};
 use crate::{

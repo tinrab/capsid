@@ -8,10 +8,9 @@ use std::{
 };
 
 use cell_model::{
-    Category, ObservedState, Runtime, VolumeId,
-    volume::{Volume, State},
+    Category, ObservedState, Runtime, RuntimeMode, VolumeId,
+    volume::{State, Volume},
 };
-use cell_model::RuntimeMode;
 
 use super::{
     check_backend, directory,

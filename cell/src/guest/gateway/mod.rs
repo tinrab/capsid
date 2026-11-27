@@ -2,14 +2,18 @@ mod routes;
 
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
     os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, chown},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
-use cell_model::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime};
+use cell_model::{
+    AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime, RuntimeMode,
+    api::route,
+    cluster::WorkerSession,
+};
 use cell_protocol::{ErrorReport, ports};
 use hyper::server::conn::http1;
 use hyper_util::{
@@ -22,9 +26,6 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
-use cell_model::cluster::WorkerSession;
-use cell_model::api::route;
-use cell_model::RuntimeMode;
 
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
 use crate::{
@@ -305,9 +306,8 @@ async fn authority(context: &Context, operation: GuestOperation) -> Result<Guest
                 Ok(Client::new(socket.clone()).post(route::GUEST, &call).await?)
             }
             Endpoint::Worker => {
-                let session = (*context.session.borrow()).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotConnected, "worker is disconnected")
-                })?;
+                let session = (*context.session.borrow())
+                    .ok_or_else(|| Error::internal("worker is disconnected"))?;
                 Ok(guest_calls::call(&context.root, session, call).await?)
             }
         }

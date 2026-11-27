@@ -1,23 +1,54 @@
 use std::fs;
 
+use serde_json::json;
+
 use cell_model::{
-    Category, InstanceSpec, Launch, NamedCreation, ObservedState, OperationKind, RequestId,
-    Resources, Runtime, RunSpec, Source,
-    api::{CreateRequest, RunRequest},
+    Category, EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState,
+    OperationKind, RequestId, RunSpec, Source,
+    api::{CreateRequest, Creation, RunRequest},
 };
 
 use super::*;
 use crate::{
-    api::control::instances::{Create, Run},
+    api::control::{
+        egress::{InspectGrant, Local, Operations, Status},
+        instances::{Create, Run},
+    },
     controller::{Core, Request, execute},
+    egress::{
+        access::{Definition, Destination, Operation},
+        grants::{
+            self, Action, Handle, Issue, OperationFilter, OperationState, Outcome, Reply, Scope,
+            Target,
+        },
+    },
     host::StateLayout,
     runs::RunResponse,
-    store::NewInstance,
+    store::{NewInstance, WorkerJournal},
     testing,
 };
 
 fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply> {
     execute(request, core.context()?)
+}
+
+fn remove(core: &mut Core, created: &Creation) -> Result<()> {
+    core.store.observe_instance(
+        created.instance.id,
+        created.instance.attempt,
+        ObservedState::Stopped { outcome: None },
+    )?;
+    core.store.request_operation(
+        created.instance.id,
+        RequestId::new(),
+        OperationKind::Remove,
+    )?;
+    core.store.observe_instance(
+        created.instance.id,
+        created.instance.attempt,
+        ObservedState::Removed,
+    )?;
+    Ok(())
 }
 
 #[test]
@@ -27,42 +58,13 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
     let mut core = testing::core(&root)?;
     let request_id = RequestId::new();
     let spec = InstanceSpec {
-        isolation: Default::default(),
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secret_environment: Default::default(),
-        ledgers: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        name: testing::valid_name("retry"),
-        image: crate::testing::image_id('a'),
+        image: testing::image_id('a'),
         argv: vec!["/echo".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Resources::default(),
+        ..testing::spec("retry")
     };
     let original = core.store.create_instance(NewInstance::new(request_id, spec.clone()))?;
-    core.store.observe_instance(
-        original.instance.id,
-        original.instance.attempt,
-        ObservedState::Stopped { outcome: None },
-    )?;
-    core.store.request_operation(
-        original.instance.id,
-        RequestId::new(),
-        OperationKind::Remove,
-    )?;
-    core.store.observe_instance(
-        original.instance.id,
-        original.instance.attempt,
-        ObservedState::Removed,
-    )?;
-    let result = dispatch(
+    remove(&mut core, &original)?;
+    let retry = dispatch(
         Create {
             request: CreateRequest {
                 worker: None,
@@ -73,7 +75,6 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
         },
         &mut core,
     )?;
-    let retry = result;
     assert_eq!(retry.instance.id, original.instance.id);
     assert_eq!(retry.operation.id, original.operation.id);
     assert_eq!(retry.instance.observed, ObservedState::Removed);
@@ -93,7 +94,14 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
     );
     assert!(core.store.list_instances()?.is_empty());
     assert!(fs::read_dir(root.attempts())?.next().is_none());
+    Ok(())
+}
 
+#[test]
+fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> testing::Result {
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().join("node");
+    let mut core = testing::core(&root)?;
     let request_id = RequestId::new();
     let run = RunSpec {
         name: testing::valid_name("named-retry"),
@@ -104,24 +112,11 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
         NewInstance::new(
             request_id,
             InstanceSpec {
-                isolation: Default::default(),
-                runtime: Runtime::Firecracker,
-                workspaces: Vec::new(),
-                private_network: None,
-                secret_environment: Default::default(),
-                ledgers: Default::default(),
-                children: None,
-                restart: Default::default(),
-                auto_remove: false,
-                mounts: Vec::new(),
-                egress: Default::default(),
-                published_ports: Vec::new(),
                 name: run.name.clone(),
-                image: crate::testing::image_id('b'),
+                image: testing::image_id('b'),
                 argv: vec!["/app".to_owned()],
-                environment: Default::default(),
-                process: Default::default(),
                 resources: run.launch.resources.clone(),
+                ..testing::spec("named-retry")
             },
         )
         .run(NamedCreation {
@@ -129,21 +124,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
             manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
         }),
     )?;
-    core.store.observe_instance(
-        original.instance.id,
-        original.instance.attempt,
-        ObservedState::Stopped { outcome: None },
-    )?;
-    core.store.request_operation(
-        original.instance.id,
-        RequestId::new(),
-        OperationKind::Remove,
-    )?;
-    core.store.observe_instance(
-        original.instance.id,
-        original.instance.attempt,
-        ObservedState::Removed,
-    )?;
+    remove(&mut core, &original)?;
     // A live prune owns accounting, and neither the alias nor image exists.
     let _guard = ArtifactCache::open(&root).lock()?;
     let value = dispatch(
@@ -187,5 +168,141 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
     );
     assert!(conflict.is_err_and(|error| error.category() == Category::Conflict));
     assert!(core.store.list_instances()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch()
+-> testing::Result {
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().join("node");
+    let mut core = testing::core(&root)?;
+    let node = WorkerJournal::open(&root.worker_db())?.node_id()?;
+    let definition: Definition = serde_json::from_value(json!({
+        "kind":"policy", "spec":{
+            "permissions":[{"destination":{"host":"example.com","port":443},"operation":"connect"}],
+            "limits":{"concurrent":2,"requests":10,"bytes":1024,"lifetime_seconds":60,"idle_seconds":10}
+        }
+    }))?;
+    let policy = core
+        .store
+        .put_egress(RequestId::new(), "agent", None, definition)?;
+    let spec = InstanceSpec {
+        argv: vec!["/bin/true".to_owned()],
+        egress: EgressPolicy::Restricted(policy.reference),
+        ..testing::spec("stopped-agent")
+    };
+    let instance = core
+        .store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
+    let now = i64::try_from(cell_model::time::UnixMillis::now().as_ms())?;
+    let grant = core.store.issue_egress_grant(
+        Issue {
+            request_id: RequestId::new(),
+            scope: Scope {
+                cluster: None,
+                node,
+                instance: instance.id,
+                attempt: instance.attempt,
+            },
+        },
+        now,
+    )?;
+    let handle = Handle {
+        grant: grant.id,
+        scope: grant.scope.clone(),
+    };
+    let id = RequestId::new();
+    core.store.reserve_egress_operation(
+        id,
+        &handle,
+        Target::Proxy {
+            destination: Destination::authority("example.com:443", None)?,
+            operation: Operation::Connect,
+        },
+        now,
+    )?;
+    core.store.reserve_egress_bytes(id, &handle, 7, now)?;
+    core.store.dispatch_egress_operation(id, &handle, now)?;
+    core.store
+        .request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+
+    let mut forged = handle.clone();
+    forged.scope.node = NodeId::new();
+    let close = |handle| Local {
+        request: grants::Request {
+            handle,
+            action: Action::Close {
+                id,
+                outcome: Outcome::Uncertain,
+            },
+        },
+    };
+    assert!(dispatch(close(forged), &mut core).is_err());
+    let response = dispatch(close(handle.clone()), &mut core)?;
+    assert!(response.now_ms >= now);
+    let details = serde_json::to_value(dispatch(InspectGrant { id: grant.id }, &mut core)?)?;
+    assert_eq!(details["grant"]["scope"]["node"], node.to_string());
+    assert_eq!(details["remaining"]["bytes"], 1017);
+    let grant_id = grant.id.to_string();
+    let current = serde_json::to_value(dispatch(
+        Status {
+            target: "stopped-agent".to_owned(),
+        },
+        &mut core,
+    )?)?;
+    assert_eq!(current["grant"]["id"], grant_id);
+    assert_eq!(
+        current["grant"]["scope"]["attempt"],
+        instance.attempt.to_string()
+    );
+    assert_eq!(
+        details["policy"]["permissions"][0]["destination"]["host"],
+        "example.com"
+    );
+    let page = serde_json::to_value(dispatch(
+        Operations {
+            id: grant.id,
+            filter: "uncertain".parse::<OperationFilter>()?,
+            after: None,
+        },
+        &mut core,
+    )?)?;
+    assert_eq!(
+        page["operations"]
+            .as_array()
+            .ok_or("missing operations")?
+            .len(),
+        1
+    );
+    assert_eq!(page["operations"][0]["id"], id.to_string());
+    assert_eq!(
+        page["operations"][0]["state"],
+        json!({"kind":"closed", "outcome":"uncertain"})
+    );
+    assert!("unknown".parse::<OperationFilter>().is_err());
+    let Reply::Reservation(reservation) = response.reply else {
+        return Err("cleanup reply was not a reservation".into());
+    };
+    assert_eq!(reservation.bytes, 7);
+    assert_eq!(
+        reservation.state,
+        OperationState::Closed {
+            outcome: Outcome::Uncertain
+        }
+    );
+    assert!(
+        dispatch(
+            Local {
+                request: grants::Request {
+                    handle,
+                    action: Action::Check,
+                },
+            },
+            &mut core,
+        )
+        .is_err()
+    );
     Ok(())
 }

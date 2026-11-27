@@ -12,10 +12,10 @@ use std::{
 
 use cell_model::{
     AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
+    RuntimeMode,
     time::UnixMillis,
 };
 use serde::{Deserialize, Serialize};
-use cell_model::RuntimeMode;
 
 use crate::{
     controller::Context,
@@ -710,6 +710,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
 
             continue;
         }
+
         recovery::regular(&path)?;
 
         let job: Job = host::read_json(&path)?;

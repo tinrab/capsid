@@ -305,9 +305,10 @@ impl Flags {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_every_task_round_trips_through_its_arguments() -> Result<(), ParseError> {
+    fn test_every_task_round_trips_through_its_arguments() -> Result {
         let owner = ProcessIdentity {
             pid: 42,
             start_ticks: 7,

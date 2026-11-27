@@ -9,14 +9,12 @@ use cell::{
     cluster::{self, peers},
     error::Result,
 };
+use cell_model::{api::route, cluster::Role};
 use clap::Subcommand;
-use cell_model::cluster::Role;
-use cell_model::api::route;
 
 use crate::{
     cli::{Scope, StateDirArgs},
-    membership,
-    output, peer, session,
+    membership, output, peer, session,
 };
 
 #[derive(Subcommand)]

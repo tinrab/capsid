@@ -10,14 +10,11 @@ use cell::{
     api::Health,
     client::Client,
     error::{Error, Result},
-    preparation,
-    versions,
+    preparation, versions,
 };
-use cell_protocol::ErrorReport;
+use cell_model::{RuntimeMode, api::route};
 use clap::Args;
 use serde::Deserialize;
-use cell_model::api::route;
-use cell_model::RuntimeMode;
 
 use crate::{
     context,
@@ -246,11 +243,8 @@ async fn systemctl(user: bool, arguments: &[&str]) -> Result<Output> {
         .await
         .map_err(|_| Error::timed_out("systemctl timed out; check the selected systemd manager"))?
         .map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!(
-                    "cannot run systemctl: {}; install systemd and start the selected service manager", error.report()
-                ),
+            Error::from(error).context(
+                "cannot run systemctl; install systemd and start the selected service manager",
             )
         })?;
     if !output.status.success() {

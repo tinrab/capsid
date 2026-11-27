@@ -8,11 +8,10 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, ProcessIdentity, time::BootId};
+use cell_model::{AttemptId, ProcessIdentity, RuntimeMode, time::BootId};
 use cell_protocol::image::{FailureCategory, ImageFailure};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use serde::{Deserialize, Serialize};
-use cell_model::RuntimeMode;
 
 use super::{
     PreparationId,

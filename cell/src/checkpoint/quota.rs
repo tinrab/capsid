@@ -82,9 +82,10 @@ pub(crate) fn used(root: &Path) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_sparse_checkpoint_is_charged_by_logical_size_before_admission() -> Result<()> {
+    fn test_sparse_checkpoint_is_charged_by_logical_size_before_admission() -> Result {
         let root = tempfile::tempdir()?;
         let directory = root
             .path()

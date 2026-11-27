@@ -170,6 +170,7 @@ pub(crate) fn local_socket() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     fn receipt(root: &Path, config: serde_json::Value) -> Result<PathBuf> {
         let executable = root.join("releases").join("a".repeat(64)).join("bin/cell");
@@ -186,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn test_installed_executable_uses_its_own_service_settings() -> Result<()> {
+    fn test_installed_executable_uses_its_own_service_settings() -> Result {
         let root = tempfile::tempdir()?;
         let executable = receipt(
             root.path(),
@@ -204,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn test_malformed_receipt_never_falls_back_to_a_different_daemon() -> Result<()> {
+    fn test_malformed_receipt_never_falls_back_to_a_different_daemon() -> Result {
         let root = tempfile::tempdir()?;
         let executable = receipt(
             root.path(),
@@ -215,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn test_worker_installation_does_not_select_a_controller_socket() -> Result<()> {
+    fn test_worker_installation_does_not_select_a_controller_socket() -> Result {
         let root = tempfile::tempdir()?;
         let executable = receipt(root.path(), serde_json::json!({"role":"worker"}))?;
         assert!(from_executable(&executable)?.is_none());

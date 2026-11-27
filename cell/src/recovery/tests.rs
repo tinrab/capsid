@@ -4,11 +4,12 @@ use super::*;
 use crate::{
     host::StateLayout,
     store::{self, NewInstance},
+    testing::Result,
     worker::WorkerRecord,
 };
 
 #[test]
-fn test_absence_allows_startup_without_creating_state() -> io::Result<()> {
+fn test_absence_allows_startup_without_creating_state() -> Result {
     let root = tempfile::tempdir()?;
     check(root.path())?;
     assert_eq!(fs::read_dir(root.path())?.count(), 0);
@@ -16,7 +17,7 @@ fn test_absence_allows_startup_without_creating_state() -> io::Result<()> {
 }
 
 #[test]
-fn test_every_existing_fence_blocks_without_parsing_it() -> io::Result<()> {
+fn test_every_existing_fence_blocks_without_parsing_it() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().recovery_marker();
     for bytes in [b"".as_slice(), b"partial", b"{\"schema_version\":999}"] {
@@ -31,7 +32,7 @@ fn test_every_existing_fence_blocks_without_parsing_it() -> io::Result<()> {
 }
 
 #[test]
-fn test_dangling_fence_cannot_bypass_recovery() -> io::Result<()> {
+fn test_dangling_fence_cannot_bypass_recovery() -> Result {
     let root = tempfile::tempdir()?;
     std::os::unix::fs::symlink("missing", root.path().recovery_marker())?;
     assert!(check(root.path()).is_err());
@@ -54,7 +55,7 @@ pub(crate) fn node() -> io::Result<tempfile::TempDir> {
 }
 
 #[test]
-fn test_inventory_preserves_the_fence_and_rejects_an_active_daemon_lock() -> io::Result<()> {
+fn test_inventory_preserves_the_fence_and_rejects_an_active_daemon_lock() -> Result {
     let root = node()?;
     fs::write(root.path().recovery_marker(), b"partial")?;
     let report = inspect(root.path())?;
@@ -70,7 +71,7 @@ fn test_inventory_preserves_the_fence_and_rejects_an_active_daemon_lock() -> io:
 }
 
 #[test]
-fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> io::Result<()> {
+fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> Result {
     let root = node()?;
     let record = WorkerRecord {
         instance: InstanceId::new(),
@@ -94,7 +95,7 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> io::Resu
 }
 
 #[test]
-fn test_inventory_never_terminates_a_worker_after_its_guard_dies() -> io::Result<()> {
+fn test_inventory_never_terminates_a_worker_after_its_guard_dies() -> Result {
     let root = node()?;
     let mut worker = process::Command::new("sleep").arg("60").spawn()?;
     let result = (|| {
@@ -132,7 +133,7 @@ fn test_inventory_never_terminates_a_worker_after_its_guard_dies() -> io::Result
 }
 
 #[test]
-fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> io::Result<()> {
+fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> Result {
     let root = node()?;
     let images = Connection::open(root.path().join("images.db")).map_err(io::Error::other)?;
     images
@@ -149,7 +150,7 @@ fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> io::Resu
 }
 
 #[test]
-fn test_the_current_attempt_need_not_already_be_in_history() -> io::Result<()> {
+fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
     let root = node()?;
     let mut controller = store::ControllerStore::open(&root.path().controller_db())?;
     let spec: cell_model::InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -175,7 +176,7 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> io::Result<()> {
 }
 
 #[test]
-fn test_a_new_node_does_not_require_an_existing_worker_database() -> io::Result<()> {
+fn test_a_new_node_does_not_require_an_existing_worker_database() -> Result {
     let root = tempfile::tempdir()?;
     store::ControllerStore::open(&root.path().controller_db())?;
     check_worker_history(root.path())?;

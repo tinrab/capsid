@@ -1,4 +1,4 @@
-mod common;
+mod testing;
 
 use std::{
     collections::BTreeSet,
@@ -15,7 +15,7 @@ use cell_p2p::{
     Error, Event, GossipMessage, Identity, Limits, Management, Multiaddr, PeerId, RelayLimits,
     Runtime, Validator,
 };
-use common::{Result, TOPIC, config, listening, peer};
+use crate::testing::{Result, TOPIC, config, listening, peer};
 use libp2p::multiaddr::Protocol;
 use tokio::{
     io::AsyncWriteExt,

@@ -558,8 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn test_declarations_accept_one_source_and_reject_unknown_or_conflicting_fields()
-    -> Result<(), serde_json::Error> {
+    fn test_declarations_accept_one_source_and_reject_unknown_or_conflicting_fields() -> Result {
         for source in [
             serde_json::json!({"image":"cached"}),
             serde_json::json!({"template":"python"}),

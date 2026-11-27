@@ -8,11 +8,10 @@ use axum::{
     routing::{get, post, put},
 };
 use cell_image::MAX_SOURCE_BYTES;
-use cell_model::{PreparationId, RequestId, TransferId};
+use cell_model::{PreparationId, RequestId, TransferId, api::route};
 use cell_protocol::ContentDigest;
 use serde::Serialize;
 use tokio::sync::OwnedSemaphorePermit;
-use cell_model::api::route;
 
 use super::{
     ApiState,

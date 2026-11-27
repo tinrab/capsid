@@ -1,4 +1,4 @@
-use std::{path::Path, sync::atomic::AtomicUsize};
+use std::sync::atomic::AtomicUsize;
 
 use cell_model::{EgressPolicy, InstanceSpec, NodeId, Resources};
 
@@ -13,7 +13,7 @@ use crate::{
         grants::{Handle, Issue, Scope, State, Usage},
     },
     store::{ControllerStore, NewInstance},
-    testing::Result,
+    testing::{self, Result},
 };
 
 struct AuthorityStore {
@@ -42,7 +42,7 @@ struct Fixture {
 }
 
 fn fixture() -> Result<Fixture> {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let destination = Destination::authority("example.com:443", None)?;
     let policy = store.put_egress(
         RequestId::new(),
@@ -63,10 +63,11 @@ fn fixture() -> Result<Fixture> {
             },
         }),
     )?;
-    let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"agent", "image":"fixture", "argv":["/bin/true"], "environment":{},
-        "resources":Resources::default(), "egress":EgressPolicy::Restricted(policy.reference)
-    }))?;
+    let spec = InstanceSpec {
+        argv: vec!["/bin/true".to_owned()],
+        egress: EgressPolicy::Restricted(policy.reference),
+        ..testing::spec("agent")
+    };
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;

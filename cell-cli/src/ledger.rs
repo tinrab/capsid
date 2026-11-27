@@ -12,10 +12,9 @@ use cell::{
         Spec,
     },
 };
-use cell_model::IdempotentRequest;
+use cell_model::{IdempotentRequest, api::route};
 use cell_protocol::ErrorReport;
 use clap::Subcommand;
-use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

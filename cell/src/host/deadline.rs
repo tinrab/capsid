@@ -3,8 +3,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn timed_out(what: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, format!("{what} timed out"))
+use crate::error::Error;
+
+pub fn timed_out(what: &str) -> Error {
+    Error::timed_out(format!("{what} timed out"))
 }
 
 pub(crate) fn poll_until<T, E>(
@@ -57,5 +59,5 @@ pub async fn with_deadline<T>(
 ) -> io::Result<T> {
     tokio::time::timeout(timeout, future)
         .await
-        .map_err(|_| timed_out(what))
+        .map_err(|_| timed_out(what).into())
 }

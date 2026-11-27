@@ -1,5 +1,6 @@
+mod testing;
+
 use std::{
-    error::Error,
     fs,
     io::{Read, Write},
     os::unix::{
@@ -10,6 +11,8 @@ use std::{
     process::{Child, Command, Output, Stdio},
     sync::Mutex,
 };
+
+use crate::testing::Result;
 
 // A fork can retain another test's writable executable descriptor until exec.
 // Serialize fixture publication with spawn's exec handshake. Children still run concurrently.
@@ -37,7 +40,7 @@ struct Installed {
 }
 
 impl Installed {
-    fn create() -> Result<Self, Box<dyn Error>> {
+    fn create() -> Result<Self> {
         let _guard = EXECUTABLE_PUBLICATION
             .lock()
             .map_err(|_| std::io::Error::other("fixture publication lock poisoned"))?;
@@ -84,7 +87,7 @@ impl Installed {
         command
     }
 
-    fn run(&self, args: &[&str]) -> Result<Output, Box<dyn Error>> {
+    fn run(&self, args: &[&str]) -> Result<Output> {
         Ok(execute(self.command().args(args))?)
     }
 
@@ -92,7 +95,7 @@ impl Installed {
         &self,
         body: &'static [u8],
         connections: usize,
-    ) -> Result<std::thread::JoinHandle<std::io::Result<()>>, Box<dyn Error>> {
+    ) -> Result<std::thread::JoinHandle<std::io::Result<()>>> {
         let listener = UnixListener::bind(&self.socket)?;
         listener.set_nonblocking(true)?;
         Ok(std::thread::spawn(move || -> std::io::Result<()> {
@@ -141,7 +144,7 @@ impl Installed {
 }
 
 #[test]
-fn test_installed_local_context_discovers_its_socket() -> Result<(), Box<dyn Error>> {
+fn test_installed_local_context_discovers_its_socket() -> Result {
     let installed = Installed::create()?;
     let output = installed.run(&["context", "inspect", "local"])?;
     assert!(
@@ -158,7 +161,7 @@ fn test_installed_local_context_discovers_its_socket() -> Result<(), Box<dyn Err
 }
 
 #[test]
-fn test_up_uses_installed_service_and_ignores_active_remote_context() -> Result<(), Box<dyn Error>>
+fn test_up_uses_installed_service_and_ignores_active_remote_context() -> Result
 {
     let installed = Installed::create()?;
     assert!(
@@ -202,7 +205,7 @@ fn test_up_uses_installed_service_and_ignores_active_remote_context() -> Result<
 }
 
 #[test]
-fn test_changing_service_requires_an_explicit_socket() -> Result<(), Box<dyn Error>> {
+fn test_changing_service_requires_an_explicit_socket() -> Result {
     let installed = Installed::create()?;
     let output = installed.run(&["up", "--unit", "another.service"])?;
     assert_eq!(output.status.code(), Some(1));
@@ -212,7 +215,7 @@ fn test_changing_service_requires_an_explicit_socket() -> Result<(), Box<dyn Err
 }
 
 #[test]
-fn test_linked_receipt_is_rejected_instead_of_switching_targets() -> Result<(), Box<dyn Error>> {
+fn test_linked_receipt_is_rejected_instead_of_switching_targets() -> Result {
     let installed = Installed::create()?;
     let receipt = installed.root.path().join("installation.json");
     fs::rename(&receipt, installed.root.path().join("other.json"))?;
@@ -224,7 +227,7 @@ fn test_linked_receipt_is_rejected_instead_of_switching_targets() -> Result<(), 
 }
 
 #[test]
-fn test_uninstalled_up_explains_how_to_install() -> Result<(), Box<dyn Error>> {
+fn test_uninstalled_up_explains_how_to_install() -> Result {
     let output = execute(Command::new(env!("CARGO_BIN_EXE_cell")).arg("up"))?;
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--user --diagnostic-unjailed"));
@@ -232,7 +235,7 @@ fn test_uninstalled_up_explains_how_to_install() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result<(), Box<dyn Error>> {
+fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result {
     let installed = Installed::create()?;
     let server = installed.health(br#"{"api_version":1,"mode":"diagnostic_unjailed","managed_secret_key_configured":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#, 1)?;
     let output = execute(installed.command().arg("up").env("CELL_TEST_MAIN_PID", "1"))?;
@@ -245,7 +248,7 @@ fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result<(), Box<dyn
 }
 
 #[test]
-fn test_up_rejects_an_unsupported_health_api_version() -> Result<(), Box<dyn Error>> {
+fn test_up_rejects_an_unsupported_health_api_version() -> Result {
     let installed = Installed::create()?;
     let server = installed.health(br#"{"api_version":99,"mode":"diagnostic_unjailed","managed_secret_key_configured":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#, 1)?;
     let output = installed.run(&["up"])?;
@@ -256,7 +259,7 @@ fn test_up_rejects_an_unsupported_health_api_version() -> Result<(), Box<dyn Err
 }
 
 #[test]
-fn test_up_rejects_a_mode_that_differs_from_its_installation() -> Result<(), Box<dyn Error>> {
+fn test_up_rejects_a_mode_that_differs_from_its_installation() -> Result {
     let installed = Installed::create()?;
     let server = installed.health(br#"{"api_version":1,"mode":"jailed","managed_secret_key_configured":false,"max_published_ports":16,"max_routed_targets":16,"historical_attempt_capacity":16}"#, 1)?;
     let output = installed.run(&["up"])?;
@@ -267,7 +270,7 @@ fn test_up_rejects_a_mode_that_differs_from_its_installation() -> Result<(), Box
 }
 
 #[test]
-fn test_fifo_receipt_is_rejected_without_waiting_for_a_writer() -> Result<(), Box<dyn Error>> {
+fn test_fifo_receipt_is_rejected_without_waiting_for_a_writer() -> Result {
     let installed = Installed::create()?;
     let receipt = installed.root.path().join("installation.json");
     fs::remove_file(&receipt)?;

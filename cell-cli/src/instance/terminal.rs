@@ -11,7 +11,7 @@ use std::{
 
 use cell::error::{Error, Result};
 use cell_protocol::{
-    ErrorReport, ExitOutcome, MAX_FRAME_BYTES,
+    ExitOutcome, MAX_FRAME_BYTES,
     session::{CHUNK, Event, Input, Size},
 };
 use rustix::{
@@ -139,8 +139,7 @@ impl Terminal {
                         rustix::fs::Mode::empty(),
                     )
                     .map_err(|error| {
-                        io::Error::new(
-                            io::Error::from(error).kind(),
+                        Error::from(error).context(
                             "cannot open an independent stdin descriptor for streaming exec",
                         )
                     })?,
@@ -321,12 +320,9 @@ impl Exchange {
         let event = event
             .ok_or_else(|| Error::internal("output reader stopped"))?
             .map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!(
-                        "exec connection lost at output offset {offset}: {}; retry the original request ID to reattach, command was not rerun", error.report()
-                    ),
-                )
+                Error::from(error).context(format!(
+                    "exec connection lost at output offset {offset}; retry the original request ID to reattach, command was not rerun"
+                ))
             })?;
         match event {
             Event::Data {
@@ -384,10 +380,7 @@ async fn send(writer: &mut (impl AsyncWrite + Unpin), value: &impl Serialize) ->
 async fn receive(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Event> {
     let size = reader.read_u32().await? as usize;
     if size == 0 || size > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid output frame size",
-        ));
+        return Err(Error::invalid("invalid output frame size").into());
     }
 
     let mut bytes = vec![0; size];

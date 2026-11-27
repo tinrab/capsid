@@ -6,10 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{AttemptId, Instance, InstanceId};
+use cell_model::{
+    AttemptId, Instance, InstanceId,
+    cluster::{Role, WorkerSession},
+};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
-use cell_model::cluster::{Role, WorkerSession};
 
 use crate::{
     cluster::transport::Route,

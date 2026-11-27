@@ -9,7 +9,10 @@ use std::{
 };
 
 use cell_image::{ImageLimits, VerifiedImage};
-use cell_model::{AttemptId, Category, PreparationId, ProcessIdentity, Runtime, TransferId, time::BootId};
+use cell_model::{
+    AttemptId, Category, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
+    time::BootId,
+};
 use cell_protocol::{
     ContentDigest, ErrorReport,
     builder::{
@@ -21,7 +24,6 @@ use cell_protocol::{
     ports, read_frame, write_frame,
 };
 use serde::{Deserialize, Serialize};
-use cell_model::RuntimeMode;
 
 use super::{
     BUILDER_GUEST_MIB, BUILDER_VCPUS, ImportRequest, PreparedRecord, ResolvedSource,

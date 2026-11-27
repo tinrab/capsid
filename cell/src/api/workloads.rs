@@ -3,9 +3,9 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use cell_model::{IdempotentRequest, JobRunId};
-use cell_model::api::route;
 use cell_model::{
+    IdempotentRequest, JobRunId,
+    api::route,
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     workload::{DeployRequest, RollbackRequest, ScaleRequest, Workload},

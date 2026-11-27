@@ -525,9 +525,10 @@ mod tests {
     use cell_protocol::ContentDigest;
 
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_shutdown_drops_selection_acknowledgements_before_joining_workers() -> Result<()> {
+    fn test_shutdown_drops_selection_acknowledgements_before_joining_workers() -> Result {
         let root = tempfile::tempdir()?;
         let mut jobs = Controller::open(root.path(), RegistryOptions::default())?;
         let digest = ContentDigest::read(b"plan".as_slice())?;

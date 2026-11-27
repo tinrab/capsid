@@ -4,11 +4,10 @@ use cell::{
     client::Client,
     error::{Error, Result},
 };
-use cell_model::{Attempt, AttemptId, Instance, ObservedState, RequestId};
+use cell_model::{Attempt, AttemptId, Instance, ObservedState, RequestId, api::route};
 use cell_protocol::{GuestResult, LOG_RETENTION_BYTES};
 use clap::Args;
 use tokio::signal::unix::{SignalKind, signal};
-use cell_model::api::route;
 
 use super::{Change, change, path, startup_error};
 use crate::{exit, output, wait};

@@ -1,12 +1,10 @@
-use std::path::Path;
-
 use cell_model::{InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage};
 
 use super::*;
 use crate::{
     host::StateLayout,
     store::NewInstance,
-    testing::{Result, valid_name},
+    testing::{self, Result, valid_name},
 };
 
 #[test]
@@ -14,7 +12,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
     use cell_model::workload::{Spec, State, UpdatePhase};
 
     use crate::workload::AcquisitionState;
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
     let definition: Spec = serde_json::from_value(serde_json::json!({
         "name":"database","kind":"service","image":"hello","egress":"none",
@@ -122,7 +120,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
 
 #[test]
 fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
     let source_node = NodeId::new();
     let destination_node = NodeId::new();
@@ -211,7 +209,7 @@ fn spec() -> Result<NetworkSpec, std::io::Error> {
 
 #[test]
 fn test_authorization_checks_the_current_caller_network_port_and_ready_target() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let mut definition = spec()?;
     definition.services.push("db:5433".parse()?);
     let network = store.create_private_network(RequestId::new(), definition)?;
@@ -353,7 +351,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
 
 #[test]
 fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_references() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
     let mut workload: cell_model::workload::Spec = serde_json::from_value(serde_json::json!({
         "name":"api", "kind":"service", "image":"hello", "egress":"none",

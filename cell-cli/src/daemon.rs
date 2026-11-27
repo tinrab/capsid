@@ -178,6 +178,7 @@ pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
             return Err(Error::invalid(format!("duplicate worker label: {key}")));
         }
     }
+
     let labels = Labels::try_from(labels)?;
 
     let connectivity = match args.ingress_endpoint {

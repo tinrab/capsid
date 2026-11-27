@@ -1,9 +1,10 @@
-use cell_model::{DesiredState, Instance, JobRunId, ObservedState, time::BootTime};
-use rusqlite::{Transaction, params};
 use cell_model::{
+    DesiredState, Instance, JobRunId, ObservedState,
     job::{Run, State as JobState},
+    time::BootTime,
     workload::{Lifecycle, State as ReplicaState},
 };
+use rusqlite::{Transaction, params};
 
 use super::{
     ControllerStore, Membership, StoreError, members, membership, next_order, ordinal, records,

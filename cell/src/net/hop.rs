@@ -81,9 +81,10 @@ mod tests {
     use hyper::header::HeaderValue;
 
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_strip_removes_nominated_fields_and_rejects_framing_nominations() -> Result<()> {
+    fn test_strip_removes_nominated_fields_and_rejects_framing_nominations() -> Result {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::CONNECTION,

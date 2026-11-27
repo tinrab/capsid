@@ -1,5 +1,7 @@
-use cell_model::{RequestId, WorkspaceAttachmentId};
-use cell_model::workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace};
+use cell_model::{
+    RequestId, WorkspaceAttachmentId,
+    workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
+};
 
 use crate::{
     controller::{Context, InstanceUse, Request},

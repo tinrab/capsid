@@ -1,16 +1,14 @@
 use std::fs;
 
 use cell_model::{
-    ClusterId, DesiredState, InstanceSpec, NodeId, OperationId, RequestId, Resources, StartupStage,
-    WorkspaceAttachmentId,
+    ClusterId, DesiredState, NodeId, OperationId, RequestId, StartupStage, WorkspaceAttachmentId,
 };
-use cell_model::cluster::WorkerSession;
 
 use super::*;
 use crate::{
     execution::Command,
     store::{ControllerStore, NewInstance, check_controller_binding},
-    testing::Result,
+    testing::{Result, enrolled_journal, small_spec},
     versions,
     worker::WorkerRecord,
 };
@@ -89,26 +87,13 @@ impl Fixture {
         let root = tempfile::tempdir()?;
         fs::create_dir(root.path().join("worker"))?;
         let mut source = ControllerStore::open(&root.path().join("source.db"))?;
-        let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":"accepted","image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/true"],"environment":{},
-            "resources":Resources {vcpus:1,memory_mib:128,writable_mib:32,gpus:0}
-        }))?;
         let instance = source
-            .create_instance(NewInstance::new(RequestId::new(), spec))?
+            .create_instance(NewInstance::new(RequestId::new(), small_spec("accepted")))?
             .instance;
         let attempts = source.list_attempts(instance.id)?;
-        let mut journal = WorkerJournal::open(&root.path().join("worker/worker.db"))?;
-        let cluster = ClusterId::new();
-        journal.join_cluster(cluster, &"b".repeat(64), cell_model::cluster::Role::Worker)?;
-        let agent = journal.begin_agent()?.tag;
-        journal.accept_controller_epoch(NonZeroU64::MIN)?;
+        let (journal, session) = enrolled_journal(&root.path().join("worker/worker.db"))?;
         let delivery = Delivery {
-            session: WorkerSession {
-                cluster,
-                node: journal.node_id()?,
-                agent,
-                controller_epoch: NonZeroU64::MIN,
-            },
+            session,
             command: Command {
                 management: Vec::new(),
                 collect: Vec::new(),

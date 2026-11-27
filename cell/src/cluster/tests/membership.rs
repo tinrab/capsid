@@ -1,0 +1,238 @@
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certificates() -> Result {
+    let root = tempfile::tempdir()?;
+    let service = Service::new(root.path().to_owned());
+    let info = service
+        .initialize(NodeId::new(),
+            endpoint()?,
+            ControlTransport::Tcp,
+        )
+        .await?;
+    let grant = service
+        .token(Role::Worker, 900)
+        .await?;
+    let grant_path = root.path().join("grant.json");
+    host::atomic_json(&grant_path, &grant)?;
+    let state = root.path().join("worker");
+    host::private_directory(&state)?;
+    let mut journal = WorkerJournal::open(&state.worker_db())?;
+    let node = journal.node_id()?;
+    journal.join_cluster(
+        info.id,
+        &digest(info.ca_certificate.as_bytes()),
+        Role::Worker,
+    )?;
+    drop(journal);
+    let key = KeyPair::generate()?;
+    let csr = pki::csr(&key)?;
+    host::atomic_json(
+        &state.enrollment_pending(),
+        &serde_json::json!({"grant":grant,"node":node,"key":key.serialize_pem(),"csr":csr}),
+    )?;
+    let request = Enrollment {
+        cluster: info.id,
+        node,
+        role: Role::Worker,
+        token: grant.token.clone(),
+        csr,
+    };
+    let accepted: Certificate = transport::request(&info, None, Route::Enroll, &request).await?;
+    assert!(!state.membership().exists());
+    let recovered = join(&state, &grant_path, None, Role::Worker).await?;
+    assert_eq!(
+        recovered.certificate_sha256,
+        accepted.member.certificate_sha256
+    );
+    let new_key = KeyPair::generate()?;
+    let request = Renewal {
+        request_id: RequestId::new(),
+        csr: pki::csr(&new_key)?,
+    };
+    host::atomic_json(
+        &state.renewal_pending(),
+        &serde_json::json!({"request":request,"key":new_key.serialize_pem()}),
+    )?;
+    let accepted: Certificate = transport::request(
+        &info,
+        Some(Credentials {
+            certificate: &accepted.certificate,
+            key: &key.serialize_pem(),
+        }),
+        Route::Renew(Role::Worker),
+        &request,
+    )
+    .await?;
+    let recovered = renew(&state, Role::Worker).await?;
+    assert_eq!(
+        recovered.certificate_sha256,
+        accepted.member.certificate_sha256
+    );
+    assert!(!state.enrollment_pending().exists());
+    assert!(!state.renewal_pending().exists());
+    service.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_copied_credentials_cannot_replace_another_workers_journal_identity() -> Result {
+    let root = tempfile::tempdir()?;
+    let service = Service::new(root.path().to_owned());
+    service
+        .initialize(NodeId::new(),
+            endpoint()?,
+            ControlTransport::Tcp,
+        )
+        .await?;
+    for name in ["first", "second"] {
+        let grant = service
+            .token(Role::Worker, 900)
+            .await?;
+        let path = root.path().join(format!("{name}.json"));
+        host::atomic_json(&path, &grant)?;
+        join(&root.path().join(name), &path, None, Role::Worker).await?;
+    }
+    let original: serde_json::Value = private_read(&root.path().join("first/membership.json"))?;
+    host::atomic_json(&root.path().join("second/membership.json"), &original)?;
+    assert!(probe(&root.path().join("second")).await.is_err());
+    assert!(renew(&root.path().join("second")).await.is_err());
+    service.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_become_standalone()
+-> Result {
+    let root = tempfile::tempdir()?;
+    let mut journal = WorkerJournal::open(&root.path().worker_db())?;
+    let cluster = ClusterId::new();
+    let ca = digest(b"test CA");
+    journal.join_cluster(cluster, &ca, Role::Worker)?;
+    journal.join_cluster(cluster, &ca, Role::Worker)?;
+    let controller_root = tempfile::tempdir()?;
+    let controller = ControllerStore::open(&controller_root.path().controller_db())?;
+    assert!(
+        journal
+            .bind_authority(&controller.authority_epoch()?)
+            .is_err()
+    );
+    assert!(
+        journal
+            .join_cluster(ClusterId::new(), &ca, Role::Worker)
+            .is_err()
+    );
+    assert!(
+        journal
+            .join_cluster(cluster, &digest(b"different CA"), Role::Worker)
+            .is_err()
+    );
+    drop(journal);
+    assert!(check_standalone(root.path()).is_err());
+    assert!(!root.path().controller_db().exists());
+    for damage in ["DELETE FROM node_cluster", "DROP TABLE node_cluster"] {
+        let temp = tempfile::tempdir()?;
+        drop(WorkerJournal::open(&temp.path().worker_db())?);
+        let connection = rusqlite::Connection::open(temp.path().worker_db())?;
+        connection.execute_batch(damage)?;
+        assert!(check_standalone(temp.path()).is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -> Result {
+    let root = tempfile::tempdir()?;
+    let service = Service::new(root.path().to_owned());
+    let controller = NodeId::new();
+    let address = endpoint()?;
+    let info = service
+        .initialize(controller, address, ControlTransport::Tcp)
+        .await?;
+    let grant = service
+        .token(Role::Worker, 900)
+        .await?;
+    let grant_path = root.path().join("grant.json");
+    host::atomic_json(&grant_path, &grant)?;
+    let state = root.path().join("worker");
+    let member = join(&state, &grant_path, None, Role::Worker).await?;
+    assert_eq!(
+        join(&state, &grant_path, None, Role::Worker).await?.certificate_sha256,
+        member.certificate_sha256
+    );
+    assert_eq!(probe(&state, Role::Worker).await?.node, member.node);
+    assert!(
+        transport::request::<MemberInfo>(&info, None, Route::Identity(Role::Worker), &())
+            .await
+            .is_err()
+    );
+    let mut wrong = info.clone();
+    wrong.ca_certificate = bootstrap(NodeId::new(), address)?.info.ca_certificate;
+    assert!(
+        transport::request::<MemberInfo>(&wrong, None, Route::Identity(Role::Worker), &())
+            .await
+            .is_err()
+    );
+    let rotated = renew(&state, Role::Worker).await?;
+    assert_eq!(rotated.node, member.node);
+    assert_ne!(rotated.certificate_sha256, member.certificate_sha256);
+    service.shutdown().await;
+    let restarted = Service::new(root.path().to_owned());
+    restarted.resume(controller).await?;
+    assert_eq!(
+        probe(&state, Role::Worker).await?.certificate_sha256,
+        rotated.certificate_sha256
+    );
+    restarted
+        .revoke(member.node)
+        .await?;
+    assert!(probe(&state, Role::Worker).await.is_err());
+    assert!(renew(&state, Role::Worker).await.is_err());
+    restarted.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let initial = bootstrap(NodeId::new(), endpoint()?)?;
+    for missing_peer in [false, true] {
+        let mut info = initial.info.clone();
+        if missing_peer {
+            info.control_transport = ControlTransport::Libp2p;
+        } else {
+            info.version = versions::STATE_RECORD + 1;
+        }
+        let file = temporary.path().join("grant.json");
+        host::atomic_json(
+            &file,
+            &Grant {
+                cluster: info,
+                role: Role::Worker,
+                expires_at: now()? + 900,
+                token: "invalid-trust-never-dispatched".into(),
+            },
+        )?;
+        let root = temporary.path().join("worker");
+        let result = join(&root, &file, None, Role::Worker).await;
+        assert_eq!(
+            result.err().map(|e| e.category()),
+            Some(Category::InvalidInput)
+        );
+        assert!(!root.exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_missing_enrollment_file_does_not_create_node_state() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().join("worker");
+    let result = join(&root, &temporary.path().join("missing.json"), None).await;
+    assert_eq!(
+        result.err().map(|error| error.category()),
+        Some(Category::NotFound)
+    );
+    assert!(!root.exists());
+    Ok(())
+}

@@ -3,13 +3,20 @@ use std::collections::BTreeSet;
 use cell_model::{Instance, InstanceSpec, ObservedState, RequestId, Runtime, restart::Policy};
 
 use super::*;
-use crate::{host::StateLayout, restart::delay_ms, store::NewInstance, testing::Result};
+use crate::{
+    host::StateLayout,
+    restart::delay_ms,
+    store::NewInstance,
+    testing::{self, Result, image_id, spec},
+};
 
 fn instance(store: &mut ControllerStore, policy: Policy) -> Result<Instance> {
-    let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"retry", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/true"], "environment":{},
-        "resources":cell_model::Resources::default(), "restart":policy
-    }))?;
+    let spec = InstanceSpec {
+        image: image_id('a'),
+        argv: vec!["/bin/true".to_owned()],
+        restart: policy,
+        ..spec("retry")
+    };
     Ok(store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance)
@@ -193,7 +200,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
         worker::{CleanupState, WorkerRecord},
     };
 
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let node = NodeId::new();
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"remote", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/true"], "environment":{},

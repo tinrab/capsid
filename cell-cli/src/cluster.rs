@@ -9,8 +9,8 @@ use std::{
 use cell::{
     client::Client,
     cluster::{
-        Availability, ControlTransport, Grant, Info, InitRequest, Node,
-        RecoveryCertificate, RecoveryRequest, TokenRequest,
+        Availability, ControlTransport, Grant, Info, InitRequest, Node, RecoveryCertificate,
+        RecoveryRequest, TokenRequest,
         peers::{BindRequest, Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
@@ -18,10 +18,12 @@ use cell::{
     error::{Error, Result},
     store::ControllerStatus,
 };
-use cell_model::{IdempotentRequest, NodeId, RequestId};
+use cell_model::{
+    IdempotentRequest, NodeId, RequestId,
+    api::{Revocation, route},
+    cluster::{Endpoint, Role},
+};
 use clap::Subcommand;
-use cell_model::cluster::{Endpoint, Role};
-use cell_model::api::{Revocation, route};
 
 use crate::{
     cli::RequestArgs,

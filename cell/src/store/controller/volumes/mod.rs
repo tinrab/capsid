@@ -1,12 +1,14 @@
 mod catalog;
 mod sync;
 
-use cell_model::NodeId;
+use cell_model::{
+    NodeId,
+    volume::{State, Volume},
+};
 use rusqlite::{Connection, params};
-use cell_model::volume::{Volume, State};
 
 use super::{
-    ControllerStore, Target, StoreError, drain, failure, find_volume, management_reservations,
+    ControllerStore, StoreError, Target, drain, failure, find_volume, management_reservations,
     receipts, records, resolve_mounts,
 };
 use crate::worker::admission::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};

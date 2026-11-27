@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::Result;
 
 fn layer(records: &[(&str, &[u8])], kind: u8, declared: u64) -> io::Result<Vec<u8>> {
     let mut builder = tar::Builder::new(Vec::new());
@@ -20,7 +21,7 @@ fn layer(records: &[(&str, &[u8])], kind: u8, declared: u64) -> io::Result<Vec<u
     builder.into_inner()
 }
 
-fn verify(bytes: &[u8]) -> Result<()> {
+fn verify(bytes: &[u8]) -> Result<(), Error> {
     verify_layer(
         bytes,
         &ContentDigest::of(bytes),
@@ -30,8 +31,7 @@ fn verify(bytes: &[u8]) -> Result<()> {
 }
 
 #[test]
-fn test_binary_pax_values_do_not_hide_following_size_or_owner_overrides()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_binary_pax_values_do_not_hide_following_size_or_owner_overrides() -> Result {
     let bytes = layer(
         &[
             ("SCHILY.xattr.user.binary", b"\0\n\xff=value\n"),
@@ -48,8 +48,7 @@ fn test_binary_pax_values_do_not_hide_following_size_or_owner_overrides()
 }
 
 #[test]
-fn test_diff_id_and_expansion_budget_include_bytes_after_the_end_marker()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_diff_id_and_expansion_budget_include_bytes_after_the_end_marker() -> Result {
     let mut bytes = layer(&[], b'0', 5)?;
     let old_digest = ContentDigest::of(&bytes);
     bytes.extend_from_slice(b"trailing bytes are part of the DiffID");
@@ -73,8 +72,7 @@ fn test_diff_id_and_expansion_budget_include_bytes_after_the_end_marker()
 }
 
 #[test]
-fn test_unsupported_metadata_is_rejected_instead_of_silently_dropped()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_unsupported_metadata_is_rejected_instead_of_silently_dropped() -> Result {
     for key in [
         "SCHILY.fflags",
         "SCHILY.acl.access",
@@ -98,8 +96,7 @@ fn test_unsupported_metadata_is_rejected_instead_of_silently_dropped()
 }
 
 #[test]
-fn test_timestamps_reject_loss_of_precision_or_range_before_umoci()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_timestamps_reject_loss_of_precision_or_range_before_umoci() -> Result {
     for value in [
         "-2147483648",
         "9223372036.854775807",
@@ -127,8 +124,7 @@ fn test_timestamps_reject_loss_of_precision_or_range_before_umoci()
 }
 
 #[test]
-fn test_ambiguous_and_invalid_numeric_pax_records_are_rejected()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_ambiguous_and_invalid_numeric_pax_records_are_rejected() -> Result {
     for records in [
         vec![("uid", &b"1"[..]), ("uid", &b"2"[..])],
         vec![("uid", &b"4294967295"[..])],
@@ -142,8 +138,7 @@ fn test_ambiguous_and_invalid_numeric_pax_records_are_rejected()
 }
 
 #[test]
-fn test_unsupported_capability_revisions_are_explicit_failures()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_unsupported_capability_revisions_are_explicit_failures() -> Result {
     let mut v2 = [0; 20];
     v2[3] = 2;
     verify(&layer(
@@ -165,8 +160,7 @@ fn test_unsupported_capability_revisions_are_explicit_failures()
 }
 
 #[test]
-fn test_unsupported_entry_types_fail_before_materialization()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_unsupported_entry_types_fail_before_materialization() -> Result {
     for kind in *b"7gsS" {
         let error = verify(&layer(&[], kind, 0)?)
             .err()
@@ -177,8 +171,7 @@ fn test_unsupported_entry_types_fail_before_materialization()
 }
 
 #[test]
-fn test_extension_size_is_bounded_before_reading_its_payload()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_extension_size_is_bounded_before_reading_its_payload() -> Result {
     for kind in *b"xgLK" {
         let bytes = layer(&[], kind, crate::archive::MAX_HEADER_BYTES + 1)?;
         let error = verify(&bytes)

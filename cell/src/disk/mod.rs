@@ -9,12 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{
-    AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId, volume::Ownership,
-};
 pub(crate) use backing::{Ext4, allocate, mib, reserve};
-pub(crate) use formatter::run as run_formatter;
-pub(crate) use formatter::{preparation_terminated, recover_formatter};
+use cell_model::{AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId, volume::Ownership};
+pub(crate) use formatter::{preparation_terminated, recover_formatter, run as run_formatter};
 use serde::{Deserialize, Serialize};
 
 use crate::{

@@ -28,6 +28,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub(crate) use attachments::{Purpose, Selection, select};
 use axum::{
     Json,
     http::{HeaderMap, StatusCode, header},
@@ -35,11 +36,9 @@ use axum::{
 };
 use cell_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
 use serde::{Deserialize, Serialize};
+pub(crate) use server::{Config, bind, serve};
 use tokio::sync::Semaphore;
 
-pub(crate) use attachments::{Purpose, Selection, select};
-pub(crate) use server::{Config, bind, serve};
-pub use crate::attachment::AttachmentUsage;
 use crate::{
     cluster::Service,
     controller::{self, Request},
@@ -49,6 +48,7 @@ use crate::{
     runtime,
     storage::ArtifactCache,
 };
+pub use crate::attachment::AttachmentUsage;
 
 pub(crate) const UPLOAD_CONCURRENCY: u32 = 2;
 

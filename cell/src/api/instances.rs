@@ -7,9 +7,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use cell_model::{Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId};
+use cell_model::{
+    Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
+    api::{
+        CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
+        FILES_PROTOCOL, InstanceRequest, RunRequest, route,
+    },
+};
 use serde::Deserialize;
-use cell_model::api::{CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest, FILES_PROTOCOL, InstanceRequest, RunRequest, route};
 
 use super::{
     ApiState, Health, PeerSocket, attachments,

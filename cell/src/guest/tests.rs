@@ -7,7 +7,10 @@ use std::{
 };
 
 use super::*;
-use crate::ledger::{Commits, Page, Query};
+use crate::{
+    ledger::{Commits, Page, Query},
+    testing::Result,
+};
 
 fn page(entries: usize) -> GuestReply {
     let entry = serde_json::json!({
@@ -41,7 +44,7 @@ fn read(ledger: LedgerId, wait_ms: u64) -> GuestCall {
 }
 
 #[tokio::test]
-async fn test_an_empty_read_waits_for_an_append_to_its_ledger() -> io::Result<()> {
+async fn test_an_empty_read_waits_for_an_append_to_its_ledger() -> Result {
     let commits = Arc::new(Commits::default());
     let (ledger, other) = (LedgerId::new(), LedgerId::new());
     let appended = Arc::new(AtomicBool::new(false));
@@ -76,7 +79,7 @@ async fn test_an_empty_read_waits_for_an_append_to_its_ledger() -> io::Result<()
 }
 
 #[tokio::test]
-async fn test_a_read_with_entries_or_no_wait_returns_at_once() -> io::Result<()> {
+async fn test_a_read_with_entries_or_no_wait_returns_at_once() -> Result {
     let commits = Commits::default();
     let ledger = LedgerId::new();
     let reply = decide_waiting(&commits, &read(ledger, 5_000), || async {

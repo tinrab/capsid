@@ -57,7 +57,7 @@ where
                 }
 
                 if count > buffer.len() {
-                    return Err(Error::invalid("oversized TCP data frame"));
+                    return Err(cell_protocol::Error::DataFrameSize.into());
                 }
 
                 incoming.read_exact(&mut buffer[..count]).await?;
@@ -72,7 +72,7 @@ where
         let mut receipt = [0; RECEIPT.len()];
         incoming.read_exact(&mut receipt).await?;
         if receipt != *RECEIPT {
-            return Err(Error::invalid("invalid TCP completion receipt"));
+            return Err(cell_protocol::Error::Receipt.into());
         }
         Ok(())
     };
@@ -153,7 +153,7 @@ impl<R: AsyncRead + Unpin, W: Unpin> AsyncRead for Framed<R, W> {
             if count == 0 {
                 return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
-                    "framed stream ended without an EOF frame",
+                    Error::invalid("framed stream ended without an EOF frame"),
                 )));
             }
 
@@ -167,7 +167,7 @@ impl<R: AsyncRead + Unpin, W: Unpin> AsyncRead for Framed<R, W> {
             if this.remaining > MAX_DATA_BYTES {
                 return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "oversized frame; check that both ends speak the same protocol",
+                    cell_protocol::Error::DataFrameSize,
                 )));
             }
             if this.remaining == 0 {
@@ -183,7 +183,7 @@ impl<R: AsyncRead + Unpin, W: Unpin> AsyncRead for Framed<R, W> {
         if count == 0 {
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "framed stream data frame was truncated",
+                Error::invalid("framed stream data frame was truncated"),
             )));
         }
 
@@ -298,8 +298,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_eof_is_independent_of_physical_pipe_closure_and_preserves_large_reverse_data()
-    -> io::Result<()> {
+    async fn test_eof_is_independent_of_physical_pipe_closure_and_preserves_large_reverse_data() -> testing::Result {
         let (left, right) = tokio::io::duplex(37);
         let (reader, writer) = tokio::io::split(left);
         let mut left = Framed::new(reader, writer);
@@ -326,12 +325,12 @@ mod tests {
             )?;
             Ok::<_, io::Error>(())
         })
-        .await
-        .map_err(io::Error::other)?
+        .await??;
+        Ok(())
     }
 
     #[tokio::test]
-    async fn test_physical_disconnect_and_oversized_frames_are_errors() -> io::Result<()> {
+    async fn test_physical_disconnect_and_oversized_frames_are_errors() -> testing::Result {
         for bytes in [vec![], vec![0, 0, 0, 5, 1], vec![0xff; 4]] {
             let (mut source, stream) = tokio::io::duplex(32);
             source.write_all(&bytes).await?;

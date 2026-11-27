@@ -277,9 +277,10 @@ fn validate_user(user: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_readiness_accepts_only_bounded_loopback_http_paths_and_timing() -> Result<()> {
+    fn test_readiness_accepts_only_bounded_loopback_http_paths_and_timing() -> Result {
         assert!(ReadinessProbe::http("8080:/health?check=ready").is_ok());
         for input in [
             "0:/health",
@@ -314,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn test_validates_stop_signals_at_text_and_wire_boundaries() -> Result<()> {
+    fn test_validates_stop_signals_at_text_and_wire_boundaries() -> Result {
         assert_eq!("SIGUSR1".parse::<StopSignal>()?.number(), 10);
         assert_eq!("TERM".parse::<StopSignal>()?, "15".parse()?);
         for value in ["0", "32", "64", "-1", "SIGBOGUS"] {

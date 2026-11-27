@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs, num::NonZeroU64, path::Path, slice};
+use std::{collections::BTreeMap, fs, num::NonZeroU64, slice};
 
 use cell_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
@@ -15,7 +15,7 @@ use crate::{
     placement::labels_match,
     runs::RunSource,
     store::{ControllerStore, NewInstance, Resource},
-    testing::{Result, valid_name},
+    testing::{self, Result, valid_name},
     versions,
 };
 
@@ -694,7 +694,7 @@ fn test_stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_n
 
 #[test]
 fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let candidates = [candidate(1)];
     let (run, spec) = input("first")?;
     let first = store
@@ -801,7 +801,7 @@ fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Resul
             "egress" => requested.egress = EgressPolicy::Public,
             _ => unreachable!(),
         }
-        let mut store = ControllerStore::open(Path::new(":memory:"))?;
+        let mut store = testing::store()?;
         let (run, _) = input("first")?;
         assert!(
             store
@@ -820,7 +820,7 @@ fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Resul
 #[test]
 fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Result {
     let blocked = |requested: &InstanceSpec, workers: &[Candidate]| -> Result<String> {
-        let mut store = ControllerStore::open(Path::new(":memory:"))?;
+        let mut store = testing::store()?;
         let (mut run, _) = input("blocked")?;
         run.run.launch.egress = requested.egress;
         match store.create_instance(
@@ -886,7 +886,7 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
 
 #[test]
 fn test_spreading_accounts_for_already_reserved_manual_instances() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let candidates = [candidate(2), candidate(2)];
     let (run, spec) = input("manual")?;
     store.create_instance(
@@ -911,7 +911,7 @@ fn test_spreading_accounts_for_already_reserved_manual_instances() -> Result {
 
 #[test]
 fn test_replica_spreading_precedes_lower_total_cpu_usage() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let candidates = [candidate(4), candidate(4)];
     let declaration: cell_model::workload::Spec = serde_json::from_value(serde_json::json!({
         "name":"distributed", "kind":"service", "image":"test", "replicas":2,

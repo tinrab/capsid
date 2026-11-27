@@ -9,12 +9,11 @@ use std::{
 };
 
 use cell_model::{
-    AttemptId, ProcessIdentity, VolumeId,
+    AttemptId, ProcessIdentity, RuntimeMode, VolumeId,
     time::BootId,
-    volume::{Volume, Spec},
+    volume::{Spec, Volume},
 };
 use serde::{Deserialize, Serialize};
-use cell_model::RuntimeMode;
 
 use super::{check_backend, directory};
 use crate::{

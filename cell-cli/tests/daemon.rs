@@ -1,22 +1,20 @@
+mod testing;
+
 use std::{
-    error::Error,
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
+use crate::testing::Result;
+
 #[test]
-fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result<(), Box<dyn Error>> {
+fn test_existing_regular_file_is_rejected_without_replacing_it() -> Result {
     let root = tempfile::tempdir()?;
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
-    let binaries = root.path().join("bin");
-    fs::create_dir(&binaries)?;
-    // No VM is launched in this test. These paths satisfy host tool selection so
-    // the actual daemon reaches the socket-ownership boundary.
-    for name in ["firecracker", "jailer"] {
-        fs::write(binaries.join(name), b"unused tool fixture")?;
-    }
+    // The tools let the actual daemon reach the socket-ownership boundary.
+    let binaries = testing::tools(root.path())?;
     let socket = root.path().join("api.sock");
     fs::write(&socket, b"operator data")?;
     let inode = fs::metadata(&socket)?.ino();

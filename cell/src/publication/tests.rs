@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     host::{self, StateLayout},
+    testing::Result,
     versions,
 };
 
@@ -77,7 +78,7 @@ fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -
 }
 
 #[test]
-fn test_connection_samples_require_fresh_complete_current_route_accounting() -> io::Result<()> {
+fn test_connection_samples_require_fresh_complete_current_route_accounting() -> Result {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
     host::private_directory(&root.path().publisher(id))?;
@@ -125,7 +126,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
 }
 
 #[test]
-fn test_unpublished_bootstrap_lock_prevents_premature_removal() -> io::Result<()> {
+fn test_unpublished_bootstrap_lock_prevents_premature_removal() -> Result {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
     host::private_directory(&root.path().publisher(id))?;

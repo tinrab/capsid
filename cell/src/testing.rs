@@ -1,12 +1,17 @@
 use std::{
     io::{self, Read, Write},
+    mem,
     net::{Ipv4Addr, SocketAddr, TcpListener},
+    num::NonZeroU64,
     path::Path,
     process,
     sync::atomic::{AtomicU16, Ordering},
 };
 
-use cell_model::{InstanceSpec, Name, Resources, Runtime, RuntimeMode};
+use cell_model::{
+    ClusterId, InstanceSpec, Name, Resources, Runtime, RuntimeMode,
+    cluster::{Role, WorkerSession},
+};
 use cell_protocol::ContentDigest;
 
 use crate::{
@@ -17,7 +22,7 @@ use crate::{
     pruning, pull,
     runtime::{Drivers, Firecracker},
     storage::ArtifactCache,
-    store::ControllerStore,
+    store::{ControllerStore, StoreError, WorkerJournal},
     worker::{Worker, WorkerConfig},
 };
 
@@ -166,4 +171,39 @@ pub(crate) fn core(state: &Path) -> crate::error::Result<Core> {
         pool_claims: Default::default(),
         secret_key: None,
     })
+}
+
+// Drops the core's controller store before opening it again: a store opened
+// while another handle is alive shares that live group instead of replaying.
+pub(crate) fn reopen_store(core: &mut Core) -> crate::error::Result<()> {
+    drop(mem::replace(
+        &mut core.store,
+        ControllerStore::open(Path::new(":memory:"))?,
+    ));
+    core.store = ControllerStore::open(&core.root.controller_db())?;
+    Ok(())
+}
+
+// A controller store in its own temporary directory, for tests that never reopen it.
+pub(crate) fn store() -> Result<ControllerStore, StoreError> {
+    ControllerStore::open(Path::new(":memory:"))
+}
+
+// Opens the worker journal at `path` as a worker enrolled in a new cluster
+// that has accepted the first controller epoch, and returns its session.
+pub(crate) fn enrolled_journal(
+    path: &Path,
+) -> Result<(WorkerJournal, WorkerSession), StoreError> {
+    let mut journal = WorkerJournal::open(path)?;
+    let cluster = ClusterId::new();
+    journal.join_cluster(cluster, &"b".repeat(64), Role::Worker)?;
+    let agent = journal.begin_agent()?.tag;
+    journal.accept_controller_epoch(NonZeroU64::MIN)?;
+    let session = WorkerSession {
+        cluster,
+        node: journal.node_id()?,
+        agent,
+        controller_epoch: NonZeroU64::MIN,
+    };
+    Ok((journal, session))
 }

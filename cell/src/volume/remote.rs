@@ -1,7 +1,6 @@
-use cell_model::{ClusterId, NodeId};
+use cell_model::{ClusterId, NodeId, volume::Volume};
 use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
-use cell_model::volume::Volume;
 
 use crate::{
     error::{Error, Result},

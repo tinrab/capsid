@@ -18,6 +18,8 @@ mod process;
 pub mod readiness;
 mod report;
 pub mod session;
+#[cfg(test)]
+mod testing;
 pub mod volume;
 pub mod workspace;
 

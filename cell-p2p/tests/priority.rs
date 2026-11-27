@@ -1,4 +1,4 @@
-mod common;
+mod testing;
 
 use std::{collections::BTreeSet, io, time::Duration};
 
@@ -6,14 +6,14 @@ use cell_p2p::{
     Config, Error, Identity, Limits, LocalReply, LocalRequest, LocalServer, Management, Peer,
     PeerId, Runtime, connect_control, connect_local, receive_local,
 };
-use common::{Result, listening};
+use crate::testing::{Result, listening};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_util::sync::CancellationToken;
 
 fn permission(id: PeerId) -> Peer {
     Peer {
         protocols: BTreeSet::from(["echo-v1".into(), "data-v1".into(), "control-v1".into()]),
-        ..common::peer(id, vec![])
+        ..testing::peer(id, vec![])
     }
 }
 
@@ -32,7 +32,7 @@ fn config(peers: Vec<Peer>) -> Config {
             operation_timeout: Duration::from_secs(5),
             ..Limits::default()
         },
-        ..common::config("priority-tests", peers)
+        ..testing::config("priority-tests", peers)
     }
 }
 

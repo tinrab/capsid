@@ -1,11 +1,11 @@
 use std::path::Path;
 
 use cell_model::{
-    Category, InstanceId, InstanceSpec, NamedCreation, NodeId, PreparationId,
-    RequestId, RunSpec, Source, TemplateId, VolumeMount, WorkspaceMount,
+    Category, InstanceId, InstanceSpec, NamedCreation, NodeId, PreparationId, RequestId, RunSpec,
+    Source, TemplateId, VolumeMount, WorkspaceMount,
+    api::Creation,
 };
 use serde::{Deserialize, Serialize};
-use cell_model::api::Creation;
 
 use crate::{
     acquisition::{self, Progress, Selection},

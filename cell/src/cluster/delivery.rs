@@ -5,11 +5,14 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, DesiredState, InstanceId, TransferId, time::UnixMillis};
+use cell_model::{
+    AttemptId, DesiredState, InstanceId, TransferId,
+    cluster::{Role, WorkerSession},
+    private_network::Network,
+    time::UnixMillis,
+};
 use cell_protocol::{ContentDigest, ErrorReport};
 use tokio::task::JoinSet;
-use cell_model::cluster::{Role, WorkerSession};
-use cell_model::private_network::Network;
 
 use super::{
     dispatch::{Asset, CHUNK_BYTES, Image, Polled, WorkerPoll},

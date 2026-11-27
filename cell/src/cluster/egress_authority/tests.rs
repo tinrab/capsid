@@ -1,26 +1,31 @@
-use std::{mem, path::Path};
+use std::mem;
 
 use cell_model::{
-    AgentId, AgentTag, Category, EgressPolicy, Instance, NodeId, ObservedState, OperationKind,
-    RequestId, cluster::Role, time::UnixMillis,
+    AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind,
+    RequestId, time::UnixMillis,
 };
 
 use super::*;
 use crate::{
-    cluster::{self, Enrollment, PeerDigest, dispatch::Worker, pki, registry::Registry, sessions},
+    cluster::{
+        self, PeerDigest,
+        dispatch::Worker,
+        sessions,
+        testing::{Cluster, reporting},
+    },
     egress::access,
     error,
     execution::{self, Command},
     host,
     host::StateLayout,
+    node::{Capability, Capacity},
     store::NewInstance,
-    testing::{Result, valid_name},
+    testing::{self, Result, spec, valid_name},
     versions,
 };
 
 struct Fixture {
-    root: tempfile::TempDir,
-    identity: cluster::Identity,
+    cluster: Cluster,
     peer: PeerDigest,
     epoch: NonZeroU64,
     session: WorkerSession,
@@ -31,70 +36,20 @@ struct Fixture {
 
 impl Fixture {
     fn create() -> Result<Self> {
-        let root = tempfile::tempdir()?;
-        let identity = cluster::initialize(
-            root.path(),
-            NodeId::new(),
-            "127.0.0.1:39999".parse()?,
-            cluster::ControlTransport::Tcp,
-        )?;
-        let node = NodeId::new();
-        let mut registry = Registry::open(root.path(), identity.clone())?;
-        let now = cluster::now()?;
-        let token = registry.token(Role::Worker, 900, now)?;
-        let certificate = registry.enroll(
-            &Enrollment {
-                cluster: identity.info.id,
-                node,
-                role: Role::Worker,
-                token: token.token,
-                csr: pki::csr(&rcgen::KeyPair::generate()?)?,
-            },
-            now,
-        )?;
-        let peer = certificate.member.certificate_sha256;
-        let epoch = registry.next_controller_epoch()?;
-        let boot_id = host::boot_id()?;
-        let session = registry
-            .connect(
-                &peer,
-                &sessions::Connect {
-                    protocol: versions::CLUSTER_PROTOCOL,
-                    agent: AgentTag {
-                        id: AgentId::new(),
-                        generation: NonZeroU64::MIN,
-                    },
-                    boot_id: boot_id.clone(),
-                    last_controller_epoch: 0,
-                },
-                epoch,
-                now,
-            )?
-            .session;
-        registry.heartbeat(
-            &peer,
-            &sessions::Heartbeat {
-                protocol: versions::CLUSTER_PROTOCOL,
-                session,
-                sequence: NonZeroU64::MIN,
-                report: serde_json::from_value(serde_json::json!({
-                    "id":node, "boot_id":boot_id, "architecture":"x86_64",
-                    "operating_system":"linux", "runtimes":["firecracker"],
-                    "diagnostic_unjailed":true,
-                    "capabilities":["execution", "restricted_egress"],
-                    "capacity": {
-                        "logical_cpus":2, "memory_total_mib":2048,
-                        "memory_available_mib":1024, "storage_total_bytes":4096,
-                        "storage_available_bytes":2048
-                    }
-                }))?,
-            },
-            epoch,
-            now,
-            host::boot_time()?.ms,
-        )?;
-        drop(registry);
-        let mut store = ControllerStore::open(&root.path().controller_db())?;
+        let cluster = Cluster::create()?;
+        let mut report = reporting(&[Capability::Execution, Capability::RestrictedEgress]);
+        report.boot_id = host::boot_id()?;
+        report.capacity = Capacity {
+            logical_cpus: 2,
+            memory_total_mib: 2048,
+            memory_available_mib: 1024,
+            storage_total_bytes: 4096,
+            storage_available_bytes: 2048,
+            gpus: Default::default(),
+        };
+        let worker = cluster.connected_worker(report)?;
+        let node = worker.member.node;
+        let mut store = ControllerStore::open(&cluster.path().controller_db())?;
         let policy = store.put_egress(
             RequestId::new(),
             "agent",
@@ -114,21 +69,20 @@ impl Fixture {
                 },
             }),
         )?;
-        let spec = serde_json::from_value(serde_json::json!({
-            "name":"agent", "image":"fixture", "argv":["/bin/true"], "environment":{},
-            "resources":cell_model::Resources::default(),
-            "egress":EgressPolicy::Restricted(policy.reference)
-        }))?;
+        let spec = InstanceSpec {
+            argv: vec!["/bin/true".to_owned()],
+            egress: EgressPolicy::Restricted(policy.reference),
+            ..spec("agent")
+        };
         let instance = store
             .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
             .instance;
         let command = store.worker_command(node, None)?.ok_or("missing command")?;
         Ok(Self {
-            root,
-            identity,
-            peer,
-            epoch,
-            session,
+            cluster,
+            peer: worker.member.peer,
+            epoch: worker.epoch,
+            session: worker.session,
             store,
             instance,
             command,
@@ -149,9 +103,9 @@ impl Fixture {
         } else {
             Channel::Grant
         };
-        let mut registry = Registry::open(self.root.path(), self.identity.clone())?;
+        let mut registry = self.cluster.registry()?;
         let worker = Worker {
-            root: self.root.path(),
+            root: self.cluster.path(),
             registry: &mut registry,
             store: &mut self.store,
             peer: &self.peer,
@@ -180,56 +134,15 @@ impl Fixture {
     }
 
     fn another_worker(&mut self) -> Result {
-        let (_, nodes) = cluster::worker_inventory(self.root.path())?.ok_or("missing inventory")?;
+        let (_, nodes) = cluster::worker_inventory(self.cluster.path())?.ok_or("missing inventory")?;
         let mut report = nodes
             .into_iter()
             .find(|node| node.id == self.session.node)
             .and_then(|node| node.report)
             .ok_or("missing report")?;
-        let node = NodeId::new();
-        report.id = node;
-        let mut registry = Registry::open(self.root.path(), self.identity.clone())?;
-        let now = cluster::now()?;
-        let token = registry.token(Role::Worker, 900, now)?;
-        let certificate = registry.enroll(
-            &Enrollment {
-                cluster: self.identity.info.id,
-                node,
-                role: Role::Worker,
-                token: token.token,
-                csr: pki::csr(&rcgen::KeyPair::generate()?)?,
-            },
-            now,
-        )?;
-        self.peer = certificate.member.certificate_sha256;
-        self.session = registry
-            .connect(
-                &self.peer,
-                &sessions::Connect {
-                    protocol: versions::CLUSTER_PROTOCOL,
-                    agent: AgentTag {
-                        id: AgentId::new(),
-                        generation: NonZeroU64::MIN,
-                    },
-                    boot_id: host::boot_id()?,
-                    last_controller_epoch: 0,
-                },
-                self.epoch,
-                now,
-            )?
-            .session;
-        registry.heartbeat(
-            &self.peer,
-            &sessions::Heartbeat {
-                protocol: versions::CLUSTER_PROTOCOL,
-                session: self.session,
-                sequence: NonZeroU64::MIN,
-                report,
-            },
-            self.epoch,
-            now,
-            host::boot_time()?.ms,
-        )?;
+        let worker = self.cluster.connect_worker(self.epoch, report)?;
+        self.peer = worker.member.peer;
+        self.session = worker.session;
         Ok(())
     }
 }
@@ -310,10 +223,10 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     fixture.peer = owner_peer;
     fixture.session = owner_session;
     // Reopen from disk; the previous owner must close the state first.
-    let path = fixture.root.path().controller_db();
+    let path = fixture.cluster.path().controller_db();
     drop(mem::replace(
         &mut fixture.store,
-        ControllerStore::open(Path::new(":memory:"))?,
+        testing::store()?,
     ));
     fixture.store = ControllerStore::open(&path)?;
     for _ in 0..2 {
@@ -385,7 +298,7 @@ fn test_launch_requires_accepted_command_and_recovers_one_grant() -> Result {
     let handle: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
     let replay: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
     assert_eq!(handle.grant, replay.grant);
-    assert_eq!(handle.scope.cluster, Some(fixture.identity.info.id));
+    assert_eq!(handle.scope.cluster, Some(fixture.cluster.identity.info.id));
     assert_eq!(handle.scope.node, fixture.session.node);
     let mut foreign = handle.clone();
     foreign.scope.node = NodeId::new();
@@ -428,7 +341,7 @@ fn test_confirmed_termination_fences_a_delayed_launch_even_without_a_grant() -> 
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let owner = Scope {
-        cluster: Some(fixture.identity.info.id),
+        cluster: Some(fixture.cluster.identity.info.id),
         node: fixture.session.node,
         instance: fixture.instance.id,
         attempt: fixture.instance.attempt,
@@ -485,7 +398,7 @@ fn test_termination_fences_a_committed_grant_without_replacing_or_restoring_it()
 fn test_replaced_worker_session_cannot_issue_a_grant() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
-    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
+    let mut registry = fixture.cluster.registry()?;
     registry.connect(
         &fixture.peer,
         &sessions::Connect {
@@ -520,13 +433,13 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let previous = fixture.epoch;
-    let (_, nodes) = cluster::worker_inventory(fixture.root.path())?.ok_or("missing inventory")?;
+    let (_, nodes) = cluster::worker_inventory(fixture.cluster.path())?.ok_or("missing inventory")?;
     let report = nodes
         .into_iter()
         .find(|node| node.id == fixture.session.node)
         .and_then(|node| node.report)
         .ok_or("missing report")?;
-    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
+    let mut registry = fixture.cluster.registry()?;
     let epoch = registry.next_controller_epoch()?;
     drop(registry);
     let stale_controller = fixture
@@ -540,7 +453,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         .err()
         .ok_or("old session admitted")?;
     assert_eq!(stale_session.category(), Category::Busy);
-    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
+    let mut registry = fixture.cluster.registry()?;
     fixture.session = registry
         .connect(
             &fixture.peer,
@@ -560,7 +473,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         .err()
         .ok_or("session without heartbeat admitted")?;
     assert_eq!(not_reported.category(), Category::Busy);
-    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
+    let mut registry = fixture.cluster.registry()?;
     registry.heartbeat(
         &fixture.peer,
         &sessions::Heartbeat {

@@ -1,9 +1,11 @@
-use cell_model::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, VolumeMount, VolumeMountRequest};
+use cell_model::{
+    AttemptId, InstanceId, NodeId, RequestId, VolumeId, VolumeMount, VolumeMountRequest,
+    volume::{Spec, State, Volume},
+};
 use rusqlite::Connection;
-use cell_model::volume::{Volume, Spec, State};
 
 use super::{
-    ControllerStore, Target, StoreError, drain, failure, find_volume, insert_volume, put_volume,
+    ControllerStore, StoreError, Target, drain, failure, find_volume, insert_volume, put_volume,
     receipts::{self, RequestKind},
     records, resolve_mounts,
 };

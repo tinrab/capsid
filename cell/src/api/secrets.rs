@@ -5,8 +5,10 @@ use axum::{
     http::HeaderMap,
     routing::get,
 };
-use cell_model::RequestId;
-use cell_model::api::{SECRET_EXPECTED_HEADER, SECRET_REQUEST_HEADER, SecretMetadata, route};
+use cell_model::{
+    RequestId,
+    api::{SECRET_EXPECTED_HEADER, SECRET_REQUEST_HEADER, SecretMetadata, route},
+};
 
 use super::{ApiState, control::secrets as control};
 use crate::{

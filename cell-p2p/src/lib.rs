@@ -11,6 +11,8 @@ mod muxer;
 mod relay;
 mod runtime;
 mod stream;
+#[cfg(test)]
+mod testing;
 mod traffic;
 
 pub use config::{Config, Limits, Management, Peer, RelayLimits};

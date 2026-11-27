@@ -1,9 +1,9 @@
-use cell_model::{JobGroupId, OperationKind, RequestId};
-use rusqlite::Connection;
 use cell_model::{
+    JobGroupId, OperationKind, RequestId,
     job::{Outcome, Run, State as JobState},
     workload::{Lifecycle, Replica, State as ReplicaState},
 };
+use rusqlite::Connection;
 
 use super::{
     ControllerStore, Membership, Request, StoreError, find, find_by_id, insert_receipt, members,

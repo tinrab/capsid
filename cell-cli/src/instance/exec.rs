@@ -8,10 +8,12 @@ use cell::{
     client::Client,
     error::{Error, Result},
 };
-use cell_model::{AttemptId, Instance, InstanceId, RequestId};
+use cell_model::{
+    AttemptId, Instance, InstanceId, RequestId,
+    api::{ExecRequest, ExecSessionRequest, route},
+};
 use cell_protocol::{ExecOverrides, ExecState, GuestResult, session};
 use clap::Args;
-use cell_model::api::{ExecRequest, ExecSessionRequest, route};
 
 use super::{create, path, terminal::Terminal};
 use crate::{cli::RequestArgs, exit, output, wait};

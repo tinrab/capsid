@@ -11,11 +11,11 @@ use cell::{
 };
 use cell_model::{
     IdempotentRequest, JobRunId, RevisionId,
+    api::route,
+    job::{RetryRequest, Run as JobRun},
     workload::{DeployRequest, MAX_REPLICAS, RollbackRequest, ScaleRequest, Workload},
 };
 use clap::{Args, Subcommand};
-use cell_model::api::route;
-use cell_model::job::{RetryRequest, Run as JobRun};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

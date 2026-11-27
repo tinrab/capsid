@@ -7,11 +7,14 @@ use attachments::{apply_detach, attach};
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, VolumeId,
     WorkspaceAttachmentId, WorkspaceId,
+    workspace::{
+        AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection, Intent,
+        State, Workspace,
+    },
 };
 pub(crate) use observations::GrantReport;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use cell_model::workspace::{AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection, Intent, State, Workspace};
 
 use super::{
     ControllerStore, Resource, StoreError, Target, find_instance, find_volume,

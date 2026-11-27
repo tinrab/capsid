@@ -159,10 +159,11 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
             .egress_operations(grant.id, OperationFilter::All, Some(RequestId::new()))
             .is_err()
     );
-    let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"other", "image":"fixture", "argv":["/bin/true"], "environment":{},
-        "resources":cell_model::Resources::default(), "egress":EgressPolicy::Restricted(grant.policy)
-    }))?;
+    let spec = InstanceSpec {
+        argv: vec!["/bin/true".to_owned()],
+        egress: EgressPolicy::Restricted(grant.policy),
+        ..testing::spec("other")
+    };
     let other = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -261,10 +262,11 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
         None,
         Definition::Policy(policy),
     )?;
-    let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"with-api", "image":"fixture", "argv":["/bin/true"], "environment":{},
-        "resources":cell_model::Resources::default(), "egress":EgressPolicy::Restricted(selected.reference)
-    }))?;
+    let spec = InstanceSpec {
+        argv: vec!["/bin/true".to_owned()],
+        egress: EgressPolicy::Restricted(selected.reference),
+        ..testing::spec("with-api")
+    };
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;

@@ -92,7 +92,7 @@ mod tests {
     use crate::testing::Result;
 
     #[test]
-    fn test_conversion_identity_pins_manifest_assets_and_materialization_recipe() -> Result<()> {
+    fn test_conversion_identity_pins_manifest_assets_and_materialization_recipe() -> Result {
         let a = ContentDigest::read(b"manifest-a".as_slice())?;
         let b = ContentDigest::read(b"manifest-b".as_slice())?;
         assert_eq!(
@@ -111,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn test_conversion_ownership_is_exclusive_and_released_with_the_guard() -> Result<()> {
+    fn test_conversion_ownership_is_exclusive_and_released_with_the_guard() -> Result {
         let root = tempfile::tempdir()?;
         let key = ConversionKey::create(&ContentDigest::read(b"manifest".as_slice())?, "assets")?;
         let first = Conversion::claim(root.path(), &key)?;

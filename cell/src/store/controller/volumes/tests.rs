@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     host::StateLayout,
     store::WorkerJournal,
-    testing::{Result, valid_name},
+    testing::{Result, enrolled_journal, valid_name},
     volume::{remote as protocol, remote::Snapshot},
 };
 
@@ -25,17 +25,8 @@ impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let mut source = ControllerStore::open(&root.path().controller_db())?;
-        let mut worker = WorkerJournal::open(&root.path().worker_db())?;
-        let cluster = ClusterId::new();
-        worker.join_cluster(cluster, &"b".repeat(64), cell_model::cluster::Role::Worker)?;
-        let agent = worker.begin_agent()?.tag;
-        worker.accept_controller_epoch(NonZeroU64::MIN)?;
-        let session = WorkerSession {
-            cluster,
-            node: worker.node_id()?,
-            agent,
-            controller_epoch: NonZeroU64::MIN,
-        };
+        let (worker, session) = enrolled_journal(&root.path().worker_db())?;
+        let cluster = session.cluster;
         let volume = source.create_volume_on(
             RequestId::new(),
             Spec {

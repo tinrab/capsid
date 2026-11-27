@@ -37,10 +37,7 @@ pub(crate) struct Objects(BTreeMap<ContentDigest, Vec<u8>>);
 impl Objects {
     pub(crate) async fn load(paths: &[PathBuf], frame_bytes: usize) -> io::Result<Self> {
         if paths.len() > MAX_OBJECTS {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "object store limit exceeded",
-            ));
+            return Err(cell::error::Error::invalid("object store limit exceeded").into());
         }
 
         let maximum = frame_bytes
@@ -90,7 +87,9 @@ fn object_reply(status: ObjectStatus, bytes: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) fn object_payload(response: &[u8]) -> io::Result<&[u8]> {
-    let invalid = |reason: &'static str| io::Error::new(io::ErrorKind::InvalidData, reason);
+    let invalid = |reason: &'static str| {
+        io::Error::new(io::ErrorKind::InvalidData, cell::error::Error::invalid(reason))
+    };
     let Some((status, payload)) = response
         .strip_prefix(OBJECT_RESPONSE)
         .and_then(|bytes| bytes.split_first())
@@ -99,7 +98,7 @@ pub(crate) fn object_payload(response: &[u8]) -> io::Result<&[u8]> {
     };
     match *status {
         0 => Ok(payload),
-        1 => Err(io::Error::new(io::ErrorKind::NotFound, "object not found")),
+        1 => Err(cell::error::Error::not_found("object not found").into()),
         2 => Err(invalid("invalid object digest")),
         _ => Err(invalid("invalid object response")),
     }

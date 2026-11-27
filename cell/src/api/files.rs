@@ -1,10 +1,9 @@
 use std::{path::PathBuf, time::Duration};
 
-use cell_model::AttemptId;
+use cell_model::{AttemptId, api::CopyRequest};
 use cell_protocol::ErrorReport;
 use hyper_util::rt::TokioIo;
 use tokio_util::sync::CancellationToken;
-use cell_model::api::CopyRequest;
 
 use super::{
     ApiState,

@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use cell_model::{IdempotentRequest, JobRunId, RequestId};
 use cell_model::{
+    IdempotentRequest, JobRunId, RequestId,
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     publication::Http,

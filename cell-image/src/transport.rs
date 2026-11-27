@@ -227,10 +227,10 @@ mod tests {
     use std::{io::Seek, os::unix::fs::symlink};
 
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_layout_packaging_is_stable_bounded_and_rejects_source_links()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_layout_packaging_is_stable_bounded_and_rejects_source_links() -> Result {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path().join("layout");
         fs::create_dir_all(root.join("blobs/sha256"))?;
@@ -262,8 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pax_paths_cannot_escape_and_duplicate_files_cannot_overwrite()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_pax_paths_cannot_escape_and_duplicate_files_cannot_overwrite() -> Result {
         for (path, count) in [("../outside", 1), ("/outside", 1), ("index.json", 2)] {
             let mut writer = tar::Builder::new(Vec::new());
             for _ in 0..count {
@@ -286,8 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn test_source_budget_includes_headers_and_trailing_data()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_source_budget_includes_headers_and_trailing_data() -> Result {
         let mut writer = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_ustar();
         header.set_size(1);
@@ -310,8 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn test_truncated_tar_headers_are_input_failures_not_filesystem_failures()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_truncated_tar_headers_are_input_failures_not_filesystem_failures() -> Result {
         let root = tempfile::tempdir()?;
         let Err(error) = unpack_transport(
             &b"not an OCI archive\n"[..],
@@ -325,8 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn test_operating_system_read_failures_retain_their_cause()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_operating_system_read_failures_retain_their_cause() -> Result {
         struct FailedRead;
 
         impl Read for FailedRead {

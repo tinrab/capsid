@@ -10,9 +10,12 @@ use cell::{
     error::{Error, Result},
     secrets::{HostKey, Value},
 };
-use cell_model::{SECRET_NAME, SecretBindings, SecretReference, validate_secret_bindings};
+use cell_model::{
+    SECRET_NAME, SecretBindings, SecretReference,
+    api::{SecretMetadata, route},
+    validate_secret_bindings,
+};
 use clap::Subcommand;
-use cell_model::api::{SecretMetadata, route};
 
 use crate::{
     cli::{RequestArgs, Scope},

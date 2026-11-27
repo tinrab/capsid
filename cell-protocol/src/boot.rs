@@ -119,6 +119,7 @@ pub fn host_socket(channel: &Path, port: u32) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     fn config() -> BootConfig {
         BootConfig {
@@ -132,7 +133,7 @@ mod tests {
     }
 
     #[test]
-    fn test_a_kernel_argument_round_trips_among_other_arguments() -> Result<()> {
+    fn test_a_kernel_argument_round_trips_among_other_arguments() -> Result {
         let argument = config().kernel_argument()?;
         assert!(!argument.contains(char::is_whitespace));
         let cmdline = format!("console=ttyS0 {argument} init=/init");
@@ -141,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn test_malformed_or_hostile_configurations_are_refused() -> Result<()> {
+    fn test_malformed_or_hostile_configurations_are_refused() -> Result {
         assert!(BootConfig::from_kernel_command_line("console=ttyS0").is_err());
         assert!(BootConfig::from_kernel_command_line("cell.boot=a").is_err());
         assert!(BootConfig::from_kernel_command_line("cell.boot=!!").is_err());

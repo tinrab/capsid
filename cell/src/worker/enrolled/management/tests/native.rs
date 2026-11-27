@@ -16,8 +16,8 @@ use cell_model::RuntimeMode;
 use cell_protocol::ContentDigest;
 
 use super::{
-    AttemptId, CancellationToken, Coordinator, Duration, Intent, Worker, WorkerJournal, host,
-    image, io, management, protocol,
+    AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,
+    host, image, io, management, protocol,
 };
 use crate::{
     execution::Delivery,
@@ -235,6 +235,114 @@ fn running(journal: &WorkerJournal, id: InstanceId) -> bool {
         .is_ok_and(|instance| matches!(instance.observed, ObservedState::Running { .. }))
 }
 
+fn native_drivers() -> Result<Drivers> {
+    let cell =
+        PathBuf::from(std::env::var_os("CELL_NATIVE_CELL").ok_or("CELL_NATIVE_CELL is required")?);
+    let find = |name: &str| {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join(name))
+            .find(|path| path.is_file())
+            .ok_or("native VMM binary missing")
+    };
+    Ok(Drivers {
+        executable: fs::canonicalize(cell)?,
+        firecracker: Some(Firecracker {
+            firecracker: find("firecracker")?,
+            jailer: find("jailer")?,
+        }),
+        docker: None,
+    })
+}
+
+fn start_runtime(worker_root: &Path, drivers: &Drivers) -> crate::error::Result<Enrolled> {
+    Enrolled::start(
+        Worker::open(WorkerConfig::new(
+            worker_root.to_owned(),
+            RuntimeMode::DiagnosticUnjailed,
+            drivers.clone(),
+        ))?,
+        Default::default(),
+    )
+}
+
+// Starts a guest exec and polls its status until it leaves `Running`.
+fn exec_until_exited(
+    channel: &Channel,
+    attempt: AttemptId,
+    exec_id: &str,
+    status_request: &str,
+    argv: Vec<String>,
+    timeout: &str,
+) -> Result<cell_protocol::GuestResult> {
+    let mut result = channel.request(
+        attempt,
+        exec_id,
+        cell_protocol::GuestAction::Exec {
+            argv,
+            overrides: Default::default(),
+        },
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while matches!(
+        result,
+        cell_protocol::GuestResult::Exec {
+            state: cell_protocol::ExecState::Running
+        }
+    ) {
+        assert!(Instant::now() < deadline, "{timeout}");
+        thread::sleep(Duration::from_millis(30));
+        result = channel.request(
+            attempt,
+            status_request,
+            cell_protocol::GuestAction::ExecStatus {
+                exec_id: exec_id.to_owned(),
+            },
+        )?;
+    }
+    Ok(result)
+}
+
+fn stop_and_settle(
+    source: &mut ControllerStore,
+    journal: &mut WorkerJournal,
+    delivery: &mut Delivery,
+    instance: InstanceId,
+    attempt: AttemptId,
+) -> Result {
+    source.request_operation(instance, RequestId::new(), OperationKind::Stop)?;
+    sync(source, journal, delivery)?;
+    wait(|| {
+        journal
+            .get(attempt)
+            .is_ok_and(|proof| proof.is_some_and(|proof| proof.cleanup != CleanupState::Pending))
+    })?;
+    sync(source, journal, delivery)
+}
+
+// Begins a download of the uploaded file and waits until its helper is ready.
+fn download(
+    source: &mut ControllerStore,
+    journal: &mut WorkerJournal,
+    delivery: &mut Delivery,
+    runtime: &Enrolled,
+    image: &ContentDigest,
+    cancel: CancellationToken,
+) -> Result<(Intent, Session)> {
+    let action = cell_protocol::copy::Action::Download {
+        path: b"/tmp/copied".to_vec(),
+    };
+    let intent = begin(source, journal, delivery, runtime, image, action.clone())?;
+    let request = cell_protocol::copy::Request {
+        version: 1,
+        attempt_id: intent.id,
+        request_id: intent.request,
+        action,
+    };
+    let session = runtime.management().acquire(intent.id, request, cancel)?;
+    session.ready()?;
+    Ok((intent, session))
+}
+
 #[test]
 #[ignore = "requires KVM, CELL_NATIVE_CELL, CELL_NATIVE_ASSETS, and native VMM binaries"]
 fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Result {
@@ -250,25 +358,10 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     };
     let worker_root = root.join("w");
     host::private_directory(&worker_root)?;
-    let cell =
-        PathBuf::from(std::env::var_os("CELL_NATIVE_CELL").ok_or("CELL_NATIVE_CELL is required")?);
     let assets = PathBuf::from(
         std::env::var_os("CELL_NATIVE_ASSETS").ok_or("CELL_NATIVE_ASSETS is required")?,
     );
-    let find = |name: &str| {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|dir| dir.join(name))
-            .find(|path| path.is_file())
-            .ok_or("native VMM binary missing")
-    };
-    let drivers = Drivers {
-        executable: fs::canonicalize(cell)?,
-        firecracker: Some(Firecracker {
-            firecracker: find("firecracker")?,
-            jailer: find("jailer")?,
-        }),
-        docker: None,
-    };
+    let drivers = native_drivers()?;
     drop(Worker::open(WorkerConfig::new(
         worker_root.clone(),
         RuntimeMode::DiagnosticUnjailed,
@@ -307,55 +400,37 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         command,
     };
     journal.accept_execution(&delivery)?;
-    let mut runtime = Enrolled::start(
-        Worker::open(WorkerConfig::new(
-            worker_root.clone(),
-            RuntimeMode::DiagnosticUnjailed,
-            drivers.clone(),
-        ))?,
-        Default::default(),
-    )?;
+    let mut runtime = start_runtime(&worker_root, &drivers)?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, parent.attempt)?;
     let app_config: SupervisorConfig =
         host::read_json(&worker_root.attempt(parent.attempt).supervisor())?;
     let app_socket = Channel::of(&worker_root, &app_config.launch());
     // A spawned shell is running before it necessarily writes its first file.
-    let request_id = RequestId::new().to_string();
-    let mut first=app_socket.request(parent.attempt,&request_id,cell_protocol::GuestAction::Exec {
-        argv:vec!["/bin/busybox".into(),"sh".into(),"-c".into(),"while ! test -s /tmp/launches; do /bin/busybox sleep 0.02; done; /bin/busybox cat /tmp/launches".into()],overrides:Default::default()})?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while matches!(
-        first,
-        cell_protocol::GuestResult::Exec {
-            state: cell_protocol::ExecState::Running
-        }
-    ) {
-        assert!(
-            Instant::now() < deadline,
-            "initial application marker timed out"
-        );
-        thread::sleep(Duration::from_millis(30));
-        first = app_socket.request(
-            parent.attempt,
-            "first-marker-status",
-            cell_protocol::GuestAction::ExecStatus {
-                exec_id: request_id.clone(),
-            },
-        )?;
-    }
+    let first = exec_until_exited(
+        &app_socket,
+        parent.attempt,
+        &RequestId::new().to_string(),
+        "first-marker-status",
+        vec![
+            "/bin/busybox".into(),
+            "sh".into(),
+            "-c".into(),
+            "while ! test -s /tmp/launches; do /bin/busybox sleep 0.02; done; /bin/busybox cat /tmp/launches".into(),
+        ],
+        "initial application marker timed out",
+    )?;
     assert!(
         matches!(first,cell_protocol::GuestResult::Exec{state:cell_protocol::ExecState::Exited{stdout,..}} if stdout==b"launch\n")
     );
     sync(&mut source, &mut journal, &mut delivery)?;
-    source.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
-    sync(&mut source, &mut journal, &mut delivery)?;
-    wait(|| {
-        journal
-            .get(parent.attempt)
-            .is_ok_and(|proof| proof.is_some_and(|proof| proof.cleanup != CleanupState::Pending))
-    })?;
-    sync(&mut source, &mut journal, &mut delivery)?;
+    stop_and_settle(
+        &mut source,
+        &mut journal,
+        &mut delivery,
+        parent.id,
+        parent.attempt,
+    )?;
     let stopped = source.find_instance("managed")?;
     let private = worker_root
         .join("instances")
@@ -461,36 +536,19 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let config: SupervisorConfig =
         host::read_json(&worker_root.attempt(restarted.attempt).supervisor())?;
     let socket = Channel::of(&worker_root, &config.launch());
-    let mut result = socket.request(
+    let result = exec_until_exited(
+        &socket,
         restarted.attempt,
         "verify",
-        cell_protocol::GuestAction::Exec {
-            argv: vec![
-                "/bin/busybox".into(),
-                "sh".into(),
-                "-c".into(),
-                "while [ \"$(/bin/busybox wc -l < /tmp/launches)\" -lt 2 ]; do /bin/busybox sleep 0.02; done; /bin/busybox cat /tmp/copied; /bin/busybox wc -l < /tmp/launches".into(),
-            ],
-            overrides: Default::default(),
-        },
+        "verify-status",
+        vec![
+            "/bin/busybox".into(),
+            "sh".into(),
+            "-c".into(),
+            "while [ \"$(/bin/busybox wc -l < /tmp/launches)\" -lt 2 ]; do /bin/busybox sleep 0.02; done; /bin/busybox cat /tmp/copied; /bin/busybox wc -l < /tmp/launches".into(),
+        ],
+        "verification exec timed out",
     )?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while matches!(
-        result,
-        cell_protocol::GuestResult::Exec {
-            state: cell_protocol::ExecState::Running
-        }
-    ) {
-        assert!(Instant::now() < deadline, "verification exec timed out");
-        thread::sleep(Duration::from_millis(30));
-        result = socket.request(
-            restarted.attempt,
-            "verify-status",
-            cell_protocol::GuestAction::ExecStatus {
-                exec_id: "verify".into(),
-            },
-        )?;
-    }
     let cell_protocol::GuestResult::Exec {
         state:
             cell_protocol::ExecState::Exited {
@@ -516,37 +574,22 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     owned.checked(
         "application_restart_retains_uploaded_bytes_and_management_does_not_run_its_entrypoint",
     );
-    source.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
-    sync(&mut source, &mut journal, &mut delivery)?;
-    wait(|| {
-        journal
-            .get(restarted.attempt)
-            .is_ok_and(|proof| proof.is_some_and(|proof| proof.cleanup != CleanupState::Pending))
-    })?;
-    sync(&mut source, &mut journal, &mut delivery)?;
+    stop_and_settle(
+        &mut source,
+        &mut journal,
+        &mut delivery,
+        parent.id,
+        restarted.attempt,
+    )?;
 
-    let intent = begin(
+    let (intent, session) = download(
         &mut source,
         &mut journal,
         &mut delivery,
         &runtime,
         &management_image,
-        cell_protocol::copy::Action::Download {
-            path: b"/tmp/copied".to_vec(),
-        },
+        CancellationToken::new(),
     )?;
-    let request = cell_protocol::copy::Request {
-        version: 1,
-        attempt_id: intent.id,
-        request_id: intent.request,
-        action: cell_protocol::copy::Action::Download {
-            path: b"/tmp/copied".to_vec(),
-        },
-    };
-    let session = runtime
-        .management()
-        .acquire(intent.id, request, CancellationToken::new())?;
-    session.ready()?;
     let snapshot = owned.record(&worker_root, intent.id)?;
     runtime.crash();
     let ProcessState::Running { process } = &snapshot.runtime else {
@@ -556,57 +599,26 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let job = worker_root.join("management").join(intent.id.to_string());
     let saved = root.join("saved-job");
     fs::rename(&job, &saved)?;
-    assert!(
-        Enrolled::start(
-            Worker::open(WorkerConfig::new(
-                worker_root.clone(),
-                RuntimeMode::DiagnosticUnjailed,
-                drivers.clone()
-            ))?,
-            Default::default(),
-        )
-        .is_err()
-    );
+    assert!(start_runtime(&worker_root, &drivers).is_err());
     assert!(host::process_is_live(process)?);
     assert!(journal.management_busy(parent.id)?);
     fs::rename(saved, &job)?;
     drop(session);
-    runtime = Enrolled::start(
-        Worker::open(WorkerConfig::new(
-            worker_root.clone(),
-            RuntimeMode::DiagnosticUnjailed,
-            drivers.clone(),
-        ))?,
-        Default::default(),
-    )?;
+    runtime = start_runtime(&worker_root, &drivers)?;
     wait(|| Coordinator::fact(&journal, &intent).is_ok_and(|fact| fact.released()))?;
     assert!(!host::process_is_live(process)?);
     sync(&mut source, &mut journal, &mut delivery)?;
     owned.checked("worker_restart_refuses_missing_launched_metadata_then_recovers_and_terminates_the_original_helper");
 
-    let intent = begin(
+    let cancel = CancellationToken::new();
+    let (intent, session) = download(
         &mut source,
         &mut journal,
         &mut delivery,
         &runtime,
         &management_image,
-        cell_protocol::copy::Action::Download {
-            path: b"/tmp/copied".to_vec(),
-        },
+        cancel.clone(),
     )?;
-    let cancel = CancellationToken::new();
-    let request = cell_protocol::copy::Request {
-        version: 1,
-        attempt_id: intent.id,
-        request_id: intent.request,
-        action: cell_protocol::copy::Action::Download {
-            path: b"/tmp/copied".to_vec(),
-        },
-    };
-    let session = runtime
-        .management()
-        .acquire(intent.id, request, cancel.clone())?;
-    session.ready()?;
     let snapshot = owned.record(&worker_root, intent.id)?;
     let obstruction = worker_root
         .join("jails/firecracker")
@@ -638,29 +650,15 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     owned.checked("cancellation_stops_the_vm_while_cleanup_obstruction_and_live_body_keep_ownership_and_scratch_fenced");
     assert_eq!(source.find_instance("managed")?.attempt, restarted.attempt);
     assert_eq!(fs::metadata(&private)?.ino(), inode);
-    let intent = begin(
+    let cancel = CancellationToken::new();
+    let (intent, session) = download(
         &mut source,
         &mut journal,
         &mut delivery,
         &runtime,
         &management_image,
-        cell_protocol::copy::Action::Download {
-            path: b"/tmp/copied".to_vec(),
-        },
+        cancel.clone(),
     )?;
-    let cancel = CancellationToken::new();
-    let request = cell_protocol::copy::Request {
-        version: 1,
-        attempt_id: intent.id,
-        request_id: intent.request,
-        action: cell_protocol::copy::Action::Download {
-            path: b"/tmp/copied".to_vec(),
-        },
-    };
-    let session = runtime
-        .management()
-        .acquire(intent.id, request, cancel.clone())?;
-    session.ready()?;
     let snapshot = owned.record(&worker_root, intent.id)?;
     drop(runtime);
     assert!(cancel.is_cancelled());
@@ -670,14 +668,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     assert!(!host::process_is_live(process)?);
     assert!(Coordinator::fact(&journal, &intent)?.terminated());
     drop(session);
-    runtime = Enrolled::start(
-        Worker::open(WorkerConfig::new(
-            worker_root.clone(),
-            RuntimeMode::DiagnosticUnjailed,
-            drivers,
-        ))?,
-        Default::default(),
-    )?;
+    runtime = start_runtime(&worker_root, &drivers)?;
     wait(|| Coordinator::fact(&journal, &intent).is_ok_and(|fact| fact.released()))?;
     sync(&mut source, &mut journal, &mut delivery)?;
     owned.checked(

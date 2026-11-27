@@ -384,9 +384,10 @@ fn add(directory: &Path, key: String, endpoint: Endpoint) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_concurrent_context_writers_preserve_each_others_updates() -> Result<()> {
+    fn test_concurrent_context_writers_preserve_each_others_updates() -> Result {
         let root = tempfile::tempdir()?;
         std::thread::scope(|scope| -> Result<()> {
             let mut handles = Vec::new();
@@ -416,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn test_malformed_configuration_never_becomes_an_empty_local_default() -> Result<()> {
+    fn test_malformed_configuration_never_becomes_an_empty_local_default() -> Result {
         let root = tempfile::tempdir()?;
         fs::write(root.path().join("contexts.json"), "{}")?;
         assert!(read(root.path()).is_err());

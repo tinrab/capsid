@@ -5,9 +5,8 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-use cell_model::IdempotentRequest;
+use cell_model::{IdempotentRequest, api::route};
 use serde::Deserialize;
-use cell_model::api::route;
 
 use super::{ApiState, control::ledgers as control};
 use crate::{

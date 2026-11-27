@@ -3,9 +3,11 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use cell_model::TransferId;
+use cell_model::{
+    TransferId,
+    api::{CacheUsage, route},
+};
 use serde::Serialize;
-use cell_model::api::{CacheUsage, route};
 
 use super::ApiState;
 use crate::error::Result;

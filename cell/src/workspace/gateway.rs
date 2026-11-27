@@ -9,7 +9,11 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity};
+use cell_model::{
+    AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, RuntimeMode,
+    api::route,
+    cluster::WorkerSession,
+};
 use cell_protocol::{
     ErrorReport,
     workspace::{self, ClientRequest, DataResponse},
@@ -21,13 +25,12 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
-use cell_model::cluster::WorkerSession;
-use cell_model::api::route;
-use cell_model::RuntimeMode;
 
 use super::data::Source;
 use crate::{
-    diagnostic, host,
+    diagnostic,
+    error::{Error, Result},
+    host,
     net::{self, Attachment},
 };
 
@@ -249,14 +252,11 @@ async fn accept(
     let _ = std::fs::remove_file(path);
 }
 
-fn bind(path: &Path, uid: u32) -> io::Result<UnixListener> {
+fn bind(path: &Path, uid: u32) -> Result<UnixListener> {
     if path.try_exists()? {
         let metadata = std::fs::symlink_metadata(path)?;
         if !metadata.file_type().is_socket() || metadata.uid() != uid {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "workspace gateway path is not an owned socket",
-            ));
+            return Err(Error::denied("workspace gateway path is not an owned socket"));
         }
 
         std::fs::remove_file(path)?;
@@ -280,35 +280,26 @@ struct Context {
     uid: u32,
 }
 
-async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
+async fn forward(context: Context, mut guest: UnixStream) -> Result<()> {
     let peer = guest.peer_cred()?;
     if peer.uid() != context.uid
         || peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(context.process.pid)
         || !host::process_is_live(&context.process)?
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "workspace source is not the owned VMM",
-        ));
+        return Err(Error::denied("workspace source is not the owned VMM"));
     }
 
     let opened = tokio::time::timeout(OPEN_TIMEOUT, async {
         let count = guest.read_u32().await? as usize;
         if count == 0 || count > 4096 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid workspace source frame",
-            ));
+            return Err(Error::invalid("invalid workspace source frame"));
         }
 
         let mut bytes = vec![0; count];
         guest.read_exact(&mut bytes).await?;
         let request: ClientRequest = serde_json::from_slice(&bytes)?;
         if request.version != cell_protocol::VERSION {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "unsupported workspace source protocol",
-            ));
+            return Err(Error::unsupported("unsupported workspace source protocol"));
         }
 
         let source = Source {
@@ -321,10 +312,7 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
             super::storage::execution_endpoint(&context.root, &context.instance)?;
         let _ = socket;
         if process != context.process {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "workspace source VM changed",
-            ));
+            return Err(Error::denied("workspace source VM changed"));
         }
 
         let stream = match &context.endpoint {
@@ -337,12 +325,8 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
                 .await?
             }
             Endpoint::Worker(connect) => {
-                let session = (*context.session.borrow()).ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        "workspace source worker is disconnected",
-                    )
-                })?;
+                let session = (*context.session.borrow())
+                    .ok_or_else(|| Error::internal("workspace source worker is disconnected"))?;
                 connect(session, source).await?
             }
         };
@@ -354,15 +338,10 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
             },
         )?;
         guest.write_all(&response).await?;
-        Ok::<_, io::Error>(stream)
+        Ok::<_, Error>(stream)
     })
     .await
-    .map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            "workspace source admission timed out",
-        )
-    })??;
+    .map_err(|_| Error::timed_out("workspace source admission timed out"))??;
     let mut backend = opened;
-    net::relay_until_eof(&mut guest, &mut backend).await
+    Ok(net::relay_until_eof(&mut guest, &mut backend).await?)
 }

@@ -6,6 +6,8 @@ mod limits;
 mod metadata;
 pub mod platform;
 pub mod selection;
+#[cfg(test)]
+mod testing;
 mod transport;
 
 pub use error::{Error, Result};

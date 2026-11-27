@@ -2,22 +2,23 @@ mod native;
 
 use std::{fs, num::NonZeroU64, path::Path, thread, time::Instant};
 
-use cell_model::{ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, time::UnixMillis};
-use cell_model::cluster::{Role, WorkerSession};
-use cell_model::RuntimeMode;
+use cell_model::{
+    DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, RuntimeMode,
+    time::UnixMillis,
+};
 
 use super::*;
 use crate::{
     execution::Delivery,
     host::StateLayout,
     runtime::Drivers,
-    store::{ControllerStore, NewInstance},
-    testing::Result,
+    store::NewInstance,
+    testing::{self, Result},
     worker::{CleanupState, Enrolled, WorkerConfig, WorkerRecord},
 };
 
 fn drivers() -> Drivers {
-    crate::testing::drivers()
+    testing::drivers()
 }
 
 fn stopped(root: &Path, drivers: Drivers) -> Result<(Worker, WorkerJournal, Delivery)> {
@@ -26,16 +27,13 @@ fn stopped(root: &Path, drivers: Drivers) -> Result<(Worker, WorkerJournal, Deli
         RuntimeMode::DiagnosticUnjailed,
         drivers,
     ))?;
-    let mut journal = WorkerJournal::open(&root.worker_db())?;
-    let node = journal.node_id()?;
-    let cluster = ClusterId::new();
-    journal.join_cluster(cluster, &"c".repeat(64), Role::Worker)?;
-    let agent = journal.begin_agent()?.tag;
-    journal.accept_controller_epoch(NonZeroU64::MIN)?;
-    let mut source = ControllerStore::open(Path::new(":memory:"))?;
-    let spec: InstanceSpec = serde_json::from_value(
-        serde_json::json!({"name":"managed","image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/false"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
-    )?;
+    let (mut journal, session) = testing::enrolled_journal(&root.worker_db())?;
+    let node = session.node;
+    let mut source = testing::store()?;
+    let spec = InstanceSpec {
+        argv: vec!["/bin/false".to_owned()],
+        ..testing::small_spec("managed")
+    };
     let parent = source
         .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
@@ -46,15 +44,7 @@ fn stopped(root: &Path, drivers: Drivers) -> Result<(Worker, WorkerJournal, Deli
         ObservedState::Stopped { outcome: None },
     )?;
     let command = source.worker_command(node, None)?.ok_or("no command")?;
-    let delivery = Delivery {
-        session: WorkerSession {
-            cluster,
-            node,
-            agent,
-            controller_epoch: NonZeroU64::MIN,
-        },
-        command,
-    };
+    let delivery = Delivery { session, command };
     journal.accept_execution(&delivery)?;
     journal.put(&WorkerRecord {
         instance: parent.id,

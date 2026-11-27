@@ -1,9 +1,12 @@
 use std::{fmt::Display, str::FromStr, sync::Arc};
 
-use cell_model::{Category, ClusterId, NodeId};
+use cell_model::{
+    Category, ClusterId, NodeId,
+    cluster::{Endpoint, Role},
+};
 use rcgen::{
-    BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
-    DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
+    BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
 };
 use rustls::{
     RootCertStore,
@@ -13,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use x509_parser::extensions::GeneralName;
-use cell_model::cluster::{Endpoint, Role};
 
 use super::{CERT_SECONDS, Certificate, Identity, Info, MemberInfo, PeerDigest};
 use crate::versions;

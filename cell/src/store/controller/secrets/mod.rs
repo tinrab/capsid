@@ -1,9 +1,8 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use cell_model::{RequestId, SECRET_NAME, SecretBindings, SecretReference};
+use cell_model::{RequestId, SECRET_NAME, SecretBindings, SecretReference, api::SecretMetadata};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
-use cell_model::api::SecretMetadata;
 
 use super::{
     ControllerStore, StoreError,

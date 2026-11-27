@@ -175,10 +175,10 @@ impl Drop for Ticket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[tokio::test]
-    async fn test_tiny_allowance_rotates_between_waiting_directions_and_releases_leases()
-    -> io::Result<()> {
+    async fn test_tiny_allowance_rotates_between_waiting_directions_and_releases_leases() -> Result {
         let traffic = Arc::new(Traffic::new(50));
         let tickets = [
             traffic.direction()?,

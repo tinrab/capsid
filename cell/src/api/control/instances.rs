@@ -3,15 +3,15 @@ use std::{num::NonZeroU16, path::PathBuf};
 use cell_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation,
     OperationId, OperationKind, PublishedPort, RequestId, TransferId,
+    api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
 };
 use cell_protocol::copy;
-use cell_model::api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest};
 
 use crate::{
-    controller::{Context, InstanceUse, Request},
     api::{GuestEndpoint, Purpose, Selection, attachments},
     attachment::{self, Access, Target},
     cluster::{self, private_services},
+    controller::{Context, InstanceUse, Request},
     error::{Error, Result},
     host::{self, StateLayout},
     management::{

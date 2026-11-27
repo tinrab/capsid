@@ -4,10 +4,15 @@ use cell::{
     client::Client,
     error::{Error, Result},
 };
-use cell_model::{AttemptId, IdempotentRequest, RequestId, WorkspaceAttachmentId};
+use cell_model::{
+    AttemptId, IdempotentRequest, RequestId, WorkspaceAttachmentId,
+    api::route,
+    workspace::{
+        Access, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection,
+        Quota, Workspace,
+    },
+};
 use clap::Subcommand;
-use cell_model::api::route;
-use cell_model::workspace::{Access, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection, Quota, Workspace};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

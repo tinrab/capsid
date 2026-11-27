@@ -1,7 +1,8 @@
 use super::*;
+use crate::testing::Result;
 
 #[test]
-fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> io::Result<()> {
+fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> Result {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
         host::private_directory(&root.path().join(name))?;
@@ -36,7 +37,7 @@ fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> io::Result
 }
 
 #[test]
-fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> io::Result<()> {
+fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> Result {
     let temporary = tempfile::tempdir()?;
     fs::create_dir(temporary.path().artifacts())?;
     fs::create_dir(temporary.path().images())?;
@@ -103,8 +104,7 @@ fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> io::Re
 }
 
 #[test]
-fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live_builders()
--> io::Result<()> {
+fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live_builders() -> Result {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
         host::private_directory(&root.path().join(name))?;
@@ -161,8 +161,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
 }
 
 #[test]
-fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing_inodes()
--> io::Result<()> {
+fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing_inodes() -> Result {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
         host::private_directory(&root.path().join(name))?;

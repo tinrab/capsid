@@ -1,16 +1,15 @@
 use std::{fs, mem, num::NonZeroU64};
 
 use cell_model::{
-    AgentTag, Attempt, AttemptId, ClusterId, InstanceSpec, NodeId, ObservedState, OperationKind,
-    RequestId, Resources,
+    Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
+    cluster::WorkerSession,
 };
-use cell_model::cluster::WorkerSession;
 
 use super::*;
 use crate::{
     execution::{Command, Delivery},
     store::WorkerJournal,
-    testing::Result,
+    testing::{self, Result, enrolled_journal, image_id, spec},
     versions,
     worker::{CleanupState, HISTORY_CAPACITY, Worker, WorkerRecord},
 };
@@ -20,8 +19,7 @@ struct Fixture {
     source: ControllerStore,
     journal: WorkerJournal,
     worker: Worker,
-    cluster: ClusterId,
-    agent: AgentTag,
+    session: WorkerSession,
     node: NodeId,
     id: InstanceId,
     first: Attempt,
@@ -31,16 +29,14 @@ impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let worker = crate::testing::worker(&root.path().join("worker"))?;
-        let mut journal = WorkerJournal::open(&root.path().join("worker/worker.db"))?;
-        let cluster = ClusterId::new();
-        journal.join_cluster(cluster, &"b".repeat(64), cell_model::cluster::Role::Worker)?;
-        let agent = journal.begin_agent()?.tag;
-        journal.accept_controller_epoch(NonZeroU64::MIN)?;
-        let node = journal.node_id()?;
+        let (journal, session) = enrolled_journal(&root.path().join("worker/worker.db"))?;
+        let node = session.node;
         let mut source = ControllerStore::open(&root.path().join("source.db"))?;
-        let spec: InstanceSpec = serde_json::from_value(
-            serde_json::json!({"name":"retained","image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/true"],"environment":{},"resources":Resources::default()}),
-        )?;
+        let spec = InstanceSpec {
+            image: image_id('a'),
+            argv: vec!["/bin/true".to_owned()],
+            ..spec("retained")
+        };
         let initial = source
             .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
             .instance;
@@ -54,8 +50,7 @@ impl Fixture {
             source,
             journal,
             worker,
-            cluster,
-            agent,
+            session,
             node,
             id: initial.id,
             first,
@@ -66,12 +61,7 @@ impl Fixture {
 
     fn delivery(&self, command: Command) -> Delivery {
         Delivery {
-            session: WorkerSession {
-                cluster: self.cluster,
-                node: self.node,
-                agent: self.agent,
-                controller_epoch: NonZeroU64::MIN,
-            },
+            session: self.session,
             command,
         }
     }
@@ -176,7 +166,7 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
     let proof = f.journal.list_execution_observations()?.remove(0);
     f.source.worker_observation(f.node, &proof)?;
     assert_eq!(f.count()?, 15);
-    let old = mem::replace(&mut f.source, ControllerStore::open(Path::new(":memory:"))?);
+    let old = mem::replace(&mut f.source, testing::store()?);
     drop(old);
     fs::remove_file(f.root.path().join("source.db"))?;
     f.source = ControllerStore::open(&f.root.path().join("source.db"))?;

@@ -1,5 +1,4 @@
-use cell_model::{RequestId, SecretReference};
-use cell_model::api::SecretMetadata;
+use cell_model::{RequestId, SecretReference, api::SecretMetadata};
 
 use crate::{
     controller::{Context, Request},

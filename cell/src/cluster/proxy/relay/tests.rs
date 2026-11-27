@@ -1,6 +1,4 @@
-use std::collections::BTreeSet;
-
-use cell_model::{AgentId, RequestId, Runtime, time::BootId};
+use cell_model::{AgentId, RequestId, time::BootId};
 use rcgen::KeyPair;
 use cell_model::cluster::WorkerSession;
 
@@ -10,18 +8,18 @@ use crate::{
     cluster::{
         self, Enrollment, PeerDigest, pki,
         pki::Credentials,
-        sessions::{Connect, Heartbeat},
+        sessions::Heartbeat,
+        testing::{Cluster, reporting},
         transport::Route,
     },
     error::Error,
-    node::{Capability, Capacity, Ingress, NodeAddress, Report},
+    node::{Capability, Capacity, Ingress, NodeAddress},
     testing::{Result, free_address},
     versions,
 };
 
 struct Fixture {
-    root: tempfile::TempDir,
-    identity: cluster::Identity,
+    cluster: Cluster,
     proxy: NodeId,
     proxy_peer: PeerDigest,
     worker: NodeId,
@@ -33,100 +31,38 @@ struct Fixture {
 
 impl Fixture {
     fn create() -> Result<Self> {
-        let root = tempfile::tempdir()?;
-        let identity = cluster::initialize(
-            root.path(),
-            NodeId::new(),
-            "127.0.0.1:39999".parse()?,
-            cluster::ControlTransport::Tcp,
-        )?;
-        let mut registry = Registry::open(root.path(), identity.clone())?;
-        let epoch = registry.next_controller_epoch()?;
-        let mut enroll = |role| -> Result<(NodeId, PeerDigest)> {
-            let node = NodeId::new();
-            let token = registry.token(900, now()?)?;
-            let cert = registry.enroll(
-                &Enrollment {
-                    cluster: identity.info.id,
-                    node,
-                    role,
-                    token: token.token,
-                    csr: pki::csr(&KeyPair::generate()?)?,
-                },
-                now()?,
-            )?;
-            Ok((node, cert.member.certificate_sha256))
+        let cluster = Cluster::create()?;
+        let proxy = cluster.proxy()?;
+        let mut report = reporting(&[
+            Capability::Management,
+            Capability::RemoteCopy,
+            Capability::Attachments,
+            Capability::DirectAttachments,
+            Capability::Execution,
+        ]);
+        report.boot_id = BootId::from(RequestId::new().to_string());
+        report.ingress = Some(Ingress::Direct {
+            version: versions::CLUSTER_PROTOCOL,
+            endpoint: "127.0.0.1:45556".parse()?,
+        });
+        report.capacity = Capacity {
+            logical_cpus: 2,
+            memory_total_mib: 1024,
+            memory_available_mib: 512,
+            storage_total_bytes: 4096,
+            storage_available_bytes: 2048,
+            gpus: Default::default(),
         };
-        let (proxy, proxy_peer) = enroll(Role::Proxy)?;
-        let (worker, worker_peer) = enroll(Role::Worker)?;
-        let boot_id = BootId::from(RequestId::new().to_string());
-        let session = registry
-            .connect(
-                &worker_peer,
-                &Connect {
-                    protocol: versions::CLUSTER_PROTOCOL,
-                    agent: tag(1)?,
-                    boot_id: boot_id.clone(),
-                    last_controller_epoch: 0,
-                },
-                epoch,
-                now()?,
-            )?
-            .session;
-        let report = Heartbeat {
-            protocol: versions::CLUSTER_PROTOCOL,
-            session,
-            sequence: NonZeroU64::MIN,
-            report: Report {
-                peer_network: None,
-                ingress: Some(Ingress::Direct {
-                    version: versions::CLUSTER_PROTOCOL,
-                    endpoint: "127.0.0.1:45556".parse()?,
-                }),
-                capabilities: [
-                    Capability::Management,
-                    Capability::RemoteCopy,
-                    Capability::Attachments,
-                    Capability::DirectAttachments,
-                    Capability::Execution,
-                ]
-                .into(),
-                scheduling: None,
-                execution_error: None,
-                id: worker,
-                boot_id,
-                architecture: "x86_64".into(),
-                operating_system: "linux".into(),
-                runtimes: BTreeSet::from([Runtime::Firecracker]),
-                diagnostic_unjailed: true,
-                minimum_isolation: Default::default(),
-                capacity: Capacity {
-                    logical_cpus: 2,
-                    memory_total_mib: 1024,
-                    memory_available_mib: 512,
-                    storage_total_bytes: 4096,
-                    storage_available_bytes: 2048,
-                    gpus: Default::default(),
-                },
-            },
-        };
-        registry.heartbeat(
-            &worker_peer,
-            &report,
-            epoch,
-            now()?,
-            host::boot_time()?.ms,
-        )?;
+        let worker = cluster.connected_worker(report)?;
         Ok(Self {
-            root,
-            identity,
-            proxy,
-            proxy_peer,
-            worker,
-            worker_peer,
-            epoch,
-            session,
-            report,
+            cluster,
+            proxy: proxy.node,
+            proxy_peer: proxy.peer,
+            worker: worker.member.node,
+            worker_peer: worker.member.peer,
+            epoch: worker.epoch,
+            session: worker.session,
+            report: worker.heartbeat,
         })
     }
 
@@ -150,7 +86,7 @@ impl Fixture {
     }
 
     fn send(&self, poll: &RelayPoll) -> Result<Snapshot> {
-        let mut registry = Registry::open(self.root.path(), self.identity.clone())?;
+        let mut registry = self.cluster.registry()?;
         Ok(execute(
             &mut registry,
             &self.proxy_peer,
@@ -171,17 +107,17 @@ fn tag(generation: u64) -> Result<AgentTag> {
 fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replacement() -> Result {
     let fixture = Fixture::create()?;
     let mut poll = fixture.poll()?;
-    let peer = cell_p2p::Identity::create(&fixture.root.path().peer_directory())?;
+    let peer = cell_p2p::Identity::create(&fixture.cluster.path().peer_directory())?;
     poll.destination = NodeAddress::Libp2p {
         peer: peer.peer_id(),
     };
     assert!(fixture.send(&poll).is_err());
-    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
+    let mut registry = fixture.cluster.registry()?;
     let member = registry.authenticate(&fixture.proxy_peer, now()?, Role::Proxy)?;
     let proof = peers::BindRequest::sign(&peer, &member, RequestId::new())?;
     registry.bind_peer(&fixture.proxy_peer, Role::Proxy, &proof, now()?)?;
     fixture.send(&poll)?;
-    let next = cell_p2p::Identity::create(&fixture.root.path().join("next-peer"))?;
+    let next = cell_p2p::Identity::create(&fixture.cluster.path().join("next-peer"))?;
     let proof = peers::BindRequest::sign(&next, &member, RequestId::new())?;
     poll.destination = NodeAddress::Libp2p {
         peer: next.peer_id(),
@@ -205,7 +141,7 @@ fn test_relay_assignment_fences_incarnations_sequences_addresses_and_controller_
         Some(&f.report.report.ingress.ok_or("endpoint")?)
     );
     f.send(&poll)?;
-    let mut registry = Registry::open(f.root.path(), f.identity.clone())?;
+    let mut registry = f.cluster.registry()?;
     let plan = select(&registry, f.worker)?.ok_or("no plan")?;
     assert_eq!(plan.proxy, f.proxy);
     assert_eq!(plan.agent, poll.agent);
@@ -246,7 +182,7 @@ fn test_relay_assignment_fences_incarnations_sequences_addresses_and_controller_
 fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_capable_workers()
 -> Result {
     let mut f = Fixture::create()?;
-    let mut registry = Registry::open(f.root.path(), f.identity.clone())?;
+    let mut registry = f.cluster.registry()?;
     assert!(select(&registry, f.worker)?.is_none());
     let mut poll = f.poll()?;
     f.send(&poll)?;
@@ -279,7 +215,7 @@ fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_r
     let f = Fixture::create()?;
     let poll = f.poll()?;
     f.send(&poll)?;
-    let mut registry = Registry::open(f.root.path(), f.identity.clone())?;
+    let mut registry = f.cluster.registry()?;
     let plan = select(&registry, f.worker)?.ok_or("no plan")?;
     assert!(
         registry
@@ -312,7 +248,7 @@ fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_r
 fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_worker_address()
 -> Result {
     let mut f = Fixture::create()?;
-    let mut registry = Registry::open(f.root.path(), f.identity.clone())?;
+    let mut registry = f.cluster.registry()?;
     let mut poll = f.poll()?;
     poll.last_controller_epoch = 0;
     poll.workers.clear();

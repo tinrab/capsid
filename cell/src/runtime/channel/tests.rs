@@ -11,9 +11,10 @@ use cell_protocol::GuestAction;
 use socket2::{Domain, SockAddr, Socket, Type};
 
 use super::{Channel, DeadlineStream};
+use crate::testing::Result;
 
 #[test]
-fn test_partial_progress_does_not_extend_a_guest_operation_deadline() -> io::Result<()> {
+fn test_partial_progress_does_not_extend_a_guest_operation_deadline() -> Result {
     let (stream, mut peer) = UnixStream::pair()?;
     let writer = thread::spawn(move || {
         for _ in 0..10 {
@@ -42,7 +43,7 @@ fn test_partial_progress_does_not_extend_a_guest_operation_deadline() -> io::Res
 }
 
 #[test]
-fn test_full_unix_socket_backlog_cannot_block_guest_rpc_setup() -> io::Result<()> {
+fn test_full_unix_socket_backlog_cannot_block_guest_rpc_setup() -> Result {
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().join("blocked.sock");
     let address = SockAddr::unix(&path)?;

@@ -252,6 +252,7 @@ mod tests {
     use crate::{
         host::{self, StateLayout},
         publication::wire::{Route, Snapshot},
+        testing::Result,
         versions,
     };
 
@@ -277,8 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn test_acknowledgement_requires_current_generation_complete_membership_and_no_error()
-    -> io::Result<()> {
+    fn test_acknowledgement_requires_current_generation_complete_membership_and_no_error() -> Result {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         host::private_directory(&root.path().publisher(id))?;
@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> io::Result<()> {
+    fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> Result {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         let removed = target();
@@ -364,8 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn test_dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner() -> io::Result<()>
-    {
+    fn test_dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner() -> Result {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         let removed = target();

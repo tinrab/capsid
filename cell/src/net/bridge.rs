@@ -75,9 +75,10 @@ mod tests {
     use tokio::io::AsyncReadExt as _;
 
     use super::*;
+    use crate::testing::Result;
 
     #[tokio::test]
-    async fn test_response_drain_releases_a_peer_that_never_reads() -> io::Result<()> {
+    async fn test_response_drain_releases_a_peer_that_never_reads() -> Result {
         let (client, transport) = tokio::io::duplex(32);
         let result = tokio::time::timeout(
             Duration::from_secs(4),
@@ -95,7 +96,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_finished_handler_does_not_wait_for_the_peers_write_half() -> io::Result<()> {
+    async fn test_finished_handler_does_not_wait_for_the_peers_write_half() -> Result {
         let (mut client, transport) = tokio::io::duplex(32);
         let server = tokio::time::timeout(
             Duration::from_secs(1),
@@ -115,7 +116,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_failed_handler_releases_an_idle_peer_without_waiting_for_eof() -> io::Result<()> {
+    async fn test_failed_handler_releases_an_idle_peer_without_waiting_for_eof() -> Result {
         let (client, transport) = tokio::io::duplex(32);
         let result = tokio::time::timeout(
             Duration::from_secs(1),
@@ -133,7 +134,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_short_response_is_forwarded_after_its_handler_finishes() -> io::Result<()> {
+    async fn test_short_response_is_forwarded_after_its_handler_finishes() -> Result {
         let expected = vec![0x5a; 16 * 1024];
         let response = &expected;
         let (mut client, transport) = tokio::io::duplex(32);

@@ -194,8 +194,9 @@ impl From<Labels> for BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
-    fn label(key: &str, value: &str) -> Result<Labels> {
+    fn label(key: &str, value: &str) -> crate::Result<Labels> {
         Labels::try_from(BTreeMap::from([(key.to_owned(), value.to_owned())]))
     }
 
@@ -214,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn test_roles_round_trip_through_their_names() -> Result<()> {
+    fn test_roles_round_trip_through_their_names() -> Result {
         for role in [Role::Worker, Role::Proxy, Role::Controller] {
             assert_eq!(role.as_str().parse::<Role>()?, role);
         }

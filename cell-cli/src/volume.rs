@@ -4,10 +4,12 @@ use cell::{
     client::Client,
     error::{Error, Result},
 };
-use cell_model::{IdempotentRequest, NodeId, Runtime};
+use cell_model::{
+    IdempotentRequest, NodeId, Runtime,
+    api::route,
+    volume::{CreateRequest, Filesystem, Inspection, Ownership, Spec, State, Volume, parse_size},
+};
 use clap::Subcommand;
-use cell_model::api::route;
-use cell_model::volume::{CreateRequest, Filesystem, Inspection, Ownership, Volume, Spec, State, parse_size};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

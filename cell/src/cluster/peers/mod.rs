@@ -4,13 +4,17 @@ use std::{path::Path, time::Duration};
 
 pub(crate) use activation::check_start as check_activation;
 pub use activation::{Activation, activate, configure_profile};
-use cell_model::{ClusterId, NodeId, RequestId};
+use cell_model::{
+    ClusterId, NodeId, RequestId,
+    cluster::{Endpoint, Role},
+};
 use cell_p2p::{Identity as PeerIdentity, PeerId};
 use serde::{Deserialize, Serialize};
-use cell_model::cluster::{Endpoint, Role};
 
 use super::{
-    ControlTransport, MemberInfo, connectivity::Connectivity, membership, now,
+    ControlTransport, MemberInfo,
+    connectivity::Connectivity,
+    membership, now,
     p2p::{self, Network},
     present, private_read,
     proxy::relay,

@@ -3,14 +3,14 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use cell_model::IdempotentRequest;
-use cell_model::api::route;
-use cell_model::volume::{CreateRequest, Inspection, Volume};
+use cell_model::{
+    IdempotentRequest,
+    api::route,
+    volume::{CreateRequest, Inspection, Volume},
+};
 
 use super::{ApiState, control::volumes as control};
-use crate::{
-    error::Result,
-};
+use crate::error::Result;
 
 pub(crate) async fn create(
     State(state): State<ApiState>,

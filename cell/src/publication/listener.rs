@@ -1,11 +1,9 @@
 use std::{
-    io,
     net::{SocketAddrV4, TcpListener},
     thread::{self, JoinHandle},
 };
 
 use cell_model::PublishedPort;
-use cell_protocol::ErrorReport;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio_util::sync::CancellationToken;
 
@@ -18,12 +16,9 @@ pub(crate) fn bind(port: &PublishedPort) -> Result<TcpListener> {
     let address = SocketAddrV4::new(port.bind_address, port.host_port.get());
     let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     socket.set_reuse_address(true)?;
-    socket.bind(&address.into()).map_err(|error| {
-        Error::from(io::Error::new(
-            error.kind(),
-            format!("cannot publish TCP {address}: {}", error.report()),
-        ))
-    })?;
+    socket
+        .bind(&address.into())
+        .map_err(|error| Error::from(error).context(format!("cannot publish TCP {address}")))?;
     socket.listen(BACKLOG)?;
     socket.set_nonblocking(true)?;
     Ok(socket.into())

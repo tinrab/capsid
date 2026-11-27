@@ -8,10 +8,12 @@ use cell::{
     },
     error::{Error, Result},
 };
-use cell_model::{EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId};
+use cell_model::{
+    EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId,
+    api::route,
+};
 use cell_protocol::read_bounded;
 use clap::Subcommand;
-use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

@@ -220,9 +220,10 @@ mod tests {
     use cell_model::Category;
 
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_checkpoint_artifact_rejects_mutation_and_symlink() -> Result<()> {
+    fn test_checkpoint_artifact_rejects_mutation_and_symlink() -> Result {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("memory");
         fs::write(&path, b"original session memory")?;

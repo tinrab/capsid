@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::fs;
 
 use cell_model::{AttemptId, DesiredState, OperationKind, RequestId, SecretReference};
 
@@ -8,13 +8,13 @@ use crate::{
     host::StateLayout,
     logs::{LogStream, RetainedLog},
     store::{Database, NewInstance, schema},
-    testing::{Result, small_spec, valid_name},
+    testing::{self, Result, small_spec, valid_name},
     worker::WorkerRecord,
 };
 
 #[test]
 fn test_secret_release_requires_current_assignment_acknowledgement_and_running_attempt() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let node = NodeId::new();
     let mut selected = small_spec("remote");
     selected.secret_environment.insert(
@@ -94,7 +94,7 @@ fn test_secret_release_requires_current_assignment_acknowledgement_and_running_a
 #[test]
 fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retains_collection()
 -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let node = NodeId::new();
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
@@ -231,7 +231,7 @@ fn test_command_retries_and_controller_recovery_preserve_the_original_pending_pa
 #[test]
 fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_conflicting_retries()
 -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let node = NodeId::new();
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
@@ -317,7 +317,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
 
 #[test]
 fn test_completion_logs_cause_authoritative_removal_only_after_termination_proof() -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let node = NodeId::new();
     let mut spec = small_spec("remote");
     spec.auto_remove = true;
@@ -364,7 +364,7 @@ fn test_completion_logs_cause_authoritative_removal_only_after_termination_proof
 #[test]
 fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_blocking_node_control()
 -> Result {
-    let mut store = ControllerStore::open(Path::new(":memory:"))?;
+    let mut store = testing::store()?;
     let node = NodeId::new();
     let mut first = None;
     for index in 0..ACTIVE_CAPACITY {
