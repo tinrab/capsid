@@ -9,16 +9,15 @@ use axum::{
 };
 use cell_model::{Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId};
 use serde::Deserialize;
+use cell_model::api::{CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest, FILES_PROTOCOL, InstanceRequest, RunRequest, route};
 
 use super::{
-    ApiState, CopyRequest, CreateRequest, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
-    FILES_PROTOCOL, Health, InstanceRequest, PeerSocket, RunRequest, attachments,
+    ApiState, Health, PeerSocket, attachments,
     control::instances::{self as control, StartReply},
     tcp, transfer,
 };
 use crate::{
     api::attachments::{Client, Purpose, Selection},
-    client::route,
     cluster::attachments::Operation as AttachmentOperation,
     error::{Error, Result},
     host,
@@ -26,7 +25,6 @@ use crate::{
     publication::routing::MAX_ROUTED_ATTEMPTS,
     runs::{RunIntent, RunResponse},
     runtime::label,
-    store::Creation,
     versions,
     worker::HISTORY_CAPACITY,
 };
@@ -428,23 +426,23 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::HEALTH, get(health))
         .route(route::INSTANCES, post(create).get(list))
         .route(route::RUNS, post(run))
-        .route("/v1/runs/{id}", get(run_status))
-        .route("/v1/runs/{id}/cancel", post(cancel_run))
-        .route("/v1/instances/{target}", get(inspect))
-        .route("/v1/instances/{target}/stop", post(stop))
-        .route("/v1/instances/{target}/start", post(start))
-        .route("/v1/instances/{target}/attempts", get(attempts))
-        .route("/v1/instances/{target}/attempts/{attempt}", get(attempt))
-        .route("/v1/instances/{target}/remove", post(remove))
-        .route("/v1/instances/{target}/exec", post(exec))
-        .route("/v1/instances/{target}/files", post(copy_files))
-        .route("/v1/instances/{target}/tcp/{port}", get(tcp::attach))
-        .route("/v1/instances/{target}/exec-sessions", post(exec_session))
+        .route(route::RUN, get(run_status))
+        .route(route::RUN_CANCEL, post(cancel_run))
+        .route(route::INSTANCE, get(inspect))
+        .route(route::INSTANCE_STOP, post(stop))
+        .route(route::INSTANCE_START, post(start))
+        .route(route::INSTANCE_ATTEMPTS, get(attempts))
+        .route(route::INSTANCE_ATTEMPT, get(attempt))
+        .route(route::INSTANCE_REMOVE, post(remove))
+        .route(route::INSTANCE_EXEC, post(exec))
+        .route(route::INSTANCE_FILES, post(copy_files))
+        .route(route::INSTANCE_TCP, get(tcp::attach))
+        .route(route::INSTANCE_EXEC_SESSIONS, post(exec_session))
         .route(
-            "/v1/instances/{target}/exec-sessions/{id}/attach",
+            route::INSTANCE_EXEC_SESSION_ATTACH,
             get(session_attach),
         )
-        .route("/v1/instances/{target}/exec/{id}", get(exec_status))
-        .route("/v1/instances/{target}/logs", get(logs))
-        .route("/v1/operations/{id}", get(operation))
+        .route(route::INSTANCE_EXEC_STATUS, get(exec_status))
+        .route(route::INSTANCE_LOGS, get(logs))
+        .route(route::OPERATION, get(operation))
 }

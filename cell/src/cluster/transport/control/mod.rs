@@ -10,7 +10,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Context, REQUEST_TIMEOUT, listener::serve_connection};
 use crate::{
-    client::Stream,
     cluster::{
         connectivity::{DRAIN_TIMEOUT, splice},
         now,
@@ -19,6 +18,7 @@ use crate::{
     },
     error::{Error, Result},
     host,
+    net::Stream,
 };
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);

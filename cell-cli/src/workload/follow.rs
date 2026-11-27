@@ -1,12 +1,13 @@
 use std::{process::ExitCode, time::Duration};
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
-    job::{Outcome, Run, State as JobState},
     workload::{Inspection, Lifecycle, State, UpdatePhase, Workload},
 };
 use cell_model::{JobRunId, ObservedState, WorkloadId};
+use cell_model::api::route;
+use cell_model::job::{Outcome, Run, State as JobState};
 
 use super::display;
 use crate::{exit, instance, wait};
@@ -30,7 +31,7 @@ pub(crate) async fn submission(
 
     let result = job(client, inspection.workload.id, selected.id).await?;
     inspection = client
-        .get(&route::item(route::WORKLOADS, inspection.workload.id))
+        .get(&route::workload(inspection.workload.id))
         .await?;
     inspection.job_submission = Some(result.clone());
     display::workload(&inspection, json)?;
@@ -38,8 +39,8 @@ pub(crate) async fn submission(
 }
 
 pub(crate) async fn job(client: &Client, workload: WorkloadId, id: JobRunId) -> Result<Run> {
-    let path = route::item(route::WORKLOADS, workload);
-    let run_path = format!("{path}/runs/{id}");
+    let path = route::workload(workload);
+    let run_path = route::workload_run(workload, id);
     let mut previous = None;
     wait::until(
         TIMEOUT,
@@ -147,7 +148,7 @@ async fn follow(
 ) -> Result<Inspection> {
     let id = inspection.workload.id;
     let submission = inspection.submission.clone();
-    let mut observed = wait::Observed::new(client, route::item(route::WORKLOADS, id), inspection);
+    let mut observed = wait::Observed::new(client, route::workload(id), inspection);
     wait::until(
         TIMEOUT,
         async || {

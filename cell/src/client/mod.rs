@@ -2,7 +2,6 @@ mod direct;
 mod egress;
 mod exchange;
 mod files;
-pub mod route;
 pub mod ssh;
 pub(crate) mod transport;
 
@@ -16,7 +15,10 @@ use std::{
 };
 
 use cell_image::MAX_SOURCE_BYTES;
-use cell_model::{Category, InstanceId, RequestId, TransferId};
+use cell_model::{
+    Category, InstanceId, RequestId, TransferId,
+    api::{self, route},
+};
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -25,17 +27,14 @@ use hyper::{
     header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::UnixStream,
-};
+use tokio::net::UnixStream;
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    api,
     error::{Error, Result},
     host,
     image::{self, PreparedImage},
+    net::Attachment,
 };
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
@@ -46,12 +45,6 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const IMAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) const PEER_DATA_UPGRADE: &str = "cell-peer-data-v1";
-
-pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
-
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
-
-pub type Attachment = Box<dyn Stream>;
 
 #[derive(Clone, Copy)]
 enum Upgrade {
@@ -150,7 +143,7 @@ impl Client {
 
     pub async fn attach_tcp(&self, instance: InstanceId, port: NonZeroU16) -> Result<Attachment> {
         self.attach_stream(
-            &format!("/v1/instances/{instance}/tcp/{port}"),
+            &route::instance_tcp(instance, port),
             Upgrade::Tcp { instance, port },
         )
         .await
@@ -237,7 +230,7 @@ impl Client {
                 .boxed_unsync();
         self.send(
             Method::PUT,
-            &format!("/v1/artifacts/{}", digest.hex()),
+            &route::artifact(digest.hex()),
             body,
             length,
         )
@@ -287,8 +280,8 @@ impl Client {
         // Artifact upload and manifest publication verify bounded image data.
         // Give them the upload protocol's deadline rather than the short control
         // RPC deadline; neither a timeout nor reconnect replays the mutation.
-        let image_transfer = method == Method::PUT && path.starts_with("/v1/artifacts/")
-            || method == Method::POST && path.starts_with("/v1/images/");
+        let image_transfer = method == Method::PUT && route::within(route::ARTIFACTS, path)
+            || method == Method::POST && route::within(route::PREPARED_IMAGES, path);
         let deadline = if image_transfer {
             IMAGE_TRANSFER_TIMEOUT
         } else {
@@ -356,20 +349,20 @@ impl Client {
         request: RequestId,
         expected: Option<cell_model::SecretReference>,
         value: &crate::secrets::Value,
-    ) -> Result<crate::secrets::Metadata> {
-        let path = route::secret(name)?;
+    ) -> Result<SecretMetadata> {
+        let path = route::secret(route::secret_name(name)?);
         let mut headers = HeaderMap::new();
         headers.insert(
             "content-type",
             HeaderValue::from_static("application/octet-stream"),
         );
         headers.insert(
-            crate::secrets::REQUEST_HEADER,
+            api::SECRET_REQUEST_HEADER,
             HeaderValue::from_str(&request.to_string()).map_err(header_error)?,
         );
         if let Some(expected) = expected {
             headers.insert(
-                crate::secrets::EXPECTED_HEADER,
+                api::SECRET_EXPECTED_HEADER,
                 HeaderValue::from_str(&expected.to_string()).map_err(header_error)?,
             );
         }
@@ -406,7 +399,7 @@ impl Client {
             let body = StreamBody::new(ReaderStream::new(file).map_ok(Frame::data)).boxed_unsync();
             self.send(
                 Method::PUT,
-                &format!("/v1/artifacts/{}", artifact.sha256()),
+                &route::artifact(artifact.sha256()),
                 body,
                 artifact.size_bytes(),
             )
@@ -415,7 +408,7 @@ impl Client {
 
         let bytes = image.transfer_manifest()?;
         let id = image::content_id(&bytes);
-        let _: serde_json::Value = self.post_bytes(&format!("/v1/images/{id}"), bytes).await?;
+        let _: serde_json::Value = self.post_bytes(&route::prepared_image(id), bytes).await?;
         Ok((id, image))
     }
 }

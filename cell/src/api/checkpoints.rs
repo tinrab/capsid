@@ -4,11 +4,11 @@ use axum::{
     routing::{get, post},
 };
 use cell_model::IdempotentRequest;
+use cell_model::api::route;
 
 use super::{ApiState, Error, control::checkpoints as control};
 use crate::{
     checkpoint::{Checkpoint, CreateRequest, RestoreReply},
-    client::route,
     error::Result,
 };
 
@@ -55,7 +55,7 @@ pub(crate) async fn remove(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::CHECKPOINTS, get(list).post(create))
-        .route("/v1/checkpoints/{target}", get(inspect))
-        .route("/v1/checkpoints/{target}/restore", post(restore))
-        .route("/v1/checkpoints/{target}/remove", post(remove))
+        .route(route::CHECKPOINT, get(inspect))
+        .route(route::CHECKPOINT_RESTORE, post(restore))
+        .route(route::CHECKPOINT_REMOVE, post(remove))
 }

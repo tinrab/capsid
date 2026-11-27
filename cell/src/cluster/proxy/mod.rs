@@ -7,7 +7,9 @@ use std::path::Path;
 pub use routes::fencing::{FenceReceipt, FenceRequest, Ownership};
 pub use runtime::{ProxyStatus, release, serve, status};
 
-use super::{MemberInfo, Role, membership};
+use cell_model::cluster::Role;
+
+use super::{MemberInfo, membership};
 use crate::error::Result;
 
 pub fn recovery_request(

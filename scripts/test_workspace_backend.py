@@ -2,6 +2,7 @@
 """Probe live SSHFS sharing and server-side grants with three real microVMs."""
 
 import argparse
+import base64
 import json
 import select
 import shlex
@@ -79,10 +80,10 @@ def execute(guest, command, *, success=True):
     assert passed == success, {
         "command": command,
         "outcome": result["outcome"],
-        "stdout": bytes(result["stdout"]).decode(errors="replace"),
-        "stderr": bytes(result["stderr"]).decode(errors="replace"),
+        "stdout": base64.b64decode(result["stdout"]).decode(errors="replace"),
+        "stderr": base64.b64decode(result["stderr"]).decode(errors="replace"),
     }
-    return bytes(result["stdout"]).decode()
+    return base64.b64decode(result["stdout"]).decode()
 
 
 def serve(storage, port, mode):

@@ -28,7 +28,7 @@ pub struct Chunk {
     vote: Vote<NodeId>,
     meta: SnapshotMeta<NodeId, BasicNode>,
     offset: u64,
-    #[serde(with = "crate::encoding")]
+    #[serde(with = "cell_protocol::encoding")]
     data: Vec<u8>,
     done: bool,
 }

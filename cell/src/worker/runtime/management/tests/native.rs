@@ -11,13 +11,13 @@ use cell_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
     time::UnixMillis,
 };
+use cell_model::cluster::{Role, WorkerSession};
 
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Worker, WorkerJournal, host,
     image, io, management, protocol,
 };
 use crate::{
-    cluster::Role,
     execution::Delivery,
     host::StateLayout,
     image::PreparedImage,
@@ -86,7 +86,7 @@ impl Drop for Owned {
         let removed = self.success && ended && fs::remove_dir_all(&self.root).is_ok();
         let report = serde_json::json!({"result":if self.success && removed {"pass"}else{"failed"},"checks":self.checks,
             "state_root":self.root,"state_removed":removed,"processes":self.processes,"all_owned_processes_ended":ended,
-            "cell_sha256":std::env::var_os("CELL_NATIVE_CELL").and_then(|path|image::checksum(Path::new(&path)).ok()),
+            "cell_sha256":std::env::var_os("CELL_NATIVE_CELL").and_then(|path|image::file_digest(Path::new(&path)).ok().map(|digest| digest.hex().to_owned())),
             "state_versions":{"controller":versions::STATE_RECORD,"worker":versions::STATE_RECORD},
             "scope":"one Linux kernel; actual worker runtime, management guests and staged transfer; no controller-worker HTTP copy endpoint"});
         if let Some(path) = std::env::var_os("CELL_MANAGEMENT_NATIVE_REPORT") {
@@ -119,7 +119,7 @@ fn sync(
 ) -> Result {
     for _ in 0..32 {
         if let Some(command) =
-            source.worker_command(delivery.node, journal.get_execution_receipt()?.as_ref())?
+            source.worker_command(delivery.session.node, journal.get_execution_receipt()?.as_ref())?
         {
             delivery.command = command;
             journal.accept_execution(delivery)?;
@@ -130,7 +130,7 @@ fn sync(
             return Ok(());
         }
         for observation in observations {
-            source.worker_observation(delivery.node, &observation)?;
+            source.worker_observation(delivery.session.node, &observation)?;
             journal.acknowledge_execution(
                 observation.instance.id,
                 observation.instance.attempt,
@@ -292,10 +292,12 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         .worker_command(node, None)?
         .ok_or("no initial command")?;
     let mut delivery = Delivery {
-        cluster,
-        node,
-        agent,
-        controller_epoch: NonZeroU64::MIN,
+        session: WorkerSession {
+            cluster,
+            node,
+            agent,
+            controller_epoch: NonZeroU64::MIN,
+        },
         command,
     };
     journal.accept_execution(&delivery)?;
@@ -371,8 +373,8 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     )?;
     let request = cell_protocol::copy::Request {
         version: 1,
-        attempt_id: intent.id.to_string(),
-        request_id: intent.request.to_string(),
+        attempt_id: intent.id,
+        request_id: intent.request,
         action,
     };
     let cancel = CancellationToken::new();
@@ -414,7 +416,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
             cell_protocol::write_frame(
                 &mut client,
                 &cell_protocol::copy::Ack {
-                    request_id: receipt.request_id.clone(),
+                    request_id: receipt.request_id,
                 },
             )?;
             Ok(receipt)
@@ -529,8 +531,8 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     )?;
     let request = cell_protocol::copy::Request {
         version: 1,
-        attempt_id: intent.id.to_string(),
-        request_id: intent.request.to_string(),
+        attempt_id: intent.id,
+        request_id: intent.request,
         action: cell_protocol::copy::Action::Download {
             path: b"/tmp/copied".to_vec(),
         },
@@ -589,8 +591,8 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let cancel = CancellationToken::new();
     let request = cell_protocol::copy::Request {
         version: 1,
-        attempt_id: intent.id.to_string(),
-        request_id: intent.request.to_string(),
+        attempt_id: intent.id,
+        request_id: intent.request,
         action: cell_protocol::copy::Action::Download {
             path: b"/tmp/copied".to_vec(),
         },
@@ -643,8 +645,8 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let cancel = CancellationToken::new();
     let request = cell_protocol::copy::Request {
         version: 1,
-        attempt_id: intent.id.to_string(),
-        request_id: intent.request.to_string(),
+        attempt_id: intent.id,
+        request_id: intent.request,
         action: cell_protocol::copy::Action::Download {
             path: b"/tmp/copied".to_vec(),
         },

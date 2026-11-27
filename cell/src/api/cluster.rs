@@ -5,15 +5,14 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use cell_model::{IdempotentRequest, NodeId};
-use serde::{Deserialize, Serialize};
+use cell_model::{IdempotentRequest, NodeId, api::Revocation, cluster::Role};
 use serde_json::Value;
+use cell_model::api::route;
 
 use super::{ApiState, control::nodes as control, peer};
 use crate::{
-    client::route,
     cluster::{
-        Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, Role, TokenRequest,
+        Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, TokenRequest,
         controllers::ControllerStatus,
         peers::{Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership},
@@ -235,11 +234,6 @@ pub(crate) async fn cluster_relays(
     Ok(Json(state.cluster.relays((*state.root).clone()).await?))
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Revocation {
-    pub revoked: NodeId,
-}
-
 pub(crate) async fn cluster_revoke(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
@@ -262,7 +256,7 @@ pub(crate) async fn cluster_recover(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/peer-data/{node}/{peer}", get(peer::data))
+        .route(route::PEER_DATA, get(peer::data))
         .route(route::NODE, get(node_inspect))
         .route(route::CLUSTER, get(cluster_info).post(cluster_initialize))
         .route(route::CLUSTER_TOKENS, post(cluster_token))
@@ -273,22 +267,22 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::CLUSTER_NETWORKING, get(cluster_networking))
         .route(route::CLUSTER_CONTROLLERS, get(cluster_controllers))
         .route(
-            "/v1/cluster/controllers/{member}/remove",
+            route::CLUSTER_CONTROLLER_REMOVE,
             post(cluster_controller_remove),
         )
         .route(route::CLUSTER_PEER_REPLACE, post(cluster_replace_peer))
         .route(
-            "/v1/cluster/nodes/{node}/drain",
+            route::CLUSTER_NODE_DRAIN,
             get(cluster_drain_status).post(cluster_drain),
         )
-        .route("/v1/cluster/nodes/{node}/resume", post(cluster_resume_node))
-        .route("/v1/cluster/nodes/{node}/revoke", post(cluster_revoke))
+        .route(route::CLUSTER_NODE_RESUME, post(cluster_resume_node))
+        .route(route::CLUSTER_NODE_REVOKE, post(cluster_revoke))
         .route(
-            "/v1/cluster/nodes/{node}/proxy-ownership",
+            route::CLUSTER_NODE_PROXY_OWNERSHIP,
             get(cluster_proxy_ownership),
         )
         .route(
-            "/v1/cluster/nodes/{node}/fence-proxy",
+            route::CLUSTER_NODE_FENCE_PROXY,
             post(cluster_fence_proxy),
         )
 }

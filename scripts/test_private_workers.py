@@ -135,6 +135,7 @@ def lab(args):
         record = json.loads((workers[index].root / "agent-status.json").read_bytes())
         assert record["state"]["kind"] == "connected", record["state"]
         return {
+            "cluster": record["cluster"],
             "node": record["node"],
             "agent": record["agent"],
             "controller_epoch": record["state"]["controller_epoch"],

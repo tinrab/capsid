@@ -10,7 +10,6 @@ use std::{
 };
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey};
-use cell_model::SecretReference;
 pub use launch::LaunchEnvironment;
 pub(crate) use launch::{
     decode_launch_environment, encode_launch_environment, receive_launch_environment,
@@ -21,16 +20,6 @@ use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 
-pub(crate) const REQUEST_HEADER: &str = "x-cell-secret-request";
-pub(crate) const EXPECTED_HEADER: &str = "x-cell-secret-expected";
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Metadata {
-    pub name: String,
-
-    pub reference: SecretReference,
-}
 
 pub const MAX_SECRET_BYTES: usize = 64 * 1024;
 

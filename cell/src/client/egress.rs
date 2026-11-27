@@ -5,6 +5,7 @@ use hyper::{
     header::{CONNECTION, CONTENT_ENCODING, CONTENT_TYPE},
 };
 use zeroize::Zeroizing;
+use cell_model::api::route;
 
 use super::{Client, exchange};
 use crate::{
@@ -22,7 +23,7 @@ const CREDENTIAL_VERSION_HEADER: &str = "x-cell-credential-version";
 impl Client {
     pub(crate) async fn egress_credential(&self, value: &CredentialRequest) -> Result<Value> {
         let request = exchange::build(
-            self.request(Method::POST, "/v1/egress/credential")
+            self.request(Method::POST, route::EGRESS_CREDENTIAL)
                 .header(CONNECTION, "close")
                 .header(CONTENT_TYPE, "application/json"),
             Full::new(Bytes::from(serde_json::to_vec(value)?)),

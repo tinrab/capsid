@@ -8,10 +8,10 @@ use cell_model::{ClusterId, NodeId, RequestId};
 use cell_p2p::{Identity as PeerIdentity, PeerId};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use cell_model::cluster::{Endpoint, Role};
 
 use super::{
-    ControlTransport, Endpoint, MemberInfo, Role,
-    connectivity::Connectivity,
+    ControlTransport, MemberInfo, connectivity::Connectivity,
     digest, membership, now,
     p2p::{self, Network},
     present, private_read,
@@ -334,8 +334,10 @@ pub struct BindRequest {
 
     pub certificate_sha256: PeerDigest,
 
+    #[serde(with = "cell_protocol::encoding")]
     pub public_key: Vec<u8>,
 
+    #[serde(with = "cell_protocol::encoding")]
     pub signature: Vec<u8>,
 }
 

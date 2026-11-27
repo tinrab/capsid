@@ -9,20 +9,19 @@ use cell_model::{AttemptId, ClusterId, InstanceId, NodeId};
 use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
+use cell_model::cluster::WorkerSession;
 
 use super::{Access, Broker, Entry, Operation, Target, Ticket};
 use crate::{
-    client::Attachment,
     cluster::{
         self, Info, PeerDigest,
         pki::{self, Credentials},
         proxy::relay::Plan,
-        sessions::Session,
         transport::REQUEST_TIMEOUT,
     },
     error::{Error, Result},
     host,
-    net::{SESSION_LIFETIME, read_frame, write_frame},
+    net::{Attachment, SESSION_LIFETIME, read_frame, write_frame},
     node::NodeAddress,
     versions,
 };
@@ -175,7 +174,7 @@ pub(crate) enum Action {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DirectRequest {
-    pub session: Session,
+    pub session: WorkerSession,
     pub ticket: Uuid,
     pub certificate_sha256: PeerDigest,
     pub action: Action,

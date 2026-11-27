@@ -1,15 +1,13 @@
 use std::process::ExitCode;
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
-    workspace::{
-        Access, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection,
-        Quota, Workspace,
-    },
 };
 use cell_model::{AttemptId, IdempotentRequest, RequestId, WorkspaceAttachmentId};
 use clap::Subcommand;
+use cell_model::api::route;
+use cell_model::workspace::{Access, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection, Quota, Workspace};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -96,7 +94,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         }
         Command::Inspect(args) => {
             let value: Inspection = client
-                .get(&route::select(route::WORKSPACES, &args.target)?)
+                .get(&route::workspace(route::selector(&args.target)?))
                 .await?;
             output::print_json(&value)?;
         }
@@ -118,7 +116,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         }
         Command::Attachment { id } => {
             let value: Attachment = client
-                .get(&route::item(route::WORKSPACE_ATTACHMENTS, id))
+                .get(&route::workspace_attachment(id))
                 .await?;
             output::print_json(&value)?;
         }
@@ -136,7 +134,7 @@ async fn remove(client: &Client, target: String, request: RequestArgs, json: boo
     let request = IdempotentRequest {
         request_id: request.announce("workspace removal", json),
     };
-    let path = format!("{}/remove", route::select(route::WORKSPACES, &target)?);
+    let path = route::workspace_remove(route::selector(&target)?);
     let value: Workspace = client.post(&path, &request).await?;
     output::print_json(&value)?;
     Ok(())
@@ -151,7 +149,7 @@ async fn detach(client: &Client, id: WorkspaceAttachmentId, revoke: bool, reques
             DetachMode::Graceful
         },
     };
-    let path = format!("{}/detach", route::item(route::WORKSPACE_ATTACHMENTS, id));
+    let path = route::workspace_detach(id);
     let value: Attachment = client.post(&path, &request).await?;
     output::print_json(&value)?;
     Ok(())
@@ -166,7 +164,7 @@ async fn attach(client: &Client, workspace: String, instance: String, attempt: A
         target,
         access,
     };
-    let path = format!("{}/attach", route::select(route::WORKSPACES, &workspace)?);
+    let path = route::workspace_attach(route::selector(&workspace)?);
     let value: Attachment = client.post(&path, &request).await?;
     output::print_json(&value)?;
     Ok(())

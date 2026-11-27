@@ -7,10 +7,10 @@ use axum::{
 };
 use cell_model::IdempotentRequest;
 use serde::Deserialize;
+use cell_model::api::route;
 
 use super::{ApiState, control::ledgers as control};
 use crate::{
-    client::route,
     error::{Error, Result},
     guest::{GuestCall, GuestReply, attach, decide_waiting},
     ledger::{
@@ -126,10 +126,10 @@ pub(crate) async fn guest(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/guest", post(guest))
+        .route(route::GUEST, post(guest))
         .route(route::LEDGERS, get(list).post(create))
-        .route("/v1/ledgers/{target}", get(inspect))
-        .route("/v1/ledgers/{target}/remove", post(remove))
-        .route("/v1/ledgers/{target}/snapshot", post(snapshot))
-        .route("/v1/ledgers/{target}/entries", get(read).post(append))
+        .route(route::LEDGER, get(inspect))
+        .route(route::LEDGER_REMOVE, post(remove))
+        .route(route::LEDGER_SNAPSHOT, post(snapshot))
+        .route(route::LEDGER_ENTRIES, get(read).post(append))
 }

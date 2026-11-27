@@ -4,9 +4,10 @@ use cell_model::{
     RequestId, RunSpec, StartupStage, restart::Control,
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use cell_model::api::Creation;
 
 use super::{
-    ControllerStore, Creation, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST,
+    ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST,
     Resource, StoreError, drain, egress, failure, find_creation, find_intent, insert_instance,
     insert_operation, job_groups, ledgers, pools, private_network, put_instance, records,
     resolve_mounts, save_intent, templates, validate_placed_mounts, workloads, workspaces,

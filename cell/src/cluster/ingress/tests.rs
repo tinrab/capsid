@@ -2,13 +2,14 @@ use std::{fs, net::TcpListener, slice};
 
 use cell_model::{AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId};
 use rcgen::KeyPair;
+use cell_model::cluster::{Endpoint, Role};
 
 use super::{
     credentials::{IngressGrant, path},
     *,
 };
 use crate::{
-    cluster::{ControlTransport, Endpoint, Identity, Role, initialize, now, pki, private_read},
+    cluster::{ControlTransport, Identity, initialize, now, pki, private_read},
     node::Ingress,
     testing::Result,
     versions,

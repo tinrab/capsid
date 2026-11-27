@@ -65,13 +65,9 @@ impl Backend {
             cell_protocol::ports::FORWARDING,
             forwarding::CONNECT_TIMEOUT,
         )?;
-        let attempt = self.attempt.to_string();
-        write_frame(
-            &mut guest,
-            &forwarding::Request::new(attempt.clone(), self.port),
-        )?;
+        write_frame(&mut guest, &forwarding::Request::new(self.attempt, self.port))?;
         let response: forwarding::Response = read_frame(&mut guest)?;
-        response.verify(&attempt).map_err(|error| {
+        response.verify(self.attempt).map_err(|error| {
             Error::denied("guest rejected the forwarded connection").with_source(error)
         })?;
         let socket: UnixStream = guest.into_socket().into();

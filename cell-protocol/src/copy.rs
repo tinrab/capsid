@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ContentDigest, Error, Result};
+use crate::{AttemptId, ContentDigest, Error, RequestId, Result, encoding};
 
 pub const MAX_ACTIVE: usize = 2;
 
@@ -17,9 +17,9 @@ pub const MAX_PATH: usize = crate::path::MAX_BYTES;
 pub struct Request {
     pub version: u32,
 
-    pub attempt_id: String,
+    pub attempt_id: AttemptId,
 
-    pub request_id: String,
+    pub request_id: RequestId,
 
     pub action: Action,
 }
@@ -28,10 +28,12 @@ pub struct Request {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Download {
+        #[serde(with = "encoding")]
         path: Vec<u8>,
     },
 
     Upload {
+        #[serde(with = "encoding")]
         path: Vec<u8>,
 
         identity: ContentDigest,
@@ -61,7 +63,7 @@ impl Action {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
-    pub request_id: String,
+    pub request_id: RequestId,
 
     pub identity: ContentDigest,
 
@@ -85,7 +87,7 @@ pub enum Response {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ack {
-    pub request_id: String,
+    pub request_id: RequestId,
 }
 
 #[cfg(test)]
@@ -120,10 +122,10 @@ mod tests {
     #[test]
     fn test_upload_identities_must_be_sha256_digests() {
         for identity in ["A".repeat(64), "z".repeat(64), "a".repeat(63)] {
-            let request = serde_json::json!({"kind":"upload","path":[47],"identity":format!("sha256:{identity}")});
+            let request = serde_json::json!({"kind":"upload","path":"Lw==","identity":format!("sha256:{identity}")});
             assert!(serde_json::from_value::<Action>(request).is_err());
         }
-        let request = serde_json::json!({"kind":"upload","path":[47],"identity":format!("sha256:{}", "a".repeat(64))});
+        let request = serde_json::json!({"kind":"upload","path":"Lw==","identity":format!("sha256:{}", "a".repeat(64))});
         assert!(serde_json::from_value::<Action>(request).is_ok());
     }
 }

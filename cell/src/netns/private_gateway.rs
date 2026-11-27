@@ -5,6 +5,7 @@ use cell_protocol::{forwarding, network};
 use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_util::sync::CancellationToken;
+use cell_model::api::route;
 
 use super::daemons;
 use crate::{
@@ -68,11 +69,11 @@ async fn forward(context: &Context, client: &Client, mut stream: TcpStream) -> R
     match context.gateway_kind {
         GatewayKind::WorkerRelay => {
             let mut worker = UnixStream::connect(&context.api_socket).await?;
-            let attempt = request.attempt.to_string();
+            let attempt = request.attempt;
             host::with_deadline(forwarding::CONNECT_TIMEOUT, "private worker relay", async {
                 net::write_frame(&mut worker, &request).await?;
                 let response: forwarding::Response = net::read_frame(&mut worker).await?;
-                Ok::<_, Error>(response.verify(&attempt)?)
+                Ok::<_, Error>(response.verify(attempt)?)
             })
             .await??;
             net::relay_framed(&mut stream, &mut worker).await
@@ -81,7 +82,7 @@ async fn forward(context: &Context, client: &Client, mut stream: TcpStream) -> R
             let route: Route = host::with_deadline(
                 AUTHORIZATION_TIMEOUT,
                 "private service authorization",
-                client.post("/v1/private/connect", &request),
+                client.post(route::PRIVATE_CONNECT, &request),
             )
             .await??;
             if route.port != port {

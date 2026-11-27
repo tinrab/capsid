@@ -10,6 +10,7 @@ use cell_protocol::network::PROXY_ADDRESS;
 pub use credit::Metered;
 pub use server::{Listeners, serve, serve_public};
 use tokio::time::Instant;
+use cell_model::api::route;
 
 use super::grants::{Action, Handle, Reply, Response};
 use crate::{
@@ -147,7 +148,7 @@ impl Authority for LocalAuthority {
         let response: Response = tokio::time::timeout(
             AUTHORITY_TIMEOUT,
             self.client.post(
-                "/v1/egress/local",
+                route::EGRESS_LOCAL,
                 &super::grants::Request {
                     handle: self.handle.clone(),
                     action,

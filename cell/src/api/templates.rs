@@ -4,10 +4,10 @@ use axum::{
     routing::{get, post},
 };
 use cell_model::IdempotentRequest;
+use cell_model::api::route;
 
 use super::{ApiState, Error, control::templates as control};
 use crate::{
-    client::route,
     error::Result,
     template::{CreateRequest, Inspection},
 };
@@ -44,6 +44,6 @@ pub(crate) async fn remove(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::TEMPLATES, get(list).post(create))
-        .route("/v1/templates/{target}", get(inspect))
-        .route("/v1/templates/{target}/remove", post(remove))
+        .route(route::TEMPLATE, get(inspect))
+        .route(route::TEMPLATE_REMOVE, post(remove))
 }

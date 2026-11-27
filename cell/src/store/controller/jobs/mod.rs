@@ -3,6 +3,7 @@ use cell_model::{
     OperationKind, RequestId, time::BootTime,
 };
 use rusqlite::{Connection, Transaction, params};
+use cell_model::job::{Outcome, RetryPlan, RetryRequest, Run, State};
 
 use super::{
     ControllerStore, Resource, StoreError, find_instance,
@@ -10,7 +11,6 @@ use super::{
     records, workloads,
 };
 use crate::{
-    job::{Outcome, RetryPlan, RetryRequest, Run, State},
     placement::{self, Candidate},
     restart::Origin,
     workload::{Lifecycle, State as WorkloadState, Workload},

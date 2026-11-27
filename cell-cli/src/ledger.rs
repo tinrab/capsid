@@ -5,7 +5,7 @@ use std::{
 };
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
     ledger::{
         AppendRequest, Appended, CreateRequest, Ledger, Limits, Page, Snapshot, SnapshotRequest,
@@ -15,6 +15,7 @@ use cell::{
 use cell_model::IdempotentRequest;
 use cell_protocol::ErrorReport;
 use clap::Subcommand;
+use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -94,7 +95,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         } => create(client, name, max_entries, max_bytes, request, json).await?,
         Command::Ls => list(client, json).await?,
         Command::Inspect(args) => {
-            let ledger: Ledger = client.get(&route::ledger(&args.target)?).await?;
+            let ledger: Ledger = client.get(&route::ledger(route::ledger_target(&args.target)?)).await?;
             output::print_json(&ledger)?;
         }
         Command::Rm { target, request } => remove(client, target, request, json).await?,
@@ -127,7 +128,7 @@ async fn snapshot(client: &Client, target: String, index: u64, data: Option<Stri
         lease: None,
     };
     request.encoded()?;
-    let path = format!("{}/snapshot", route::ledger(&target)?);
+    let path = route::ledger_snapshot(route::ledger_target(&target)?);
     let snapshot: Snapshot = client.post(&path, &request).await?;
     output::show(json, &snapshot, |out| writeln!(out, "{}", snapshot.index))?;
     Ok(())
@@ -141,7 +142,7 @@ async fn append(client: &Client, target: String, data: Option<String>, expect_ne
         lease: None,
     };
     request.encoded()?;
-    let path = format!("{}/entries", route::ledger(&target)?);
+    let path = route::ledger_entries(route::ledger_target(&target)?);
     let appended: Appended = client.post(&path, &request).await?;
     output::show(json, &appended, |out| writeln!(out, "{}", appended.index))?;
     Ok(())
@@ -151,7 +152,7 @@ async fn remove(client: &Client, target: String, request: RequestArgs, json: boo
     let request = IdempotentRequest {
         request_id: request.announce("ledger removal", json),
     };
-    let path = format!("{}/remove", route::ledger(&target)?);
+    let path = route::ledger_remove(route::ledger_target(&target)?);
     let ledger: Ledger = client.post(&path, &request).await?;
     output::show(json, &ledger, |out| writeln!(out, "{}", ledger.name))?;
     Ok(())
@@ -194,7 +195,7 @@ async fn create(client: &Client, name: String, max_entries: Option<u64>, max_byt
 
 // Entries are printed as JSON lines whether or not --json is given.
 async fn read(client: &Client, target: &str, mut from: u64, follow: bool) -> Result<()> {
-    let base = format!("{}/entries", route::ledger(target)?);
+    let base = route::ledger_entries(route::ledger_target(target)?);
     let wait_ms = if follow { FOLLOW_WAIT.as_millis() } else { 0 };
     loop {
         let page: Page = client

@@ -6,10 +6,11 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_protocol::copy;
+use cell_model::api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest};
 
 use super::{InstanceUse, Owners, Request, remote_attachment_guard, require_unpublished};
 use crate::{
-    api::{CopyRequest, CreateRequest, GuestEndpoint, InstanceRequest, RunRequest, attachments},
+    api::{GuestEndpoint, attachments},
     cluster::{
         self,
         attachments::{Access, Target},
@@ -25,7 +26,7 @@ use crate::{
     runs::{self, RunIntent, RunResponse},
     runtime::Channel,
     storage::ArtifactCache,
-    store::{Creation, NewInstance, Placement},
+    store::{NewInstance, Placement},
     supervisor::SupervisorConfig,
     worker::{self, admission::UploadAllocation},
 };

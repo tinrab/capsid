@@ -304,8 +304,8 @@ impl Coordinator {
                     request.action.validate()?;
                     if owner.closing()
                         || request.version != cell_protocol::VERSION
-                        || request.attempt_id != intent.id.to_string()
-                        || request.request_id != intent.request.to_string()
+                        || request.attempt_id != intent.id
+                        || request.request_id != intent.request
                         || protocol::action_digest(&request.action)? != intent.action_digest
                         || intent.desired != Desired::Open
                         || UnixMillis::now().reached(intent.expires_ms)

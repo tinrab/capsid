@@ -5,13 +5,13 @@ use std::{
 };
 
 use cell::{
-    api::{ExecRequest, ExecSessionRequest},
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
 };
-use cell_model::{AttemptId, Instance, RequestId};
+use cell_model::{AttemptId, Instance, InstanceId, RequestId};
 use cell_protocol::{ExecOverrides, ExecState, GuestResult, session};
 use clap::Args;
+use cell_model::api::{ExecRequest, ExecSessionRequest, route};
 
 use super::{create, path, terminal::Terminal};
 use crate::{cli::RequestArgs, exit, output, wait};
@@ -51,7 +51,7 @@ pub(crate) struct ExecArgs {
 }
 
 struct Selected {
-    path: String,
+    instance: InstanceId,
     attempt: AttemptId,
     request: RequestId,
 }
@@ -72,7 +72,7 @@ pub(crate) async fn run(client: &Client, args: ExecArgs, json: bool) -> Result<E
     overrides.validate()?;
     overrides.environment = create::environment(args.environment)?;
     let selected = Selected {
-        path: route::item(route::INSTANCES, instance.id),
+        instance: instance.id,
         attempt: args.attempt.unwrap_or(instance.attempt),
         request: args.request.resolve(),
     };
@@ -124,7 +124,7 @@ async fn attach(
         initial_size: terminal.size()?,
     };
     let result: GuestResult = client
-        .post(&format!("{}/exec-sessions", selected.path), &request)
+        .post(&route::instance_exec_sessions(selected.instance), &request)
         .await?;
     match result {
         GuestResult::ExecSession { version } if version == cell_protocol::VERSION => {}
@@ -138,8 +138,9 @@ async fn attach(
 
     let stream = client
         .attach_exec(&format!(
-            "{}/exec-sessions/{}/attach?offset={offset}&attempt={}",
-            selected.path, selected.request, selected.attempt
+            "{}?offset={offset}&attempt={}",
+            route::instance_exec_session_attach(selected.instance, selected.request),
+            selected.attempt
         ))
         .await?;
     Ok(exit::outcome(terminal.run(stream, offset).await?))
@@ -158,11 +159,12 @@ async fn captured(
         overrides,
     };
     let first: GuestResult = client
-        .post(&format!("{}/exec", selected.path), &request)
+        .post(&route::instance_exec(selected.instance), &request)
         .await?;
     let status = format!(
-        "{}/exec/{}?attempt={}",
-        selected.path, selected.request, selected.attempt
+        "{}?attempt={}",
+        route::instance_exec_status(selected.instance, selected.request),
+        selected.attempt
     );
     let mut observed = wait::Observed::new(client, status, first);
     loop {

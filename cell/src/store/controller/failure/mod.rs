@@ -1,8 +1,11 @@
-use cell_model::{NodeId, RequestId, time::BootTime};
+use cell_model::{
+    NodeId, RequestId,
+    failure::{self, Loss, Phase},
+    time::BootTime,
+};
 use rusqlite::{Connection, params};
 
 use super::{ControllerStore, StoreError, records};
-use crate::failure::{self, Loss, Phase};
 
 const PUT_LOSS: &str = "
     INSERT INTO worker_losses (node, record) VALUES (?1, ?2)
@@ -63,7 +66,7 @@ impl ControllerStore {
         let mut changed = false;
         for node in nodes
             .iter()
-            .filter(|n| n.role == crate::cluster::Role::Worker)
+            .filter(|n| n.role == cell_model::cluster::Role::Worker)
         {
             let current = loss(&tx, node.id)?;
             if node.availability == crate::cluster::Availability::Online {

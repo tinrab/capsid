@@ -1,5 +1,5 @@
 use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use cell_model::api::RegistryLogin;
 
 use super::{ControllerStore, StoreError};
 use crate::secrets::{HostKey, Value};
@@ -7,16 +7,6 @@ use crate::secrets::{HostKey, Value};
 const PUT_LOGIN: &str = "
     INSERT INTO registry_logins (registry, username, secret) VALUES (?1, ?2, ?3)
     ON CONFLICT(registry) DO UPDATE SET username = excluded.username, secret = excluded.secret";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RegistryLogin {
-    pub registry: String,
-
-    pub username: String,
-
-    pub secret: String,
-}
 
 impl ControllerStore {
     pub fn put_registry_login(&mut self, login: &RegistryLogin) -> Result<(), StoreError> {

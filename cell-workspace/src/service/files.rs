@@ -6,6 +6,7 @@ use std::{
 };
 
 use cell_guest::{Error, Result, files::write_atomic};
+use cell_protocol::WorkspaceId;
 use nix::{
     sys::{
         quota::{self, Dqblk, QuotaType, QuotaValidFlags},
@@ -33,13 +34,13 @@ pub(crate) fn directory(path: &Path, mode: u32) -> Result<()> {
 }
 
 impl Service {
-    pub(crate) fn materialize(&self, id: &str) -> Result<()> {
+    pub(crate) fn materialize(&self, id: WorkspaceId) -> Result<()> {
         let item = self
             .journal
             .workspaces
-            .get(id)
+            .get(&id)
             .ok_or(Error::NotFound("unknown workspace"))?;
-        let root = self.root.join("workspaces").join(id);
+        let root = self.root.join("workspaces").join(id.to_string());
         directory(&root, 0o755)?;
         for name in ["bin", "etc", "dev"] {
             directory(&root.join(name), 0o755)?;
@@ -110,8 +111,8 @@ impl Service {
         Ok(())
     }
 
-    pub(crate) fn remove_files(&self, id: &str) -> Result<()> {
-        match fs::remove_dir_all(self.root.join("workspaces").join(id)) {
+    pub(crate) fn remove_files(&self, id: WorkspaceId) -> Result<()> {
+        match fs::remove_dir_all(self.root.join("workspaces").join(id.to_string())) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),

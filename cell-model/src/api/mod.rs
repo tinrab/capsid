@@ -1,0 +1,143 @@
+pub mod route;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{AttemptId, Instance, InstanceSpec, NodeId, Operation, RequestId, RunSpec, SecretReference};
+
+pub const VERSION_HEADER: &str = "x-cell-api";
+
+pub const FOLLOWER_HEADER: &str = "x-cell-follower";
+
+pub const TRANSFER_HEADER: &str = "x-cell-transfer";
+
+pub const SECRET_REQUEST_HEADER: &str = "x-cell-secret-request";
+
+pub const SECRET_EXPECTED_HEADER: &str = "x-cell-secret-expected";
+
+pub const FILES_PROTOCOL: &str = "cell-files-v1";
+
+pub const EXEC_PROTOCOL: &str = "cell-exec-v1";
+
+pub const TCP_PROTOCOL: &str = "cell-tcp-v1";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<NodeId>,
+
+    pub request_id: RequestId,
+
+    pub spec: InstanceSpec,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<NodeId>,
+
+    pub request_id: RequestId,
+
+    pub run: RunSpec,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Creation {
+    pub instance: Instance,
+
+    pub operation: Operation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstanceRequest {
+    pub request_id: RequestId,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_attempt: Option<AttemptId>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_attempt: Option<AttemptId>,
+
+    pub request_id: RequestId,
+
+    pub argv: Vec<String>,
+
+    #[serde(default)]
+    pub overrides: cell_protocol::ExecOverrides,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecSessionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_attempt: Option<AttemptId>,
+
+    pub request_id: RequestId,
+
+    pub argv: Vec<String>,
+
+    #[serde(default)]
+    pub overrides: cell_protocol::ExecOverrides,
+
+    pub options: cell_protocol::session::Options,
+
+    #[serde(default)]
+    pub initial_size: Option<cell_protocol::session::Size>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_attempt: Option<AttemptId>,
+
+    pub request_id: RequestId,
+
+    pub action: cell_protocol::copy::Action,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretMetadata {
+    pub name: String,
+
+    pub reference: SecretReference,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryLogin {
+    pub registry: String,
+
+    pub username: String,
+
+    pub secret: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryLogoutRequest {
+    pub registry: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RegistryLogout {
+    pub removed: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Revocation {
+    pub revoked: NodeId,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimRelease {
+    pub expected_attempt: AttemptId,
+}

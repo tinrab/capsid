@@ -26,15 +26,17 @@ pub(crate) mod workspaces;
 
 use std::{
     fs::{self, File},
-    net::{IpAddr, SocketAddr},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     str::FromStr,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use cell_model::{ClusterId, NodeId, RequestId};
-use cell_protocol::read_bounded;
+use cell_model::{
+    ClusterId, NodeId, RequestId,
+    cluster::{Endpoint, Role},
+};
+use cell_protocol::{ContentDigest, read_bounded};
 pub(crate) use control_addresses::protected_addresses;
 pub use controllers::{ControllerStatus, join_controller};
 pub use credential_recovery::{
@@ -51,7 +53,6 @@ pub(crate) use p2p::{
 pub use peer_digest::PeerDigest;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub use sessions::{Availability, Node};
-use sha2::{Digest, Sha256};
 pub use transport::Service;
 
 use crate::{
@@ -65,67 +66,6 @@ const BODY_LIMIT: usize = 32 * 1024;
 const CERT_SECONDS: i64 = 24 * 60 * 60;
 
 const MAX_CREDENTIAL_FILE_BYTES: u64 = 64 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "SocketAddr", into = "SocketAddr")]
-pub struct Endpoint(SocketAddr);
-
-impl TryFrom<SocketAddr> for Endpoint {
-    type Error = Error;
-
-    fn try_from(value: SocketAddr) -> Result<Self, Error> {
-        let private = match value.ip() {
-            IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
-            IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
-        };
-        if !private || value.port() == 0 {
-            return Err(Error::invalid(
-                "cluster endpoint requires an explicit private or loopback IP and nonzero port",
-            ));
-        }
-        Ok(Self(value))
-    }
-}
-
-impl From<Endpoint> for SocketAddr {
-    fn from(value: Endpoint) -> Self {
-        value.0
-    }
-}
-
-impl FromStr for Endpoint {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Error> {
-        value
-            .parse::<SocketAddr>()
-            .map_err(|error| Error::invalid("invalid cluster endpoint").with_source(error))?
-            .try_into()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    Worker,
-
-    Proxy,
-
-    Controller,
-}
-
-impl FromStr for Role {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Error> {
-        match value {
-            "worker" => Ok(Self::Worker),
-            "proxy" => Ok(Self::Proxy),
-            "controller" => Ok(Self::Controller),
-            _ => Err(Error::invalid("role must be worker, proxy, or controller")),
-        }
-    }
-}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -276,6 +216,7 @@ pub(crate) struct Enrollment {
     node: NodeId,
     role: Role,
     token: String,
+    #[serde(with = "cell_protocol::encoding")]
     csr: Vec<u8>,
 }
 
@@ -283,6 +224,7 @@ pub(crate) struct Enrollment {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Renewal {
     request_id: RequestId,
+    #[serde(with = "cell_protocol::encoding")]
     csr: Vec<u8>,
 }
 
@@ -303,7 +245,7 @@ fn now() -> Result<i64> {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    ContentDigest::of(bytes).hex().to_owned()
 }
 
 pub(crate) fn private_read<T: DeserializeOwned>(path: &Path) -> Result<T> {

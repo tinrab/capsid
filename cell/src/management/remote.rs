@@ -1,4 +1,5 @@
 use cell_model::{AttemptId, InstanceId, RequestId, time::UnixMillis};
+use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -137,8 +138,9 @@ pub struct Observation {
 }
 
 pub fn action_digest(action: &cell_protocol::copy::Action) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(action)?)))
+    Ok(ContentDigest::of(&serde_json::to_vec(action)?)
+        .hex()
+        .to_owned())
 }
 
 impl Intent {
@@ -190,7 +192,7 @@ impl Observation {
                     .as_ref()
                     .is_some_and(|s| s.chars().count() > reason::MAX_CHARS)
                     || receipt.as_ref().is_some_and(|r| {
-                        r.request_id != intent.request.to_string()
+                        r.request_id != intent.request
                             || r.entries > cell_files::MAX_ENTRIES
                             || r.bytes > cell_files::MAX_BYTES
                     })

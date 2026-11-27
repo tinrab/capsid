@@ -2,8 +2,9 @@ use std::{num::NonZeroU64, path::Path};
 
 use cell_model::{AttemptId, EgressPolicy, InstanceId, NodeId, ProcessIdentity, time::BootId, time::UnixMillis};
 use serde::{Deserialize, Serialize};
+use cell_model::cluster::WorkerSession;
 
-use super::{registry::Registry, sessions::Session};
+use super::registry::Registry;
 use crate::{
     cluster::PeerDigest,
     egress::grants::{self, Handle, Scope},
@@ -48,7 +49,7 @@ pub(crate) fn require(root: &Path, node: NodeId, policy: EgressPolicy) -> Result
 #[serde(deny_unknown_fields)]
 pub(crate) struct AuthorityRequest {
     pub version: u32,
-    pub session: Session,
+    pub session: WorkerSession,
     pub action: Action,
 }
 

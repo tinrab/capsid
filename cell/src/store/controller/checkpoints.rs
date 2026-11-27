@@ -1,13 +1,8 @@
-use std::str::FromStr;
-
 use cell_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationKind,
+    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationKind,
     OperationState, RequestId, restart::Phase,
 };
-use rusqlite::{
-    Connection, ToSql, params,
-    types::{ToSqlOutput, Value},
-};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -66,22 +61,6 @@ const INSERT_CHECKPOINT: &str =
 
 const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
 
-pub(crate) struct CheckpointId(Uuid);
-
-impl FromStr for CheckpointId {
-    type Err = uuid::Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Uuid::parse_str(value).map(Self)
-    }
-}
-
-impl ToSql for CheckpointId {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        Ok(ToSqlOutput::Owned(Value::Text(self.0.to_string())))
-    }
-}
-
 impl Named for Checkpoint {
     type Id = CheckpointId;
 
@@ -96,7 +75,7 @@ fn find(connection: &Connection, id: Uuid) -> Result<Checkpoint, StoreError> {
     records::find(
         connection,
         Checkpoint::BY_ID,
-        [CheckpointId(id)],
+        [CheckpointId::from_uuid(id)],
         Resource::Checkpoint,
         id,
     )

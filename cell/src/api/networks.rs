@@ -4,10 +4,10 @@ use axum::{
     routing::{get, post},
 };
 use cell_model::IdempotentRequest;
+use cell_model::api::route;
 
 use super::{ApiState, Error, control::networks as control};
 use crate::{
-    client::route,
     error::Result,
     private_network::{ConnectRequest, CreateRequest, Inspection, Network, Route},
 };
@@ -61,9 +61,9 @@ pub(crate) async fn connect(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/private/connect", post(connect))
+        .route(route::PRIVATE_CONNECT, post(connect))
         .route(route::NETWORKS, get(list).post(create))
-        .route("/v1/networks/{target}", get(inspect))
-        .route("/v1/networks/{target}/status", get(status))
-        .route("/v1/networks/{target}/remove", post(remove))
+        .route(route::NETWORK, get(inspect))
+        .route(route::NETWORK_STATUS, get(status))
+        .route(route::NETWORK_REMOVE, post(remove))
 }

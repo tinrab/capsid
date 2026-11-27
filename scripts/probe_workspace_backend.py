@@ -2,6 +2,7 @@
 """Probe shared-workspace prerequisites inside the pinned real-KVM guest."""
 
 import argparse
+import base64
 import json
 import shutil
 import sys
@@ -55,8 +56,8 @@ def main():
         )
         report["probe"] = {
             "outcome": result["outcome"],
-            "stdout": bytes(result["stdout"]).decode(),
-            "stderr": bytes(result["stderr"]).decode(),
+            "stdout": base64.b64decode(result["stdout"]).decode(),
+            "stderr": base64.b64decode(result["stderr"]).decode(),
         }
         output = report["probe"]["stdout"]
         report["filesystems"] = {

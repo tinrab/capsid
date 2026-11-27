@@ -2,6 +2,7 @@
 """Verify application and guest-protocol behavior with real microVMs."""
 
 import argparse
+import base64
 import json
 import os
 import shutil
@@ -39,7 +40,7 @@ class Guest:
         memory_mib=256,
         attempt_id=None,
     ):
-        self.id = attempt_id or uuid.uuid4().hex
+        self.id = attempt_id or str(uuid.uuid4())
         self.unit = "cell-guest-test-" + self.id + ".service"
         self.unjailed = unjailed
         self.confirmed_stopped = False
@@ -310,20 +311,20 @@ def main():
             lambda r: r.get("state", {}).get("kind") == "exited",
         )
         assert result["state"]["outcome"] == {"kind": "code", "value": 7}, result
-        assert bytes(result["state"]["stdout"]) == b"first\n"
-        assert bytes(result["state"]["stderr"]) == b"error\n"
+        assert base64.b64decode(result["state"]["stdout"]) == b"first\n"
+        assert base64.b64decode(result["state"]["stderr"]) == b"error\n"
         assert first.request(action, "retry-exec") == result
         changed = first.request(
             {"kind": "exec", "argv": ["echo", "different"]}, "retry-exec"
         )
         assert changed["kind"] == "error", changed
         once = first.execute(["cat", "/state/events"])
-        assert bytes(once["stdout"]) == b"once\n", once
+        assert base64.b64decode(once["stdout"]) == b"once\n", once
         isolated = second.execute(
             ["/bin/sh", "-c", "test ! -e /state/shared && cat /state/owner"]
         )
         assert isolated["outcome"] == {"kind": "code", "value": 0}, isolated
-        assert bytes(isolated["stdout"]) == b"second\n", isolated
+        assert base64.b64decode(isolated["stdout"]) == b"second\n", isolated
         orphan = first.execute(["/bin/sh", "-c", "sleep 0.05 & exit 0"])
         assert orphan["outcome"] == {"kind": "code", "value": 0}, orphan
         reaped = first.execute(
@@ -335,7 +336,7 @@ def main():
         )
         assert reaped["outcome"] == {"kind": "code", "value": 0}, reaped
         logs = first.request({"kind": "logs", "offset": 0})
-        assert b"CELL_APP_READY" in bytes(logs["bytes"])
+        assert b"CELL_APP_READY" in base64.b64decode(logs["bytes"])
         assert logs["next_offset"] >= logs["offset"]
         # Malformed framing must terminate only that request, not the guest agent.
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:

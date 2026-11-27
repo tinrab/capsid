@@ -24,7 +24,8 @@ impl Fixture {
                 root: PathBuf::from("/unused"),
                 sender,
                 shared: Arc::new(Mutex::new(State {
-                    session: Some(Session {
+                    session: Some(WorkerSession {
+                        cluster: cell_model::ClusterId::new(),
                         node,
                         agent: AgentTag {
                             id: AgentId::new(),

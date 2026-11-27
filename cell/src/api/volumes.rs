@@ -4,12 +4,12 @@ use axum::{
     routing::{get, post},
 };
 use cell_model::IdempotentRequest;
+use cell_model::api::route;
+use cell_model::volume::{CreateRequest, Inspection, Volume};
 
 use super::{ApiState, control::volumes as control};
 use crate::{
-    client::route,
     error::{Error, Result},
-    volume::{CreateRequest, Inspection, Volume},
 };
 
 pub(crate) async fn create(
@@ -47,6 +47,6 @@ pub(crate) async fn remove(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::VOLUMES, get(list).post(create))
-        .route("/v1/volumes/{target}", get(inspect))
-        .route("/v1/volumes/{target}/remove", post(remove))
+        .route(route::VOLUME, get(inspect))
+        .route(route::VOLUME_REMOVE, post(remove))
 }

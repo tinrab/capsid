@@ -1,4 +1,7 @@
-use cell_model::RequestId;
+use cell_model::{
+    RequestId,
+    volume::{CreateRequest, Inspection, Ownership, Volume},
+};
 
 use super::{Owners, Request};
 use crate::{
@@ -6,13 +9,11 @@ use crate::{
     disk::{Disk, DiskLease},
     error::{Error, Result},
     node::Capability,
-    volume::{
-        self, Inspection, MAX_PROVISIONING_JOBS, Ownership, Volume, controller::RESERVATION_MIB,
-    },
+    volume::{self, MAX_PROVISIONING_JOBS, controller::RESERVATION_MIB},
 };
 
 pub(crate) struct Create {
-    pub(crate) request: volume::CreateRequest,
+    pub(crate) request: CreateRequest,
 }
 
 impl Request for Create {

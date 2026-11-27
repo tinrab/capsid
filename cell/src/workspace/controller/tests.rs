@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
 use cell_model::{Instance, InstanceSpec, RequestId, Runtime, VolumeMount};
+use cell_model::volume::{Filesystem, VolumeSpec, VolumeState};
+use cell_model::workspace::{CreateRequest, Quota};
 
 use super::*;
 use crate::{
@@ -8,8 +10,7 @@ use crate::{
     runtime::Channel,
     store::NewInstance,
     testing::{Result, valid_name},
-    volume::{Filesystem, VolumeSpec, VolumeState},
-    workspace::{CreateRequest, Quota, STORAGE_TARGET},
+    workspace::STORAGE_TARGET,
 };
 
 pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
@@ -77,7 +78,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
 
 fn receipt(work: &Work, state: StorageState) -> StorageResult {
     StorageResult::Workspace {
-        workspace: work.workspace.id.to_string(),
+        workspace: work.workspace.id,
         uid: work.workspace.uid,
         quota: work.workspace.quota,
         state,

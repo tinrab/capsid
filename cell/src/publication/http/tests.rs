@@ -29,10 +29,10 @@ impl TestGuest {
         socket.set_read_timeout(Some(Duration::from_secs(3)))?;
         socket.set_write_timeout(Some(Duration::from_secs(3)))?;
         let request = testing::accept_forwarding(&mut socket)?;
-        assert_eq!(request.attempt, attempt.to_string());
+        assert_eq!(request.attempt, attempt);
         cell_protocol::write_frame(
             &mut socket,
-            &cell_protocol::forwarding::Response::new(attempt.to_string(), true),
+            &cell_protocol::forwarding::Response::new(attempt, true),
         )?;
         let (upstream, stream) = UnixStream::pair()?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;

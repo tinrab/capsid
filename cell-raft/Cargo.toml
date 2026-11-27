@@ -9,7 +9,7 @@ license-file.workspace = true
 publish = false
 
 [dependencies]
-base64.workspace = true
+cell-protocol.workspace = true
 openraft = { workspace = true, features = ["serde", "storage-v2"] }
 rusqlite = { workspace = true, features = ["bundled", "session", "backup"] }
 serde.workspace = true

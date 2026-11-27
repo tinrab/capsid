@@ -9,10 +9,10 @@ use axum::{
 };
 use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, time::UnixMillis};
 use serde::Deserialize;
+use cell_model::api::route;
 
 use super::{ApiState, Message, control::egress as control};
 use crate::{
-    client::route,
     egress::{
         access::{Entry, PutRequest, RemoveRequest},
         grants::{
@@ -226,18 +226,18 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::EGRESS, get(list).post(put))
         .route(route::EGRESS_REMOVE, post(remove))
         .route(
-            "/v1/egress/local",
+            route::EGRESS_LOCAL,
             post(local).layer(DefaultBodyLimit::max(8192)),
         )
         .route(
-            "/v1/egress/credential",
+            route::EGRESS_CREDENTIAL,
             post(credential).layer(DefaultBodyLimit::max(8192)),
         )
-        .route("/v1/egress/grants/{id}", get(grant))
-        .route("/v1/instances/{target}/egress", get(status))
-        .route("/v1/egress/grants/{id}/inspection", get(inspection))
-        .route("/v1/egress/grants/{id}/operations", get(operations))
-        .route("/v1/egress/grants/{id}/revoke", post(revoke))
-        .route("/v1/egress/names/{name}", get(inspect))
-        .route("/v1/egress/revisions/{id}/{revision}", get(revision))
+        .route(route::EGRESS_GRANT, get(grant))
+        .route(route::INSTANCE_EGRESS, get(status))
+        .route(route::EGRESS_GRANT_INSPECTION, get(inspection))
+        .route(route::EGRESS_GRANT_OPERATIONS, get(operations))
+        .route(route::EGRESS_GRANT_REVOKE, post(revoke))
+        .route(route::EGRESS_NAME, get(inspect))
+        .route(route::EGRESS_REVISION, get(revision))
 }

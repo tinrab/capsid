@@ -8,9 +8,10 @@ use cell_p2p::{Config, Identity, PeerId};
 use cell_protocol::ErrorReport;
 use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
+use cell_model::cluster::{Endpoint, Role};
 
 use super::{
-    Certificate, Endpoint, Enrollment, Grant, Info, MemberInfo, Renewal, Role, digest,
+    Certificate, Enrollment, Grant, Info, MemberInfo, Renewal, digest,
     p2p::{Network, PeerTraffic},
     pki, present, private_read, transport,
 };
@@ -27,6 +28,7 @@ struct Pending {
     grant: Grant,
     node: NodeId,
     key: String,
+    #[serde(with = "cell_protocol::encoding")]
     csr: Vec<u8>,
 }
 

@@ -7,9 +7,12 @@ use std::{
 };
 
 use cell_guest::{Error, Result, canonical_id, files::write_atomic, read_bounded};
-use cell_protocol::workspace::{
-    Access, GrantSpec, GrantStatus, MAX_GRANTS, MAX_NEW_GRANTS, MAX_SESSIONS, MAX_WORKSPACES,
-    Quota, StorageGrantState, StorageState, is_storage_uid,
+use cell_protocol::{
+    AttemptId, WorkspaceGrantId, WorkspaceId,
+    workspace::{
+        Access, GrantSpec, GrantStatus, MAX_GRANTS, MAX_NEW_GRANTS, MAX_SESSIONS, MAX_WORKSPACES,
+        Quota, StorageGrantState, StorageState, is_storage_uid,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,23 +42,12 @@ pub(crate) struct Session {
 pub(crate) struct Journal {
     version: u32,
     pub(crate) boot: String,
-    pub(crate) workspaces: BTreeMap<String, Workspace>,
-    pub(crate) grants: BTreeMap<String, GrantStatus>,
-    pub(crate) sessions: BTreeMap<String, Session>,
+    pub(crate) workspaces: BTreeMap<WorkspaceId, Workspace>,
+    pub(crate) grants: BTreeMap<WorkspaceGrantId, GrantStatus>,
+    pub(crate) sessions: BTreeMap<WorkspaceGrantId, Session>,
 }
 
 fn authority(spec: &GrantSpec) -> Result<()> {
-    for value in [
-        &spec.id,
-        &spec.workspace,
-        &spec.attachment,
-        &spec.instance,
-        &spec.attempt,
-        &spec.storage_attempt,
-    ] {
-        canonical_id(value)?;
-    }
-
     if spec.generation == 0 {
         return Err(Error::Invalid("grant generation must be positive"));
     }
@@ -105,8 +97,7 @@ impl Journal {
         }
 
         let mut uids = BTreeSet::new();
-        for (id, workspace) in &self.workspaces {
-            canonical_id(id)?;
+        for workspace in self.workspaces.values() {
             workspace.quota.validate()?;
             if !is_storage_uid(workspace.uid) || !uids.insert(workspace.uid) {
                 return Err(Error::Conflict("invalid or reused storage UID"));
@@ -159,10 +150,9 @@ impl Journal {
         write_atomic(File::open(directory)?, JOURNAL_FILE, &bytes, 0o600)
     }
 
-    fn allocation_exists(&self, id: &str, uid: u32, quota: Quota) -> Result<bool> {
-        canonical_id(id)?;
+    fn allocation_exists(&self, id: WorkspaceId, uid: u32, quota: Quota) -> Result<bool> {
         quota.validate()?;
-        if let Some(existing) = self.workspaces.get(id) {
+        if let Some(existing) = self.workspaces.get(&id) {
             return if existing.uid == uid && existing.quota == quota {
                 Ok(true)
             } else {
@@ -184,7 +174,13 @@ impl Journal {
         Ok(false)
     }
 
-    pub(crate) fn create(&mut self, id: &str, uid: u32, quota: Quota, capacity: u64) -> Result<()> {
+    pub(crate) fn create(
+        &mut self,
+        id: WorkspaceId,
+        uid: u32,
+        quota: Quota,
+        capacity: u64,
+    ) -> Result<()> {
         if self.allocation_exists(id, uid, quota)? {
             return Ok(());
         }
@@ -211,7 +207,7 @@ impl Journal {
         }
 
         self.workspaces.insert(
-            id.to_owned(),
+            id,
             Workspace {
                 uid,
                 quota,
@@ -221,7 +217,7 @@ impl Journal {
         Ok(())
     }
 
-    pub(crate) fn grant(&mut self, spec: GrantSpec, storage_attempt: &str) -> Result<()> {
+    pub(crate) fn grant(&mut self, spec: GrantSpec, storage_attempt: AttemptId) -> Result<()> {
         authority(&spec)?;
         if let Some(existing) = self.grants.get(&spec.id) {
             return if existing.spec == spec {
@@ -284,7 +280,7 @@ impl Journal {
         }
 
         self.grants.insert(
-            spec.id.clone(),
+            spec.id,
             GrantStatus {
                 spec,
                 state: StorageGrantState::Active,
@@ -311,7 +307,7 @@ impl Journal {
 
             // A delayed grant delivery must not resurrect authority after its revoke.
             self.grants.insert(
-                spec.id.clone(),
+                spec.id,
                 GrantStatus {
                     spec,
                     state: StorageGrantState::Revoked,
@@ -321,7 +317,7 @@ impl Journal {
         Ok(())
     }
 
-    pub(crate) fn delete(&mut self, id: &str, uid: u32, quota: Quota) -> Result<()> {
+    pub(crate) fn delete(&mut self, id: WorkspaceId, uid: u32, quota: Quota) -> Result<()> {
         let existing = self.allocation_exists(id, uid, quota)?;
         if self
             .grants
@@ -335,7 +331,7 @@ impl Journal {
             // Deletion may reach storage before the original create delivery.
             // Retain its immutable allocation before removing any partial files.
             self.workspaces.insert(
-                id.to_owned(),
+                id,
                 Workspace {
                     uid,
                     quota,
@@ -346,7 +342,7 @@ impl Journal {
 
         let item = self
             .workspaces
-            .get_mut(id)
+            .get_mut(&id)
             .ok_or(Error::NotFound("unknown workspace"))?;
         if item.state != StorageState::Removed {
             item.state = StorageState::Deleting;

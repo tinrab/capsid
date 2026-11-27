@@ -4,10 +4,12 @@ pub mod checkpoint;
 pub mod console;
 pub mod copy;
 mod digest;
+pub mod encoding;
 mod error;
 pub mod forwarding;
 mod frame;
 pub mod guest;
+mod ids;
 pub mod image;
 pub mod network;
 pub mod path;
@@ -25,6 +27,12 @@ use serde::{Deserialize, Serialize};
 
 pub use digest::{ContentDigest, DigestError, Hasher, HashingReader, HashingWriter};
 pub use error::{Error, Result};
+pub use ids::{
+    AgentId, AgentTag, AttemptId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId, InstanceId, JobGroupId,
+    JobRunId, LeaseId, LedgerId, NetworkId, NodeId, OperationId, PoolId, PreparationId, ReplicaId,
+    RequestId, RevisionId, ServiceId, TemplateId, TransferId, VolumeId, WorkloadId,
+    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+};
 pub use frame::{
     FRAME_HEADER_BYTES, FrameDecoder, MAX_FRAME_BYTES, decode_frame, encode_frame, frame_length,
     read_bounded, read_frame, write_frame,
@@ -45,7 +53,7 @@ pub const LOG_RETENTION_BYTES: usize = 64 * 1024;
 pub struct GuestRequest {
     pub version: u32,
 
-    pub attempt_id: String,
+    pub attempt_id: AttemptId,
 
     pub request_id: String,
 
@@ -78,11 +86,11 @@ pub enum GuestAction {
     },
 
     WorkspaceMountStatus {
-        grant: String,
+        grant: WorkspaceGrantId,
     },
 
     WorkspaceUnmount {
-        grant: String,
+        grant: WorkspaceGrantId,
 
         force: bool,
     },
@@ -174,8 +182,10 @@ pub enum ExecState {
     Exited {
         outcome: ExitOutcome,
 
+        #[serde(with = "encoding")]
         stdout: Vec<u8>,
 
+        #[serde(with = "encoding")]
         stderr: Vec<u8>,
 
         truncated: bool,
@@ -188,7 +198,7 @@ pub enum ExecState {
 pub struct GuestResponse {
     pub version: u32,
 
-    pub attempt_id: String,
+    pub attempt_id: AttemptId,
 
     pub result: GuestResult,
 }
@@ -235,6 +245,7 @@ pub enum GuestResult {
 
         truncated: bool,
 
+        #[serde(with = "encoding")]
         bytes: Vec<u8>,
     },
 

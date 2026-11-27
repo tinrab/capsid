@@ -7,8 +7,8 @@ use tokio::{
     net::UnixStream,
 };
 use tokio_util::sync::CancellationToken;
+use cell_model::cluster::Endpoint;
 
-use super::Endpoint;
 use crate::{error::Result, host};
 
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(3);

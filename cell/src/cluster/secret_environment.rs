@@ -9,8 +9,8 @@ use std::{
 use cell_model::{AttemptId, Instance, InstanceId};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
+use cell_model::cluster::WorkerSession;
 
-use super::sessions::Session;
 use crate::{
     cluster::transport::Route,
     error::{Error, Result},
@@ -29,14 +29,14 @@ const DELIVERY_GRACE: Duration = Duration::from_millis(250);
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SecretEnvironmentRequest {
-    pub session: Session,
+    pub session: WorkerSession,
     pub instance: InstanceId,
     pub attempt: AttemptId,
     pub command: NonZeroU64,
 }
 
 struct State {
-    session: Option<Session>,
+    session: Option<WorkerSession>,
     next_request: Instant,
     error: Option<String>,
     delivery: Option<Delivery>,
@@ -44,7 +44,7 @@ struct State {
 
 struct Delivery {
     instance: Instance,
-    session: Session,
+    session: WorkerSession,
     deadline: Instant,
     reply: tokio::sync::oneshot::Receiver<Result<LaunchEnvironment>>,
     task: tokio::task::JoinHandle<()>,
@@ -79,7 +79,7 @@ impl Source {
         })
     }
 
-    pub(crate) fn update(&self, session: Option<Session>) {
+    pub(crate) fn update(&self, session: Option<WorkerSession>) {
         {
             let mut state = host::lock(&self.state);
             if state.session != session
@@ -174,7 +174,7 @@ impl Source {
 
     async fn fetch_current(
         &self,
-        session: Session,
+        session: WorkerSession,
         instance: &Instance,
     ) -> Result<LaunchEnvironment> {
         if instance.worker != Some(session.node) {

@@ -1,16 +1,12 @@
-use cell_model::{
-    AttemptId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
-};
+use cell_model::{AttemptId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId};
 use rusqlite::{Connection, params};
+use cell_model::workspace::{Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace};
 
 use super::{
     ControllerStore, StoreError, accepts_attachment, attachment, attachments, find, find_instance,
     records, save, save_attachment,
 };
-use crate::{
-    reason,
-    workspace::{Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
-};
+use crate::{reason};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GrantReport {

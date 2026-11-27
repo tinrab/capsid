@@ -1,11 +1,14 @@
 use std::{num::NonZeroU16, time::Duration};
 
-use cell_model::{InstanceId, NodeId};
+use cell_model::{
+    InstanceId, NodeId,
+    api::{CopyRequest, route},
+};
 use http_body_util::Full;
 use hyper::{Method, Request, StatusCode, body::Bytes, header::HOST};
 use tokio::io::AsyncReadExt as _;
 
-use super::{Attachment, Client, PEER_DATA_UPGRADE, exchange};
+use super::{Client, PEER_DATA_UPGRADE, exchange};
 use crate::{
     cluster::{
         attachments::{
@@ -17,7 +20,7 @@ use crate::{
     },
     error::{Error, Result},
     host,
-    net::{read_frame, write_frame},
+    net::{Attachment, read_frame, write_frame},
     node::NodeAddress,
 };
 
@@ -96,7 +99,7 @@ pub(crate) enum Copy {
 pub(crate) async fn copy(
     client: &Client,
     bytes: &[u8],
-    expected: &crate::api::CopyRequest,
+    expected: &CopyRequest,
 ) -> Result<Copy> {
     let delegation: Delegation = serde_json::from_slice(bytes)?;
     let (request_id, action) = match &delegation.ticket.operation {
@@ -105,7 +108,7 @@ pub(crate) async fn copy(
         }
         _ => return Err(incompatible("copy")),
     };
-    if *request_id != expected.request_id.to_string()
+    if *request_id != expected.request_id
         || serde_json::to_vec(action)? != serde_json::to_vec(&expected.action)?
     {
         return Err(Error::denied(
@@ -118,14 +121,14 @@ pub(crate) async fn copy(
     match read_frame(&mut stream).await? {
         Response::Ready => Ok(Copy::Stream(Box::new(stream))),
         Response::Complete { receipt } => {
-            if receipt.request_id != expected.request_id.to_string() {
+            if receipt.request_id != expected.request_id {
                 return Err(Error::conflict("remote copy receipt identity mismatch"));
             }
 
             write_frame(
                 &mut stream,
                 &Ack {
-                    request_id: receipt.request_id.clone(),
+                    request_id: receipt.request_id,
                 },
             )
             .await?;
@@ -171,7 +174,7 @@ async fn peer_data(client: &Client, proxy: NodeId, peer: cell_p2p::PeerId) -> Re
         exchange::upgrade_request(
             Request::builder()
                 .method(Method::GET)
-                .uri(format!("/v1/peer-data/{proxy}/{peer}"))
+                .uri(route::peer_data(proxy, peer))
                 .header(HOST, "cell"),
             PEER_DATA_UPGRADE,
         ),

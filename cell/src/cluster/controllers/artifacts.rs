@@ -16,7 +16,7 @@ use crate::{
     diagnostic,
     error::{Error, Result},
     host::StateLayout,
-    image::{checksum, import_manifest, transfer_objects, valid_content_id},
+    image::{file_digest, import_manifest, transfer_objects, valid_content_id},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::{ReplicatedConnection, referenced_images},
 };
@@ -178,7 +178,7 @@ async fn fetch(
         let cached = tokio::task::block_in_place(|| -> Result<bool> {
             Ok(existing.is_file()
                 && existing.metadata()?.len() == object.bytes
-                && checksum(&existing)? == object.digest.hex())
+                && file_digest(&existing)? == object.digest)
         })?;
         if cached {
             continue;

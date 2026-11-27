@@ -22,16 +22,16 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let local = store.create_volume(
         RequestId::new(),
-        crate::volume::VolumeSpec {
+        cell_model::volume::VolumeSpec {
             runtime: Default::default(),
-            filesystem: crate::volume::Filesystem::Ext4,
+            filesystem: cell_model::volume::Filesystem::Ext4,
             name: valid_name("local"),
             size_mib: 32,
             uid: 0,
             gid: 0,
         },
     )?;
-    store.observe_volume(local.id, crate::volume::VolumeState::Ready)?;
+    store.observe_volume(local.id, cell_model::volume::VolumeState::Ready)?;
     let mut definition = spec()?;
     definition.template.placement = Placement::Cluster {
         labels: Default::default(),
@@ -48,13 +48,13 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
     assert!(store.list_workloads()?.is_empty());
     let remote = store.create_volume_on(
         RequestId::new(),
-        crate::volume::VolumeSpec {
+        cell_model::volume::VolumeSpec {
             name: valid_name("remote"),
             ..local.spec
         },
         Some(NodeId::new()),
     )?;
-    store.observe_volume(remote.id, crate::volume::VolumeState::Ready)?;
+    store.observe_volume(remote.id, cell_model::volume::VolumeState::Ready)?;
     definition.template.launch.mounts[0].volume = remote.id.to_string();
     definition.template.placement = Placement::Local;
     assert!(matches!(

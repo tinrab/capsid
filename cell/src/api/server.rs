@@ -19,14 +19,14 @@ use axum::{
 use rustix::fs::{FileTypeExt, MetadataExt};
 use serde::Serialize;
 use tokio::{signal::unix::SignalKind, sync::Semaphore};
+use cell_model::api::{FOLLOWER_HEADER, VERSION_HEADER};
 
 use super::{
     ApiState, DaemonOptions, ExecutionHandle, Message, PeerSocket, UPLOAD_CONCURRENCY,
-    VERSION_HEADER, actor::Actor, cache, checkpoints, cluster, egress, groups, images, instances,
+    actor::Actor, cache, checkpoints, cluster, egress, groups, images, instances,
     ledgers, networks, pools, registry_logins, secrets, templates, volumes, workloads, workspaces,
 };
 use crate::{
-    api::FOLLOWER_HEADER,
     autoscale,
     cluster::Service,
     error::{Error, Result},

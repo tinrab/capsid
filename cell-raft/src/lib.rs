@@ -5,7 +5,6 @@
 
 mod command;
 mod database;
-mod encoding;
 mod error;
 mod log;
 mod network;

@@ -4,7 +4,8 @@ use std::{
 };
 
 use cell_protocol::{
-    ContentDigest, HashingReader, HashingWriter, VERSION, read_frame, truncate, write_frame,
+    ContentDigest, HashingReader, HashingWriter, VERSION, encoding, read_frame, truncate,
+    write_frame,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +27,7 @@ enum Packet {
     Header {
         version: u32,
 
+        #[serde(with = "encoding")]
         name: Vec<u8>,
 
         contents: bool,
@@ -42,6 +44,7 @@ enum Packet {
     Data {
         index: usize,
 
+        #[serde(with = "encoding")]
         bytes: Vec<u8>,
     },
 

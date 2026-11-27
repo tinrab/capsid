@@ -5,13 +5,14 @@ use std::{
 };
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
     template::{CreateRequest, Inspection, State},
 };
 use cell_model::{Category, IdempotentRequest};
 use cell_protocol::ErrorReport;
 use clap::Subcommand;
+use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -81,7 +82,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         }
         Command::Inspect(args) => {
             let value: Inspection = client
-                .get(&route::select(route::TEMPLATES, &args.target)?)
+                .get(&route::template(route::selector(&args.target)?))
                 .await?;
             output::print_json(&value)?;
         }
@@ -89,7 +90,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             let request = IdempotentRequest {
                 request_id: request.announce("template removal", json),
             };
-            let path = format!("{}/remove", route::select(route::TEMPLATES, &target)?);
+            let path = route::template_remove(route::selector(&target)?);
             let inspection: Inspection = client.post(&path, &request).await?;
             show(&inspection, json)?;
         }
@@ -108,7 +109,7 @@ async fn capture(client: &Client, request: &CreateRequest) -> Result<Inspection>
             let inspection: Inspection = match &accepted {
                 Some(inspection) => {
                     client
-                        .get(&route::item(route::TEMPLATES, inspection.record.id))
+                        .get(&route::template(inspection.record.id))
                         .await?
                 }
                 None => match client.post(route::TEMPLATES, request).await {

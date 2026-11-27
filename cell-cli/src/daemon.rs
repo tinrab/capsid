@@ -7,7 +7,7 @@ use std::{
 
 use cell::{
     api,
-    cluster::{Endpoint, connectivity::Connectivity},
+    cluster::connectivity::Connectivity,
     error::{Error, Result},
     netns::{DEFAULT_DNS_UPSTREAM, NetworkOptions},
     preparation::BuilderConcurrency,
@@ -17,6 +17,7 @@ use cell::{
 };
 use cell_model::Isolation;
 use clap::Args;
+use cell_model::cluster::{Endpoint, Labels};
 
 use crate::{
     context,
@@ -179,6 +180,7 @@ pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
             return Err(Error::invalid(format!("duplicate worker label: {key}")));
         }
     }
+    let labels = Labels::try_from(labels)?;
 
     let connectivity = match args.ingress_endpoint {
         Some(endpoint) => Connectivity::Direct(endpoint),
@@ -202,6 +204,6 @@ fn label(assignment: &str) -> Result<(String, String)> {
     let (key, value) = assignment
         .split_once('=')
         .ok_or_else(|| Error::invalid("expected KEY=VALUE"))?;
-    cell::node::validate_labels(&BTreeMap::from([(key.to_owned(), value.to_owned())]))?;
+    Labels::try_from(BTreeMap::from([(key.to_owned(), value.to_owned())]))?;
     Ok((key.to_owned(), value.to_owned()))
 }

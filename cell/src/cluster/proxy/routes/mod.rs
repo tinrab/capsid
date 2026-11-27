@@ -5,10 +5,11 @@ use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 use cell_model::{AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use cell_model::cluster::{Endpoint, Role};
 
 use crate::{
     cluster::{
-        Certificate, Endpoint, Identity, PeerDigest, Role, digest,
+        Certificate, Identity, PeerDigest, digest,
         ingress::{self, Configuration},
         now, present, private_read, registry,
         registry::{Registry, controllers},

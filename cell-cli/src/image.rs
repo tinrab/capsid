@@ -1,7 +1,7 @@
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
     preparation::{
         Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, PreparationState,
@@ -10,7 +10,7 @@ use cell::{
     pull::{PullOperation, PullRequest, PullState},
     storage::CacheUsage,
 };
-use cell_model::{Category, RequestId, Runtime};
+use cell_model::{Category, IMAGE_ALIAS, RequestId, Runtime, api::route};
 use cell_registry::RegistryReference;
 use clap::{Args, Subcommand};
 
@@ -93,7 +93,7 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
         runtime: args.runtime,
     };
     let first = client.post(route::IMAGE_PULLS, &request).await?;
-    let path = route::item(route::IMAGE_PULLS, request.request_id);
+    let path = route::image_pull(request.request_id);
     let mut observed = wait::Observed::new(client, path, first);
     let mut previous = String::new();
     let operation = wait::until(
@@ -127,7 +127,7 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
         .preparation
         .ok_or_else(|| Error::internal("completed pull is missing its preparation"))?;
     let preparation: Preparation = client
-        .get(&route::item(route::IMAGE_PREPARATIONS, id))
+        .get(&route::image_preparation(id))
         .await?;
     if preparation.availability == Availability::Evicted {
         return Err(Error::conflict(
@@ -202,7 +202,7 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
             })?;
         }
         ImageCommand::Inspect { name } => {
-            let image: ImageInspection = client.get(&route::image(&name)?).await?;
+            let image: ImageInspection = client.get(&image_route(&name)?).await?;
             output::print_json(&image)?;
         }
         ImageCommand::Usage => {
@@ -246,7 +246,7 @@ async fn wait_prune(
     operation: PruneOperation,
     request: RequestId,
 ) -> Result<PruneOperation> {
-    let path = route::item(route::CACHE_PRUNES, request);
+    let path = route::cache_prune(request);
     let mut observed = wait::Observed::new(client, path, operation);
     wait::until(
         PRUNE_TIMEOUT,
@@ -275,7 +275,7 @@ fn preparation_name(state: &PreparationState) -> &'static str {
 
 async fn wait_preparation(client: &Client, preparation: Preparation) -> Result<Preparation> {
     let id = preparation.id;
-    let path = route::item(route::IMAGE_PREPARATIONS, id);
+    let path = route::image_preparation(id);
     let mut observed = wait::Observed::new(client, path, preparation);
     let mut previous = String::new();
     wait::until(
@@ -309,4 +309,15 @@ async fn wait_preparation(client: &Client, preparation: Preparation) -> Result<P
         || format!("preparation {id} is still pending; inspect the image before retrying"),
     )
     .await
+}
+
+fn image_route(name: &str) -> Result<String> {
+    if IMAGE_ALIAS.validate(name).is_ok() {
+        return Ok(route::image(name));
+    }
+
+    let reference = name
+        .parse::<RegistryReference>()
+        .map_err(|error| Error::invalid("invalid image name or reference").with_source(error))?;
+    Ok(route::image(reference))
 }

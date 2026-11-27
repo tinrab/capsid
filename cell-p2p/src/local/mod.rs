@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use cell_protocol::ErrorReport;
+use cell_protocol::{ErrorReport, encoding};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
@@ -56,6 +56,7 @@ pub enum LocalRequest {
 
         protocol: String,
 
+        #[serde(with = "encoding")]
         bytes: Vec<u8>,
     },
 
@@ -68,6 +69,7 @@ pub enum LocalRequest {
     Publish {
         topic: String,
 
+        #[serde(with = "encoding")]
         bytes: Vec<u8>,
     },
 
@@ -85,7 +87,10 @@ pub enum LocalRequest {
 pub enum LocalReply {
     Inspected(Inspection),
 
-    Response { bytes: Vec<u8> },
+    Response {
+        #[serde(with = "encoding")]
+        bytes: Vec<u8>,
+    },
 
     Opened,
 

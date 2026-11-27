@@ -7,7 +7,7 @@ use std::{
 };
 
 use cell_protocol::{
-    GuestAction, GuestResult,
+    CheckpointId, GuestAction, GuestResult,
     checkpoint::{Action, Phase},
 };
 
@@ -140,16 +140,11 @@ fn create_stage(config: &SupervisorConfig, vm: &Path) -> Result<PathBuf> {
 }
 
 fn quiesce(config: &SupervisorConfig, vm: &Path, intent: &CaptureIntent) -> Result<()> {
-    let status = guest(
-        config,
-        vm,
-        Action::Prepare {
-            checkpoint: intent.id.to_string(),
-        },
-    )?;
+    let checkpoint = CheckpointId::from_uuid(intent.id);
+    let status = guest(config, vm, Action::Prepare { checkpoint })?;
     if status.phase != Phase::Quiesced
-        || status.checkpoint != intent.id.to_string()
-        || status.source_attempt != config.attempt.to_string()
+        || status.checkpoint != checkpoint
+        || status.source_attempt != config.attempt
     {
         return Err(Error::invalid(
             "guest did not confirm this checkpoint barrier",
@@ -244,7 +239,7 @@ pub(crate) fn guest(
     )? {
         GuestResult::Checkpoint { status }
             if status.version == cell_protocol::VERSION
-                && status.attempt == config.attempt.to_string() =>
+                && status.attempt == config.attempt =>
         {
             Ok(status)
         }
@@ -272,7 +267,7 @@ pub(crate) fn cancel_capture(
         config,
         vm,
         Action::Cancel {
-            checkpoint: intent.id.to_string(),
+            checkpoint: CheckpointId::from_uuid(intent.id),
         },
     )?;
     if status.phase != Phase::Running {

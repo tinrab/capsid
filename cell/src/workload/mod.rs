@@ -6,18 +6,17 @@ use std::collections::BTreeMap;
 use cell_model::{
     AttemptId, Instance, InstanceId, InstanceSpec, JobRunId, Launch, ProcessIdentity, ReplicaId,
     RequestId, RevisionId, RunSpec, Source, TemplateId, VolumeMount, WorkloadId, WorkspaceMount,
-    is_default, one, time::BootTime,
+    cluster::Labels, is_default, one, time::BootTime,
     Name,
 };
 pub use http::{Http, HttpInspection};
 use serde::{Deserialize, Serialize};
+use cell_model::failure::Retirement;
+use cell_model::job::{Run, Settings};
 
 use crate::{
     drain::Migration,
     error::{Error, Result},
-    failure::Retirement,
-    job::{Run, Settings},
-    node,
     runs::{RunSource, RunStage},
     store::StoreError,
 };
@@ -270,10 +269,6 @@ impl Template {
             }
         }
 
-        if let Placement::Cluster { labels } = &self.placement {
-            node::validate_labels(labels)?;
-        }
-
         match self.kind {
             Kind::Service if self.job.is_some() => {
                 return Err(Error::invalid("job settings require kind = 'job'"));
@@ -330,7 +325,7 @@ pub enum Placement {
 
     Cluster {
         #[serde(default)]
-        labels: BTreeMap<String, String>,
+        labels: Labels,
     },
 }
 
@@ -668,7 +663,7 @@ mod tests {
         }))?;
         spec.validate()?;
         spec.template.placement = Placement::Cluster {
-            labels: BTreeMap::new(),
+            labels: Labels::default(),
         };
         assert!(spec.validate().is_err());
         Ok(())

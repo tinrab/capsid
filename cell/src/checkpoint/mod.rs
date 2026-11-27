@@ -13,8 +13,8 @@ use std::{
 
 pub(crate) use capture::{cancel_capture, capture};
 use cell_model::{AttemptId, InstanceId, InstanceSpec, Operation, RequestId};
+use cell_protocol::{ContentDigest, Hasher};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::{
@@ -45,7 +45,7 @@ pub(crate) struct CaptureFailure {
 pub struct Artifact {
     pub size_bytes: u64,
 
-    pub sha256: String,
+    pub digest: ContentDigest,
 }
 
 impl Artifact {
@@ -55,7 +55,7 @@ impl Artifact {
 
     fn inspect_file(mut file: File) -> Result<Self> {
         let size_bytes = file.metadata()?.len();
-        let mut digest = Sha256::new();
+        let mut hasher = Hasher::default();
         let mut buffer = [0; 64 * 1024];
         let mut read = 0;
         loop {
@@ -69,7 +69,7 @@ impl Artifact {
                 return Err(Error::invalid("checkpoint file grew during verification"));
             }
 
-            digest.update(&buffer[..count]);
+            hasher.update(&buffer[..count]);
         }
 
         if read != size_bytes {
@@ -79,20 +79,20 @@ impl Artifact {
         }
         Ok(Self {
             size_bytes,
-            sha256: format!("{:x}", digest.finalize()),
+            digest: hasher.digest(),
         })
     }
 
     pub(crate) fn verify(&self, path: &Path) -> Result<()> {
         let file = open_file(path)?;
-        if file.metadata()?.len() != self.size_bytes || self.sha256.len() != 64 {
+        if file.metadata()?.len() != self.size_bytes {
             return Err(Error::invalid(
                 "checkpoint file digest or size does not match",
             ));
         }
 
         let actual = Self::inspect_file(file)?;
-        if actual.size_bytes != self.size_bytes || actual.sha256 != self.sha256 {
+        if actual.size_bytes != self.size_bytes || actual.digest != self.digest {
             return Err(Error::invalid(
                 "checkpoint file digest or size does not match",
             ));
@@ -121,7 +121,7 @@ pub struct Compatibility {
 
     pub kernel: String,
 
-    pub cpu_sha256: String,
+    pub cpu_digest: ContentDigest,
 
     pub firecracker: Artifact,
 }
@@ -257,7 +257,7 @@ pub(crate) fn compatibility(firecracker: &Path) -> Result<Compatibility> {
         kernel: fs::read_to_string("/proc/sys/kernel/osrelease")?
             .trim()
             .into(),
-        cpu_sha256: format!("{:x}", Sha256::digest(cpu.as_bytes())),
+        cpu_digest: ContentDigest::of(cpu.as_bytes()),
         firecracker: Artifact::inspect(firecracker)?,
     })
 }

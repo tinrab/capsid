@@ -1,15 +1,13 @@
 use cell_model::{DesiredState, Instance, JobRunId, ObservedState, time::BootTime};
 use rusqlite::{Transaction, params};
+use cell_model::job::{Run, State as JobState};
 
 use super::{
     ControllerStore, Membership, StoreError, members, membership, next_order, ordinal, records,
     save, workloads,
 };
 use crate::{
-    job::{
-        Run, State as JobState,
-        group::{self, Group, State},
-    },
+    job::group::{self, Group, State},
     store::controller::jobs,
     workload::{Lifecycle, State as ReplicaState},
 };

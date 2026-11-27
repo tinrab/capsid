@@ -5,9 +5,10 @@ use axum::{
     response::Response,
 };
 use hyper_util::rt::TokioIo;
+use cell_model::api::TCP_PROTOCOL;
 
 use super::{
-    ApiState, TCP_PROTOCOL, attachments,
+    ApiState, attachments,
     control::instances::{TcpAttach, TcpTarget},
     switching_protocols,
 };

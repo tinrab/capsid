@@ -17,11 +17,12 @@ use rcgen::KeyPair;
 use rustls::pki_types::ServerName;
 use serde::Serialize;
 use tokio_rustls::TlsConnector;
+use cell_model::cluster::Role;
 
 use super::{BODY_LIMIT, controller_address, peer_info};
 use crate::{
     cluster::{
-        Identity, Role, now, pki, private_read,
+        Identity, now, pki, private_read,
         transport::{self, HttpError, Route, Traffic},
     },
     error::{Error, Result},

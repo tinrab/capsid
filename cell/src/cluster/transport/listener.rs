@@ -25,7 +25,6 @@ use tokio_util::sync::CancellationToken;
 use super::{Context, HttpError, Operations, control, routes::handle};
 use crate::{
     api::ExecutionHandle,
-    client::Stream,
     cluster::{
         ControlTransport, Identity, PeerDigest,
         attachments::Broker,
@@ -38,6 +37,7 @@ use crate::{
     diagnostic,
     error::{self, Error, Result},
     host::{ServiceTask, StateLayout},
+    net::Stream,
     netns::protection,
     reason,
     store::{Leadership, ReplicatedConnection},

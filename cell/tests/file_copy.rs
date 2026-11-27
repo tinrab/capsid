@@ -5,13 +5,14 @@ use std::{
     thread,
 };
 
-use cell::{api::CopyRequest, client::Client, error::Result};
+use cell::{client::Client, error::Result};
 use cell_files::{Root, Snapshot};
 use cell_model::RequestId;
 use cell_protocol::{
     copy::{Ack, Action, Receipt, Response},
     read_frame, write_frame,
 };
+use cell_model::api::{CopyRequest, route};
 
 #[tokio::test]
 async fn test_a_peer_cannot_substitute_a_source_basename_to_overwrite_another_host_file()
@@ -44,7 +45,7 @@ async fn test_a_peer_cannot_substitute_a_source_basename_to_overwrite_another_ho
     });
     let result = Client::new(socket)
         .copy_out(
-            "/v1/instances/test/files",
+            &route::instance_files("test"),
             RequestId::new(),
             None,
             b"/expected".to_vec(),
@@ -90,7 +91,7 @@ async fn test_upload_sender_runs_outside_runtime_threads_and_receives_a_confirme
     });
     let receipt = Client::new(socket)
         .copy_into(
-            "/v1/instances/test/files",
+            &route::instance_files("test"),
             RequestId::new(),
             None,
             &source,
@@ -139,7 +140,7 @@ async fn test_receiver_rejection_cancels_a_backpressured_upload_without_hiding_i
     });
     let result = Client::new(socket)
         .copy_into(
-            "/v1/instances/test/files",
+            &route::instance_files("test"),
             RequestId::new(),
             None,
             &source,

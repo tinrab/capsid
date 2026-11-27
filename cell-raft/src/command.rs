@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 pub struct Command {
     pub database: String,
 
-    #[serde(with = "crate::encoding")]
+    #[serde(with = "cell_protocol::encoding")]
     pub changeset: Vec<u8>,
 }
 

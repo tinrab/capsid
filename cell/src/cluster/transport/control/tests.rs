@@ -9,11 +9,12 @@ use tokio::{
     sync::oneshot,
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
+use cell_model::cluster::Role;
 
 use super::{Peer, bridge, serve};
 use crate::{
     cluster::{
-        self, Role, now,
+        self, now,
         peers::BindRequest,
         pki::{self, Credentials},
         registry::Registry,

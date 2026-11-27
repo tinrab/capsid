@@ -5,7 +5,7 @@ use std::{
 
 use cell_guest::{Error, Result};
 use cell_protocol::{
-    ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, VERSION, path,
+    ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId, path,
     session::{self, Options, Size},
     volume,
     workspace::{self, Mount},
@@ -54,22 +54,26 @@ impl Agent {
         }
 
         let identity = self.root.resolve(&binding.user)?;
-        let attempt = self.attempt.clone();
-        let status = self.mounts_mut()?.mount(binding, &attempt, &identity)?;
+        let attempt = self.attempt;
+        let status = self.mounts_mut()?.mount(binding, attempt, &identity)?;
         Ok(GuestResult::WorkspaceMount {
             version: VERSION,
             status,
         })
     }
 
-    pub(crate) fn workspace_status(&self, grant: &str) -> Result<GuestResult> {
+    pub(crate) fn workspace_status(&self, grant: WorkspaceGrantId) -> Result<GuestResult> {
         Ok(GuestResult::WorkspaceMount {
             version: VERSION,
             status: self.mounts()?.status(grant)?,
         })
     }
 
-    pub(crate) fn unmount_workspace(&mut self, grant: &str, force: bool) -> Result<GuestResult> {
+    pub(crate) fn unmount_workspace(
+        &mut self,
+        grant: WorkspaceGrantId,
+        force: bool,
+    ) -> Result<GuestResult> {
         Ok(GuestResult::WorkspaceMount {
             version: VERSION,
             status: self.mounts_mut()?.unmount(grant, force)?,

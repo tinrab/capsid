@@ -10,6 +10,7 @@ use std::{
 use cell_guest::{Error, Result};
 use cell_protocol::{
     VERSION,
+    WorkspaceGrantId,
     workspace::{Access, DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState},
     write_frame,
 };
@@ -126,7 +127,10 @@ impl Service {
             .workspaces
             .get(&grant.spec.workspace)
             .ok_or(Error::NotFound("data grant lacks workspace"))?;
-        let root = self.root.join("workspaces").join(&grant.spec.workspace);
+        let root = self
+            .root
+            .join("workspaces")
+            .join(grant.spec.workspace.to_string());
         let output = OwnedFd::from(stream.socket().try_clone()?);
         let role = match grant.spec.access {
             Access::ReadOnly => Role::Reader,
@@ -143,12 +147,12 @@ impl Service {
             .stderr(Stdio::inherit())
             .spawn()?;
         let pid = child.id();
-        self.children.insert(request.grant.clone(), child);
+        self.children.insert(request.grant, child);
         let result = (|| {
             let ticks =
                 start_ticks(pid)?.ok_or(Error::Conflict("session exited before authorization"))?;
             self.journal.sessions.insert(
-                request.grant.clone(),
+                request.grant,
                 Session {
                     pid,
                     start_ticks: ticks,
@@ -160,7 +164,7 @@ impl Service {
             write_frame(
                 stream,
                 &DataResponse::Connected {
-                    grant: request.grant.clone(),
+                    grant: request.grant,
                 },
             )?;
             // The child shares this socket; its SFTP stream must not inherit
@@ -178,7 +182,7 @@ impl Service {
             Ok(gate.write_all(&[SESSION_GATE])?)
         })();
         if result.is_err() {
-            self.stop_sessions(Some(&request.grant))?;
+            self.stop_sessions(Some(request.grant))?;
             self.persist()?;
         }
         result
@@ -188,7 +192,7 @@ impl Service {
         let mut ended = Vec::new();
         for (id, child) in &mut self.children {
             if child.try_wait()?.is_some() {
-                ended.push(id.clone());
+                ended.push(*id);
             }
         }
 
@@ -203,12 +207,12 @@ impl Service {
         self.persist()
     }
 
-    pub(crate) fn stop_sessions(&mut self, grant: Option<&str>) -> Result<()> {
+    pub(crate) fn stop_sessions(&mut self, grant: Option<WorkspaceGrantId>) -> Result<()> {
         let ids: Vec<_> = self
             .children
             .keys()
-            .filter(|id| grant.is_none_or(|grant| id.as_str() == grant))
-            .cloned()
+            .filter(|id| grant.is_none_or(|grant| **id == grant))
+            .copied()
             .collect();
         // Signal all selected processes first; the deadline is shared, not per child.
         for id in &ids {

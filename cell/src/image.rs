@@ -5,12 +5,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use cell_model::{
-    Category, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings,
-};
+use cell_model::{Category, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings};
 use cell_protocol::{ContentDigest, DigestError};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     error::{Error, Result, io_category},
@@ -526,7 +523,7 @@ pub fn valid_content_id(value: &str) -> bool {
 }
 
 pub fn content_id(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    ContentDigest::of(bytes).hex().to_owned()
 }
 
 pub(crate) fn transfer_objects(
@@ -736,7 +733,7 @@ fn verify_artifact(root: &Path, artifact: Artifact) -> Result<VerifiedArtifact, 
         ));
     }
 
-    let actual = checksum(&path)?;
+    let actual = file_digest(&path)?.hex().to_owned();
     if actual != artifact.sha256.to_ascii_lowercase() {
         return Err(ImageError::Invalid(format!(
             "{}: checksum mismatch",
@@ -750,25 +747,13 @@ fn verify_artifact(root: &Path, artifact: Artifact) -> Result<VerifiedArtifact, 
     })
 }
 
-pub fn checksum(path: &Path) -> Result<String, ImageError> {
-    let result = (|| -> io::Result<String> {
-        let mut input = File::open(path)?;
-        let mut hash = Sha256::new();
-        let mut buffer = [0; 64 * 1024];
-        loop {
-            let count = input.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-
-            hash.update(&buffer[..count]);
-        }
-        Ok(format!("{:x}", hash.finalize()))
-    })();
-    result.map_err(|source| ImageError::Io {
-        path: path.to_owned(),
-        source,
-    })
+pub fn file_digest(path: &Path) -> Result<ContentDigest, ImageError> {
+    File::open(path)
+        .and_then(ContentDigest::read)
+        .map_err(|source| ImageError::Io {
+            path: path.to_owned(),
+            source,
+        })
 }
 
 #[cfg(test)]
@@ -779,7 +764,7 @@ mod tests {
     fn fixture(root: &Path) -> Result<PathBuf> {
         let path = root.join("data");
         fs::write(&path, b"trusted test fixture")?;
-        let sha256 = checksum(&path)?;
+        let sha256 = file_digest(&path)?.hex().to_owned();
         let artifact = || Artifact {
             path: "data".into(),
             sha256: sha256.clone(),

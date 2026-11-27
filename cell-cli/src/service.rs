@@ -8,7 +8,7 @@ use std::{
 
 use cell::{
     api::Health,
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
     preparation,
     runtime::RuntimeMode,
@@ -17,6 +17,7 @@ use cell::{
 use cell_protocol::ErrorReport;
 use clap::Args;
 use serde::Deserialize;
+use cell_model::api::route;
 
 use crate::{
     context,

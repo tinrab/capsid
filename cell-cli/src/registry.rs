@@ -1,12 +1,11 @@
 use std::{io::Write, process::ExitCode};
 
 use cell::{
-    api::{RegistryLogout, RegistryLogoutRequest},
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
-    store::RegistryLogin,
 };
 use clap::Subcommand;
+use cell_model::api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route};
 
 use crate::output;
 

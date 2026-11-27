@@ -183,7 +183,7 @@ impl fmt::Display for Exit {
 
 pub(crate) fn boot_config(launch: &LaunchSpec<'_>, platform: Platform) -> Result<BootConfig> {
     let boot = BootConfig {
-        attempt: launch.attempt.to_string(),
+        attempt: launch.attempt,
         platform,
         purpose: match launch.purpose {
             Purpose::Application => boot::Purpose::Application,

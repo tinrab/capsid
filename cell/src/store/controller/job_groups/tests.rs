@@ -109,8 +109,8 @@ fn test_release_requires_fresh_termination_evidence() -> Result {
     let stale = observations(&store, true)?;
     let first = &stale[0];
     let mut finished = first.run.clone();
-    finished.state = crate::job::State::Finished {
-        result: crate::job::Outcome::Failed {
+    finished.state = cell_model::job::State::Finished {
+        result: cell_model::job::Outcome::Failed {
             code: None,
             attempt: None,
             reason: "image acquisition failed before VM creation".into(),
@@ -169,8 +169,8 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
         assert!(member.instance.is_none());
         assert!(matches!(
             member.run.state,
-            crate::job::State::Finished {
-                result: crate::job::Outcome::Cancelled { attempt: None }
+            cell_model::job::State::Finished {
+                result: cell_model::job::Outcome::Cancelled { attempt: None }
             }
         ));
         assert!(!store.group_launch_admitted(member.workload)?);

@@ -5,7 +5,7 @@ mod transfer;
 
 use std::collections::BTreeMap;
 
-use cell_protocol::{ContentDigest, copy::MAX_PATH};
+use cell_protocol::{ContentDigest, copy::MAX_PATH, encoding};
 use serde::{Deserialize, Serialize};
 
 pub use error::{Error, Result};
@@ -27,6 +27,7 @@ const MAX_MODE: u32 = 0o777;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
+    #[serde(with = "encoding")]
     pub path: Vec<u8>,
 
     pub node: Node,
@@ -65,6 +66,7 @@ pub enum Node {
     },
 
     Symlink {
+        #[serde(with = "encoding")]
         target: Vec<u8>,
     },
 }
@@ -72,6 +74,7 @@ pub enum Node {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tree {
+    #[serde(with = "encoding")]
     pub name: Vec<u8>,
 
     pub contents: bool,

@@ -8,17 +8,17 @@ use cell_model::{AttemptId, InstanceId, NodeId, ServiceId, time::UnixMillis};
 use cell_protocol::forwarding;
 use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};
+use cell_model::cluster::WorkerSession;
 
 use super::{
     Availability, backend::Backend, ingress, membership::load_membership, p2p, pki,
-    registry::Registry, sessions::Session, transport, worker_inventory,
+    registry::Registry, transport, worker_inventory,
 };
 use crate::{
-    client::Stream,
     cluster::{PeerDigest, transport::Route},
     error::{Error, Result},
     host::{self, ServiceTask, StateLayout},
-    net::{self, read_frame, write_frame},
+    net::{self, Stream, read_frame, write_frame},
     node::{Capability, Ingress, Report},
     private_network::{self, ConnectRequest},
     store::{Backends, ControllerStore, WorkerJournal},
@@ -30,8 +30,8 @@ const PLAN_MS: u64 = 5_000;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Dial {
-    source_session: Session,
-    destination_session: Session,
+    source_session: WorkerSession,
+    destination_session: WorkerSession,
     source: ConnectRequest,
     service: ServiceId,
     instance: InstanceId,
@@ -44,11 +44,11 @@ pub(crate) struct Dial {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum PrivateServiceRequest {
     Connect {
-        session: Session,
+        session: WorkerSession,
         source: ConnectRequest,
     },
     Check {
-        session: Session,
+        session: WorkerSession,
         source_peer: PeerDigest,
         dial: Box<Dial>,
     },
@@ -129,7 +129,8 @@ pub(crate) fn execute(
                 .ok_or_else(|| Error::denied("private backend has no ingress"))?;
             Ok(serde_json::to_vec(&Dial {
                 source_session: session,
-                destination_session: Session {
+                destination_session: WorkerSession {
+                    cluster: session.cluster,
                     node,
                     agent,
                     controller_epoch: epoch,
@@ -195,7 +196,7 @@ pub(crate) fn socket(root: &Path) -> PathBuf {
 }
 
 pub(crate) struct Gateway {
-    current: watch::Sender<Option<Session>>,
+    current: watch::Sender<Option<WorkerSession>>,
     task: ServiceTask,
 }
 
@@ -223,11 +224,11 @@ impl Gateway {
         Ok(Self { current, task })
     }
 
-    pub(crate) fn update(&self, session: Option<Session>) {
+    pub(crate) fn update(&self, session: Option<WorkerSession>) {
         self.current.send_replace(session);
     }
 
-    pub(crate) fn context(&self) -> watch::Receiver<Option<Session>> {
+    pub(crate) fn context(&self) -> watch::Receiver<Option<WorkerSession>> {
         self.current.subscribe()
     }
 
@@ -240,7 +241,7 @@ impl Gateway {
     }
 }
 
-async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>) -> Result<()> {
+async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<WorkerSession>) -> Result<()> {
     let session = session.ok_or_else(|| Error::denied("private source worker is disconnected"))?;
     let source: ConnectRequest = host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
@@ -290,27 +291,21 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
             .await?;
             write_frame(&mut remote, &dial).await?;
             let accepted: forwarding::Response = read_frame(&mut remote).await?;
-            accepted
-                .verify(&dial.attempt.to_string())
-                .map_err(|error| {
-                    Error::denied("private backend rejected the connection").with_source(error)
-                })?;
+            accepted.verify(dial.attempt).map_err(|error| {
+                Error::denied("private backend rejected the connection").with_source(error)
+            })?;
             Ok::<_, Error>(remote)
         },
     )
     .await??;
-    write_frame(
-        &mut stream,
-        &forwarding::Response::new(source.attempt.to_string(), true),
-    )
-    .await?;
+    write_frame(&mut stream, &forwarding::Response::new(source.attempt, true)).await?;
     Ok(net::relay(&mut stream, &mut remote).await?)
 }
 
 pub(crate) async fn incoming<T>(
     root: PathBuf,
     mut stream: tokio_rustls::server::TlsStream<T>,
-    current: watch::Receiver<Option<Session>>,
+    current: watch::Receiver<Option<WorkerSession>>,
 ) -> Result<()>
 where
     T: Stream + 'static,
@@ -342,10 +337,7 @@ where
     let attempt = dial.attempt;
     let guest = tokio::task::spawn_blocking(move || guest(&root, &dial)).await??;
     let mut guest = UnixStream::from_std(guest)?;
-    write_frame(
-        &mut stream,
-        &forwarding::Response::new(attempt.to_string(), true),
-    )
+    write_frame(&mut stream, &forwarding::Response::new(attempt, true))
     .await?;
     Ok(net::relay(&mut stream, &mut guest).await?)
 }

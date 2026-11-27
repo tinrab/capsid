@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     error::Result,
     private_network::{CreateRequest, Inspection, Network, NetworkSpec},
 };
@@ -10,6 +10,7 @@ use cell_model::{
     private_network::{Attachment, DnsLabel, ServicePort},
 };
 use clap::Subcommand;
+use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -60,13 +61,13 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             return Ok(ExitCode::SUCCESS);
         }
         Command::Inspect(args) => {
-            let path = format!("{}/status", route::select(route::NETWORKS, &args.target)?);
+            let path = route::network_status(route::selector(&args.target)?);
             let network: Inspection = client.get(&path).await?;
             output::print_json(&network)?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Rm { target, request } => {
-            let path = format!("{}/remove", route::select(route::NETWORKS, &target)?);
+            let path = route::network_remove(route::selector(&target)?);
             let request = IdempotentRequest {
                 request_id: request.announce("network removal", json),
             };
@@ -87,7 +88,7 @@ pub(crate) async fn attachment(
         return Ok(None);
     };
     let network: Network = client
-        .get(&route::select(route::NETWORKS, &target)?)
+        .get(&route::network(route::selector(&target)?))
         .await?;
     let attachment = Attachment {
         network: network.id,

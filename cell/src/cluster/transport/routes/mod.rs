@@ -13,6 +13,7 @@ use hyper::{
 use serde::de::DeserializeOwned;
 use tokio::sync::OwnedSemaphorePermit;
 use zeroize::Zeroizing;
+use cell_model::cluster::Role;
 
 use super::{
     CREDENTIAL_VERSION, Context, LEADER_HEADER, Route,
@@ -20,8 +21,7 @@ use super::{
 };
 use crate::{
     cluster::{
-        Enrollment, PeerDigest, Renewal, Role,
-        controllers::{self, artifacts},
+        Enrollment, PeerDigest, Renewal, controllers::{self, artifacts},
         dispatch::{self, Call, Caller},
         egress_authority, guest_calls, now, peers,
         proxy::relay,

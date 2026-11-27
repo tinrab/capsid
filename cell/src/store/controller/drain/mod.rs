@@ -1,5 +1,6 @@
 use cell_model::{DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId, time::UnixMillis};
 use rusqlite::{Connection, OptionalExtension, params};
+use cell_model::job::State;
 
 use super::{
     ControllerStore, StoreError,
@@ -8,7 +9,6 @@ use super::{
 };
 use crate::{
     drain::{self, Blocker, Mode, Phase, Policy},
-    job::State,
     reason,
     workload::{Lifecycle, Placement, UpdatePhase, Workload},
 };

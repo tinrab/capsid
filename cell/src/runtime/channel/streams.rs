@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use cell_model::AttemptId;
+use cell_model::{AttemptId, RequestId};
 use cell_protocol::{
     copy, ports,
     session::{self, Event, Rejection},
@@ -35,7 +35,7 @@ impl Channel {
                 &mut guest,
                 &session::Attach {
                     version: cell_protocol::VERSION,
-                    attempt_id: attempt.to_string(),
+                    attempt_id: attempt,
                     exec_id,
                     offset,
                 },
@@ -52,7 +52,7 @@ impl Channel {
     pub(crate) async fn open_copy(
         &self,
         attempt: AttemptId,
-        request_id: String,
+        request_id: RequestId,
         action: copy::Action,
     ) -> Result<CopyOpening> {
         host::with_deadline(HANDSHAKE_TIMEOUT, "guest copy handshake", async {
@@ -61,8 +61,8 @@ impl Channel {
                 &mut guest,
                 &copy::Request {
                     version: cell_protocol::VERSION,
-                    attempt_id: attempt.to_string(),
-                    request_id: request_id.clone(),
+                    attempt_id: attempt,
+                    request_id,
                     action,
                 },
             )
@@ -78,7 +78,7 @@ impl Channel {
                     net::write_frame(
                         &mut guest,
                         &copy::Ack {
-                            request_id: receipt.request_id.clone(),
+                            request_id: receipt.request_id,
                         },
                     )
                     .await?;

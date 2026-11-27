@@ -6,10 +6,11 @@ use tokio::{
     task::{JoinError, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
+use cell_model::cluster::WorkerSession;
 
 use super::Network;
 use crate::{
-    cluster::{self, attachments::direct, peers, sessions::Session},
+    cluster::{self, attachments::direct, peers},
     error::{Error, Result},
     host::ServiceTask,
     net::ErrorLog,
@@ -29,7 +30,7 @@ impl PeerIngress {
         root: PathBuf,
         mut network: Network,
         direct: Option<direct::worker::Context>,
-        private: Option<watch::Receiver<Option<Session>>>,
+        private: Option<watch::Receiver<Option<WorkerSession>>>,
     ) -> Result<Self> {
         let handle = network
             .runtime
@@ -84,7 +85,7 @@ impl PeerIngress {
 struct Streams {
     root: PathBuf,
     direct: Option<direct::worker::Context>,
-    private: Option<watch::Receiver<Option<Session>>>,
+    private: Option<watch::Receiver<Option<WorkerSession>>>,
     data_streams: usize,
     running: JoinSet<Result<()>>,
 }

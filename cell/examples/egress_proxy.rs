@@ -22,6 +22,7 @@ use cell_model::{EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, R
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
 use tokio_util::sync::CancellationToken;
+use cell_model::api::route;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -253,7 +254,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
         config.authority_socket
     {
         let listener = tokio::net::UnixListener::bind(socket)?;
-        let app = axum::Router::new().route("/v1/egress/local", axum::routing::post(
+        let app = axum::Router::new().route(route::EGRESS_LOCAL, axum::routing::post(
             |axum::extract::State(authority): axum::extract::State<Arc<Fixture>>, axum::Json(request): axum::Json<cell::egress::grants::Request>| async move {
                 if request.handle != authority.handle {
                     return Err(axum::http::StatusCode::FORBIDDEN);

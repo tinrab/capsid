@@ -18,7 +18,7 @@ pub(crate) use controller::{
     has_local_instances, job_groups, management_reservations, recovery_ownership,
     referenced_images, volumes, workloads,
 };
-pub use controller::{ControllerStore, Creation, ManagementLease, NewInstance, RegistryLogin};
+pub use controller::{ControllerStore, ManagementLease, NewInstance};
 use rusqlite::Connection;
 pub(crate) use schema::{Database, open};
 pub use sql::Selector;

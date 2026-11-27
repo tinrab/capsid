@@ -9,13 +9,14 @@ use cell::{
         Action, Mutation,
         queue::{Mutation as QueueMutation, Report, State},
     },
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
     workload::Inspection,
 };
 use cell_protocol::read_bounded;
 use clap::{Args, Subcommand};
 use serde::de::DeserializeOwned;
+use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -71,10 +72,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
 }
 
 async fn change(client: &Client, selection: Selection, action: Action, json: bool) -> Result<()> {
-    let path = format!(
-        "{}/autoscale",
-        route::select(route::WORKLOADS, &selection.target)?
-    );
+    let path = route::workload_autoscale(route::selector(&selection.target)?);
     let mutation = Mutation {
         request_id: selection.request.announce("autoscale", json),
         action,
@@ -96,14 +94,18 @@ async fn change(client: &Client, selection: Selection, action: Action, json: boo
 
 async fn queue(client: &Client, command: QueueCommand, json: bool) -> Result<()> {
     let state: State = match command {
-        QueueCommand::Inspect(args) => client.get(&queue_path(&args.target)?).await?,
+        QueueCommand::Inspect(args) => {
+            client
+                .get(&route::workload_queue(route::selector(&args.target)?))
+                .await?
+        }
         QueueCommand::Report(file) => {
-            let path = format!("{}/report", queue_path(&file.target)?);
+            let path = route::workload_queue_report(route::selector(&file.target)?);
             let report: Report = read_input(&file.file)?;
             client.post(&path, &report).await?
         }
         QueueCommand::Control(file) => {
-            let path = queue_path(&file.target)?;
+            let path = route::workload_queue(route::selector(&file.target)?);
             let mutation: QueueMutation = read_input(&file.file)?;
             output::announce("queue", mutation.request_id, json);
             client.post(&path, &mutation).await?
@@ -111,13 +113,6 @@ async fn queue(client: &Client, command: QueueCommand, json: bool) -> Result<()>
     };
     output::print_json(&state)?;
     Ok(())
-}
-
-fn queue_path(target: &str) -> Result<String> {
-    Ok(format!(
-        "{}/autoscale/queue",
-        route::select(route::WORKLOADS, target)?
-    ))
 }
 
 fn read_input<T: DeserializeOwned>(path: &Path) -> Result<T> {

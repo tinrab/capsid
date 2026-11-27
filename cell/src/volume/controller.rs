@@ -7,10 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{Category, ObservedState, Runtime, VolumeId};
+use cell_model::{
+    Category, ObservedState, Runtime, VolumeId,
+    volume::{Volume, VolumeState},
+};
 
 use super::{
-    Volume, VolumeState, check_backend, directory,
+    check_backend, directory,
     provision::{self, Config, PROCESS_MEMORY_MIB, Publication},
 };
 use crate::{
@@ -319,14 +322,17 @@ impl Controller {
 mod tests {
     use std::process::Command;
 
-    use cell_model::{AttemptId, NodeId, ProcessIdentity, RequestId};
+    use cell_model::{
+        AttemptId, NodeId, ProcessIdentity, RequestId,
+        volume::{Filesystem, VolumeSpec},
+    };
 
     use super::*;
     use crate::{
         disk::DiskClaims,
         host::StateLayout,
         testing::{Result, valid_name},
-        volume::{Filesystem, VolumeSpec, provision::WorkerStatus},
+        volume::provision::WorkerStatus,
     };
 
     #[test]

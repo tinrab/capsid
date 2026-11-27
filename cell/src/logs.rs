@@ -45,6 +45,7 @@ pub struct RetainedLog {
 
     pub end: u64,
 
+    #[serde(with = "cell_protocol::encoding")]
     pub bytes: Vec<u8>,
 }
 

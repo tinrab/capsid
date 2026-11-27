@@ -3,13 +3,13 @@ use std::path::Path;
 use cell_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId, VolumeId};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
+use cell_model::volume::VolumeState;
 
 use super::{Blocker, RecordKey, records};
 use crate::{
     error::{Error, Result},
     host::StateLayout,
     store::{self, ManagementLease},
-    volume::VolumeState,
     worker::CleanupState,
 };
 

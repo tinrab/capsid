@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use x509_parser::extensions::GeneralName;
+use cell_model::cluster::{Endpoint, Role};
 
-use super::{CERT_SECONDS, Certificate, Endpoint, Identity, Info, MemberInfo, PeerDigest, Role};
+use super::{CERT_SECONDS, Certificate, Identity, Info, MemberInfo, PeerDigest};
 use crate::versions;
 
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
@@ -112,11 +113,7 @@ pub(crate) fn sign(
     let mut request =
         CertificateSigningRequestParams::from_der(&csr.into()).map_err(|_| Error::Request)?;
     let mut params = CertificateParams::default();
-    let role_name = match role {
-        Role::Worker => "worker",
-        Role::Proxy => "proxy",
-        Role::Controller => "controller",
-    };
+    let role_name = role.as_str();
     params.subject_alt_names = vec![SanType::URI(
         format!("spiffe://cell/{}/{role_name}/{node}", identity.info.id).try_into()?,
     )];

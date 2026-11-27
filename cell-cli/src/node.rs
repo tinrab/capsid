@@ -6,11 +6,12 @@ use std::{
 };
 
 use cell::{
-    client::route,
-    cluster::{self, Role, peers},
+    cluster::{self, peers},
     error::Result,
 };
 use clap::Subcommand;
+use cell_model::cluster::Role;
+use cell_model::api::route;
 
 use crate::{
     cli::{Scope, StateDirArgs},

@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeMap,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     num::NonZeroU64,
@@ -9,6 +8,7 @@ use std::{
 
 use cell_model::{AttemptId, DesiredState, InstanceId, NodeId, time::UnixMillis};
 use serde::{Deserialize, Serialize};
+use cell_model::cluster::{Labels, Role, WorkerSession};
 
 use super::{
     Identity,
@@ -17,7 +17,6 @@ use super::{
     proxy::routes as proxy_routes,
     registry::Registry,
     secret_environment,
-    sessions::Session,
     workspaces,
 };
 use crate::{
@@ -45,7 +44,7 @@ pub(crate) struct WorkerPoll {
     pub volumes: Option<remote::Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management_image: Option<AttemptId>,
-    pub session: Session,
+    pub session: WorkerSession,
     pub receipt: Option<Receipt>,
     pub observation: Option<Observation>,
     pub image: Option<InstanceId>,
@@ -66,7 +65,7 @@ pub(crate) struct Polled {
     pub private_networks: Option<Vec<Network>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<Snapshot>,
-    pub session: Session,
+    pub session: WorkerSession,
     pub acknowledged: Option<ObservationAck>,
     pub delivery: Option<Delivery>,
     pub image: Option<Image>,
@@ -79,6 +78,7 @@ pub(crate) struct Image {
     pub management: Option<AttemptId>,
     pub instance: InstanceId,
     pub id: String,
+    #[serde(with = "cell_protocol::encoding")]
     pub manifest: Vec<u8>,
 }
 
@@ -87,7 +87,7 @@ pub(crate) struct Image {
 pub(crate) struct Asset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<AttemptId>,
-    pub session: Session,
+    pub session: WorkerSession,
     pub instance: InstanceId,
     pub image: String,
     pub digest: String,
@@ -242,7 +242,7 @@ pub(crate) fn worker_inventory(root: &Path) -> Result<Option<(u64, Vec<super::No
 
 pub(crate) fn placement_candidates(
     root: &Path,
-    labels: &BTreeMap<String, String>,
+    labels: &Labels,
 ) -> Result<Vec<Candidate>> {
     let (_, nodes) = worker_inventory(root)?.ok_or_else(|| {
         Error::busy("cluster placement requires cell cluster init and an enrolled online worker")
@@ -250,7 +250,7 @@ pub(crate) fn placement_candidates(
     Ok(nodes
         .into_iter()
         .filter_map(|node| {
-            if node.role != super::Role::Worker || node.availability != super::Availability::Online
+            if node.role != Role::Worker || node.availability != super::Availability::Online
             {
                 return None;
             }
@@ -475,10 +475,12 @@ impl Worker<'_, '_> {
                 (None, None) => None,
             };
             let delivery = delivery.map(|command| Delivery {
-                cluster: identity.info.id,
-                node,
-                agent: request.session.agent,
-                controller_epoch: caller.epoch,
+                session: WorkerSession {
+                    cluster: identity.info.id,
+                    node,
+                    agent: request.session.agent,
+                    controller_epoch: caller.epoch,
+                },
                 command,
             });
             let private_networks = if report.has(Capability::PrivateNetworks) {

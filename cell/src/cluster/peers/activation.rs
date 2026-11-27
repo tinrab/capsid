@@ -3,9 +3,10 @@ use std::path::Path;
 use cell_model::{ClusterId, NodeId};
 use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
+use cell_model::cluster::Role;
 
 use crate::{
-    cluster::{self, Role, connectivity::Connectivity, membership, p2p::PeerTraffic, private_read},
+    cluster::{self, connectivity::Connectivity, membership, p2p::PeerTraffic, private_read},
     error::{Error, Result},
     host,
     host::StateLayout,

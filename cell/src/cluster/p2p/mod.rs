@@ -21,10 +21,10 @@ use super::{
     present, private_read,
 };
 use crate::{
-    client::Attachment,
     diagnostic,
     error::{Error, Result},
     host::{self, StateLayout},
+    net::Attachment,
     netns::protection,
     node::{Ingress, NodeAddress},
     versions,

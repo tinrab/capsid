@@ -2,7 +2,7 @@ use std::{num::NonZeroU16, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, VERSION};
+use crate::{AttemptId, Error, Result, VERSION};
 
 pub const MAX_PORTS: usize = 16;
 
@@ -19,21 +19,21 @@ pub const RECEIPT: &[u8; 4] = b"DONE";
 pub struct Request {
     pub version: u32,
 
-    pub attempt: String,
+    pub attempt: AttemptId,
 
     pub port: NonZeroU16,
 }
 
 impl Request {
-    pub fn new(attempt: impl Into<String>, port: NonZeroU16) -> Self {
+    pub fn new(attempt: AttemptId, port: NonZeroU16) -> Self {
         Self {
             version: VERSION,
-            attempt: attempt.into(),
+            attempt,
             port,
         }
     }
 
-    pub fn is_for(&self, attempt: &str) -> bool {
+    pub fn is_for(&self, attempt: AttemptId) -> bool {
         self.version == VERSION && self.attempt == attempt
     }
 }
@@ -43,21 +43,21 @@ impl Request {
 pub struct Response {
     pub version: u32,
 
-    pub attempt: String,
+    pub attempt: AttemptId,
 
     pub accepted: bool,
 }
 
 impl Response {
-    pub fn new(attempt: impl Into<String>, accepted: bool) -> Self {
+    pub fn new(attempt: AttemptId, accepted: bool) -> Self {
         Self {
             version: VERSION,
-            attempt: attempt.into(),
+            attempt,
             accepted,
         }
     }
 
-    pub fn verify(&self, attempt: &str) -> Result<()> {
+    pub fn verify(&self, attempt: AttemptId) -> Result<()> {
         if self.version != VERSION || self.attempt != attempt || !self.accepted {
             return Err(Error::Rejected);
         }
@@ -71,11 +71,12 @@ mod tests {
 
     #[test]
     fn test_responses_verify_version_attempt_and_acceptance() {
-        assert!(Response::new("a", true).verify("a").is_ok());
-        assert!(Response::new("a", false).verify("a").is_err());
-        assert!(Response::new("b", true).verify("a").is_err());
-        let mut stale = Response::new("a", true);
+        let (a, b) = (AttemptId::new(), AttemptId::new());
+        assert!(Response::new(a, true).verify(a).is_ok());
+        assert!(Response::new(a, false).verify(a).is_err());
+        assert!(Response::new(b, true).verify(a).is_err());
+        let mut stale = Response::new(a, true);
         stale.version = VERSION - 1;
-        assert!(stale.verify("a").is_err());
+        assert!(stale.verify(a).is_err());
     }
 }

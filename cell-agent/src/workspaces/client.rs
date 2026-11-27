@@ -9,11 +9,10 @@ use std::{
 use cell_guest::{
     Error, Result,
     files::nonblocking,
-    is_canonical_id,
     transport::{Stream, Transport},
 };
 use cell_protocol::{
-    VERSION,
+    AttemptId, VERSION, WorkspaceAttachmentId, WorkspaceGrantId,
     ports::WORKSPACE_CLIENT,
     read_frame,
     workspace::{self, ClientRequest, DataResponse},
@@ -65,11 +64,11 @@ impl From<workspace::Access> for Access {
 
 #[derive(clap::Args)]
 pub(crate) struct ClientArguments {
-    grant: String,
+    grant: WorkspaceGrantId,
 
-    attachment: String,
+    attachment: WorkspaceAttachmentId,
 
-    attempt: String,
+    attempt: AttemptId,
 
     uid: u32,
 
@@ -80,15 +79,6 @@ pub(crate) struct ClientArguments {
 }
 
 pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
-    if !is_canonical_id(&arguments.grant)
-        || !is_canonical_id(&arguments.attachment)
-        || !is_canonical_id(&arguments.attempt)
-    {
-        return Err(Error::Invalid(
-            "invalid internal workspace client arguments",
-        ));
-    }
-
     let boot = cell_guest::boot::load()?;
     if nix::unistd::getppid().as_raw() != 1 || boot.attempt != arguments.attempt {
         return Err(Error::Invalid(
@@ -96,7 +86,7 @@ pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
         ));
     }
 
-    let target = Path::new(SESSIONS).join(&arguments.grant);
+    let target = Path::new(SESSIONS).join(arguments.grant.to_string());
     let mut stream = Transport::for_platform(boot.platform).connect(WORKSPACE_CLIENT)?;
     stream.set_read_timeout(Some(ADMISSION_TIMEOUT))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
@@ -104,8 +94,8 @@ pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
         &mut stream,
         &ClientRequest {
             version: VERSION,
-            attachment: arguments.attachment.clone(),
-            grant: arguments.grant.clone(),
+            attachment: arguments.attachment,
+            grant: arguments.grant,
         },
     )?;
     match read_frame::<DataResponse>(&mut stream)? {

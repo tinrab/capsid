@@ -2,10 +2,9 @@ use std::{collections::BTreeSet, net::SocketAddr};
 
 use cell_model::{NodeId, Runtime};
 use rcgen::KeyPair;
+use cell_model::cluster::{Endpoint, Role};
 
-use super::{
-    Certificate, Endpoint, Enrollment, Grant, Identity, Role, now, pki, registry::Registry,
-};
+use super::{Certificate, Enrollment, Grant, Identity, now, pki, registry::Registry};
 use crate::{
     error::Result,
     node::{Capability, Capacity, Report},

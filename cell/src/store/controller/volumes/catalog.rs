@@ -1,14 +1,13 @@
-use cell_model::{
-    AttemptId, InstanceId, NodeId, RequestId, VolumeId, VolumeMount, VolumeMountRequest,
-};
+use cell_model::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, VolumeMount, VolumeMountRequest};
 use rusqlite::Connection;
+use cell_model::volume::{Volume, VolumeSpec, VolumeState};
 
 use super::{
     ControllerStore, Selector, StoreError, drain, failure, find_volume, insert_volume, put_volume,
     receipts::{self, RequestKind},
     records, resolve_mounts,
 };
-use crate::volume::{Volume, VolumeSpec, VolumeState, remote::CAPACITY};
+use crate::volume::{remote::CAPACITY};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

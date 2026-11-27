@@ -2,6 +2,7 @@
 """Exercise standalone libp2p applications over direct and firewall-isolated relay paths."""
 
 import argparse
+import base64
 import errno
 import hashlib
 import json
@@ -201,7 +202,7 @@ class Fixture:
             wait(publish, "accepted object announcement")
             message = receive(subscriber)
             assert message["source"] == self.identities[destination]
-            assert bytes(message["data"]).decode() == expected
+            assert base64.b64decode(message["data"]).decode() == expected
         self.cli(
             source,
             "fetch",

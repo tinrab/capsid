@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{AttemptId, Error, InstanceId, Result, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId};
 
 pub const MAX_MOUNTS: usize = 64;
 
@@ -25,7 +25,7 @@ pub fn is_storage_uid(uid: u32) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequiredMount {
-    pub attachment: String,
+    pub attachment: WorkspaceAttachmentId,
 
     pub target: String,
 
@@ -35,9 +35,9 @@ pub struct RequiredMount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
-    pub attachment: String,
+    pub attachment: WorkspaceAttachmentId,
 
-    pub grant: String,
+    pub grant: WorkspaceGrantId,
 
     pub generation: u64,
 
@@ -53,9 +53,9 @@ pub struct Mount {
 pub struct ClientRequest {
     pub version: u32,
 
-    pub attachment: String,
+    pub attachment: WorkspaceAttachmentId,
 
-    pub grant: String,
+    pub grant: WorkspaceGrantId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,19 +87,19 @@ pub struct MountStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrantSpec {
-    pub workspace: String,
+    pub workspace: WorkspaceId,
 
-    pub attachment: String,
+    pub attachment: WorkspaceAttachmentId,
 
-    pub id: String,
+    pub id: WorkspaceGrantId,
 
     pub generation: u64,
 
-    pub instance: String,
+    pub instance: InstanceId,
 
-    pub attempt: String,
+    pub attempt: AttemptId,
 
-    pub storage_attempt: String,
+    pub storage_attempt: AttemptId,
 
     pub access: Access,
 }
@@ -110,7 +110,7 @@ pub enum StorageAction {
     Hello,
 
     Create {
-        workspace: String,
+        workspace: WorkspaceId,
 
         uid: u32,
 
@@ -118,11 +118,11 @@ pub enum StorageAction {
     },
 
     Inspect {
-        workspace: String,
+        workspace: WorkspaceId,
     },
 
     Delete {
-        workspace: String,
+        workspace: WorkspaceId,
 
         uid: u32,
 
@@ -138,7 +138,7 @@ pub enum StorageAction {
     },
 
     GrantStatus {
-        grant: String,
+        grant: WorkspaceGrantId,
     },
 }
 
@@ -147,7 +147,7 @@ pub enum StorageAction {
 pub struct StorageRequest {
     pub version: u32,
 
-    pub storage_attempt: String,
+    pub storage_attempt: AttemptId,
 
     pub action: StorageAction,
 }
@@ -192,7 +192,7 @@ pub enum StorageResult {
     },
 
     Workspace {
-        workspace: String,
+        workspace: WorkspaceId,
 
         uid: u32,
 
@@ -219,7 +219,7 @@ pub enum StorageResult {
 pub struct StorageResponse {
     pub version: u32,
 
-    pub storage_attempt: String,
+    pub storage_attempt: AttemptId,
 
     pub result: StorageResult,
 }
@@ -229,17 +229,17 @@ pub struct StorageResponse {
 pub struct DataRequest {
     pub version: u32,
 
-    pub storage_attempt: String,
+    pub storage_attempt: AttemptId,
 
-    pub grant: String,
+    pub grant: WorkspaceGrantId,
 
-    pub attempt: String,
+    pub attempt: AttemptId,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DataResponse {
-    Connected { grant: String },
+    Connected { grant: WorkspaceGrantId },
 
     Error { message: String },
 }

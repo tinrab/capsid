@@ -4,6 +4,7 @@ use cell_model::{
     AgentTag, Attempt, AttemptId, ClusterId, InstanceSpec, NodeId, ObservedState, OperationKind,
     RequestId, Resources,
 };
+use cell_model::cluster::WorkerSession;
 
 use super::*;
 use crate::{
@@ -32,7 +33,7 @@ impl Fixture {
         let worker = crate::testing::worker(&root.path().join("worker"))?;
         let mut journal = WorkerJournal::open(&root.path().join("worker/worker.db"))?;
         let cluster = ClusterId::new();
-        journal.join_cluster(cluster, &"b".repeat(64), crate::cluster::Role::Worker)?;
+        journal.join_cluster(cluster, &"b".repeat(64), cell_model::cluster::Role::Worker)?;
         let agent = journal.begin_agent()?.tag;
         journal.accept_controller_epoch(NonZeroU64::MIN)?;
         let node = journal.node_id()?;
@@ -65,10 +66,12 @@ impl Fixture {
 
     fn delivery(&self, command: Command) -> Delivery {
         Delivery {
-            cluster: self.cluster,
-            node: self.node,
-            agent: self.agent,
-            controller_epoch: NonZeroU64::MIN,
+            session: WorkerSession {
+                cluster: self.cluster,
+                node: self.node,
+                agent: self.agent,
+                controller_epoch: NonZeroU64::MIN,
+            },
             command,
         }
     }

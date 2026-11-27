@@ -6,9 +6,10 @@ use cell_model::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
+use cell_model::cluster::Role;
 
 use super::{
-    super::{Role, membership, now, private_read, transport},
+    super::{membership, now, private_read, transport},
     routes::{Close, Observation, Released, RoutePoll, Snapshot},
 };
 use crate::{

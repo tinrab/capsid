@@ -12,11 +12,12 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::{OwnedSemaphorePermit, oneshot},
 };
+use cell_model::api::{CopyRequest, FILES_PROTOCOL};
 
 use super::{Client, UPGRADE_TIMEOUT};
 use crate::{
     api::{
-        ApiState, CopyRequest, FILES_PROTOCOL, GuestEndpoint, Message, client_disconnected,
+        ApiState, GuestEndpoint, Message, client_disconnected,
         control::{
             self,
             instances::{CopyEndpoint, CopyTarget, ManagementAccepted, ManagementClose},
@@ -104,11 +105,7 @@ async fn local(
 ) -> Result<Response> {
     let opening = endpoint
         .channel
-        .open_copy(
-            endpoint.attempt,
-            request.request_id.to_string(),
-            request.action,
-        )
+        .open_copy(endpoint.attempt, request.request_id, request.action)
         .await?;
     Ok(match opening {
         CopyOpening::Ready(guest) => {
@@ -126,7 +123,7 @@ async fn remote(
     permit: OwnedSemaphorePermit,
 ) -> Result<Response> {
     let operation = Operation::Copy {
-        request_id: request.request_id.to_string(),
+        request_id: request.request_id,
         action: request.action,
     };
     if let Some(plan) = state.relay_plan(target.node, client.proxy).await? {
@@ -147,7 +144,7 @@ async fn remote(
             Ok(client.relay(channel, permit, Some(copy::DEADLINE), FILES_PROTOCOL))
         }
         copy::Response::Complete { ref receipt } => {
-            if receipt.request_id != request.request_id.to_string() {
+            if receipt.request_id != request.request_id {
                 return Err(Error::internal("remote copy receipt identity mismatch"));
             }
 
@@ -165,7 +162,7 @@ async fn acknowledge(channel: &mut transport::Channel, receipt: &copy::Receipt) 
     cell_protocol::write_frame(
         &mut bytes,
         &copy::Ack {
-            request_id: receipt.request_id.clone(),
+            request_id: receipt.request_id,
         },
     )?;
     channel.write_all(&bytes).await?;
@@ -259,7 +256,7 @@ async fn managed_remote(
     let scope = management_scope(state.clone(), target.attempt)?;
     if let Some(plan) = state.relay_plan(target.node, client.proxy).await? {
         let operation = Operation::ManagedCopy {
-            request_id: request.request_id.to_string(),
+            request_id: request.request_id,
             action: request.action,
         };
         return state
@@ -326,7 +323,7 @@ async fn open_managed(
         .open(
             target,
             Operation::ManagedCopy {
-                request_id: request.request_id.to_string(),
+                request_id: request.request_id,
                 action: request.action.clone(),
             },
         )

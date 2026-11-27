@@ -1,0 +1,261 @@
+use std::fmt::Display;
+
+use crate::{
+    LedgerId, NAME, PolicyReference, SECRET_NAME, SELECTOR,
+    error::Result,
+};
+
+// Each item route is written once: the axum router mounts the pattern constant and
+// clients build the same path with the function of the same name.
+macro_rules! routes {
+    ($($pattern:ident, $builder:ident = $path:literal ($($arg:ident),+);)*) => {
+        $(
+            pub const $pattern: &str = $path;
+
+            pub fn $builder($($arg: impl Display),+) -> String {
+                format!($path, $($arg = $arg),+)
+            }
+        )*
+    };
+}
+
+pub const HEALTH: &str = "/v1/health";
+
+pub const NODE: &str = "/v1/node";
+
+pub const GUEST: &str = "/v1/guest";
+
+pub const INSTANCES: &str = "/v1/instances";
+
+pub const RUNS: &str = "/v1/runs";
+
+pub const OPERATIONS: &str = "/v1/operations";
+
+pub const VOLUMES: &str = "/v1/volumes";
+
+pub const NETWORKS: &str = "/v1/networks";
+
+pub const PRIVATE_CONNECT: &str = "/v1/private/connect";
+
+pub const IMAGE_CATALOG: &str = "/v1/image-catalog";
+
+pub const IMAGE: &str = "/v1/image-catalog/{*name}";
+
+pub const IMAGE_PULLS: &str = "/v1/image-pulls";
+
+pub const IMAGE_IMPORTS: &str = "/v1/image-imports";
+
+pub const IMAGE_PREPARATIONS: &str = "/v1/image-preparations";
+
+pub const ARTIFACTS: &str = "/v1/artifacts";
+
+pub const PREPARED_IMAGES: &str = "/v1/images";
+
+pub const CACHE: &str = "/v1/cache";
+
+pub const CACHE_PRUNES: &str = "/v1/cache/prunes";
+
+pub const CHECKPOINTS: &str = "/v1/checkpoints";
+
+pub const TEMPLATES: &str = "/v1/templates";
+
+pub const POOLS: &str = "/v1/pools";
+
+pub const POOL_CLAIMS: &str = "/v1/pool-claims";
+
+pub const WORKLOADS: &str = "/v1/workloads";
+
+pub const JOB_GROUPS: &str = "/v1/job-groups";
+
+pub const WORKSPACES: &str = "/v1/workspaces";
+
+pub const WORKSPACE_ATTACHMENTS: &str = "/v1/workspace-attachments";
+
+pub const WORKSPACE_DATA: &str = "/v1/workspace-data";
+
+pub const SECRETS: &str = "/v1/secrets";
+
+pub const REGISTRY_LOGINS: &str = "/v1/registry-logins";
+
+pub const REGISTRY_LOGOUT: &str = "/v1/registry-logins/remove";
+
+pub const LEDGERS: &str = "/v1/ledgers";
+
+pub const EGRESS: &str = "/v1/egress";
+
+pub const EGRESS_REMOVE: &str = "/v1/egress/remove";
+
+pub const EGRESS_LOCAL: &str = "/v1/egress/local";
+
+pub const EGRESS_CREDENTIAL: &str = "/v1/egress/credential";
+
+pub const EGRESS_GRANTS: &str = "/v1/egress/grants";
+
+pub const CLUSTER: &str = "/v1/cluster";
+
+pub const CLUSTER_CONTROLLERS: &str = "/v1/cluster/controllers";
+
+pub const CLUSTER_NETWORKING: &str = "/v1/cluster/networking";
+
+pub const CLUSTER_PEERS: &str = "/v1/cluster/peers";
+
+pub const CLUSTER_PEER_REPLACE: &str = "/v1/cluster/peers/replace";
+
+pub const CLUSTER_RELAYS: &str = "/v1/cluster/relays";
+
+pub const CLUSTER_NODES: &str = "/v1/cluster/nodes";
+
+pub const CLUSTER_TOKENS: &str = "/v1/cluster/tokens";
+
+pub const CLUSTER_RECOVER: &str = "/v1/cluster/recover";
+
+routes! {
+    RUN, run = "/v1/runs/{id}" (id);
+    RUN_CANCEL, run_cancel = "/v1/runs/{id}/cancel" (id);
+    OPERATION, operation = "/v1/operations/{id}" (id);
+
+    INSTANCE, instance = "/v1/instances/{target}" (target);
+    INSTANCE_STOP, instance_stop = "/v1/instances/{target}/stop" (target);
+    INSTANCE_START, instance_start = "/v1/instances/{target}/start" (target);
+    INSTANCE_REMOVE, instance_remove = "/v1/instances/{target}/remove" (target);
+    INSTANCE_ATTEMPTS, instance_attempts = "/v1/instances/{target}/attempts" (target);
+    INSTANCE_ATTEMPT, instance_attempt = "/v1/instances/{target}/attempts/{attempt}" (target, attempt);
+    INSTANCE_EXEC, instance_exec = "/v1/instances/{target}/exec" (target);
+    INSTANCE_EXEC_STATUS, instance_exec_status = "/v1/instances/{target}/exec/{id}" (target, id);
+    INSTANCE_EXEC_SESSIONS, instance_exec_sessions = "/v1/instances/{target}/exec-sessions" (target);
+    INSTANCE_EXEC_SESSION_ATTACH, instance_exec_session_attach = "/v1/instances/{target}/exec-sessions/{id}/attach" (target, id);
+    INSTANCE_FILES, instance_files = "/v1/instances/{target}/files" (target);
+    INSTANCE_TCP, instance_tcp = "/v1/instances/{target}/tcp/{port}" (target, port);
+    INSTANCE_LOGS, instance_logs = "/v1/instances/{target}/logs" (target);
+    INSTANCE_EGRESS, instance_egress = "/v1/instances/{target}/egress" (target);
+
+    VOLUME, volume = "/v1/volumes/{target}" (target);
+    VOLUME_REMOVE, volume_remove = "/v1/volumes/{target}/remove" (target);
+
+    NETWORK, network = "/v1/networks/{target}" (target);
+    NETWORK_STATUS, network_status = "/v1/networks/{target}/status" (target);
+    NETWORK_REMOVE, network_remove = "/v1/networks/{target}/remove" (target);
+
+    IMAGE_PULL, image_pull = "/v1/image-pulls/{id}" (id);
+    IMAGE_PREPARATION, image_preparation = "/v1/image-preparations/{id}" (id);
+    ARTIFACT, artifact = "/v1/artifacts/{id}" (id);
+    PREPARED_IMAGE, prepared_image = "/v1/images/{id}" (id);
+    CACHE_PRUNE, cache_prune = "/v1/cache/prunes/{id}" (id);
+    TRANSFER_RELEASE, transfer_release = "/v1/transfers/{id}/release" (id);
+
+    CHECKPOINT, checkpoint = "/v1/checkpoints/{target}" (target);
+    CHECKPOINT_RESTORE, checkpoint_restore = "/v1/checkpoints/{target}/restore" (target);
+    CHECKPOINT_REMOVE, checkpoint_remove = "/v1/checkpoints/{target}/remove" (target);
+
+    TEMPLATE, template = "/v1/templates/{target}" (target);
+    TEMPLATE_REMOVE, template_remove = "/v1/templates/{target}/remove" (target);
+
+    POOL, pool = "/v1/pools/{target}" (target);
+    POOL_MUTATE, pool_mutate = "/v1/pools/{target}/mutate" (target);
+    POOL_CLAIM, pool_claim = "/v1/pools/{target}/claim" (target);
+    CLAIM, claim = "/v1/pool-claims/{target}" (target);
+    CLAIM_CANCEL, claim_cancel = "/v1/pool-claims/{target}/cancel" (target);
+    CLAIM_RELEASE, claim_release = "/v1/pool-claims/{target}/release" (target);
+
+    WORKLOAD, workload = "/v1/workloads/{target}" (target);
+    WORKLOAD_REVISIONS, workload_revisions = "/v1/workloads/{target}/revisions" (target);
+    WORKLOAD_RUNS, workload_runs = "/v1/workloads/{target}/runs" (target);
+    WORKLOAD_RUN, workload_run = "/v1/workloads/{target}/runs/{run}" (target, run);
+    WORKLOAD_RETRY, workload_retry = "/v1/workloads/{target}/retry" (target);
+    WORKLOAD_ROLLBACK, workload_rollback = "/v1/workloads/{target}/rollback" (target);
+    WORKLOAD_SCALE, workload_scale = "/v1/workloads/{target}/scale" (target);
+    WORKLOAD_AUTOSCALE, workload_autoscale = "/v1/workloads/{target}/autoscale" (target);
+    WORKLOAD_QUEUE, workload_queue = "/v1/workloads/{target}/autoscale/queue" (target);
+    WORKLOAD_QUEUE_REPORT, workload_queue_report = "/v1/workloads/{target}/autoscale/queue/report" (target);
+    WORKLOAD_REMOVE, workload_remove = "/v1/workloads/{target}/remove" (target);
+
+    JOB_GROUP, job_group = "/v1/job-groups/{target}" (target);
+    JOB_GROUP_SUBMIT, job_group_submit = "/v1/job-groups/{target}/submit" (target);
+    JOB_GROUP_CANCEL, job_group_cancel = "/v1/job-groups/{target}/cancel" (target);
+    JOB_GROUP_REMOVE, job_group_remove = "/v1/job-groups/{target}/remove" (target);
+
+    WORKSPACE, workspace = "/v1/workspaces/{target}" (target);
+    WORKSPACE_ATTACH, workspace_attach = "/v1/workspaces/{target}/attach" (target);
+    WORKSPACE_REMOVE, workspace_remove = "/v1/workspaces/{target}/remove" (target);
+    WORKSPACE_ATTACHMENT, workspace_attachment = "/v1/workspace-attachments/{id}" (id);
+    WORKSPACE_DETACH, workspace_detach = "/v1/workspace-attachments/{id}/detach" (id);
+
+    SECRET, secret = "/v1/secrets/{name}" (name);
+
+    LEDGER, ledger = "/v1/ledgers/{target}" (target);
+    LEDGER_REMOVE, ledger_remove = "/v1/ledgers/{target}/remove" (target);
+    LEDGER_SNAPSHOT, ledger_snapshot = "/v1/ledgers/{target}/snapshot" (target);
+    LEDGER_ENTRIES, ledger_entries = "/v1/ledgers/{target}/entries" (target);
+
+    EGRESS_GRANT, egress_grant = "/v1/egress/grants/{id}" (id);
+    EGRESS_GRANT_INSPECTION, egress_grant_inspection = "/v1/egress/grants/{id}/inspection" (id);
+    EGRESS_GRANT_OPERATIONS, egress_grant_operations = "/v1/egress/grants/{id}/operations" (id);
+    EGRESS_GRANT_REVOKE, egress_grant_revoke = "/v1/egress/grants/{id}/revoke" (id);
+    EGRESS_NAME, egress_name = "/v1/egress/names/{name}" (name);
+    EGRESS_REVISION, egress_revision = "/v1/egress/revisions/{id}/{revision}" (id, revision);
+
+    PEER_DATA, peer_data = "/v1/peer-data/{node}/{peer}" (node, peer);
+    CLUSTER_CONTROLLER_REMOVE, cluster_controller_remove = "/v1/cluster/controllers/{member}/remove" (member);
+    CLUSTER_NODE_DRAIN, cluster_node_drain = "/v1/cluster/nodes/{node}/drain" (node);
+    CLUSTER_NODE_RESUME, cluster_node_resume = "/v1/cluster/nodes/{node}/resume" (node);
+    CLUSTER_NODE_REVOKE, cluster_node_revoke = "/v1/cluster/nodes/{node}/revoke" (node);
+    CLUSTER_NODE_PROXY_OWNERSHIP, cluster_node_proxy_ownership = "/v1/cluster/nodes/{node}/proxy-ownership" (node);
+    CLUSTER_NODE_FENCE_PROXY, cluster_node_fence_proxy = "/v1/cluster/nodes/{node}/fence-proxy" (node);
+}
+
+// The image route captures the rest of the path, so its pattern is not a format string.
+pub fn image(name: impl Display) -> String {
+    format!("{IMAGE_CATALOG}/{name}")
+}
+
+pub fn within(collection: &str, path: &str) -> bool {
+    path.strip_prefix(collection)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+pub fn selector(target: &str) -> Result<&str> {
+    SELECTOR.validate(target)?;
+    Ok(target)
+}
+
+pub fn ledger_target(target: &str) -> Result<&str> {
+    if target.parse::<LedgerId>().is_err() {
+        NAME.validate(target)?;
+    }
+    Ok(target)
+}
+
+pub fn secret_name(name: &str) -> Result<&str> {
+    SECRET_NAME.validate(name)?;
+    Ok(name)
+}
+
+// An egress entry selected by name, or by `ID:REVISION` for one revision.
+pub fn egress_policy(selector: &str) -> Result<String> {
+    if selector.contains(':') {
+        let reference: PolicyReference = selector.parse()?;
+        return Ok(egress_revision(reference.id, reference.revision));
+    }
+
+    NAME.validate(selector)?;
+    Ok(egress_name(selector))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_builders_fill_the_router_patterns() {
+        assert_eq!(INSTANCE_ATTEMPT, "/v1/instances/{target}/attempts/{attempt}");
+        assert_eq!(instance_attempt("web", 3), "/v1/instances/web/attempts/3");
+        assert_eq!(image("library/alpine:3"), "/v1/image-catalog/library/alpine:3");
+    }
+
+    #[test]
+    fn test_within_matches_only_items_of_a_collection() {
+        assert!(within(ARTIFACTS, &artifact("abc")));
+        assert!(!within(ARTIFACTS, ARTIFACTS));
+        assert!(!within(ARTIFACTS, "/v1/artifactsx/abc"));
+    }
+}

@@ -12,7 +12,7 @@ use std::{
 
 use cell_guest::{Error, Result, Server, transport::Transport};
 use cell_protocol::{
-    ErrorReport, ExitOutcome, FrameDecoder, ports, read_frame,
+    AttemptId, ErrorReport, ExitOutcome, FrameDecoder, ports, read_frame,
     session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
     write_frame,
 };
@@ -481,7 +481,7 @@ fn attach(
     mut wire: Handshake,
     request: Attach,
     registry: &Registry,
-    attempt: &str,
+    attempt: AttemptId,
     stop: &StopFlag,
 ) -> Result<()> {
     let state = match claim(registry, &request, attempt)? {
@@ -555,7 +555,7 @@ fn attach(
 fn claim(
     registry: &Registry,
     request: &Attach,
-    attempt: &str,
+    attempt: AttemptId,
 ) -> Result<std::result::Result<SharedState, Rejection>> {
     let state = if request.version == cell_protocol::VERSION && request.attempt_id == attempt {
         registry.get(&request.exec_id)?
@@ -644,14 +644,14 @@ impl Pending {
 pub(crate) struct Service(Server);
 
 impl Service {
-    pub fn start(transport: &Transport, registry: Registry, attempt: String) -> Result<Self> {
+    pub fn start(transport: &Transport, registry: Registry, attempt: AttemptId) -> Result<Self> {
         let listener = transport.listen(ports::SESSION)?;
         Ok(Self(Server::start(
             listener,
             "exec-attachments",
             move |mut wire, stop| {
                 let request: Attach = read_frame(&mut wire)?;
-                attach(wire, request, &registry, &attempt, &stop)
+                attach(wire, request, &registry, attempt, &stop)
             },
         )?))
     }

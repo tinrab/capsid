@@ -5,15 +5,14 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use cell_model::{AttemptId, RequestId};
-use serde::{Deserialize, Serialize};
+use cell_model::{RequestId, api::ClaimRelease};
+use cell_model::api::route;
 
 use super::{
     ApiState, Error,
     control::{Reply, pools as control},
 };
 use crate::{
-    client::route,
     error::Result,
     pool::{ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, End, Inspection, Pool},
     store::{ControllerStore, StoreError},
@@ -137,12 +136,6 @@ pub(crate) async fn cancel_claim(
     state.call(control::ClaimCancel { target }).await.map(Json)
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClaimRelease {
-    pub expected_attempt: AttemptId,
-}
-
 pub(crate) async fn release(
     State(state): State<ApiState>,
     Path(target): Path<String>,
@@ -160,12 +153,12 @@ pub(crate) async fn release(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::POOLS, get(list).post(create))
-        .route("/v1/pools/{target}", get(inspect))
-        .route("/v1/pools/{target}/mutate", post(mutate))
-        .route("/v1/pools/{target}/claim", post(claim))
-        .route("/v1/pool-claims/{target}", get(inspect_claim))
-        .route("/v1/pool-claims/{target}/cancel", post(cancel_claim))
-        .route("/v1/pool-claims/{target}/release", post(release))
+        .route(route::POOL, get(inspect))
+        .route(route::POOL_MUTATE, post(mutate))
+        .route(route::POOL_CLAIM, post(claim))
+        .route(route::CLAIM, get(inspect_claim))
+        .route(route::CLAIM_CANCEL, post(cancel_claim))
+        .route(route::CLAIM_RELEASE, post(release))
 }
 
 #[cfg(test)]

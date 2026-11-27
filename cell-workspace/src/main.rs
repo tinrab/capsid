@@ -9,7 +9,7 @@ use std::{
 };
 
 use cell_guest::{Error, Result};
-use cell_protocol::{ErrorReport, workspace::is_storage_uid};
+use cell_protocol::{AttemptId, ErrorReport, workspace::is_storage_uid};
 use clap::{Parser, Subcommand, ValueEnum};
 use nix::{
     mount::{MsFlags, mount},
@@ -79,12 +79,10 @@ impl Role {
     }
 }
 
-fn guest_attempt() -> Result<String> {
-    let attempt = cell_guest::boot::load()
+fn guest_attempt() -> Result<AttemptId> {
+    Ok(cell_guest::boot::load()
         .map_err(|_| Error::Invalid("workspace runtime requires a Cell guest boot"))?
-        .attempt;
-    cell_guest::canonical_id(&attempt)?;
-    Ok(attempt)
+        .attempt)
 }
 
 fn check_parent(parent: u32, message: &'static str) -> Result<()> {

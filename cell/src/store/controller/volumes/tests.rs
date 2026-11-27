@@ -1,21 +1,22 @@
 use std::num::NonZeroU64;
 
 use cell_model::{ClusterId, RequestId};
+use cell_model::cluster::WorkerSession;
+use cell_model::volume::{VolumeSpec, VolumeState};
 
 use super::*;
 use crate::{
-    cluster::sessions::Session,
     host::StateLayout,
     store::WorkerJournal,
     testing::{Result, valid_name},
-    volume::{VolumeSpec, VolumeState, remote as protocol, remote::Snapshot},
+    volume::{remote as protocol, remote::Snapshot},
 };
 
 struct Fixture {
     root: tempfile::TempDir,
     source: ControllerStore,
     worker: WorkerJournal,
-    session: Session,
+    session: WorkerSession,
     cluster: ClusterId,
     volume: Volume,
 }
@@ -26,10 +27,11 @@ impl Fixture {
         let mut source = ControllerStore::open(&root.path().controller_db())?;
         let mut worker = WorkerJournal::open(&root.path().worker_db())?;
         let cluster = ClusterId::new();
-        worker.join_cluster(cluster, &"b".repeat(64), crate::cluster::Role::Worker)?;
+        worker.join_cluster(cluster, &"b".repeat(64), cell_model::cluster::Role::Worker)?;
         let agent = worker.begin_agent()?.tag;
         worker.accept_controller_epoch(NonZeroU64::MIN)?;
-        let session = Session {
+        let session = WorkerSession {
+            cluster,
             node: worker.node_id()?,
             agent,
             controller_epoch: NonZeroU64::MIN,
@@ -38,7 +40,7 @@ impl Fixture {
             RequestId::new(),
             VolumeSpec {
                 runtime: Default::default(),
-                filesystem: crate::volume::Filesystem::Ext4,
+                filesystem: cell_model::volume::Filesystem::Ext4,
                 name: valid_name("data"),
                 size_mib: 32,
                 uid: 0,

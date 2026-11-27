@@ -3,15 +3,13 @@ mod sync;
 
 use cell_model::NodeId;
 use rusqlite::{Connection, params};
+use cell_model::volume::{Volume, VolumeState};
 
 use super::{
     ControllerStore, Selector, StoreError, drain, failure, find_volume, management_reservations,
     receipts, records, resolve_mounts,
 };
-use crate::{
-    volume::{Volume, VolumeState},
-    worker::admission::Reservations,
-};
+use crate::{worker::admission::Reservations};
 
 const PENDING_RECORDS_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";

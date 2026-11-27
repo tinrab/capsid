@@ -6,10 +6,11 @@ use cell_model::{AgentTag, NodeId};
 pub use runtime::{RelayConnectivity, RelayStatus, serve, status};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use cell_model::cluster::Role;
 
 use crate::{
     cluster::{
-        Availability, PeerDigest, Role, digest, now, peers,
+        Availability, PeerDigest, digest, now, peers,
         registry::{Registry, authorize_proxy},
     },
     error::{Error, Result},

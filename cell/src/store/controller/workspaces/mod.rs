@@ -11,13 +11,13 @@ use cell_model::{
 pub(crate) use observations::GrantReport;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use cell_model::workspace::{AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection, Intent, State, Workspace};
 
 use super::{
     ControllerStore, Resource, StoreError, find_instance, find_volume,
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::workspace::{self, Attachment, Intent, State, Workspace};
 
 const REFERENCES_ATTEMPT: &str = "
     SELECT EXISTS(
@@ -94,17 +94,17 @@ impl Named for Workspace {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Receipt {
     Create {
-        input: workspace::CreateRequest,
+        input: CreateRequest,
         workspace: WorkspaceId,
     },
     Attach {
         target: String,
-        input: workspace::AttachRequest,
+        input: AttachRequest,
         attachment: WorkspaceAttachmentId,
     },
     Detach {
         attachment: WorkspaceAttachmentId,
-        input: workspace::DetachRequest,
+        input: DetachRequest,
     },
     Remove {
         target: String,
@@ -160,7 +160,7 @@ pub(crate) fn startup_mounts(
         .into_iter()
         .filter(|value| value.intent == Intent::Attached)
         .map(|value| cell_protocol::workspace::RequiredMount {
-            attachment: value.id.to_string(),
+            attachment: value.id,
             target: value.target,
             access: value.access,
         })
@@ -255,12 +255,12 @@ impl ControllerStore {
         )
     }
 
-    pub fn inspect_workspace(&self, target: &str) -> Result<workspace::Inspection, StoreError> {
+    pub fn inspect_workspace(&self, target: &str) -> Result<Inspection, StoreError> {
         let tx = self.connection.snapshot()?;
         let workspace = find(&tx, target)?;
         let declarations::References { runs, workloads } =
             declarations::references(&tx, workspace.id)?;
-        Ok(workspace::Inspection {
+        Ok(Inspection {
             runs,
             workloads,
             attachments: attachments(&tx, Some(workspace.id), None)?,
@@ -358,16 +358,16 @@ pub(crate) fn instance_removing(
         if matches!(
             value.intent,
             Intent::Detached {
-                mode: workspace::DetachMode::Revoke,
+                mode: DetachMode::Revoke,
                 ..
             }
         ) {
             continue;
         }
 
-        let input = workspace::DetachRequest {
+        let input = DetachRequest {
             request_id: RequestId::new(),
-            mode: workspace::DetachMode::Revoke,
+            mode: DetachMode::Revoke,
         };
         apply_detach(&mut value, &input);
         insert_receipt(

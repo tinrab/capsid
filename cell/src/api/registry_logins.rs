@@ -4,25 +4,12 @@ use axum::{
     routing::{get, post},
 };
 use cell_registry::RegistryReference;
-use serde::{Deserialize, Serialize};
+use cell_model::api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route};
 
 use super::{ApiState, control::registry_logins as control};
 use crate::{
-    client::route,
     error::{Error, Result},
-    store::RegistryLogin,
 };
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RegistryLogoutRequest {
-    pub registry: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct RegistryLogout {
-    pub removed: bool,
-}
 
 fn normalize(registry: &str) -> Result<String, Error> {
     let invalid = || Error::invalid("invalid registry host");

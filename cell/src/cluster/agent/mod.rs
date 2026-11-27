@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeMap,
     fs,
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -10,9 +9,9 @@ use cell_model::{AgentTag, Category, ClusterId, NodeId, ProcessIdentity, time::B
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
+use cell_model::cluster::{Labels, Role, WorkerSession};
 
 use super::{
-    Role,
     attachments::worker::Attachments,
     connectivity::Connectivity,
     delivery::{Assignment, Delivery},
@@ -21,7 +20,7 @@ use super::{
     now,
     p2p::{Network, PeerIngress, PeerTraffic},
     present, private_read, private_services, secret_environment,
-    sessions::{Ack, Connect, Connected, Disconnect, Heartbeat, Session},
+    sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
     transport::{self, Route},
 };
 use crate::{
@@ -123,7 +122,7 @@ struct ClientState {
     journal: WorkerJournal,
     tag: AgentTag,
     last_epoch: u64,
-    session: Option<Session>,
+    session: Option<WorkerSession>,
     sequence: u64,
     pending: Option<Heartbeat>,
     next_renewal: Instant,
@@ -239,7 +238,7 @@ impl ClientState {
         }
     }
 
-    async fn connect(&mut self, membership: &Membership, report: &Report) -> Result<Session> {
+    async fn connect(&mut self, membership: &Membership, report: &Report) -> Result<WorkerSession> {
         if let Some(session) = self.session {
             return Ok(session);
         }
@@ -350,12 +349,11 @@ pub async fn serve_with_connectivity(
     root: PathBuf,
     mode: RuntimeMode,
     paths: DriverPaths,
-    labels: BTreeMap<String, String>,
+    labels: Labels,
     connectivity: Connectivity,
     network_options: NetworkOptions,
 ) -> Result<()> {
     network_options.validate()?;
-    crate::node::validate_labels(&labels)?;
     let _lock = membership::lock_node(&root)?;
     let root = fs::canonicalize(root)?;
     recovery::check(&root)?;
@@ -400,7 +398,7 @@ pub async fn serve_with_connectivity(
 struct Agent {
     root: PathBuf,
     connectivity: Connectivity,
-    labels: BTreeMap<String, String>,
+    labels: Labels,
     client: ClientState,
     record: Record,
 }
@@ -409,7 +407,7 @@ impl Agent {
     fn start(
         root: &Path,
         connectivity: Connectivity,
-        labels: BTreeMap<String, String>,
+        labels: Labels,
     ) -> Result<Self> {
         let membership = load_membership(root)?;
         let client = ClientState::open(root)?;

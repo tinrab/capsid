@@ -1,13 +1,13 @@
 use std::path::Path;
 
 use cell_model::{IdempotentRequest, JobRunId, RequestId};
+use cell_model::job::{RetryRequest, Run};
 
 use super::{Owners, Request};
 use crate::{
     autoscale::{self, queue},
     error::Result,
     host,
-    job::{RetryRequest, Run},
     store::{ControllerStore, Resource, StoreError},
     workload::{
         DeployRequest, Http, Inspection, Placement, RevisionInspection, RollbackRequest,

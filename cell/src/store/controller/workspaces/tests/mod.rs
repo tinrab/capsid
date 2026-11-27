@@ -3,14 +3,14 @@ mod declarations;
 use std::fs;
 
 use cell_model::{NodeId, VolumeMount, WorkspaceGrantId};
+use cell_model::volume::{Filesystem, VolumeSpec, VolumeState};
+use cell_model::workspace::{Access, AttachRequest, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota};
 
 use super::*;
 use crate::{
     host::StateLayout,
     store::NewInstance,
     testing::{Result, spec, valid_name},
-    volume::{Filesystem, VolumeSpec, VolumeState},
-    workspace::{Access, Grant, MountState},
 };
 
 #[test]
@@ -36,16 +36,16 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
     assert_eq!(
         current.startup_workspaces,
         vec![cell_protocol::workspace::RequiredMount {
-            attachment: value.id.to_string(),
+            attachment: value.id,
             target: value.target,
             access: Access::ReadOnly,
         }]
     );
     f.store.detach_workspace(
         value.id,
-        workspace::DetachRequest {
+        DetachRequest {
             request_id: RequestId::new(),
-            mode: workspace::DetachMode::Revoke,
+            mode: DetachMode::Revoke,
         },
     )?;
     assert_eq!(
@@ -91,11 +91,11 @@ impl Fixture {
         let client = store
             .create_instance(NewInstance::new(RequestId::new(), spec("parent")))?
             .instance;
-        let workspace = store.create_workspace(workspace::CreateRequest {
+        let workspace = store.create_workspace(CreateRequest {
             request_id: RequestId::new(),
             name: valid_name("shared"),
             storage: storage.id.to_string(),
-            quota: workspace::Quota {
+            quota: Quota {
                 bytes: 64 * 1024,
                 inodes: 32,
             },
@@ -110,8 +110,8 @@ impl Fixture {
         })
     }
 
-    fn input(&self, access: Access) -> Result<workspace::AttachRequest> {
-        Ok(workspace::AttachRequest {
+    fn input(&self, access: Access) -> Result<AttachRequest> {
+        Ok(AttachRequest {
             request_id: RequestId::new(),
             instance: self.client.id.to_string(),
             expected_attempt: self.client.attempt,
@@ -156,9 +156,9 @@ fn test_guest_unmount_cannot_release_writer_admission() -> Result {
     let value = f.mount()?;
     f.store.detach_workspace(
         value.id,
-        workspace::DetachRequest {
+        DetachRequest {
             request_id: RequestId::new(),
-            mode: workspace::DetachMode::Graceful,
+            mode: DetachMode::Graceful,
         },
     )?;
     f.store.observe_workspace_mount(
@@ -194,9 +194,9 @@ fn test_guest_unmount_cannot_release_writer_admission() -> Result {
 fn test_revocation_allows_replacement_while_busy_mount_still_protects_deletion() -> Result {
     let mut f = Fixture::create()?;
     let value = f.mount()?;
-    let graceful = workspace::DetachRequest {
+    let graceful = DetachRequest {
         request_id: RequestId::new(),
-        mode: workspace::DetachMode::Graceful,
+        mode: DetachMode::Graceful,
     };
     f.store.detach_workspace(value.id, graceful.clone())?;
     f.store.observe_workspace_mount(
@@ -206,9 +206,9 @@ fn test_revocation_allows_replacement_while_busy_mount_still_protects_deletion()
         MountState::Busy,
         Some("open handle".into()),
     )?;
-    let revoke = workspace::DetachRequest {
+    let revoke = DetachRequest {
         request_id: RequestId::new(),
-        mode: workspace::DetachMode::Revoke,
+        mode: DetachMode::Revoke,
     };
     f.store.detach_workspace(value.id, revoke.clone())?;
     f.store.observe_workspace_grant(
@@ -295,7 +295,7 @@ fn test_execution_recovery_replaces_grant_and_rejects_old_observations() -> Resu
 #[test]
 fn test_create_and_remove_replay_survive_reopen_and_name_reuse() -> Result {
     let mut f = Fixture::create()?;
-    let input = workspace::CreateRequest {
+    let input = CreateRequest {
         request_id: f.workspace.creation_request,
         name: valid_name("shared"),
         storage: f.storage.id.to_string(),
@@ -325,11 +325,11 @@ fn test_create_and_remove_replay_survive_reopen_and_name_reuse() -> Result {
 #[test]
 fn test_quota_rejection_rolls_back_uid_and_name_reservations() -> Result {
     let mut f = Fixture::create()?;
-    let make = |name: &str, bytes| workspace::CreateRequest {
+    let make = |name: &str, bytes| CreateRequest {
         request_id: RequestId::new(),
         name: valid_name(name),
         storage: f.storage.id.to_string(),
-        quota: workspace::Quota { bytes, inodes: 32 },
+        quota: Quota { bytes, inodes: 32 },
     };
     let first = f.store.create_workspace(make("large", 64 * 1024 * 1024))?;
     assert!(matches!(
@@ -364,9 +364,9 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
     ));
     f.store.detach_workspace(
         value.id,
-        workspace::DetachRequest {
+        DetachRequest {
             request_id: RequestId::new(),
-            mode: workspace::DetachMode::Revoke,
+            mode: DetachMode::Revoke,
         },
     )?;
     assert!(
@@ -387,7 +387,7 @@ fn test_backing_volume_prevents_competing_storage_and_preserves_uid_lineage() ->
         .store
         .create_instance(NewInstance::new(RequestId::new(), replacement))?
         .instance;
-    let input = workspace::CreateRequest {
+    let input = CreateRequest {
         request_id: RequestId::new(),
         name: valid_name("other"),
         storage: replacement.id.to_string(),
@@ -434,7 +434,7 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
     assert!(matches!(
         binding.intent,
         Intent::Detached {
-            mode: workspace::DetachMode::Revoke,
+            mode: DetachMode::Revoke,
             ..
         }
     ));
@@ -534,9 +534,9 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
     )?;
     f.store.detach_workspace(
         value.id,
-        workspace::DetachRequest {
+        DetachRequest {
             request_id: RequestId::new(),
-            mode: workspace::DetachMode::Revoke,
+            mode: DetachMode::Revoke,
         },
     )?;
     f.store

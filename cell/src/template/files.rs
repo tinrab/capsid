@@ -7,7 +7,7 @@ use std::{
 };
 
 use cell_model::{InstanceSpec, RunSpec, TemplateId};
-use sha2::{Digest as _, Sha256};
+use cell_protocol::{ContentDigest, Hasher};
 
 use super::{DISK_HEADROOM, Manifest, Template};
 use crate::{
@@ -101,7 +101,7 @@ pub(crate) fn image(root: &Path, id: &str) -> Result<PreparedImage> {
 fn artifact(path: &Path, sha256: &str) -> Result<Artifact> {
     Ok(Artifact {
         size_bytes: open_file(path)?.metadata()?.len(),
-        sha256: sha256.into(),
+        digest: ContentDigest::from_hex(sha256)?,
     })
 }
 
@@ -286,7 +286,7 @@ fn copy(
     rustix::fs::fallocate(&output, rustix::fs::FallocateFlags::empty(), 0, size)?;
     let started = Instant::now();
     let mut total = 0_u64;
-    let mut hash = Sha256::new();
+    let mut hasher = Hasher::default();
     let mut buffer = [0; 64 * 1024];
     loop {
         if started.elapsed() > TIMEOUT {
@@ -306,7 +306,7 @@ fn copy(
         }
 
         output.write_all(&buffer[..count])?;
-        hash.update(&buffer[..count]);
+        hasher.update(&buffer[..count]);
     }
 
     if total != size {
@@ -315,7 +315,7 @@ fn copy(
 
     let actual = Artifact {
         size_bytes: size,
-        sha256: format!("{:x}", hash.finalize()),
+        digest: hasher.digest(),
     };
     if expected.is_some_and(|expected| *expected != actual) {
         return Err(Error::internal(
@@ -349,7 +349,7 @@ mod tests {
         fs::write(&source, b"opaque guest disk bytes")?;
         let expected = Artifact {
             size_bytes: 22,
-            sha256: "0".repeat(64),
+            digest: ContentDigest::of(b"different bytes"),
         };
         let destination = root.path().join("clone");
         assert!(

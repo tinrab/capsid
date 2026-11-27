@@ -1,5 +1,7 @@
+use cell_model::api::{RegistryLogin, RegistryLogout};
+
 use super::{Owners, Request};
-use crate::{api::RegistryLogout, error::Result, store::RegistryLogin};
+use crate::error::Result;
 
 pub(crate) struct Put {
     pub(crate) login: RegistryLogin,

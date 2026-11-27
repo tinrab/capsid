@@ -8,8 +8,7 @@ mod terminal;
 use std::{io::Write, process::ExitCode, time::Duration};
 
 use cell::{
-    api::InstanceRequest,
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
     runs::{RunIntent, RunResponse, RunState},
 };
@@ -18,6 +17,7 @@ use cell_model::{
     OperationState, RequestId, StartupStage,
 };
 use clap::Subcommand;
+use cell_model::api::{InstanceRequest, route};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -91,11 +91,11 @@ pub(crate) enum Change {
 }
 
 impl Change {
-    fn action(self) -> &'static str {
+    fn route(self, target: &str) -> String {
         match self {
-            Self::Start => "start",
-            Self::Stop => "stop",
-            Self::Remove => "remove",
+            Self::Start => route::instance_start(target),
+            Self::Stop => route::instance_stop(target),
+            Self::Remove => route::instance_remove(target),
         }
     }
 }
@@ -133,7 +133,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
 }
 
 async fn cancel(client: &Client, request: RequestId, json: bool) -> Result<()> {
-    let path = format!("{}/cancel", route::item(route::RUNS, request));
+    let path = route::run_cancel(request);
     let intent: RunIntent = client.post(&path, &()).await?;
     if intent.state != RunState::Cancelled {
         return Err(Error::conflict("run request was not cancelled"));
@@ -145,7 +145,7 @@ async fn cancel(client: &Client, request: RequestId, json: bool) -> Result<()> {
 
 async fn attempts(client: &Client, args: TargetArgs, json: bool) -> Result<()> {
     let history: Vec<Attempt> = client
-        .get(&format!("{}/attempts", path(&args.target)?))
+        .get(&route::instance_attempts(route::selector(&args.target)?))
         .await?;
     output::show(json, &history, |out| {
         writeln!(out, "ATTEMPT\tSTATE\tOUTCOME")?;
@@ -168,10 +168,10 @@ async fn inspect(client: &Client, target: String, request: bool, attempt: Option
         let id: RequestId = target
             .parse()
             .map_err(|_| Error::invalid("--request requires a run request UUID"))?;
-        let result: RunResponse = client.get(&route::item(route::RUNS, id)).await?;
+        let result: RunResponse = client.get(&route::run(id)).await?;
         output::print_json(&result)?;
     } else if let Some(attempt) = attempt {
-        let path = format!("{}/attempts/{attempt}", path(&target)?);
+        let path = route::instance_attempt(route::selector(&target)?, attempt);
         let record: Attempt = client.get(&path).await?;
         output::print_json(&record)?;
     } else {
@@ -235,7 +235,7 @@ async fn start(
         output::print_json(&operation)?;
     } else {
         let instance: Instance = client
-            .get(&route::item(route::INSTANCES, operation.instance))
+            .get(&route::instance(operation.instance))
             .await?;
         writeln!(output::stdout(), "{}", instance.spec.name)?;
     }
@@ -243,7 +243,7 @@ async fn start(
 }
 
 pub(crate) fn path(target: &str) -> Result<String> {
-    route::select(route::INSTANCES, target)
+    Ok(route::instance(route::selector(target)?))
 }
 
 pub(crate) async fn change(
@@ -253,7 +253,7 @@ pub(crate) async fn change(
     request_id: RequestId,
     expected_attempt: Option<AttemptId>,
 ) -> Result<Operation> {
-    let path = format!("{}/{}", path(target)?, change.action());
+    let path = change.route(route::selector(target)?);
     let request = InstanceRequest {
         request_id,
         expected_attempt,
@@ -264,7 +264,7 @@ pub(crate) async fn change(
 
 pub(crate) async fn wait_operation(client: &Client, operation: Operation) -> Result<Operation> {
     let id = operation.id;
-    let path = route::item(route::OPERATIONS, id);
+    let path = route::operation(id);
     let mut observed = wait::Observed::new(client, path, operation);
     let mut previous = None;
     wait::until(
@@ -277,7 +277,7 @@ pub(crate) async fn wait_operation(client: &Client, operation: Operation) -> Res
             );
             if launching && operation.state == OperationState::Pending {
                 let instance: Instance = client
-                    .get(&route::item(route::INSTANCES, operation.instance))
+                    .get(&route::instance(operation.instance))
                     .await?;
                 if let ObservedState::Unknown { reason } = &instance.observed {
                     let action = if operation.action == OperationKind::Start {
@@ -327,7 +327,7 @@ async fn launch_failure(
     if let Some(attempt) = operation.attempt {
         let path = format!(
             "{}/attempts/{attempt}",
-            route::item(route::INSTANCES, operation.instance)
+            route::instance(operation.instance)
         );
         if let Ok(record) = client.get::<Attempt>(&path).await
             && let ObservedState::Failed {

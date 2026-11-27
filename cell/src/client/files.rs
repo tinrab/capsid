@@ -27,19 +27,20 @@ use tokio_util::{
     io::SyncIoBridge,
     sync::{CancellationToken, WaitForCancellationFutureOwned},
 };
+use cell_model::api::{CopyRequest, FILES_PROTOCOL};
 
 use super::{Client, exchange};
 use crate::{
-    api::{CopyRequest, FILES_PROTOCOL},
     error::{Error, Result},
     host,
+    net::Attachment,
 };
 
 const COPY_SETUP_TIMEOUT: Duration = Duration::from_secs(45);
 
 enum Connection {
     Stream {
-        stream: super::Attachment,
+        stream: Attachment,
         drain: bool,
     },
     Complete(Receipt),
@@ -75,7 +76,6 @@ impl Client {
             },
         };
         let connection = self.copy_connection(resource, &request).await?;
-        let id = request_id.to_string();
         let receipt = match connection {
             Connection::Complete(receipt) => receipt,
             Connection::Stream { stream, drain } => {
@@ -129,7 +129,7 @@ impl Client {
                         write_frame(
                             &mut writer,
                             &Ack {
-                                request_id: receipt.request_id.clone(),
+                                request_id: receipt.request_id,
                             },
                         )?;
                         if drain {
@@ -141,7 +141,7 @@ impl Client {
                 .await??
             }
         };
-        if receipt.request_id != id
+        if receipt.request_id != request_id
             || receipt.identity != identity
             || receipt.entries != expected_entries
             || receipt.bytes != expected_bytes
@@ -178,7 +178,7 @@ impl Client {
             let snapshot = Snapshot::receive(&mut wire, &env::temp_dir())?;
             snapshot.verify_source(&source)?;
             let receipt = response(read_frame(&mut wire)?)?;
-            if receipt.request_id != request_id.to_string()
+            if receipt.request_id != request_id
                 || receipt.identity != snapshot.tree().identity()?
                 || receipt.entries != snapshot.tree().entries.len()
                 || receipt.bytes != snapshot.size_bytes()
@@ -196,7 +196,7 @@ impl Client {
             write_frame(
                 &mut wire,
                 &Ack {
-                    request_id: receipt.request_id.clone(),
+                    request_id: receipt.request_id,
                 },
             )?;
             if drain {

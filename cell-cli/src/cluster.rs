@@ -7,11 +7,10 @@ use std::{
 };
 
 use cell::{
-    api::Revocation,
-    client::{Client, route},
+    client::Client,
     cluster::{
-        Availability, ControlTransport, ControllerStatus, Endpoint, Grant, Info, InitRequest, Node,
-        RecoveryCertificate, RecoveryRequest, Role, TokenRequest,
+        Availability, ControlTransport, ControllerStatus, Grant, Info, InitRequest, Node,
+        RecoveryCertificate, RecoveryRequest, TokenRequest,
         peers::{BindRequest, Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
@@ -20,6 +19,8 @@ use cell::{
 };
 use cell_model::{IdempotentRequest, NodeId, RequestId};
 use clap::Subcommand;
+use cell_model::cluster::{Endpoint, Role};
+use cell_model::api::{Revocation, route};
 
 use crate::{
     cli::RequestArgs,
@@ -137,7 +138,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             output::show(json, &status, |out| controllers(out, &status))?;
         }
         Command::ControllerRemove { member } => {
-            let path = format!("{}/remove", route::item(route::CLUSTER_CONTROLLERS, member));
+            let path = route::cluster_controller_remove(member);
             let status: ControllerStatus = client.post(&path, &()).await?;
             output::print_json(&status)?;
         }
@@ -175,7 +176,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             ttl_seconds,
         } => token(client, &output, role, ttl_seconds).await?,
         Command::ProxyOwnership { node } => {
-            let path = format!("{}/proxy-ownership", node_path(node));
+            let path = route::cluster_node_proxy_ownership(node);
             let ownership: Ownership = client.get(&path).await?;
             output::print_json(&ownership)?;
         }
@@ -185,12 +186,12 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             evidence,
         } => fence_proxy(client, node, expected_sha256, evidence).await?,
         Command::Revoke { node } => {
-            let path = format!("{}/revoke", node_path(node));
+            let path = route::cluster_node_revoke(node);
             let revocation: Revocation = client.post(&path, &()).await?;
             output::print_json(&revocation)?;
         }
         Command::DrainStatus { node } => {
-            let drain: Drain = client.get(&format!("{}/drain", node_path(node))).await?;
+            let drain: Drain = client.get(&route::cluster_node_drain(node)).await?;
             output::print_json(&drain)?;
         }
         Command::Resume { node, request } => return resume(client, node, request, json).await,
@@ -220,7 +221,7 @@ async fn fence_proxy(client: &Client, node: NodeId, expected_sha256: String, evi
         expected_sha256,
         evidence,
     };
-    let path = format!("{}/fence-proxy", node_path(node));
+    let path = route::cluster_node_fence_proxy(node);
     let receipt: FenceReceipt = client.post(&path, &request).await?;
     output::print_json(&receipt)?;
     Ok(())
@@ -242,7 +243,7 @@ async fn resume(
     json: bool,
 ) -> Result<ExitCode> {
     let request_id = request.announce("node scheduling", json);
-    let path = format!("{}/resume", node_path(node));
+    let path = route::cluster_node_resume(node);
     let drain: Drain = client
         .post(&path, &IdempotentRequest { request_id })
         .await?;
@@ -312,10 +313,6 @@ async fn recover(client: &Client, node: NodeId, request: &Path, output: &Path) -
     Ok(())
 }
 
-fn node_path(node: NodeId) -> String {
-    route::item(route::CLUSTER_NODES, node)
-}
-
 // A later drain or resume replaces this request's scheduling policy.
 fn superseded(drain: &Drain, request: RequestId) -> bool {
     let superseded = drain
@@ -335,7 +332,7 @@ async fn drain(
     detach: bool,
     json: bool,
 ) -> Result<ExitCode> {
-    let path = format!("{}/drain", node_path(node));
+    let path = route::cluster_node_drain(node);
     let mut drain: Drain = client.post(&path, &request).await?;
     loop {
         let superseded = superseded(&drain, request.request_id);

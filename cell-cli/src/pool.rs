@@ -1,8 +1,7 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use cell::{
-    api::ClaimRelease,
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
     pool::{
         Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Inspection, Pool,
@@ -11,6 +10,7 @@ use cell::{
 };
 use cell_model::{AttemptId, RequestId};
 use clap::Subcommand;
+use cell_model::api::{ClaimRelease, route};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -107,7 +107,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         }
         Command::Inspect(args) => {
             let result: Inspection = client
-                .get(&route::select(route::POOLS, &args.target)?)
+                .get(&route::pool(route::selector(&args.target)?))
                 .await?;
             output::print_json(&result)?;
         }
@@ -138,7 +138,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             wait_seconds,
         } => claim(client, &target, request, lease_seconds, wait_seconds, json).await?,
         Command::Lease { lease } => {
-            let result: Claim = client.get(&route::item(route::POOL_CLAIMS, lease)).await?;
+            let result: Claim = client.get(&route::claim(lease)).await?;
             output::print_json(&result)?;
         }
         Command::Release {
@@ -146,7 +146,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             expected_attempt,
         } => release(client, lease, expected_attempt).await?,
         Command::Cancel { lease } => {
-            let path = format!("{}/cancel", route::item(route::POOL_CLAIMS, lease));
+            let path = route::claim_cancel(lease);
             let result: Claim = client.post(&path, &()).await?;
             output::print_json(&result)?;
         }
@@ -155,7 +155,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
 }
 
 async fn release(client: &Client, lease: RequestId, expected_attempt: Option<AttemptId>) -> Result<()> {
-    let path = route::item(route::POOL_CLAIMS, lease);
+    let path = route::claim(lease);
     let claim: Claim = client.get(&path).await?;
     let selection = match &claim.state {
         ClaimState::Active { selection }
@@ -169,7 +169,7 @@ async fn release(client: &Client, lease: RequestId, expected_attempt: Option<Att
     let release = ClaimRelease {
         expected_attempt: expected_attempt.unwrap_or(captured.attempt),
     };
-    let released: Claim = client.post(&format!("{path}/release"), &release).await?;
+    let released: Claim = client.post(&route::claim_release(lease), &release).await?;
     output::print_json(&released)?;
     Ok(())
 }
@@ -195,7 +195,7 @@ async fn change(
         request_id: request.announce("pool", json),
         change,
     };
-    let path = format!("{}/mutate", route::select(route::POOLS, target)?);
+    let path = route::pool_mutate(route::selector(target)?);
     let result: Pool = client.post(&path, &request).await?;
     output::print_json(&result)?;
     Ok(())
@@ -214,7 +214,7 @@ async fn claim(
         lease_ms: lease_seconds.map(millis).transpose()?,
         wait_ms: millis(wait_seconds)?,
     };
-    let path = format!("{}/claim", route::select(route::POOLS, target)?);
+    let path = route::pool_claim(route::selector(target)?);
     let claim: Claim = client.post(&path, &request).await?;
     if !json {
         eprintln!("lease {}", claim.id);

@@ -23,6 +23,8 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
+use cell_model::cluster::WorkerSession;
+use cell_model::api::route;
 
 use super::{Action, AuthorityRequest, Termination};
 use crate::error::retained_category;
@@ -33,7 +35,6 @@ use cell_model::{AttemptId, Instance, InstanceId, PendingReason};
 use crate::{
     cluster::{
         membership::load_membership,
-        sessions::Session,
         transport::{self, Route},
     },
     egress::{
@@ -123,7 +124,7 @@ impl Drop for Pending {
 }
 
 struct State {
-    session: Option<Session>,
+    session: Option<WorkerSession>,
     pending: HashMap<Key, Pending>,
     cleaned: VecDeque<Key>,
     retry: HashMap<Key, Instant>,
@@ -131,7 +132,7 @@ struct State {
 
 struct Job {
     work: Work,
-    session: Session,
+    session: WorkerSession,
     reply: oneshot::Sender<Result<Vec<u8>>>,
     stop: CancellationToken,
 }
@@ -152,7 +153,7 @@ impl Source {
         self.root.join(SOCKET)
     }
 
-    pub fn update(&self, session: Option<Session>) {
+    pub fn update(&self, session: Option<WorkerSession>) {
         {
             let mut state = host::lock(&self.shared);
             if state.session != session {
@@ -290,7 +291,7 @@ impl Source {
         Err(unavailable())
     }
 
-    async fn forward(&self, session: Session, mut action: Action) -> Result<Vec<u8>> {
+    async fn forward(&self, session: WorkerSession, mut action: Action) -> Result<Vec<u8>> {
         let membership = load_membership(&self.root)?;
         if host::lock(&self.shared).session != Some(session) {
             return Err(unavailable());
@@ -342,7 +343,7 @@ impl Source {
         Ok(bytes)
     }
 
-    async fn execute(&self, session: Session, work: Work) -> Result<Vec<u8>> {
+    async fn execute(&self, session: WorkerSession, work: Work) -> Result<Vec<u8>> {
         match work {
             Work::Launch {
                 instance,
@@ -386,13 +387,13 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
         .await
         .map_err(|_| unavailable())?
         .to_bytes();
-    let credential = path == "/v1/egress/credential";
+    let credential = path == route::EGRESS_CREDENTIAL;
     let action = match path.as_str() {
-        "/v1/egress/local" => Action::Account {
+        route::EGRESS_LOCAL => Action::Account {
             request: serde_json::from_slice(&bytes)
                 .map_err(|_| Error::invalid("invalid network authority frame"))?,
         },
-        "/v1/egress/credential" => Action::Credential {
+        route::EGRESS_CREDENTIAL => Action::Credential {
             request: serde_json::from_slice(&bytes)
                 .map_err(|_| Error::invalid("invalid credential authority frame"))?,
         },

@@ -11,11 +11,12 @@ use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio_rustls::TlsConnector;
+use cell_model::cluster::Endpoint;
 
 use super::{CREDENTIAL_VERSION, HttpError, LEADER_HEADER, REQUEST_TIMEOUT, Route, connect};
 use crate::{
     cluster::{
-        ControlTransport, Endpoint, Info,
+        ControlTransport, Info,
         attachments::{Claim, PROTOCOL},
         pki::{self, Credentials},
     },

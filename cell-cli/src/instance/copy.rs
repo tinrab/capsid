@@ -1,11 +1,12 @@
 use std::{ffi::OsString, os::unix::ffi::OsStrExt, path::PathBuf, str};
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
 };
 use cell_model::{AttemptId, Instance};
 use clap::Args;
+use cell_model::api::route;
 
 use super::path;
 use crate::{cli::RequestArgs, output};
@@ -72,7 +73,7 @@ pub(crate) async fn run(client: &Client, args: CopyArgs, json: bool) -> Result<(
     let instance: Instance = client.get(&path(target)?).await?;
     let attempt = args.attempt.unwrap_or(instance.attempt);
     let request_id = args.request.resolve();
-    let resource = format!("{}/files", route::item(route::INSTANCES, instance.id));
+    let resource = route::instance_files(instance.id);
     if !json {
         eprintln!(
             "copy request {request_id} instance {} attempt {attempt}",

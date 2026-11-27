@@ -1,15 +1,14 @@
 use cell_model::{DesiredState, Instance, WorkspaceId};
 use cell_protocol::workspace::{MIN_STORAGE_UID, is_storage_uid};
 use rusqlite::{Connection, params};
+use cell_model::volume::{Filesystem, Volume, VolumeState};
+use cell_model::workspace::{CreateRequest, Quota, State, Workspace};
 
 use super::{
     ControllerStore, INSERT_WORKSPACE, Receipt, StoreError, VOLUME_RESERVATIONS, VOLUME_RETAINED,
     conflict, find, find_volume, insert_receipt, receipt, records,
 };
-use crate::{
-    volume::{Filesystem, Volume, VolumeState},
-    workspace::{self, State, Workspace},
-};
+use crate::{workspace};
 
 const RESERVE_UIDS: &str = "
     INSERT OR IGNORE INTO workspace_storage_uids (volume, storage, next_uid)
@@ -20,7 +19,7 @@ const WORKSPACE_INODE_OVERHEAD: u64 = 16;
 impl ControllerStore {
     pub fn create_workspace(
         &mut self,
-        input: workspace::CreateRequest,
+        input: CreateRequest,
     ) -> Result<Workspace, StoreError> {
         input.quota.validate()?;
         let tx = self.connection.write()?;
@@ -125,7 +124,7 @@ fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume,
 fn check_quota(
     connection: &Connection,
     volume: &Volume,
-    quota: &workspace::Quota,
+    quota: &Quota,
 ) -> Result<(), StoreError> {
     let (reserved, inodes): (i64, i64) = connection.query_row(
         VOLUME_RESERVATIONS,

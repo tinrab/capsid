@@ -11,8 +11,8 @@ use cell_protocol::{
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
 };
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
+use cell_model::workspace::{State, Workspace};
 
-use super::{State, Workspace};
 use crate::{
     cluster::attachments::{self, Access, Broker, Operation, Target},
     controller::Context,
@@ -238,12 +238,12 @@ fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> Re
 async fn perform(work: &Work, broker: Arc<Broker>) -> Result<StorageResult> {
     let action = match work.workspace.state {
         State::Creating => StorageAction::Create {
-            workspace: work.workspace.id.to_string(),
+            workspace: work.workspace.id,
             uid: work.workspace.uid,
             quota: work.workspace.quota,
         },
         State::Deleting { .. } => StorageAction::Delete {
-            workspace: work.workspace.id.to_string(),
+            workspace: work.workspace.id,
             uid: work.workspace.uid,
             quota: work.workspace.quota,
         },
@@ -266,7 +266,7 @@ async fn exchange(
 ) -> Result<StorageResponse> {
     let request = StorageRequest {
         version: VERSION,
-        storage_attempt: attempt.to_string(),
+        storage_attempt: attempt,
         action,
     };
     let response: StorageResponse = match route {
@@ -302,7 +302,7 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> Res
             quota,
             state,
             ..
-        } if workspace == work.workspace.id.to_string()
+        } if workspace == work.workspace.id
             && uid == work.workspace.uid
             && quota == work.workspace.quota =>
         {

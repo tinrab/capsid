@@ -52,6 +52,7 @@ pub struct GossipMessage {
 
     pub id: String,
 
+    #[serde(with = "cell_protocol::encoding")]
     pub data: Vec<u8>,
 }
 

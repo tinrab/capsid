@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, fs, slice};
 
 use cell_model::{ClusterId, OperationKind, RequestId, Runtime, time::UnixMillis};
+use cell_model::cluster::WorkerSession;
 
 use super::*;
 use crate::{
@@ -28,7 +29,7 @@ impl Fixture {
         let mut worker = WorkerJournal::open(&root.path().worker_db())?;
         let node = worker.node_id()?;
         let cluster = ClusterId::new();
-        worker.join_cluster(cluster, &"c".repeat(64), crate::cluster::Role::Worker)?;
+        worker.join_cluster(cluster, &"c".repeat(64), cell_model::cluster::Role::Worker)?;
         let agent = worker.begin_agent()?.tag;
         worker.accept_controller_epoch(NonZeroU64::MIN)?;
         let spec = serde_json::from_value(
@@ -42,10 +43,12 @@ impl Fixture {
             .worker_command(node, None)?
             .ok_or("no stopped command")?;
         let delivery = Delivery {
-            cluster,
-            node,
-            agent,
-            controller_epoch: NonZeroU64::MIN,
+            session: WorkerSession {
+                cluster,
+                node,
+                agent,
+                controller_epoch: NonZeroU64::MIN,
+            },
             command,
         };
         worker.accept_execution(&delivery)?;

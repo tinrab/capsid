@@ -6,6 +6,7 @@ qualifies the runtime, not remote command dispatch or authenticated image transf
 """
 
 import argparse
+import base64
 import copy
 import json
 import os
@@ -167,10 +168,12 @@ def main():
         sequence += 1
         saved = status()["record"]
         envelope = {
-            "cluster": saved["cluster"],
-            "node": saved["node"],
-            "agent": saved["agent"],
-            "controller_epoch": saved["state"]["controller_epoch"],
+            "session": {
+                "cluster": saved["cluster"],
+                "node": saved["node"],
+                "agent": saved["agent"],
+                "controller_epoch": saved["state"]["controller_epoch"],
+            },
             "command": {"protocol": execution_version, "sequence": sequence, **value},
         }
         receipt = invoke("apply", envelope)
@@ -219,7 +222,7 @@ def main():
             reply = wait(finished)
         assert reply["kind"] == "exec" and reply["state"]["kind"] == "exited", reply
         assert reply["state"]["outcome"] == {"kind": "code", "value": 0}, reply
-        return bytes(reply["state"]["stdout"]).decode()
+        return base64.b64decode(reply["state"]["stdout"]).decode()
 
     def snapshot(attempt):
         return json.loads((worker / "attempts" / attempt / "status.json").read_bytes())
@@ -297,8 +300,10 @@ def main():
         )
         assert "current enrolled worker session" in invoke("apply", first, expected=1)
         replay = copy.deepcopy(first)
-        replay["agent"] = restarted["record"]["agent"]
-        replay["controller_epoch"] = restarted["record"]["state"]["controller_epoch"]
+        replay["session"]["agent"] = restarted["record"]["agent"]
+        replay["session"]["controller_epoch"] = restarted["record"]["state"][
+            "controller_epoch"
+        ]
         assert invoke("apply", replay) == receipt
         assert process(vmm) and snapshot(attempt)["runtime"]["process"] == vmm
         checked(
@@ -371,7 +376,7 @@ def main():
         )
         assert completed["instance"]["desired"] == "running"
         assert (worker / "instances" / auto_id / "private.ext4").exists()
-        assert b"completed" in bytes(completed["completion"]["application"]["bytes"])
+        assert b"completed" in base64.b64decode(completed["completion"]["application"]["bytes"])
         deliver(step(auto_id, "remove", observed=completed["instance"]["observed"]))
         removed = wait(lambda: observation(auto_id, "removed"))
         assert removed["completion"] and not (worker / "instances" / auto_id).exists()

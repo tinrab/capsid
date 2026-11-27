@@ -66,7 +66,7 @@ pub(crate) fn prepare(
         let existing = root.join("artifacts").join(object.digest.hex());
         if existing.is_file()
             && existing.metadata()?.len() == object.bytes
-            && image::checksum(&existing)? == object.digest.hex()
+            && image::file_digest(&existing)? == object.digest
         {
             continue;
         }

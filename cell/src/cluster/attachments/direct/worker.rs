@@ -6,10 +6,10 @@ use std::{
 };
 
 use tokio::sync::watch;
+use cell_model::cluster::WorkerSession;
 
 use super::{Action, DirectGrant, DirectRequest, Reply, Ticket};
 use crate::{
-    client::Stream,
     cluster::{
         self, PeerDigest,
         membership::load_membership,
@@ -17,7 +17,7 @@ use crate::{
     },
     error::{Error, Result},
     host,
-    net::read_frame,
+    net::{Stream, read_frame},
     worker::ManagementHandle,
 };
 
@@ -37,7 +37,7 @@ fn session_changed() -> Error {
 
 #[derive(Clone)]
 pub(crate) struct Context {
-    pub current: watch::Receiver<Option<cluster::sessions::Session>>,
+    pub current: watch::Receiver<Option<WorkerSession>>,
     pub management: ManagementHandle,
 }
 

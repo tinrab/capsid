@@ -2,11 +2,12 @@ use std::fs;
 
 use cell_model::{Category, NodeId, RequestId};
 use rcgen::KeyPair;
+use cell_model::cluster::Endpoint;
 
 use super::*;
 use crate::{
     cluster::{
-        Certificate, ControlTransport, Endpoint, Enrollment, Renewal, Service, digest, now, pki,
+        Certificate, ControlTransport, Enrollment, Renewal, Service, digest, now, pki,
         pki::Credentials, private_read, registry::Registry, transport, transport::Route,
     },
     host::{self, StateLayout},

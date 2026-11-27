@@ -1,13 +1,14 @@
 use std::{io::Write, process::ExitCode};
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
 };
 use cell_model::{Attempt, AttemptId, Instance, ObservedState, RequestId};
 use cell_protocol::{GuestResult, LOG_RETENTION_BYTES};
 use clap::Args;
 use tokio::signal::unix::{SignalKind, signal};
+use cell_model::api::route;
 
 use super::{Change, change, path, startup_error};
 use crate::{exit, output, wait};
@@ -54,7 +55,7 @@ pub(crate) async fn run(client: &Client, args: LogsArgs) -> Result<ExitCode> {
     }
 
     let instance: Instance = client.get(&path(&args.target)?).await?;
-    let path = route::item(route::INSTANCES, instance.id);
+    let path = route::instance(instance.id);
     let attempt = Some(args.attempt.unwrap_or(instance.attempt));
     let mut offset = args.offset;
     let mut read = 0;
@@ -111,7 +112,7 @@ async fn print(
 // interrupt either stops the instance or only ends the command.
 pub(crate) async fn follow(client: &Client, target: &str, options: Follow) -> Result<ExitCode> {
     let instance: Instance = client.get(&path(target)?).await?;
-    let path = route::item(route::INSTANCES, instance.id);
+    let path = route::instance(instance.id);
     let attempt = options.attempt.unwrap_or(instance.attempt);
     let mut offset = options.offset;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -119,7 +120,7 @@ pub(crate) async fn follow(client: &Client, target: &str, options: Follow) -> Re
         offset = print(client, &path, offset, options.serial, Some(attempt))
             .await?
             .next;
-        let record: Attempt = client.get(&format!("{path}/attempts/{attempt}")).await?;
+        let record: Attempt = client.get(&route::instance_attempt(instance.id, attempt)).await?;
         match record.observed {
             ObservedState::Stopped { outcome } => {
                 drain(client, &path, offset, options.serial, attempt).await?;

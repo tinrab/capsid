@@ -1,5 +1,6 @@
 """File and private-service operations used by the native peer workflow."""
 
+import base64
 import json
 import uuid
 
@@ -259,7 +260,7 @@ done""",
         path = (
             self.state / "attempts" / self.instance["attempt"] / "application-log.json"
         )
-        return bytes(json.loads(path.read_bytes())["bytes"])
+        return base64.b64decode(json.loads(path.read_bytes())["bytes"])
 
     def arm_stream(self):
         self.session.command(

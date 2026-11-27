@@ -1,15 +1,27 @@
 use serde::{Deserialize, Serialize};
 
+use crate::{AttemptId, CheckpointId};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Prepare { checkpoint: String },
+    Prepare {
+        checkpoint: CheckpointId,
+    },
 
-    Bind { checkpoint: String, attempt: String },
+    Bind {
+        checkpoint: CheckpointId,
 
-    Resume { checkpoint: String },
+        attempt: AttemptId,
+    },
 
-    Cancel { checkpoint: String },
+    Resume {
+        checkpoint: CheckpointId,
+    },
+
+    Cancel {
+        checkpoint: CheckpointId,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,11 +41,11 @@ pub enum Phase {
 pub struct Status {
     pub version: u32,
 
-    pub checkpoint: String,
+    pub checkpoint: CheckpointId,
 
-    pub source_attempt: String,
+    pub source_attempt: AttemptId,
 
-    pub attempt: String,
+    pub attempt: AttemptId,
 
     pub phase: Phase,
 }

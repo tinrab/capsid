@@ -1,11 +1,12 @@
 use std::fs;
 
 use cell_model::RequestId;
+use cell_model::cluster::Role;
 
 use super::{BindRequest, PeerIdentity, Registry};
 use crate::{
     cluster::{
-        Renewal, Role, pki,
+        Renewal, pki,
         testing::{authority, enroll},
     },
     testing::Result,

@@ -2,9 +2,11 @@ use cell_model::{
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec, NodeId,
     ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId, RunSpec,
     StartupStage, VolumeMount, VolumeMountRequest,
+    api::Creation,
     restart::{Phase, Policy},
 };
 use rusqlite::{Connection, OptionalExtension, params};
+use cell_model::volume::{Volume, VolumeState};
 
 use super::{
     ControllerStore, PoolAccess, Resource, Selector, StoreError, checkpoints, drain, failure, jobs,
@@ -14,7 +16,6 @@ use crate::{
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
     restart::Origin,
     runs::{RunIntent, RunState},
-    volume::{Volume, VolumeState},
     worker::HISTORY_CAPACITY,
     workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
@@ -243,13 +244,6 @@ impl Capture {
             }
         }
     }
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-pub struct Creation {
-    pub instance: Instance,
-
-    pub operation: Operation,
 }
 
 pub(crate) enum CreationLookup<'a> {

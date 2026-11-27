@@ -1,16 +1,14 @@
 use std::collections::BTreeMap;
 
-use cell_model::{
-    AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage, time::BootTime,
-};
+use cell_model::{AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage, time::BootTime};
 use cell_protocol::ErrorReport;
+use cell_model::failure::{Retirement, Uncertainty};
+use cell_model::job::{Outcome, RetryPlan, Run, Settings, State};
 
-use super::{Outcome, RetryPlan, Run, Settings, State};
 use crate::{
     cluster,
     controller::Context,
     error::{Error, Result},
-    failure::{Retirement, Uncertainty},
     fault, management, reason,
     store::{ControllerStore, StoreError},
     workload::{Lifecycle, State as WorkloadState, Workload},

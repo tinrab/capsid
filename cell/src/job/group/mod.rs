@@ -2,10 +2,10 @@ use std::num::NonZeroU16;
 
 use cell_model::{AttemptId, InstanceId, JobGroupId, NodeId, RequestId, WorkloadId, Name};
 use serde::{Deserialize, Serialize};
+use cell_model::job::Run;
 
 use crate::{
     error::{Error, Result},
-    job::Run,
 };
 
 pub const MAX_GROUPS: usize = 128;

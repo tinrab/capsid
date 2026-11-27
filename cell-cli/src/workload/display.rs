@@ -2,12 +2,12 @@ use std::io::{self, Write};
 
 use cell::{
     error::Result,
-    job::{Outcome, Run, State as JobState},
     workload::{
         AcquisitionState, Inspection, Lifecycle, RevisionInspection, State, UpdatePhase, Workload,
     },
 };
 use cell_protocol::ExitOutcome;
+use cell_model::job::{Outcome, Run, State as JobState};
 
 use crate::output;
 

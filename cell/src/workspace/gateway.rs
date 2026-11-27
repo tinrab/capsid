@@ -20,9 +20,11 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
+use cell_model::cluster::WorkerSession;
+use cell_model::api::route;
 
 use super::data::Source;
-use crate::{cluster::sessions::Session, diagnostic, host, runtime::RuntimeMode};
+use crate::{diagnostic, host, runtime::RuntimeMode};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -53,7 +55,7 @@ pub(crate) enum Endpoint {
 
 pub(crate) struct Service {
     handle: Handle,
-    session: watch::Sender<Option<Session>>,
+    session: watch::Sender<Option<WorkerSession>>,
     stop: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
@@ -98,7 +100,7 @@ impl Service {
         self.handle.clone()
     }
 
-    pub(crate) fn update(&self, session: Option<Session>) {
+    pub(crate) fn update(&self, session: Option<WorkerSession>) {
         self.session.send_replace(session);
     }
 
@@ -119,7 +121,7 @@ struct Watch {
     root: PathBuf,
     mode: RuntimeMode,
     endpoint: Endpoint,
-    session: watch::Receiver<Option<Session>>,
+    session: watch::Receiver<Option<WorkerSession>>,
     permits: Arc<Semaphore>,
     stop: CancellationToken,
 }
@@ -262,7 +264,7 @@ fn bind(path: &Path, uid: u32) -> io::Result<UnixListener> {
 struct Context {
     root: PathBuf,
     endpoint: Endpoint,
-    session: watch::Receiver<Option<Session>>,
+    session: watch::Receiver<Option<WorkerSession>>,
     instance: Instance,
     process: ProcessIdentity,
     uid: u32,
@@ -319,7 +321,7 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
             Endpoint::Local(path) => {
                 super::data::http_open(
                     UnixStream::connect(path).await?,
-                    "/v1/workspace-data",
+                    route::WORKSPACE_DATA,
                     &source,
                 )
                 .await?
@@ -338,7 +340,7 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
         cell_protocol::write_frame(
             &mut response,
             &DataResponse::Connected {
-                grant: source.grant.to_string(),
+                grant: source.grant,
             },
         )?;
         guest.write_all(&response).await?;

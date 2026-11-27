@@ -4,10 +4,11 @@ use cell_model::{
     AgentId, AgentTag, Category, EgressPolicy, Instance, NodeId, ObservedState, OperationKind,
     RequestId,
 };
+use cell_model::cluster::Role;
 
 use super::*;
 use crate::{
-    cluster::{self, Enrollment, PeerDigest, Role, pki, sessions},
+    cluster::{self, Enrollment, PeerDigest, pki, sessions},
     egress::access,
     error,
     execution::{self, Command},
@@ -23,7 +24,7 @@ struct Fixture {
     identity: cluster::Identity,
     peer: PeerDigest,
     epoch: NonZeroU64,
-    session: Session,
+    session: WorkerSession,
     store: ControllerStore,
     instance: Instance,
     command: Command,

@@ -6,11 +6,12 @@ use std::{
 
 use cell::{
     checkpoint::{Checkpoint, CreateRequest, RestoreReply, State},
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
 };
 use cell_model::{Category, IdempotentRequest, OperationState, RequestId};
 use clap::{Args, Subcommand};
+use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -125,7 +126,7 @@ async fn checkpoint(client: &Client, command: CheckpointCommand, json: bool) -> 
                 request_id: request.announce("checkpoint removal", json),
             };
             let record: Checkpoint = client
-                .post(&format!("{}/remove", path(&target)?), &request)
+                .post(&route::checkpoint_remove(route::selector(&target)?), &request)
                 .await?;
             let record = settle(
                 client,
@@ -148,7 +149,7 @@ async fn settle(
     timeout: Duration,
     settled: impl Fn(&State) -> bool,
 ) -> Result<Checkpoint> {
-    let path = route::item(route::CHECKPOINTS, record.id);
+    let path = route::checkpoint(record.id);
     let mut observed = wait::Observed::new(client, path, record);
     wait::until(
         timeout,
@@ -166,10 +167,10 @@ async fn restore(client: &Client, args: RestoreArgs, json: bool) -> Result<()> {
         request_id: args.request.announce("restore", json),
     };
     let first: RestoreReply = client
-        .post(&format!("{}/restore", path(&args.target)?), &request)
+        .post(&route::checkpoint_restore(route::selector(&args.target)?), &request)
         .await?;
-    let checkpoint = route::item(route::CHECKPOINTS, first.checkpoint.id);
-    let operation = route::item(route::OPERATIONS, first.operation.id);
+    let checkpoint = route::checkpoint(first.checkpoint.id);
+    let operation = route::operation(first.operation.id);
     let mut current = Some(first);
     let restored = wait::until(
         RESTORE_TIMEOUT,
@@ -219,7 +220,7 @@ fn pending(request: RequestId) -> String {
 }
 
 fn path(target: &str) -> Result<String> {
-    route::select(route::CHECKPOINTS, target)
+    Ok(route::checkpoint(route::selector(target)?))
 }
 
 fn show(record: &Checkpoint, json: bool) -> Result<()> {

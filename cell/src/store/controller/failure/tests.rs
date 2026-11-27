@@ -214,9 +214,9 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
     let id = NodeId::new();
     let volume = store.create_volume_on(
         RequestId::new(),
-        crate::volume::VolumeSpec {
+        cell_model::volume::VolumeSpec {
             runtime: Default::default(),
-            filesystem: crate::volume::Filesystem::Ext4,
+            filesystem: cell_model::volume::Filesystem::Ext4,
             name: valid_name("data"),
             size_mib: 32,
             uid: 0,
@@ -224,7 +224,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
         },
         Some(id),
     )?;
-    store.observe_volume(volume.id, crate::volume::VolumeState::Ready)?;
+    store.observe_volume(volume.id, cell_model::volume::VolumeState::Ready)?;
     let mut owners = Vec::new();
     for (name, kind, mounts) in [
         (

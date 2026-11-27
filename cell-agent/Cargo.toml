@@ -17,7 +17,6 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 httparse.workspace = true
-uuid = { workspace = true, features = ["v4"] }
 nix = { workspace = true, features = [
     "process",
     "signal",

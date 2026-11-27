@@ -1,7 +1,8 @@
 use cell_model::{Category, ObservedState, StartupStage};
+use cell_model::volume::Ownership;
 
 use super::*;
-use crate::{supervisor, versions, volume::Ownership};
+use crate::{supervisor, versions};
 
 fn departed_owner() -> io::Result<Owner> {
     Ok(Owner {

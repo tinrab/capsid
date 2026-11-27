@@ -22,13 +22,13 @@ struct Attachments {
 impl Attachments {
     fn start(boot: &BootConfig, transport: &Transport, agent: &Agent) -> Result<Self> {
         Ok(Self {
-            forwarding: Forwarding::start(transport, &boot.tcp_ports, agent.attempt().to_owned())?,
+            forwarding: Forwarding::start(transport, &boot.tcp_ports, agent.attempt())?,
             sessions: sessions::Service::start(
                 transport,
                 agent.session_registry().clone(),
-                agent.attempt().to_owned(),
+                agent.attempt(),
             )?,
-            copy: copy::Service::start(transport, agent.attempt().to_owned())?,
+            copy: copy::Service::start(transport, agent.attempt())?,
         })
     }
 
@@ -105,7 +105,7 @@ impl<'a> Control<'a> {
             stream,
             &GuestResponse {
                 version: VERSION,
-                attempt_id: self.agent.attempt().to_owned(),
+                attempt_id: self.agent.attempt(),
                 result,
             },
         )?;

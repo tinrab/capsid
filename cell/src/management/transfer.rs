@@ -250,7 +250,7 @@ fn acknowledge(guest: &mut DeadlineStream, receipt: &Receipt) -> Result<()> {
     Ok(write_frame(
         guest,
         &Ack {
-            request_id: receipt.request_id.clone(),
+            request_id: receipt.request_id,
         },
     )?)
 }

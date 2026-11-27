@@ -7,10 +7,10 @@ use std::{
 use cell_model::{AttemptId, PublishedPort};
 
 use crate::{
-    client::Attachment,
     cluster::ingress::Remote,
     error::{Error, Result},
     host::lock,
+    net::Attachment,
     runtime::Channel,
     workload::MAX_REPLICAS,
 };

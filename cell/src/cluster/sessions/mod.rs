@@ -1,31 +1,24 @@
 use std::num::NonZeroU64;
 
-use cell_model::{AgentTag, Category, NodeId, time::BootId};
+use cell_model::{AgentTag, Category, ClusterId, NodeId, time::BootId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use cell_model::cluster::{Endpoint, Role, WorkerSession};
+use cell_model::failure::Loss;
 
 use super::{
-    Endpoint, Role, digest,
+    digest,
     registry::{Registry, authorize, controllers},
 };
 use crate::{
     cluster::PeerDigest,
     error::{Error, Result},
-    failure::Loss,
     host,
     node::{Capability, Ingress, Report},
     versions,
 };
 
 pub(crate) const LIVE_MS: u64 = 10_000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Session {
-    pub node: NodeId,
-    pub agent: AgentTag,
-    pub controller_epoch: NonZeroU64,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,14 +33,14 @@ pub(crate) struct Connect {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Connected {
     pub protocol: u32,
-    pub session: Session,
+    pub session: WorkerSession,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Heartbeat {
     pub protocol: u32,
-    pub session: Session,
+    pub session: WorkerSession,
     pub sequence: NonZeroU64,
     pub report: Report,
 }
@@ -56,7 +49,7 @@ pub(crate) struct Heartbeat {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Disconnect {
     pub protocol: u32,
-    pub session: Session,
+    pub session: WorkerSession,
     pub sequence: NonZeroU64,
 }
 
@@ -68,7 +61,7 @@ pub(crate) struct Ack {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<Endpoint>,
     pub protocol: u32,
-    pub session: Session,
+    pub session: WorkerSession,
     pub sequence: NonZeroU64,
 }
 
@@ -179,12 +172,22 @@ fn check_epoch(connection: &Connection, epoch: NonZeroU64) -> Result<()> {
     Ok(())
 }
 
-fn check_session(stored: &Stored, session: Session, epoch: NonZeroU64, node: NodeId) -> Result<()> {
-    if session.node != node
-        || session.agent != stored.agent
-        || session.controller_epoch != epoch
-        || stored.controller_epoch != epoch
-    {
+fn expected_session(
+    cluster: ClusterId,
+    stored: &Stored,
+    epoch: NonZeroU64,
+    node: NodeId,
+) -> WorkerSession {
+    WorkerSession {
+        cluster,
+        node,
+        agent: stored.agent,
+        controller_epoch: epoch,
+    }
+}
+
+fn check_session(stored: &Stored, session: WorkerSession, expected: WorkerSession) -> Result<()> {
+    if session != expected || stored.controller_epoch != expected.controller_epoch {
         return Err(Error::conflict(
             "worker session is superseded or belongs to an older controller",
         ));
@@ -203,7 +206,7 @@ impl Registry<'_> {
     pub(crate) fn with_execution<T>(
         &mut self,
         peer: &PeerDigest,
-        session: Session,
+        session: WorkerSession,
         epoch: NonZeroU64,
         action: impl FnOnce(&Report) -> Result<T>,
     ) -> Result<T> {
@@ -213,7 +216,7 @@ impl Registry<'_> {
     pub(crate) fn with_attachment_execution<T>(
         &mut self,
         peer: &PeerDigest,
-        session: Session,
+        session: WorkerSession,
         epoch: NonZeroU64,
         proxy: Option<&super::proxy::relay::Plan>,
         action: impl FnOnce(&Report) -> Result<T>,
@@ -233,7 +236,7 @@ impl Registry<'_> {
 
         let stored = load(&tx, member.node)?
             .ok_or_else(|| Error::busy("worker execution session is not connected"))?;
-        check_session(&stored, session, epoch, member.node).map_err(execution_pending)?;
+        check_session(&stored, session, expected_session(self.identity.info.id, &stored, epoch, member.node)).map_err(execution_pending)?;
         let Phase::Connected { last: Some(last) } = &stored.phase else {
             return Err(Error::busy(
                 "worker must publish a fresh heartbeat before execution requests",
@@ -317,7 +320,8 @@ impl Registry<'_> {
                 }
                 return Ok(Connected {
                     protocol: versions::CLUSTER_PROTOCOL,
-                    session: Session {
+                    session: WorkerSession {
+                        cluster: self.identity.info.id,
                         node: member.node,
                         agent: request.agent,
                         controller_epoch: epoch,
@@ -339,7 +343,8 @@ impl Registry<'_> {
         tx.commit()?;
         Ok(Connected {
             protocol: versions::CLUSTER_PROTOCOL,
-            session: Session {
+            session: WorkerSession {
+                cluster: self.identity.info.id,
                 node: member.node,
                 agent: request.agent,
                 controller_epoch: epoch,
@@ -361,7 +366,7 @@ impl Registry<'_> {
         let member = authorize(&tx, peer, current)?;
         let mut stored = load(&tx, member.node)?
             .ok_or_else(|| Error::conflict("worker must establish a session before reporting"))?;
-        check_session(&stored, request.session, epoch, member.node)?;
+        check_session(&stored, request.session, expected_session(self.identity.info.id, &stored, epoch, member.node))?;
         if let Some(Ingress::Libp2p {
             peer: transport_peer,
             ..
@@ -397,7 +402,6 @@ impl Registry<'_> {
         }
 
         if let Some(scheduling) = &request.report.scheduling {
-            crate::node::validate_labels(&scheduling.labels)?;
             if scheduling.overhead_mib < 128
                 || scheduling.overhead_mib > cap.memory_total_mib
                 || scheduling.public_egress_mib > cap.memory_total_mib
@@ -475,7 +479,7 @@ impl Registry<'_> {
         let member = authorize(&tx, peer, current)?;
         let mut stored =
             load(&tx, member.node)?.ok_or_else(|| Error::conflict("worker session is unknown"))?;
-        check_session(&stored, request.session, epoch, member.node)?;
+        check_session(&stored, request.session, expected_session(self.identity.info.id, &stored, epoch, member.node))?;
         match &stored.phase {
             Phase::Disconnected { sequence, .. } if *sequence == request.sequence => {
                 return Ok(Ack {

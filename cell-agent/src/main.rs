@@ -75,7 +75,7 @@ fn run() -> Result<()> {
             }
         }
 
-        root.initialize_clone(&boot.attempt)?;
+        root.initialize_clone(boot.attempt)?;
     }
 
     // A container runtime provides the resolver configuration.

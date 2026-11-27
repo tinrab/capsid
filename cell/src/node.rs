@@ -1,9 +1,13 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     net::SocketAddr,
 };
 
-use cell_model::{Isolation, NodeId, Runtime, time::BootId};
+use cell_model::{
+    Isolation, NodeId, Runtime,
+    cluster::{Endpoint, Labels},
+    time::BootId,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -143,7 +147,7 @@ impl Ingress {
 
     pub fn validate(self) -> Result<()> {
         if let Some(endpoint) = self.endpoint() {
-            crate::cluster::Endpoint::try_from(endpoint)?;
+            Endpoint::try_from(endpoint)?;
         }
         Ok(())
     }
@@ -159,33 +163,13 @@ impl Ingress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scheduling {
-    pub labels: BTreeMap<String, String>,
+    pub labels: Labels,
 
     pub public_egress: bool,
 
     pub overhead_mib: u64,
 
     pub public_egress_mib: u64,
-}
-
-pub fn validate_labels(labels: &BTreeMap<String, String>) -> Result<()> {
-    if labels.len() > 32
-        || labels.iter().any(|(key, value)| {
-            key.is_empty()
-                || key.len() > 63
-                || value.is_empty()
-                || value.len() > 127
-                || !key
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
-                || value.chars().any(char::is_control)
-        })
-    {
-        return Err(Error::invalid(
-            "labels require at most 32 nonempty KEY=VALUE pairs; keys use letters, digits, . _ - /",
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,20 +230,5 @@ mod tests {
         assert_eq!(relayed.endpoint(), None);
         assert!(!relayed.available());
         Ok(())
-    }
-
-    #[test]
-    fn test_labels_are_bounded_and_printable() {
-        let label = |key: &str, value: &str| BTreeMap::from([(key.to_owned(), value.to_owned())]);
-        assert!(validate_labels(&label("zone/a", "west-1")).is_ok());
-        assert!(validate_labels(&label("", "west")).is_err());
-        assert!(validate_labels(&label("zone", "")).is_err());
-        assert!(validate_labels(&label("zone a", "west")).is_err());
-        assert!(validate_labels(&label("zone", "we\nst")).is_err());
-        assert!(validate_labels(&label(&"k".repeat(64), "west")).is_err());
-        let many = (0..33)
-            .map(|index| (format!("key{index}"), "value".to_owned()))
-            .collect();
-        assert!(validate_labels(&many).is_err());
     }
 }

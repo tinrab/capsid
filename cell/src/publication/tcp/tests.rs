@@ -141,13 +141,13 @@ impl Guest {
                                 std::os::fd::OwnedFd::from(stream).into(),
                             );
                             let request = testing::accept_forwarding(&mut wire)?;
-                            let accepted = request.attempt == attempt.to_string()
+                            let accepted = request.attempt == attempt
                                 && request.port == binding.guest_port;
                             sender.send(request).map_err(io::Error::other)?;
                             while !gate.load(Ordering::Acquire) && !stop.is_stopped() {
                                 thread::sleep(Duration::from_millis(1));
                             }
-                            write_frame(&mut wire, &Response::new(attempt.to_string(), accepted))?;
+                            write_frame(&mut wire, &Response::new(attempt, accepted))?;
                             let (mut application, raw) = UnixStream::pair()?;
                             let app = thread::spawn(move || -> io::Result<()> {
                                 let mut request = Vec::new();

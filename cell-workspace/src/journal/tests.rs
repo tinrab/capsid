@@ -1,6 +1,6 @@
 use std::fs;
 
-use cell_protocol::workspace::MIN_STORAGE_UID;
+use cell_protocol::{InstanceId, WorkspaceAttachmentId, workspace::MIN_STORAGE_UID};
 use uuid::Uuid;
 
 use super::*;
@@ -16,11 +16,11 @@ fn quota() -> Quota {
     }
 }
 
-fn ready() -> Result<(Journal, String, String)> {
+fn ready() -> Result<(Journal, WorkspaceId, AttemptId)> {
     let mut journal = Journal::empty(id());
-    let workspace = id();
-    let storage = id();
-    journal.create(&workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
+    let workspace = WorkspaceId::new();
+    let storage = AttemptId::new();
+    journal.create(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     journal
         .workspaces
         .get_mut(&workspace)
@@ -29,15 +29,15 @@ fn ready() -> Result<(Journal, String, String)> {
     Ok((journal, workspace, storage))
 }
 
-fn grant(workspace: &str, storage: &str) -> GrantSpec {
+fn grant(workspace: WorkspaceId, storage: AttemptId) -> GrantSpec {
     GrantSpec {
-        workspace: workspace.to_owned(),
-        attachment: id(),
-        id: id(),
+        workspace,
+        attachment: WorkspaceAttachmentId::new(),
+        id: WorkspaceGrantId::new(),
         generation: 1,
-        instance: id(),
-        attempt: id(),
-        storage_attempt: storage.to_owned(),
+        instance: InstanceId::new(),
+        attempt: AttemptId::new(),
+        storage_attempt: storage,
         access: Access::ReadWrite,
     }
 }
@@ -45,14 +45,14 @@ fn grant(workspace: &str, storage: &str) -> GrantSpec {
 #[test]
 fn test_revoke_keeps_writer_reserved_until_process_barrier() -> Result<()> {
     let (mut journal, workspace, storage) = ready()?;
-    let first = grant(&workspace, &storage);
-    journal.grant(first.clone(), &storage)?;
+    let first = grant(workspace, storage);
+    journal.grant(first.clone(), storage)?;
     journal.revoke(first.clone())?;
-    let replacement = grant(&workspace, &storage);
-    assert!(journal.grant(replacement.clone(), &storage).is_err());
+    let replacement = grant(workspace, storage);
+    assert!(journal.grant(replacement.clone(), storage).is_err());
     assert!(
         journal
-            .delete(&workspace, MIN_STORAGE_UID, quota())
+            .delete(workspace, MIN_STORAGE_UID, quota())
             .is_err()
     );
     journal
@@ -60,8 +60,8 @@ fn test_revoke_keeps_writer_reserved_until_process_barrier() -> Result<()> {
         .get_mut(&first.id)
         .ok_or(Error::NotFound("missing fixture record"))?
         .state = StorageGrantState::Revoked;
-    journal.grant(replacement, &storage)?;
-    journal.grant(first.clone(), &storage)?;
+    journal.grant(replacement, storage)?;
+    journal.grant(first.clone(), storage)?;
     assert_eq!(journal.grants[&first.id].state, StorageGrantState::Revoked);
     Ok(())
 }
@@ -69,71 +69,71 @@ fn test_revoke_keeps_writer_reserved_until_process_barrier() -> Result<()> {
 #[test]
 fn test_unknown_revocation_fences_delayed_delivery_across_reopen() -> Result<()> {
     let (mut journal, workspace, storage) = ready()?;
-    let pending = grant(&workspace, &storage);
+    let pending = grant(workspace, storage);
     journal.revoke(pending.clone())?;
     let directory = tempfile::tempdir()?;
     journal.save(directory.path())?;
     let mut recovered = Journal::load(directory.path(), &id())?;
-    recovered.grant(pending.clone(), &storage)?;
+    recovered.grant(pending.clone(), storage)?;
     assert_eq!(
         recovered.grants[&pending.id].state,
         StorageGrantState::Revoked
     );
     let mut conflicting = pending.clone();
     conflicting.access = Access::ReadOnly;
-    assert!(recovered.grant(conflicting, &storage).is_err());
+    assert!(recovered.grant(conflicting, storage).is_err());
     Ok(())
 }
 
 #[test]
 fn test_generation_renewal_requires_release_and_preserves_binding() -> Result<()> {
     let (mut journal, workspace, storage) = ready()?;
-    let first = grant(&workspace, &storage);
-    journal.grant(first.clone(), &storage)?;
+    let first = grant(workspace, storage);
+    journal.grant(first.clone(), storage)?;
     let mut next = first.clone();
-    next.id = id();
-    next.attempt = id();
+    next.id = WorkspaceGrantId::new();
+    next.attempt = AttemptId::new();
     next.generation = 2;
-    assert!(journal.grant(next.clone(), &storage).is_err());
+    assert!(journal.grant(next.clone(), storage).is_err());
     journal
         .grants
         .get_mut(&first.id)
         .ok_or(Error::NotFound("missing fixture record"))?
         .state = StorageGrantState::Revoked;
     let mut invalid = next.clone();
-    invalid.instance = id();
-    assert!(journal.grant(invalid, &storage).is_err());
-    journal.grant(next.clone(), &storage)?;
+    invalid.instance = InstanceId::new();
+    assert!(journal.grant(invalid, storage).is_err());
+    journal.grant(next.clone(), storage)?;
     journal
         .grants
         .get_mut(&next.id)
         .ok_or(Error::NotFound("missing fixture record"))?
         .state = StorageGrantState::Revoked;
     let mut stale = first;
-    stale.id = id();
-    assert!(journal.grant(stale, &storage).is_err());
+    stale.id = WorkspaceGrantId::new();
+    assert!(journal.grant(stale, storage).is_err());
     Ok(())
 }
 
 #[test]
 fn test_removed_workspace_replay_never_recreates_or_reuses_uid() -> Result<()> {
     let (mut journal, workspace, _) = ready()?;
-    journal.delete(&workspace, MIN_STORAGE_UID, quota())?;
+    journal.delete(workspace, MIN_STORAGE_UID, quota())?;
     journal
         .workspaces
         .get_mut(&workspace)
         .ok_or(Error::NotFound("missing fixture record"))?
         .state = StorageState::Removed;
-    journal.create(&workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
+    journal.create(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     assert_eq!(journal.workspaces[&workspace].state, StorageState::Removed);
     assert!(
         journal
-            .create(&id(), MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)
+            .create(WorkspaceId::new(), MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)
             .is_err()
     );
     assert!(
         journal
-            .create(&workspace, 1_000_001, quota(), 1024 * 1024 * 1024)
+            .create(workspace, 1_000_001, quota(), 1024 * 1024 * 1024)
             .is_err()
     );
     Ok(())
@@ -142,15 +142,15 @@ fn test_removed_workspace_replay_never_recreates_or_reuses_uid() -> Result<()> {
 #[test]
 fn test_capacity_counts_metadata_and_failed_creates() -> Result<()> {
     let mut journal = Journal::empty(id());
-    let first = id();
+    let first = WorkspaceId::new();
     let allocation = Quota {
         inodes: 16,
         ..quota()
     };
-    journal.create(&first, MIN_STORAGE_UID, allocation, 16 * 1024 * 1024)?;
+    journal.create(first, MIN_STORAGE_UID, allocation, 16 * 1024 * 1024)?;
     assert!(
         journal
-            .create(&id(), 1_000_001, allocation, 16 * 1024 * 1024)
+            .create(WorkspaceId::new(), 1_000_001, allocation, 16 * 1024 * 1024)
             .is_err()
     );
     assert_eq!(journal.workspaces.len(), 1);
@@ -161,12 +161,12 @@ fn test_capacity_counts_metadata_and_failed_creates() -> Result<()> {
 #[test]
 fn test_full_history_still_accepts_revocation_and_delete() -> Result<()> {
     let (mut journal, workspace, storage) = ready()?;
-    let active = grant(&workspace, &storage);
-    journal.grant(active.clone(), &storage)?;
+    let active = grant(workspace, storage);
+    journal.grant(active.clone(), storage)?;
     for _ in 1..MAX_NEW_GRANTS {
-        let spec = grant(&workspace, &storage);
+        let spec = grant(workspace, storage);
         journal.grants.insert(
-            spec.id.clone(),
+            spec.id,
             GrantStatus {
                 spec,
                 state: StorageGrantState::Revoked,
@@ -175,10 +175,10 @@ fn test_full_history_still_accepts_revocation_and_delete() -> Result<()> {
     }
     assert!(
         journal
-            .grant(grant(&workspace, &storage), &storage)
+            .grant(grant(workspace, storage), storage)
             .is_err()
     );
-    let delayed = grant(&workspace, &storage);
+    let delayed = grant(workspace, storage);
     journal.revoke(delayed.clone())?;
     journal.revoke(active.clone())?;
     journal
@@ -186,7 +186,7 @@ fn test_full_history_still_accepts_revocation_and_delete() -> Result<()> {
         .get_mut(&active.id)
         .ok_or(Error::NotFound("missing fixture record"))?
         .state = StorageGrantState::Revoked;
-    journal.delete(&workspace, MIN_STORAGE_UID, quota())?;
+    journal.delete(workspace, MIN_STORAGE_UID, quota())?;
     assert_eq!(
         journal.grants[&delayed.id].state,
         StorageGrantState::Revoked
@@ -206,11 +206,11 @@ fn test_canonical_identities_and_corrupt_ledger_fail_closed() -> Result<()> {
     assert!(canonical_id(&Uuid::nil().to_string()).is_err());
     assert!(canonical_id("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA").is_err());
     let (mut journal, workspace, storage) = ready()?;
-    let first = grant(&workspace, &storage);
-    journal.grant(first, &storage)?;
-    let conflicting = grant(&workspace, &storage);
+    let first = grant(workspace, storage);
+    journal.grant(first, storage)?;
+    let conflicting = grant(workspace, storage);
     journal.grants.insert(
-        conflicting.id.clone(),
+        conflicting.id,
         GrantStatus {
             spec: conflicting,
             state: StorageGrantState::Active,
@@ -228,10 +228,10 @@ fn test_canonical_identities_and_corrupt_ledger_fail_closed() -> Result<()> {
 #[test]
 fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Result<()> {
     let mut journal = Journal::empty(id());
-    let workspace = id();
-    journal.delete(&workspace, MIN_STORAGE_UID, quota())?;
+    let workspace = WorkspaceId::new();
+    journal.delete(workspace, MIN_STORAGE_UID, quota())?;
     assert_eq!(journal.workspaces[&workspace].state, StorageState::Deleting);
-    journal.create(&workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
+    journal.create(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     assert_eq!(journal.workspaces[&workspace].state, StorageState::Deleting);
     journal
         .workspaces
@@ -241,15 +241,15 @@ fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Re
     let directory = tempfile::tempdir()?;
     journal.save(directory.path())?;
     let mut recovered = Journal::load(directory.path(), &journal.boot)?;
-    recovered.create(&workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
+    recovered.create(workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     assert_eq!(
         recovered.workspaces[&workspace].state,
         StorageState::Removed
     );
-    assert!(recovered.delete(&workspace, 1_000_001, quota()).is_err());
+    assert!(recovered.delete(workspace, 1_000_001, quota()).is_err());
     assert!(
         recovered
-            .create(&id(), MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)
+            .create(WorkspaceId::new(), MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)
             .is_err()
     );
     Ok(())

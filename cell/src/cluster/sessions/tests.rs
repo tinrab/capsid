@@ -102,7 +102,7 @@ impl Fixture {
         }
     }
 
-    fn report(&self, session: Session, boot: &BootId, sequence: u64) -> Result<Heartbeat> {
+    fn report(&self, session: WorkerSession, boot: &BootId, sequence: u64) -> Result<Heartbeat> {
         Ok(Heartbeat {
             protocol: versions::CLUSTER_PROTOCOL,
             session,

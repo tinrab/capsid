@@ -9,7 +9,7 @@ use std::{
 
 use cell_guest::{Error, Result};
 use cell_protocol::{
-    ErrorReport, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
+    AttemptId, ErrorReport, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
     GuestState, ProcessSettings, ReadinessProbe, VERSION,
     boot::{BootConfig, Purpose},
     checkpoint::Status,
@@ -131,7 +131,7 @@ pub(crate) struct Agent {
     mount_failure: Option<Arc<Error>>,
     boot: BootMode,
     root: ApplicationRoot,
-    attempt: String,
+    attempt: AttemptId,
     main: MainProcess,
     execs: BTreeMap<String, RetainedExec>,
     sessions: BTreeMap<String, RetainedSession>,
@@ -159,7 +159,7 @@ impl Agent {
                 Purpose::Application => BootMode::Application { launch: None },
             },
             root,
-            attempt: boot.attempt.clone(),
+            attempt: boot.attempt,
             main: MainProcess::Ready,
             execs: BTreeMap::new(),
             sessions: BTreeMap::new(),
@@ -170,8 +170,8 @@ impl Agent {
         })
     }
 
-    pub fn attempt(&self) -> &str {
-        &self.attempt
+    pub fn attempt(&self) -> AttemptId {
+        self.attempt
     }
 
     pub fn session_registry(&self) -> &sessions::Registry {
@@ -286,7 +286,7 @@ impl Agent {
         }
 
         if let GuestAction::Checkpoint { version, action } = request.action {
-            let status = self.checkpoint_action(&request.attempt_id, version, action)?;
+            let status = self.checkpoint_action(request.attempt_id, version, action)?;
             return Ok(GuestResult::Checkpoint { status });
         }
 
@@ -307,8 +307,8 @@ impl Agent {
         match request.action {
             GuestAction::Checkpoint { .. } => Err(Error::Internal("checkpoint dispatch failed")),
             GuestAction::WorkspaceMount { binding } => self.mount_workspace(binding),
-            GuestAction::WorkspaceMountStatus { grant } => self.workspace_status(&grant),
-            GuestAction::WorkspaceUnmount { grant, force } => self.unmount_workspace(&grant, force),
+            GuestAction::WorkspaceMountStatus { grant } => self.workspace_status(grant),
+            GuestAction::WorkspaceUnmount { grant, force } => self.unmount_workspace(grant, force),
             GuestAction::Hello | GuestAction::Status => self.state_result(),
             GuestAction::Capabilities => Ok(GuestResult::Capabilities {
                 workspace_mounts: self.workspaces.is_some(),

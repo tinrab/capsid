@@ -187,16 +187,15 @@ impl Channel {
         attempt: AttemptId,
         port: NonZeroU16,
     ) -> Result<tokio::net::UnixStream> {
-        let attempt = attempt.to_string();
         host::with_deadline(
             forwarding::CONNECT_TIMEOUT,
             "guest forwarding handshake",
             async {
                 let mut guest = self.connect_async(ports::FORWARDING).await?;
-                net::write_frame(&mut guest, &forwarding::Request::new(attempt.clone(), port))
+                net::write_frame(&mut guest, &forwarding::Request::new(attempt, port))
                     .await?;
                 let response: forwarding::Response = net::read_frame(&mut guest).await?;
-                response.verify(&attempt)?;
+                response.verify(attempt)?;
                 Ok(guest)
             },
         )
@@ -224,13 +223,13 @@ impl Channel {
             &mut stream,
             &GuestRequest {
                 version: VERSION,
-                attempt_id: attempt.to_string(),
+                attempt_id: attempt,
                 request_id: id.to_owned(),
                 action,
             },
         )?;
         let response: GuestResponse = read_frame(&mut stream)?;
-        if response.version != VERSION || response.attempt_id != attempt.to_string() {
+        if response.version != VERSION || response.attempt_id != attempt {
             return Err(Error::internal(
                 "guest response has the wrong version or boot identity",
             ));

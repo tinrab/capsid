@@ -10,7 +10,7 @@ pub use cell_protocol::read_bounded;
 pub use error::{Error, MAX_DIAGNOSTIC_CHARS, Result, diagnostic};
 pub use server::{ACCEPT_POLL, Server};
 
-pub fn is_canonical_id(value: &str) -> bool {
+fn is_canonical_id(value: &str) -> bool {
     uuid::Uuid::parse_str(value)
         .is_ok_and(|id| !id.is_nil() && id.hyphenated().to_string() == value)
 }

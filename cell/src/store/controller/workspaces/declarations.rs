@@ -1,12 +1,10 @@
 use std::str::FromStr;
 
-use cell_model::{
-    Instance, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest,
-};
+use cell_model::{Instance, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest};
 use rusqlite::Connection;
+use cell_model::workspace::AttachRequest;
 
 use super::{State, StoreError, attach, find, records};
-use crate::workspace;
 
 const RUN_REFERENCES: &str = "
     SELECT DISTINCT request
@@ -72,7 +70,7 @@ pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result
         let value = attach(
             connection,
             &mount.workspace.to_string(),
-            workspace::AttachRequest {
+            AttachRequest {
                 request_id: RequestId::internal(),
                 instance: instance.id.to_string(),
                 expected_attempt: instance.attempt,
@@ -83,7 +81,7 @@ pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result
         instance
             .startup_workspaces
             .push(cell_protocol::workspace::RequiredMount {
-                attachment: value.id.to_string(),
+                attachment: value.id,
                 target: value.target,
                 access: value.access,
             });

@@ -1,6 +1,7 @@
 """Run a host-coordinated task queue on two small, unpublished worker VMs."""
 
 import argparse
+import base64
 import hashlib
 import json
 import shutil
@@ -462,7 +463,7 @@ class Coordinator:
         for instance, task in list(self.active.items()):
             state = self.task_state(task)
             if state["kind"] == "exited":
-                assert bytes(state["stdout"]).decode().strip() == task["id"], state
+                assert base64.b64decode(state["stdout"]).decode().strip() == task["id"], state
                 self.completed.append(task["id"])
                 del self.active[instance]
             else:

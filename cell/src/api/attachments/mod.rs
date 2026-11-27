@@ -15,7 +15,7 @@ use hyper::upgrade::OnUpgrade;
 use serde::{Deserialize, Serialize};
 pub(crate) use session::attach_session;
 
-use super::{ApiState, AttachmentStream, Message, PeerSocket, proxy_session, switching_protocols};
+use super::{ApiState, Message, PeerSocket, proxy_session, switching_protocols};
 use crate::{
     cluster::{
         attachments::{self as transport, Operation, Target},
@@ -24,7 +24,7 @@ use crate::{
     error::{Error, Result},
     host::{self, StateLayout},
     logs::LogStream,
-    net::hop,
+    net::{Stream, hop},
     runtime::Channel,
     store::{ControllerStore, PoolAccess},
     supervisor::SupervisorConfig,
@@ -332,7 +332,7 @@ impl Client {
     // `held` until the relay ends or `limit` expires.
     pub(crate) fn relay(
         self,
-        guest: impl AttachmentStream + 'static,
+        guest: impl Stream + 'static,
         held: impl Send + 'static,
         limit: Option<Duration>,
         protocol: &'static str,

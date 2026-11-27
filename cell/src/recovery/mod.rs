@@ -22,6 +22,7 @@ use cell_protocol::ErrorReport;
 pub use remote::{RemoteInstance, RemoteVolume};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Serialize, de::DeserializeOwned};
+use cell_model::volume::{Ownership, Volume, VolumeState};
 
 use crate::{
     disk::RecoveryInventory,
@@ -30,7 +31,6 @@ use crate::{
     management,
     preparation::Preparation,
     publication, versions, volume,
-    volume::{Ownership, Volume, VolumeState},
     worker::{CleanupState, WorkerRecord},
 };
 

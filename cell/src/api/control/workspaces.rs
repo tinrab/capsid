@@ -1,12 +1,10 @@
 use cell_model::{RequestId, WorkspaceAttachmentId};
+use cell_model::workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace};
 
 use super::{InstanceUse, Owners, Request};
 use crate::{
     error::Result,
-    workspace::{
-        self, AttachRequest, Attachment, DetachRequest, Inspection, Workspace,
-        data::{self, Plan, Source},
-    },
+    workspace::data::{self, Plan, Source},
 };
 
 pub(crate) struct DataPlan {
@@ -35,7 +33,7 @@ impl Request for DataCheck {
 }
 
 pub(crate) struct Create {
-    pub(crate) request: workspace::CreateRequest,
+    pub(crate) request: CreateRequest,
 }
 
 impl Request for Create {

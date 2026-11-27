@@ -1,6 +1,7 @@
 use std::num::NonZeroU64;
 
-use cell_model::{AgentTag, Attempt, AttemptId, ClusterId, Instance, NodeId};
+use cell_model::{Attempt, AttemptId, Instance, cluster::WorkerSession};
+use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{error::Result, logs::RetainedLog, management::remote::Intent, worker::WorkerRecord};
@@ -10,10 +11,11 @@ pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
 pub const ACTIVE_CAPACITY: i64 = 128;
 
 pub fn command_receipt(command: &Command) -> Result<Receipt> {
-    use sha2::{Digest, Sha256};
     Ok(Receipt {
         sequence: command.sequence,
-        digest: format!("{:x}", Sha256::digest(serde_json::to_vec(command)?)),
+        digest: ContentDigest::of(&serde_json::to_vec(command)?)
+            .hex()
+            .to_owned(),
     })
 }
 
@@ -38,13 +40,7 @@ pub struct Command {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
-    pub cluster: ClusterId,
-
-    pub node: NodeId,
-
-    pub agent: AgentTag,
-
-    pub controller_epoch: NonZeroU64,
+    pub session: WorkerSession,
 
     pub command: Command,
 }

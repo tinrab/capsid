@@ -1,9 +1,10 @@
 use std::{collections::BTreeSet, net::SocketAddr};
 
 use cell_model::{Category, Runtime as InstanceRuntime};
+use cell_model::cluster::{Endpoint, Role};
 
 use super::{
-    super::{Endpoint, Enrollment, Role, Service, membership::Membership, pki, registry::Registry},
+    super::{Enrollment, Service, membership::Membership, pki, registry::Registry},
     *,
 };
 use crate::{

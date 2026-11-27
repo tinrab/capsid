@@ -8,10 +8,14 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, ProcessIdentity, VolumeId, time::BootId};
+use cell_model::{
+    AttemptId, ProcessIdentity, VolumeId,
+    time::BootId,
+    volume::{Filesystem, Volume, VolumeSpec},
+};
 use serde::{Deserialize, Serialize};
 
-use super::{Filesystem, Volume, VolumeSpec, check_backend, directory};
+use super::{check_backend, directory, mkfs_options};
 use crate::{
     disk::{Disk, DiskClaims},
     error::{Error, Result},
@@ -245,7 +249,7 @@ fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Resu
             "root_owner={}:{},lazy_itable_init=0,lazy_journal_init=0,nodiscard{quota}",
             spec.uid, spec.gid
         ))
-        .args(spec.filesystem.mkfs_options())
+        .args(mkfs_options(spec.filesystem))
         .arg(stage)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

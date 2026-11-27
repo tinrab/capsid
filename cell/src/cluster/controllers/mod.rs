@@ -10,10 +10,9 @@ pub(crate) use connections::ControllerConnections;
 use serde::{Deserialize, Serialize};
 pub use status::ControllerStatus;
 use x509_parser::extensions::GeneralName;
+use cell_model::cluster::{Endpoint, Role};
 
-use super::{
-    ControlTransport, Endpoint, Identity, Role, now, private_read, registry::Registry, transport,
-};
+use super::{ControlTransport, Identity, now, private_read, registry::Registry, transport};
 use crate::{
     cluster::transport::Route,
     error::{Error, Result},

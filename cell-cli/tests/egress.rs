@@ -9,6 +9,7 @@ use std::{
 use cell::store::NewInstance;
 use cell_model::time::UnixMillis;
 use serde_json::{Value, json};
+use cell_model::api::route;
 
 struct Daemon(Child);
 
@@ -231,7 +232,7 @@ async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispa
     let client = cell::client::Client::new(socket.clone());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if client.get::<Value>("/v1/egress").await.is_ok() {
+        if client.get::<Value>(route::EGRESS).await.is_ok() {
             break;
         }
         if daemon.0.try_wait()?.is_some() || Instant::now() >= deadline {
@@ -248,7 +249,7 @@ async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispa
     assert!(
         client
             .post::<_, Response>(
-                "/v1/egress/local",
+                route::EGRESS_LOCAL,
                 &Request {
                     handle: forged,
                     action: Action::Close {
@@ -262,7 +263,7 @@ async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispa
     );
     let response: Response = client
         .post(
-            "/v1/egress/local",
+            route::EGRESS_LOCAL,
             &Request {
                 handle: handle.clone(),
                 action: Action::Close {
@@ -324,7 +325,7 @@ async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispa
     assert!(
         client
             .post::<_, Response>(
-                "/v1/egress/local",
+                route::EGRESS_LOCAL,
                 &Request {
                     handle,
                     action: Action::Check

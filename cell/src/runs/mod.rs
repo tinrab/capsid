@@ -6,6 +6,7 @@ use cell_model::{
 };
 use cell_protocol::{ErrorReport, image::ImageFailure};
 use serde::{Deserialize, Serialize};
+use cell_model::api::Creation;
 
 use crate::{
     cluster::{self, private_services},
@@ -18,7 +19,7 @@ use crate::{
     pruning::Roots,
     pull::{self, PullRequest, PullState},
     storage::ArtifactCache,
-    store::{ControllerStore, Creation, NewInstance, StoreError},
+    store::{ControllerStore, NewInstance, StoreError},
     template::files,
     worker::{Worker, admission::Footprint},
 };

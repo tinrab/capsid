@@ -6,7 +6,7 @@ use std::{
 };
 
 use cell_guest::{Error, Result, files::write_atomic};
-use cell_protocol::{boot::Platform, network::RESOLV_CONF};
+use cell_protocol::{AttemptId, boot::Platform, network::RESOLV_CONF};
 use nix::unistd::{Gid, Uid};
 use rustix::{
     fd::OwnedFd,
@@ -107,8 +107,8 @@ pub(crate) fn management_owner(user: &str) -> Result<cell_files::Owner> {
 pub(crate) struct ApplicationRoot(OwnedFd);
 
 impl ApplicationRoot {
-    pub fn initialize_clone(&self, attempt: &str) -> Result<()> {
-        let machine = format!("{}\n", attempt.replace('-', ""));
+    pub fn initialize_clone(&self, attempt: AttemptId) -> Result<()> {
+        let machine = format!("{}\n", attempt.as_uuid().simple());
         write_atomic(self.etc()?, "machine-id", machine.as_bytes(), 0o444)
     }
 

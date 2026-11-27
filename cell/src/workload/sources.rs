@@ -4,6 +4,7 @@ use cell_model::{
     Category, NamedCreation, PreparationId, PullPolicy, RequestId, RevisionId, VolumeMountRequest,
     Name,
 };
+use cell_model::api::Creation;
 
 use super::{Acquisition, AcquisitionState, Lifecycle, Revision, infrastructure};
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
     reason,
     runs::{RunSource, RunStage},
     storage::ArtifactCache,
-    store::{ControllerStore, Creation, NewInstance},
+    store::{ControllerStore, NewInstance},
     template::files,
     worker::{Worker, admission::Footprint},
 };

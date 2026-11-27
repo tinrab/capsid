@@ -1,10 +1,12 @@
 use std::num::NonZeroU64;
 
-use cell_model::{AgentId, AgentTag};
+use cell_model::{
+    AgentId, AgentTag,
+    cluster::{Role, WorkerSession},
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{StoreError, Transactions, WorkerJournal};
-use crate::cluster::Role;
+use super::{StoreError, Transactions, WorkerJournal, node};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AgentState {
@@ -17,6 +19,24 @@ pub(crate) struct StartedAgent {
     pub tag: AgentTag,
 
     pub controller_epoch: u64,
+}
+
+pub(crate) fn check_session(
+    connection: &Connection,
+    session: &WorkerSession,
+) -> Result<(), StoreError> {
+    let cluster = node::read_cluster(connection)?;
+    let state = read(connection)?;
+    if cluster.map(|(cluster, _)| cluster) != Some(session.cluster)
+        || node::read_identity(connection)? != session.node
+        || state.agent != Some(session.agent)
+        || state.controller_epoch != session.controller_epoch.get()
+    {
+        return Err(StoreError::Conflict(
+            "message does not belong to the current enrolled worker session".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn read(connection: &Connection) -> Result<AgentState, StoreError> {

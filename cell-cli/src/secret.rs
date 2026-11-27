@@ -6,12 +6,13 @@ use std::{
 
 use cell::{
     api::Health,
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
-    secrets::{HostKey, Metadata, Value},
+    secrets::{HostKey, Value},
 };
 use cell_model::{SECRET_NAME, SecretBindings, SecretReference, validate_secret_bindings};
 use clap::Subcommand;
+use cell_model::api::{SecretMetadata, route};
 
 use crate::{
     cli::{RequestArgs, Scope},
@@ -113,7 +114,7 @@ async fn store(client: &Client, command: StoreCommand, json: bool) -> Result<Exi
             })?;
         }
         StoreCommand::Ls => {
-            let metadata: Vec<Metadata> = client.get(route::SECRETS).await?;
+            let metadata: Vec<SecretMetadata> = client.get(route::SECRETS).await?;
             output::show(json, &metadata, |out| {
                 for item in &metadata {
                     writeln!(out, "{} {}", item.name, item.reference)?;
@@ -122,7 +123,7 @@ async fn store(client: &Client, command: StoreCommand, json: bool) -> Result<Exi
             })?;
         }
         StoreCommand::Inspect { name } => {
-            let metadata: Metadata = client.get(&route::secret(&name)?).await?;
+            let metadata: SecretMetadata = client.get(&route::secret(route::secret_name(&name)?)).await?;
             output::print_json(&metadata)?;
         }
     }

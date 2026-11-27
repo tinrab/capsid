@@ -11,9 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_guest::{Error, Result, is_canonical_id};
+use cell_guest::{Error, Result};
 use cell_protocol::{
-    ErrorReport, ExitOutcome, path,
+    AttemptId, ErrorReport, ExitOutcome, WorkspaceGrantId, path,
     workspace::{self, Mount, MountState, MountStatus},
 };
 use clap::ValueEnum;
@@ -68,7 +68,7 @@ struct Cleanup {
 
 pub(crate) struct Mounts {
     tree: targets::Tree,
-    entries: BTreeMap<String, Entry>,
+    entries: BTreeMap<WorkspaceGrantId, Entry>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -136,13 +136,13 @@ fn cleanup(arguments: &CleanupArguments) -> Result<()> {
     Ok(())
 }
 
-fn spawn_client(binding: &Mount, attempt: &str, identity: &Identity) -> io::Result<Child> {
+fn spawn_client(binding: &Mount, attempt: AttemptId, identity: &Identity) -> io::Result<Child> {
     let mut command = Command::new(AGENT);
     command.args([
         "workspace-client",
-        &binding.grant,
-        &binding.attachment,
-        attempt,
+        &binding.grant.to_string(),
+        &binding.attachment.to_string(),
+        &attempt.to_string(),
         &identity.uid.as_raw().to_string(),
         &identity.gid.as_raw().to_string(),
         client::Access::from(binding.access).argument(),
@@ -158,9 +158,7 @@ fn spawn_client(binding: &Mount, attempt: &str, identity: &Identity) -> io::Resu
 
 fn validate(binding: &Mount) -> Result<()> {
     workspace::validate_target(&binding.target)?;
-    if !is_canonical_id(&binding.grant)
-        || !is_canonical_id(&binding.attachment)
-        || binding.generation == 0
+    if binding.generation == 0
         || binding.user.len() > MAX_USER_BYTES
     {
         return Err(Error::Invalid("invalid workspace mount identity or user"));
@@ -189,8 +187,7 @@ impl Mounts {
 
         for (index, value) in required.iter().enumerate() {
             workspace::validate_target(&value.target)?;
-            if !is_canonical_id(&value.attachment)
-                || required[..index].iter().any(|other| {
+            if required[..index].iter().any(|other| {
                     other.attachment == value.attachment
                         || path::overlap(&other.target, &value.target)
                 })
@@ -228,7 +225,7 @@ impl Mounts {
     pub(crate) fn mount(
         &mut self,
         binding: Mount,
-        attempt: &str,
+        attempt: AttemptId,
         identity: &Identity,
     ) -> Result<MountStatus> {
         validate(&binding)?;
@@ -237,7 +234,7 @@ impl Mounts {
         }
 
         let target = self.tree.target(&binding.target)?;
-        let staging = Path::new(SESSIONS).join(&binding.grant);
+        let staging = Path::new(SESSIONS).join(binding.grant.to_string());
         fs::create_dir(&staging)?;
         let spawned = spawn_client(&binding, attempt, identity);
         let mut entry = Entry {
@@ -267,7 +264,7 @@ impl Mounts {
         }
 
         let status = entry.status.clone();
-        self.entries.insert(status.binding.grant.clone(), entry);
+        self.entries.insert(status.binding.grant, entry);
         Ok(status)
     }
 
@@ -320,17 +317,17 @@ impl Mounts {
         Ok(None)
     }
 
-    pub(crate) fn status(&self, grant: &str) -> Result<MountStatus> {
+    pub(crate) fn status(&self, grant: WorkspaceGrantId) -> Result<MountStatus> {
         self.entries
-            .get(grant)
+            .get(&grant)
             .map(|entry| entry.status.clone())
             .ok_or(Error::NotFound("unknown workspace mount grant"))
     }
 
-    pub(crate) fn unmount(&mut self, grant: &str, force: bool) -> Result<MountStatus> {
+    pub(crate) fn unmount(&mut self, grant: WorkspaceGrantId, force: bool) -> Result<MountStatus> {
         let entry = self
             .entries
-            .get_mut(grant)
+            .get_mut(&grant)
             .ok_or(Error::NotFound("unknown workspace mount grant"))?;
         if entry.status.state == MountState::Detached {
             return Ok(entry.status.clone());
@@ -510,19 +507,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_mount_identity_rejects_aliases_and_reserved_paths() {
+    fn test_mount_validation_rejects_stale_generations_and_reserved_paths() {
         let mut mount = Mount {
-            attachment: uuid::Uuid::new_v4().to_string(),
-            grant: uuid::Uuid::new_v4().to_string(),
+            attachment: cell_protocol::WorkspaceAttachmentId::new(),
+            grant: WorkspaceGrantId::new(),
             generation: 1,
             target: "/workspaces/output".to_owned(),
             access: workspace::Access::ReadOnly,
             user: "1000".to_owned(),
         };
         assert!(validate(&mount).is_ok());
-        mount.grant = mount.grant.replace('-', "");
+        mount.generation = 0;
         assert!(validate(&mount).is_err());
-        mount.grant = uuid::Uuid::new_v4().to_string();
+        mount.generation = 1;
         mount.target = "/workspaces/link/../private".to_owned();
         assert!(validate(&mount).is_err());
     }

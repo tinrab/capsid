@@ -79,6 +79,7 @@ identity!(
     WorkspaceAttachmentId,
     WorkspaceGrantId,
     AttemptId,
+    CheckpointId,
     EgressGrantId,
     OperationId,
     ReplicaId,

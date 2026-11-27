@@ -24,12 +24,12 @@ use tokio::{
     task::{JoinError, JoinSet},
     time::MissedTickBehavior,
 };
+use cell_model::cluster::Role;
 
 use super::{RelayPoll, Snapshot};
 use crate::{
-    client::Stream,
     cluster::{
-        Role, attachments, connectivity, ingress,
+        attachments, connectivity, ingress,
         membership::{self, Membership},
         now,
         p2p::{self, Network, PeerTraffic},
@@ -39,7 +39,7 @@ use crate::{
     },
     error::{Error, Result},
     host::{self, StateLayout},
-    net::{ErrorLog, SESSION_LIFETIME},
+    net::{ErrorLog, SESSION_LIFETIME, Stream},
     node::{Ingress, NodeAddress},
     reason,
     store::WorkerJournal,

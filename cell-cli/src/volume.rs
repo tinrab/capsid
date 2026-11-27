@@ -1,15 +1,13 @@
 use std::{io::Write, process::ExitCode, time::Duration};
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
-    volume::{
-        CreateRequest, Filesystem, Inspection, Ownership, Volume, VolumeSpec, VolumeState,
-        parse_size,
-    },
 };
 use cell_model::{IdempotentRequest, NodeId, Runtime};
 use clap::Subcommand;
+use cell_model::api::route;
+use cell_model::volume::{CreateRequest, Filesystem, Inspection, Ownership, Volume, VolumeSpec, VolumeState, parse_size};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -111,12 +109,12 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         }
         Command::Inspect(args) => {
             let volume: Inspection = client
-                .get(&route::select(route::VOLUMES, &args.target)?)
+                .get(&route::volume(route::selector(&args.target)?))
                 .await?;
             output::print_json(&volume)?;
         }
         Command::Rm { target, request } => {
-            let path = format!("{}/remove", route::select(route::VOLUMES, &target)?);
+            let path = route::volume_remove(route::selector(&target)?);
             let request = IdempotentRequest {
                 request_id: request.announce("volume removal", json),
             };
@@ -133,7 +131,7 @@ async fn wait_for(client: &Client, volume: &Volume, goal: Goal) -> Result<Volume
         return result.map(|()| volume.clone());
     }
 
-    let path = route::item(route::VOLUMES, volume.id);
+    let path = route::volume(volume.id);
     wait::until(
         TIMEOUT,
         async || {

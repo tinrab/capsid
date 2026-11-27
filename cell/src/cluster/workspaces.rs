@@ -3,18 +3,18 @@ use std::{num::NonZeroU64, path::Path, sync::Arc};
 use cell_model::NodeId;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
+use cell_model::cluster::WorkerSession;
 
 use super::{
     membership::load_membership,
     pki,
     registry::Registry,
-    sessions::Session,
     transport::{self, Route},
 };
 use crate::{
-    client::Attachment,
     cluster::PeerDigest,
     error::{Error, Result},
+    net::Attachment,
     node::Capability,
     store::ControllerStore,
     workspace::data::{self, Source},
@@ -23,7 +23,7 @@ use crate::{
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkspaceDataRequest {
-    pub(crate) session: Session,
+    pub(crate) session: WorkerSession,
     pub(crate) source: Source,
 }
 
@@ -51,7 +51,7 @@ pub(crate) fn execute(
     ))
 }
 
-pub(crate) async fn connect(root: &Path, session: Session, source: Source) -> Result<Attachment> {
+pub(crate) async fn connect(root: &Path, session: WorkerSession, source: Source) -> Result<Attachment> {
     let member = load_membership(root)?;
     let config = Arc::new(pki::client(&member.cluster, Some(member.credentials()))?);
     // Only the leader serves workspace data; try each controller in turn.

@@ -5,13 +5,14 @@ use cell_model::{
     ObservedState, OperationState, Runtime as InstanceRuntime, SecretReference, StartupStage,
     private_network::Attachment,
 };
+use cell_model::job::Outcome;
 
 use super::*;
 use crate::{
     cluster,
     host::StateLayout,
     image,
-    job::{self, Outcome},
+    job,
     recovery,
     store::NewInstance,
     supervisor,

@@ -103,7 +103,7 @@ impl LaunchEnvironment {
         settings.validate()?;
         let mut request = cell_protocol::GuestRequest {
             version: cell_protocol::VERSION,
-            attempt_id: "00000000-0000-0000-0000-000000000000".to_owned(),
+            attempt_id: AttemptId::new(),
             request_id: "main-launch".to_owned(),
             action: cell_protocol::GuestAction::Launch {
                 workspaces: workspaces.to_vec(),

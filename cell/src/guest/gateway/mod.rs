@@ -22,11 +22,13 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
+use cell_model::cluster::WorkerSession;
+use cell_model::api::route;
 
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
 use crate::{
     client::Client,
-    cluster::{guest_calls, sessions::Session},
+    cluster::guest_calls,
     diagnostic,
     error::{Error, Result},
     host,
@@ -81,7 +83,7 @@ pub(crate) enum Endpoint {
 
 pub(crate) struct Service {
     handle: Handle,
-    session: watch::Sender<Option<Session>>,
+    session: watch::Sender<Option<WorkerSession>>,
     stop: CancellationToken,
     task: JoinHandle<()>,
 }
@@ -102,7 +104,7 @@ impl Drop for Listener {
 struct Context {
     root: PathBuf,
     endpoint: Endpoint,
-    session: watch::Receiver<Option<Session>>,
+    session: watch::Receiver<Option<WorkerSession>>,
     instance: Instance,
     process: ProcessIdentity,
 
@@ -196,7 +198,7 @@ impl Service {
         self.handle.clone()
     }
 
-    pub(crate) fn update(&self, session: Option<Session>) {
+    pub(crate) fn update(&self, session: Option<WorkerSession>) {
         self.session.send_replace(session);
     }
 
@@ -300,7 +302,7 @@ async fn authority(context: &Context, operation: GuestOperation) -> Result<Guest
     let decided = async {
         match &context.endpoint {
             Endpoint::Local(socket) => {
-                Ok(Client::new(socket.clone()).post("/v1/guest", &call).await?)
+                Ok(Client::new(socket.clone()).post(route::GUEST, &call).await?)
             }
             Endpoint::Worker => {
                 let session = (*context.session.borrow()).ok_or_else(|| {

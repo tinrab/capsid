@@ -6,8 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_protocol::checkpoint::{Action, Phase};
-use sha2::{Digest as _, Sha256};
+use cell_protocol::{
+    CheckpointId, Hasher,
+    checkpoint::{Action, Phase},
+};
 
 use super::{Manifest, TIMEOUT, capture, directory, open_file, validate};
 use crate::{
@@ -113,7 +115,7 @@ fn copy(source: &Path, target: &Path, expected: &super::Artifact) -> Result<()> 
     let deadline = Instant::now() + TIMEOUT;
     let mut buffer = [0; 1024 * 1024];
     let mut copied = 0_u64;
-    let mut digest = Sha256::new();
+    let mut hasher = Hasher::default();
     loop {
         if Instant::now() >= deadline {
             return Err(Error::timed_out("checkpoint restore copy deadline expired"));
@@ -129,11 +131,11 @@ fn copy(source: &Path, target: &Path, expected: &super::Artifact) -> Result<()> 
             return Err(Error::invalid("checkpoint file grew during restore"));
         }
 
-        digest.update(&buffer[..count]);
+        hasher.update(&buffer[..count]);
         target.write_all(&buffer[..count])?;
     }
 
-    if copied != expected.size_bytes || format!("{:x}", digest.finalize()) != expected.sha256 {
+    if copied != expected.size_bytes || hasher.digest() != expected.digest {
         return Err(Error::invalid("checkpoint file changed during restore"));
     }
     Ok(target.sync_all()?)
@@ -144,6 +146,7 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
         .restore
         .as_ref()
         .ok_or_else(|| Error::invalid("missing restore intent"))?;
+    let checkpoint = CheckpointId::from_uuid(restore.checkpoint);
     let deadline = Instant::now() + LOAD_TIMEOUT;
     let api = vm.join("api.sock");
     host::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
@@ -176,15 +179,15 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
                     config,
                     vm,
                     Action::Bind {
-                        checkpoint: restore.checkpoint.to_string(),
-                        attempt: config.attempt.to_string(),
+                        checkpoint,
+                        attempt: config.attempt,
                     },
                 )
                 .ok()
                 .filter(|status| {
                     status.phase == Phase::Bound
-                        && status.checkpoint == restore.checkpoint.to_string()
-                        && status.source_attempt == restore.source_attempt.to_string()
+                        && status.checkpoint == checkpoint
+                        && status.source_attempt == restore.source_attempt
                 }),
             )
         },
@@ -194,9 +197,7 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
     let status = capture::guest(
         config,
         vm,
-        Action::Resume {
-            checkpoint: restore.checkpoint.to_string(),
-        },
+        Action::Resume { checkpoint },
     )?;
     if status.phase != Phase::Running {
         return Err(Error::invalid(

@@ -2,6 +2,7 @@
 """Check init-owned dynamic mounts in three VMs; data routes are fixed fixtures."""
 
 import argparse
+import base64
 import json
 import select
 import shutil
@@ -249,7 +250,7 @@ def main():
             lambda value: value.get("state", {}).get("kind") == "exited",
         )
         assert result["state"]["outcome"] == {"kind": "code", "value": 0}, result
-        assert bytes(result["state"]["stdout"]) == b"first", result
+        assert base64.b64decode(result["state"]["stdout"]) == b"first", result
         execute(parent, "echo forbidden > /workspaces/alpha/denied", success=False)
         checked(
             "init-owned dynamic mounts publish live data without application client tooling"

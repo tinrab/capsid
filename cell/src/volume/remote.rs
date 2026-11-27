@@ -1,10 +1,11 @@
 use cell_model::{ClusterId, NodeId};
+use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
+use cell_model::volume::Volume;
 
 use crate::{
     error::{Error, Result},
     reason, versions,
-    volume::Volume,
 };
 
 // Tombstones remain in the catalogue. Refuse new allocations at the bound;
@@ -30,7 +31,6 @@ pub(crate) struct Report {
 }
 
 pub(crate) fn digest(snapshot: &Snapshot) -> Result<String> {
-    use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(snapshot)?;
     if snapshot.protocol != versions::CLUSTER_PROTOCOL
         || snapshot.volumes.len() > CAPACITY
@@ -38,7 +38,7 @@ pub(crate) fn digest(snapshot: &Snapshot) -> Result<String> {
     {
         return Err(Error::invalid("unsupported or oversized volume catalogue"));
     }
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(ContentDigest::of(&bytes).hex().to_owned())
 }
 
 pub(crate) fn same_allocation(left: &Volume, right: &Volume) -> bool {
@@ -51,7 +51,7 @@ pub(crate) fn same_allocation(left: &Volume, right: &Volume) -> bool {
 
 pub(crate) fn bounded_state(volume: &Volume) -> bool {
     match &volume.state {
-        crate::volume::VolumeState::Failed { reason } => {
+        cell_model::volume::VolumeState::Failed { reason } => {
             reason.chars().count() <= reason::MAX_CHARS
         }
         _ => true,

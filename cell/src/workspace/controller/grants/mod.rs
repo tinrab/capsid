@@ -5,14 +5,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId,
-};
+use cell_model::{AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId};
 use cell_protocol::{
     ErrorReport,
     workspace::{GrantSpec, StorageAction, StorageGrantState, StorageResult},
 };
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
+use cell_model::workspace::{Attachment, DetachMode, Grant, Intent, MountState};
 
 use super::{Broker, CAPACITY, RESPONSE_TIMEOUT, RETRY_DELAY, Route, exchange, select_route};
 use crate::{
@@ -20,7 +19,6 @@ use crate::{
     error::{Error, Result},
     fault,
     store::{ControllerStore, GrantReport},
-    workspace::{Attachment, DetachMode, Grant, Intent, MountState},
 };
 
 const OBSERVE_INTERVAL: Duration = Duration::from_secs(2);
@@ -71,13 +69,13 @@ fn issued(grant: Grant) -> Option<AttemptId> {
 
 pub(crate) fn spec(value: &Attachment, storage_attempt: AttemptId) -> GrantSpec {
     GrantSpec {
-        workspace: value.workspace.to_string(),
-        attachment: value.id.to_string(),
-        id: value.execution.id.to_string(),
+        workspace: value.workspace,
+        attachment: value.id,
+        id: value.execution.id,
         generation: value.execution.generation,
-        instance: value.instance.to_string(),
-        attempt: value.execution.attempt.to_string(),
-        storage_attempt: storage_attempt.to_string(),
+        instance: value.instance,
+        attempt: value.execution.attempt,
+        storage_attempt,
         access: value.access,
     }
 }

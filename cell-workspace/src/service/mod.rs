@@ -15,7 +15,7 @@ use cell_guest::{
     transport::{Listener, Transport},
 };
 use cell_protocol::{
-    ErrorReport, VERSION,
+    AttemptId, ErrorReport, VERSION, WorkspaceGrantId, WorkspaceId,
     ports::{WORKSPACE_CONTROL, WORKSPACE_DATA},
     read_frame,
     workspace::{
@@ -46,17 +46,21 @@ pub(crate) struct Service {
     metadata: PathBuf,
     device: PathBuf,
     sftp: PathBuf,
-    attempt: String,
+    attempt: AttemptId,
     capacity: u64,
     journal: Journal,
-    children: BTreeMap<String, Child>,
+    children: BTreeMap<WorkspaceGrantId, Child>,
     poisoned: bool,
     _lock: File,
 }
 
 impl Service {
-    pub(crate) fn open(root: &Path, device: &Path, sftp: &Path, attempt: String) -> Result<Self> {
-        cell_guest::canonical_id(&attempt)?;
+    pub(crate) fn open(
+        root: &Path,
+        device: &Path,
+        sftp: &Path,
+        attempt: AttemptId,
+    ) -> Result<Self> {
         let capacity = storage_capacity(root, device)?;
         files::directory(&root.join(".cell"), 0o700)?;
         files::directory(&root.join("workspaces"), 0o755)?;
@@ -106,11 +110,11 @@ impl Service {
             .inspect_err(|_| self.poisoned = true)
     }
 
-    fn workspace_result(&self, id: &str) -> Result<StorageResult> {
+    fn workspace_result(&self, id: WorkspaceId) -> Result<StorageResult> {
         let item = self
             .journal
             .workspaces
-            .get(id)
+            .get(&id)
             .ok_or(Error::NotFound("unknown workspace"))?;
         let usage = quota::quotactl_get(
             QuotaType::USRQUOTA,
@@ -118,7 +122,7 @@ impl Service {
             i32::try_from(item.uid).map_err(|_| Error::Invalid("invalid storage UID"))?,
         )?;
         Ok(StorageResult::Workspace {
-            workspace: id.to_owned(),
+            workspace: id,
             uid: item.uid,
             quota: item.quota,
             state: item.state,
@@ -131,11 +135,11 @@ impl Service {
         })
     }
 
-    fn grant_result(&self, id: &str) -> Result<StorageResult> {
+    fn grant_result(&self, id: WorkspaceGrantId) -> Result<StorageResult> {
         let grant = self
             .journal
             .grants
-            .get(id)
+            .get(&id)
             .ok_or(Error::NotFound("unknown grant"))?;
         Ok(StorageResult::Grant {
             grant: grant.clone(),
@@ -158,7 +162,7 @@ impl Service {
                 uid,
                 quota,
             } => {
-                self.journal.create(&workspace, uid, quota, self.capacity)?;
+                self.journal.create(workspace, uid, quota, self.capacity)?;
                 self.persist()?;
                 if self
                     .journal
@@ -166,7 +170,7 @@ impl Service {
                     .get(&workspace)
                     .is_some_and(|item| item.state == StorageState::Creating)
                 {
-                    self.materialize(&workspace)?;
+                    self.materialize(workspace)?;
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
@@ -174,15 +178,15 @@ impl Service {
                         .state = StorageState::Ready;
                     self.persist()?;
                 }
-                self.workspace_result(&workspace)
+                self.workspace_result(workspace)
             }
-            StorageAction::Inspect { workspace } => self.workspace_result(&workspace),
+            StorageAction::Inspect { workspace } => self.workspace_result(workspace),
             StorageAction::Delete {
                 workspace,
                 uid,
                 quota,
             } => {
-                self.journal.delete(&workspace, uid, quota)?;
+                self.journal.delete(workspace, uid, quota)?;
                 self.persist()?;
                 if self
                     .journal
@@ -190,7 +194,7 @@ impl Service {
                     .get(&workspace)
                     .is_some_and(|item| item.state == StorageState::Deleting)
                 {
-                    self.remove_files(&workspace)?;
+                    self.remove_files(workspace)?;
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
@@ -198,28 +202,28 @@ impl Service {
                         .state = StorageState::Removed;
                     self.persist()?;
                 }
-                self.workspace_result(&workspace)
+                self.workspace_result(workspace)
             }
             StorageAction::Grant { grant } => {
-                let id = grant.id.clone();
-                self.journal.grant(grant, &self.attempt)?;
+                let id = grant.id;
+                self.journal.grant(grant, self.attempt)?;
                 self.persist()?;
-                self.grant_result(&id)
+                self.grant_result(id)
             }
             StorageAction::Revoke { grant } => {
-                let id = grant.id.clone();
+                let id = grant.id;
                 self.journal.revoke(grant)?;
                 self.persist()?;
-                self.stop_sessions(Some(&id))?;
+                self.stop_sessions(Some(id))?;
                 self.journal
                     .grants
                     .get_mut(&id)
                     .ok_or(Error::NotFound("grant disappeared"))?
                     .state = StorageGrantState::Revoked;
                 self.persist()?;
-                self.grant_result(&id)
+                self.grant_result(id)
             }
-            StorageAction::GrantStatus { grant } => self.grant_result(&grant),
+            StorageAction::GrantStatus { grant } => self.grant_result(grant),
         }
     }
 
@@ -232,7 +236,7 @@ impl Service {
             });
         let response = StorageResponse {
             version: VERSION,
-            storage_attempt: self.attempt.clone(),
+            storage_attempt: self.attempt,
             result,
         };
         Ok(write_frame(&mut stream, &response)?)

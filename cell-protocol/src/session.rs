@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, ExitOutcome, Result};
+use crate::{AttemptId, Error, ExitOutcome, Result, encoding};
 
 pub const CHUNK: usize = 4096;
 
@@ -38,7 +38,7 @@ impl Size {
 pub struct Attach {
     pub version: u32,
 
-    pub attempt_id: String,
+    pub attempt_id: AttemptId,
 
     pub exec_id: String,
 
@@ -48,7 +48,10 @@ pub struct Attach {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Input {
-    Data { bytes: Vec<u8> },
+    Data {
+        #[serde(with = "encoding")]
+        bytes: Vec<u8>,
+    },
 
     Resize { size: Size },
 
@@ -85,6 +88,7 @@ pub enum Event {
 
         stderr: bool,
 
+        #[serde(with = "encoding")]
         bytes: Vec<u8>,
     },
 

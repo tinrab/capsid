@@ -1,15 +1,15 @@
 use std::fs;
 
 use cell_model::{DesiredState, Instance, NamedCreation, OperationKind, RunSpec, time::UnixMillis};
+use cell_model::volume::{VolumeSpec, VolumeState};
+use cell_model::job::{Outcome, RetryRequest};
 
 use super::*;
 use crate::{
     host::{StateLayout, boot_time},
-    job::{Outcome, RetryRequest},
     runs::RunSource,
     store::NewInstance,
     testing::{Result, small_spec, valid_name},
-    volume::{VolumeSpec, VolumeState},
     workload::{Spec, State, UpdatePhase, Workload},
 };
 
@@ -87,7 +87,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     let volume_request = RequestId::new();
     let volume_spec = VolumeSpec {
         runtime: Default::default(),
-        filesystem: crate::volume::Filesystem::Ext4,
+        filesystem: cell_model::volume::Filesystem::Ext4,
         name: valid_name("data"),
         size_mib: 32,
         uid: 0,
@@ -243,7 +243,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
     let run = store.find_job_run(&workload.id.to_string(), job)?;
     let mut finished = run.clone();
     finished.attempts = 1;
-    finished.state = crate::job::State::Finished {
+    finished.state = cell_model::job::State::Finished {
         result: Outcome::Exited {
             attempt: instance.attempt,
             outcome: cell_protocol::ExitOutcome::Code(0),

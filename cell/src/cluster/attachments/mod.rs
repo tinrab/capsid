@@ -9,15 +9,15 @@ pub use broker::AttachmentUsage;
 pub(crate) use broker::{Broker, Claimed};
 use broker::{Entry, at_capacity};
 use cell_model::{
-    AttemptId, DesiredState, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
-    time::UnixMillis,
+    AttemptId, DesiredState, InstanceId, NodeId, RequestId, WorkspaceAttachmentId,
+    WorkspaceGrantId, time::UnixMillis,
 };
 use channel::Registration;
 pub(crate) use channel::{Channel, read, result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use cell_model::cluster::WorkerSession;
 
-use super::sessions::Session;
 use crate::{
     error::{Error, Result},
     logs::LogStream,
@@ -61,11 +61,11 @@ pub(crate) enum Operation {
         port: NonZeroU16,
     },
     ManagedCopy {
-        request_id: String,
+        request_id: RequestId,
         action: cell_protocol::copy::Action,
     },
     Copy {
-        request_id: String,
+        request_id: RequestId,
         action: cell_protocol::copy::Action,
     },
     Control {
@@ -140,13 +140,13 @@ pub(crate) struct Ticket {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AttachmentPoll {
-    pub session: Session,
+    pub session: WorkerSession,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Claim {
-    pub session: Session,
+    pub session: WorkerSession,
     pub ticket: Uuid,
 }
 

@@ -1,11 +1,11 @@
 use cell_model::{IdempotentRequest, NodeId, time::UnixMillis};
+use cell_model::failure::Loss;
 
 use super::{Owners, Request};
 use crate::{
     cluster::controllers::{self, ControllerStatus},
     drain::{DrainRequest, Inspection as Drain, Policy},
     error::Result,
-    failure::Loss,
     node::Report,
 };
 

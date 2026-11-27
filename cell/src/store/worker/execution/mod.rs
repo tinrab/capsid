@@ -1,10 +1,10 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
 use cell_model::{Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState};
+use cell_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
 
-use super::{StoreError, Transactions, WorkerJournal, agent, node, records};
+use super::{StoreError, Transactions, WorkerJournal, agent, records};
 use crate::{
     execution::{self, Completion, Delivery, Observation, Receipt},
     logs::RetainedLog,
@@ -172,7 +172,7 @@ impl WorkerJournal {
         let command = &delivery.command;
         let receipt = checked_receipt(command)?;
         let tx = self.connection.write()?;
-        check_session(&tx, delivery)?;
+        agent::check_session(&tx, &delivery.session)?;
         let old = read(&tx)?;
         if let Some(old) = &old {
             if old == &receipt {
@@ -448,23 +448,8 @@ fn checked_receipt(command: &execution::Command) -> Result<Receipt, StoreError> 
 
     Ok(Receipt {
         sequence: command.sequence,
-        digest: format!("{:x}", Sha256::digest(&bytes)),
+        digest: ContentDigest::of(&bytes).hex().to_owned(),
     })
-}
-
-fn check_session(connection: &Connection, delivery: &Delivery) -> Result<(), StoreError> {
-    let cluster = node::read_cluster(connection)?;
-    let state = agent::read(connection)?;
-    if cluster.as_ref().map(|v| v.0) != Some(delivery.cluster)
-        || node::read_identity(connection)? != delivery.node
-        || state.agent != Some(delivery.agent)
-        || state.controller_epoch != delivery.controller_epoch.get()
-    {
-        return Err(StoreError::Conflict(
-            "execution command does not belong to the current enrolled worker session".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn check_command(
@@ -473,14 +458,14 @@ fn check_command(
 ) -> Result<CommandOwnership, StoreError> {
     let command = &delivery.command;
     let incoming = &command.instance;
-    if incoming.worker.is_some_and(|node| node != delivery.node) {
+    if incoming.worker.is_some_and(|node| node != delivery.session.node) {
         return Err(StoreError::Conflict(
             "execution command targets another worker".into(),
         ));
     }
 
     incoming.spec.validate()?;
-    super::volumes::check_worker_mounts(connection, incoming, delivery.node)?;
+    super::volumes::check_worker_mounts(connection, incoming, delivery.session.node)?;
     if !crate::image::valid_content_id(&incoming.spec.image)
         || incoming.spec.argv.first().is_none_or(|v| v.is_empty())
     {

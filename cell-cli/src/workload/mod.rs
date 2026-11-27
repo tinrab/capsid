@@ -5,9 +5,8 @@ mod follow;
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
-    job::{RetryRequest, Run as JobRun},
     workload::{
         DeployRequest, Inspection, MAX_REPLICAS, RevisionInspection, RollbackRequest, ScaleRequest,
         Spec, Workload,
@@ -15,6 +14,8 @@ use cell::{
 };
 use cell_model::{IdempotentRequest, JobRunId, RevisionId};
 use clap::{Args, Subcommand};
+use cell_model::api::route;
+use cell_model::job::{RetryRequest, Run as JobRun};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -151,7 +152,7 @@ async fn scale(client: &Client, args: ScaleArgs, json: bool) -> Result<ExitCode>
         request_id: args.request.announce("scale", json),
         replicas: args.replicas,
     };
-    let path = format!("{}/scale", path(&args.target)?);
+    let path = route::workload_scale(route::selector(&args.target)?);
     let inspection: Inspection = client.post(&path, &request).await?;
     settle(client, inspection, args.detach, json).await
 }
@@ -175,7 +176,7 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
     match command {
         WorkloadCommand::Autoscale { command } => autoscale::run(client, command, json).await?,
         WorkloadCommand::Runs(args) => {
-            let path = format!("{}/runs", path(&args.target)?);
+            let path = route::workload_runs(route::selector(&args.target)?);
             let runs: Vec<JobRun> = client.get(&path).await?;
             output::show(json, &runs, |out| {
                 writeln!(out, "RUN\tATTEMPTS\tSTATE")?;
@@ -210,12 +211,12 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
                 request_id: request.announce("job retry", json),
                 allow_unknown,
             };
-            let path = format!("{}/retry", path(&target)?);
+            let path = route::workload_retry(route::selector(&target)?);
             let inspection: Inspection = client.post(&path, &request).await?;
             return follow::submission(client, inspection, detach, json).await;
         }
         WorkloadCommand::Revisions(args) => {
-            let path = format!("{}/revisions", path(&args.target)?);
+            let path = route::workload_revisions(route::selector(&args.target)?);
             let revisions: Vec<RevisionInspection> = client.get(&path).await?;
             output::show(json, &revisions, |out| display::revisions(out, &revisions))?;
         }
@@ -229,7 +230,7 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
                 request_id: request.announce("rollback", json),
                 revision,
             };
-            let path = format!("{}/rollback", path(&target)?);
+            let path = route::workload_rollback(route::selector(&target)?);
             let inspection: Inspection = client.post(&path, &request).await?;
             return settle(client, inspection, detach, json).await;
         }
@@ -245,7 +246,7 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
             let request = IdempotentRequest {
                 request_id: request.announce("workload removal", json),
             };
-            let path = format!("{}/remove", path(&target)?);
+            let path = route::workload_remove(route::selector(&target)?);
             let inspection: Inspection = client.post(&path, &request).await?;
             display::workload(&follow::removal(client, inspection).await?, json)?;
         }
@@ -254,5 +255,5 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
 }
 
 fn path(target: &str) -> Result<String> {
-    route::select(route::WORKLOADS, target)
+    Ok(route::workload(route::selector(target)?))
 }

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use cell_model::{AttemptId, NodeId, RequestId, time::BootTime};
+use crate::{AttemptId, NodeId, RequestId, time::BootTime};
 
 pub const GRACE_MS: u64 = 30_000;
 

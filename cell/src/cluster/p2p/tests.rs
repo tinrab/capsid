@@ -2,13 +2,12 @@ use std::{collections::BTreeSet, fs, future, io, time::Duration};
 
 use cell_model::{Category, NodeId, RequestId};
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
+use cell_model::cluster::Role;
 
-use super::{
-    BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, install_peer_profile,
-};
+use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, install_peer_profile};
 use crate::{
     cluster::{
-        self, Role, Service,
+        self, Service,
         transport::{Route, Traffic},
     },
     error::{self, Error},

@@ -1,15 +1,13 @@
 use cell_model::{JobGroupId, OperationKind, RequestId};
 use rusqlite::Connection;
+use cell_model::job::{Outcome, Run, State as JobState};
 
 use super::{
     ControllerStore, Membership, Request, StoreError, find, find_by_id, insert_receipt, members,
     save, workloads,
 };
 use crate::{
-    job::{
-        Outcome, Run, State as JobState,
-        group::{Group, Inspection, Member, Progress, State},
-    },
+    job::group::{Group, Inspection, Member, Progress, State},
     restart::Origin,
     runs::RunState,
     store::{

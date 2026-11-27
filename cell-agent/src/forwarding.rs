@@ -10,6 +10,7 @@ use std::{
 
 use cell_guest::{Error, Result, Server, transport::Transport};
 use cell_protocol::{
+    AttemptId,
     forwarding::{self, Request, Response},
     ports, read_frame, write_frame,
 };
@@ -21,7 +22,7 @@ pub(crate) struct Forwarding {
 }
 
 impl Forwarding {
-    pub fn start(transport: &Transport, ports: &[u16], attempt: String) -> Result<Self> {
+    pub fn start(transport: &Transport, ports: &[u16], attempt: AttemptId) -> Result<Self> {
         let ports: BTreeSet<NonZeroU16> = ports
             .iter()
             .map(|&port| NonZeroU16::new(port).ok_or(Error::Invalid("invalid TCP port")))
@@ -52,7 +53,7 @@ impl Forwarding {
                         && !stop.is_stopped()
                 };
                 let request: Request = read_frame(&mut stream)?;
-                let target = if request.is_for(&attempt) && ports.contains(&request.port) && open()
+                let target = if request.is_for(attempt) && ports.contains(&request.port) && open()
                 {
                     TcpStream::connect_timeout(
                         &SocketAddr::from((Ipv4Addr::LOCALHOST, request.port.get())),
@@ -63,7 +64,7 @@ impl Forwarding {
                     None
                 };
                 let accepted = target.is_some() && open();
-                write_frame(&mut stream, &Response::new(attempt.clone(), accepted))?;
+                write_frame(&mut stream, &Response::new(attempt, accepted))?;
                 if let Some(target) = target.filter(|_| accepted) {
                     target.set_nodelay(true)?;
                     cell_relay::relay(target.into(), stream.into_socket(), stop)?;

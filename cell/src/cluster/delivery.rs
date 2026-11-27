@@ -8,12 +8,12 @@ use std::{
 use cell_model::{AttemptId, DesiredState, InstanceId, TransferId, time::UnixMillis};
 use cell_protocol::ErrorReport;
 use tokio::task::JoinSet;
+use cell_model::cluster::WorkerSession;
 
 use super::{
     dispatch::{Asset, CHUNK_BYTES, Image, Polled, WorkerPoll},
     membership::load_membership,
     polling::{SessionPoller, SessionWork},
-    sessions::Session,
     transport::{self, Route},
 };
 use crate::{
@@ -31,7 +31,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Assignment {
-    pub(crate) session: Session,
+    pub(crate) session: WorkerSession,
     pub(crate) volumes: bool,
 }
 
@@ -97,7 +97,7 @@ impl Downloads {
         }
     }
 
-    fn start(&mut self, session: Session, image: Image) {
+    fn start(&mut self, session: WorkerSession, image: Image) {
         self.active = Some((image.instance, image.management));
         self.prefer = if image.management.is_none() {
             ImageRequest::Management
@@ -167,7 +167,7 @@ impl SessionWork<Assignment> for Downloads {
 
 async fn poll(
     root: &Path,
-    session: Session,
+    session: WorkerSession,
     image: ImageRequest,
     volumes: bool,
 ) -> Result<Option<Image>> {
@@ -233,11 +233,7 @@ async fn poll(
     }
 
     if let Some(delivery) = &reply.delivery {
-        if delivery.cluster != member.cluster.id
-            || delivery.node != session.node
-            || delivery.agent != session.agent
-            || delivery.controller_epoch != session.controller_epoch
-        {
+        if delivery.session != session || session.cluster != member.cluster.id {
             return Err(Error::invalid(
                 "execution command belongs to another worker session",
             ));
@@ -304,7 +300,7 @@ fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
     Ok(())
 }
 
-async fn install(root: &Path, session: Session, image: &Image) -> Result<()> {
+async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<()> {
     let id = &image.id;
     let manifest = &image.manifest;
     let objects = crate::image::transfer_objects(id, manifest)?;
@@ -328,7 +324,7 @@ async fn install(root: &Path, session: Session, image: &Image) -> Result<()> {
         let cached = tokio::task::block_in_place(|| -> Result<bool> {
             Ok(existing.is_file()
                 && existing.metadata()?.len() == object.bytes
-                && crate::image::checksum(&existing)? == object.digest.hex())
+                && crate::image::file_digest(&existing)? == object.digest)
         })?;
         if cached {
             continue;
@@ -418,7 +414,7 @@ mod tests {
             std::fs::create_dir_all(root.path().join("images"))?;
             let temporary = tempfile::NamedTempFile::new_in(root.path())?;
             temporary.as_file().set_len(16 * 1024 * 1024)?;
-            let digest = crate::image::checksum(temporary.path())?;
+            let digest = crate::image::file_digest(temporary.path())?.hex().to_owned();
             let artifact = root.path().join("artifacts").join(&digest);
             std::fs::rename(temporary.path(), &artifact)?;
             let manifest =
@@ -448,7 +444,8 @@ mod tests {
             let before = ticks.load(Ordering::Relaxed);
             install(
                 &directory,
-                Session {
+                WorkerSession {
+                    cluster: cell_model::ClusterId::new(),
                     node: cell_model::NodeId::new(),
                     agent: cell_model::AgentTag {
                         id: cell_model::AgentId::new(),

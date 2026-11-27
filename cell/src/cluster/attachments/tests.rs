@@ -19,8 +19,9 @@ fn target() -> Target {
     }
 }
 
-fn session(node: NodeId) -> Session {
-    Session {
+fn session(node: NodeId) -> WorkerSession {
+    WorkerSession {
+        cluster: cell_model::ClusterId::new(),
         node,
         agent: cell_model::AgentTag {
             id: cell_model::AgentId::new(),
@@ -120,13 +121,13 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
             let attachment = WorkspaceAttachmentId::new();
             let id = WorkspaceGrantId::new();
             let grant = cell_protocol::workspace::GrantSpec {
-                workspace: cell_model::WorkspaceId::new().to_string(),
-                attachment: attachment.to_string(),
-                id: id.to_string(),
+                workspace: cell_model::WorkspaceId::new(),
+                attachment,
+                id,
                 generation: 1,
-                instance: InstanceId::new().to_string(),
-                attempt: AttemptId::new().to_string(),
-                storage_attempt: target.attempt.to_string(),
+                instance: InstanceId::new(),
+                attempt: AttemptId::new(),
+                storage_attempt: target.attempt,
                 access: cell_protocol::workspace::Access::ReadOnly,
             };
             owner
@@ -203,7 +204,7 @@ async fn test_workspace_control_is_offered_only_to_a_capable_session() -> Result
                 Operation::WorkspaceStorage {
                     request: cell_protocol::workspace::StorageRequest {
                         version: cell_protocol::VERSION,
-                        storage_attempt: destination.attempt.to_string(),
+                        storage_attempt: destination.attempt,
                         action: cell_protocol::workspace::StorageAction::Hello,
                     },
                 },
@@ -542,7 +543,7 @@ async fn test_copy_tickets_are_offered_only_to_workers_that_can_serve_them() -> 
             .open(
                 destination,
                 Operation::Copy {
-                    request_id: Uuid::new_v4().to_string(),
+                    request_id: RequestId::new(),
                     action: cell_protocol::copy::Action::Download {
                         path: b"/tmp/test".to_vec(),
                     },
@@ -588,7 +589,7 @@ async fn test_managed_copy_requires_its_own_capability_before_a_ticket_is_offere
             .open(
                 target,
                 Operation::ManagedCopy {
-                    request_id: Uuid::new_v4().to_string(),
+                    request_id: RequestId::new(),
                     action: cell_protocol::copy::Action::Download {
                         path: b"/tmp/test".to_vec(),
                     },

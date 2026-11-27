@@ -5,9 +5,10 @@ use axum::{
 };
 use cell_model::TransferId;
 use serde::Serialize;
+use cell_model::api::route;
 
 use super::{ApiState, Error};
-use crate::{client::route, error::Result, storage::CacheUsage};
+use crate::{error::Result, storage::CacheUsage};
 
 pub(crate) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<CacheUsage>, Error> {
     let cache = state.cache;
@@ -31,5 +32,5 @@ pub(crate) async fn release_transfer(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::CACHE, get(cache_usage))
-        .route("/v1/transfers/{id}/release", post(release_transfer))
+        .route(route::TRANSFER_RELEASE, post(release_transfer))
 }

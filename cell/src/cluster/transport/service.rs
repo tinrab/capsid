@@ -13,14 +13,14 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
+use cell_model::cluster::{Endpoint, Role};
 
 use super::{Operations, listener::Listener};
 use crate::{
     api::ExecutionHandle,
     cluster::{
-        ControlTransport, Endpoint, Grant, Identity, Info, Node, RecoveryCertificate,
-        RecoveryRequest, Role,
-        attachments::{Broker, Operation, Target, direct::Delegation},
+        ControlTransport, Grant, Identity, Info, Node, RecoveryCertificate,
+        RecoveryRequest, attachments::{Broker, Operation, Target, direct::Delegation},
         initialize, now, p2p, peers, present, private_read,
         proxy::{self, FenceReceipt, FenceRequest, Ownership, relay},
         registry::Registry,

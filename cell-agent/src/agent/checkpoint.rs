@@ -1,6 +1,6 @@
 use cell_guest::{Error, Result};
 use cell_protocol::{
-    VERSION,
+    AttemptId, VERSION,
     checkpoint::{Action, Phase, Status},
 };
 
@@ -10,7 +10,7 @@ use crate::checkpoint::Barrier;
 impl Agent {
     fn checkpoint_action(
         &mut self,
-        envelope: &str,
+        envelope: AttemptId,
         version: u32,
         action: Action,
     ) -> Result<Status> {
@@ -18,17 +18,11 @@ impl Agent {
             return Err(Error::Invalid("unsupported checkpoint capability"));
         }
 
-        let checkpoint = match &action {
-            Action::Prepare { checkpoint }
-            | Action::Bind { checkpoint, .. }
-            | Action::Resume { checkpoint }
-            | Action::Cancel { checkpoint } => checkpoint,
-        };
-        uuid::Uuid::parse_str(checkpoint)
-            .map_err(|_| Error::Invalid("invalid checkpoint identity"))?;
-        if let Action::Bind { attempt, .. } = &action {
-            uuid::Uuid::parse_str(attempt)
-                .map_err(|_| Error::Corrupt("invalid restored attempt identity"))?;
+        if let Action::Bind {
+            checkpoint,
+            attempt,
+        } = action
+        {
             if envelope != attempt {
                 return Err(Error::Conflict(
                     "restore envelope does not match new attempt",
@@ -40,7 +34,7 @@ impl Agent {
                 .as_mut()
                 .ok_or(Error::NotFound("guest has no checkpoint barrier"))?;
             barrier.bind(checkpoint, attempt)?;
-            self.attempt.clone_from(attempt);
+            self.attempt = attempt;
             return Ok(barrier.status().clone());
         }
 
@@ -69,7 +63,7 @@ impl Agent {
                         return Err(Error::Conflict("checkpoint requires a running application"));
                     }
 
-                    self.checkpoint = Some(Barrier::new(checkpoint.clone(), self.attempt.clone()));
+                    self.checkpoint = Some(Barrier::new(checkpoint, self.attempt));
                 }
 
                 let barrier = self

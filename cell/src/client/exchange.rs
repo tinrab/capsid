@@ -8,14 +8,15 @@ use hyper::{
     header::{CONNECTION, HOST, UPGRADE},
     http::request::Builder,
 };
+use cell_model::api;
 use hyper_util::rt::TokioIo;
 use tokio::task::AbortHandle;
 
-use super::{Attachment, Client};
+use super::Client;
 use crate::{
-    api,
     cluster::attachments::direct,
     error::{Error, Result},
+    net::Attachment,
     versions,
 };
 

@@ -9,6 +9,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use tokio::io::DuplexStream;
+use cell_model::cluster::WorkerSession;
 
 use super::{parse, require_peer};
 use crate::{
@@ -19,7 +20,6 @@ use crate::{
         },
         dispatch,
         registry::Registry,
-        sessions::Session,
         transport::{Context, HttpError, Route},
     },
     diagnostic,
@@ -102,7 +102,7 @@ pub(crate) async fn serve(
 struct Attachment {
     context: Context,
     peer: PeerDigest,
-    session: Session,
+    session: WorkerSession,
 }
 
 impl Attachment {

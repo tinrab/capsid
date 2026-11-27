@@ -6,12 +6,12 @@ use axum::{
     routing::get,
 };
 use cell_model::RequestId;
+use cell_model::api::{SECRET_EXPECTED_HEADER, SECRET_REQUEST_HEADER, SecretMetadata, route};
 
 use super::{ApiState, control::secrets as control};
 use crate::{
-    client::route,
     error::{Error, Result},
-    secrets::{self, EXPECTED_HEADER, Metadata, REQUEST_HEADER},
+    secrets,
 };
 
 pub(crate) async fn put(
@@ -19,7 +19,7 @@ pub(crate) async fn put(
     Path(name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<Metadata>, Error> {
+) -> Result<Json<SecretMetadata>, Error> {
     cell_model::SECRET_NAME.validate(&name)?;
     if !state.secret_key_configured {
         return Err(Error::busy(
@@ -37,11 +37,11 @@ pub(crate) async fn put(
         ));
     }
 
-    let request_id = header(&headers, REQUEST_HEADER)?
+    let request_id = header(&headers, SECRET_REQUEST_HEADER)?
         .ok_or_else(|| Error::invalid("secret request ID is required"))?
         .parse::<RequestId>()
         .map_err(|_| Error::invalid("invalid secret request ID"))?;
-    let expected = header(&headers, EXPECTED_HEADER)?
+    let expected = header(&headers, SECRET_EXPECTED_HEADER)?
         .map(str::parse)
         .transpose()
         .map_err(|_| Error::invalid("invalid expected secret reference"))?;
@@ -71,14 +71,14 @@ fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a s
         .transpose()
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Metadata>>, Error> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<SecretMetadata>>, Error> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
-) -> Result<Json<Metadata>, Error> {
+) -> Result<Json<SecretMetadata>, Error> {
     cell_model::SECRET_NAME.validate(&name)?;
     state.call(control::Get { name }).await.map(Json)
 }
@@ -86,5 +86,5 @@ pub(crate) async fn inspect(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::SECRETS, get(list))
-        .route("/v1/secrets/{name}", get(inspect).post(put))
+        .route(route::SECRET, get(inspect).post(put))
 }

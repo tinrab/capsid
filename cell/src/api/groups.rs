@@ -4,10 +4,10 @@ use axum::{
     routing::{get, post},
 };
 use cell_model::IdempotentRequest;
+use cell_model::api::route;
 
 use super::{ApiState, Error, control::groups as control};
 use crate::{
-    client::route,
     error::Result,
     job::group::{CreateRequest, Group, Inspection, SubmitRequest},
     workload,
@@ -69,8 +69,8 @@ pub(crate) async fn remove(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::JOB_GROUPS, get(list).post(create))
-        .route("/v1/job-groups/{target}", get(inspect))
-        .route("/v1/job-groups/{target}/submit", post(submit))
-        .route("/v1/job-groups/{target}/cancel", post(cancel))
-        .route("/v1/job-groups/{target}/remove", post(remove))
+        .route(route::JOB_GROUP, get(inspect))
+        .route(route::JOB_GROUP_SUBMIT, post(submit))
+        .route(route::JOB_GROUP_CANCEL, post(cancel))
+        .route(route::JOB_GROUP_REMOVE, post(remove))
 }

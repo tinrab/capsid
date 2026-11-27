@@ -14,7 +14,6 @@ pub mod drain;
 pub mod egress;
 pub mod error;
 pub mod execution;
-pub mod failure;
 mod fault;
 pub mod guest;
 pub mod host;

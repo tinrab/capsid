@@ -7,19 +7,19 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, Category, DesiredState, Instance, ObservedState, time::UnixMillis};
+use cell_model::{AttemptId, Category, DesiredState, Instance, ObservedState, RequestId, time::UnixMillis};
 use cell_protocol::{ErrorReport, copy, forwarding};
 use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+use cell_model::cluster::WorkerSession;
 
 use super::{Claim, Failure, AttachmentPoll, Operation, Ticket, direct, direct::Handshake};
 use crate::{
     cluster::{
         membership::load_membership,
         polling::{SessionPoller, SessionWork},
-        sessions::Session,
         transport::{self, Route},
     },
     diagnostic,
@@ -47,7 +47,7 @@ const GUEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const RELAY_BUFFER_BYTES: usize = 8192;
 
 pub(crate) struct Attachments {
-    poller: SessionPoller<Session>,
+    poller: SessionPoller<WorkerSession>,
 }
 
 impl Attachments {
@@ -71,7 +71,7 @@ impl Attachments {
         }
     }
 
-    pub(crate) fn update(&self, session: Option<Session>) {
+    pub(crate) fn update(&self, session: Option<WorkerSession>) {
         self.poller.update(session);
     }
 
@@ -102,7 +102,7 @@ impl Tickets {
         }
     }
 
-    fn serve(&mut self, session: Session, ticket: Ticket) {
+    fn serve(&mut self, session: WorkerSession, ticket: Ticket) {
         let data = ticket.operation.is_data();
         let limit = if data {
             NODE_LIMIT
@@ -127,8 +127,8 @@ impl Tickets {
     }
 }
 
-impl SessionWork<Session> for Tickets {
-    async fn poll(&mut self, session: Session) {
+impl SessionWork<WorkerSession> for Tickets {
+    async fn poll(&mut self, session: WorkerSession) {
         while let Some(result) = self.channels.try_join_next() {
             if let Ok(id) = result {
                 self.active.remove(&id);
@@ -185,7 +185,7 @@ fn validate_workspace_action(action: &cell_protocol::GuestAction) -> Result<()> 
     Ok(())
 }
 
-pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> Result<Prepared> {
+pub(crate) fn prepare(root: &Path, session: WorkerSession, ticket: &Ticket) -> Result<Prepared> {
     if let Operation::WorkspaceClient { action, .. } = &ticket.operation {
         validate_workspace_action(action)?;
     }
@@ -197,7 +197,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> Result<
 
     let instance = journal.find_execution_instance(ticket.target.instance)?;
     if let Operation::ManagedCopy { request_id, action } = &ticket.operation {
-        return prepare_managed(root, &journal, &instance, ticket, request_id, action);
+        return prepare_managed(root, &journal, &instance, ticket, *request_id, action);
     }
 
     if !journal
@@ -250,7 +250,7 @@ fn prepare_managed(
     journal: &WorkerJournal,
     instance: &Instance,
     ticket: &Ticket,
-    request_id: &str,
+    request_id: RequestId,
     action: &copy::Action,
 ) -> Result<Prepared> {
     action.validate()?;
@@ -260,7 +260,7 @@ fn prepare_managed(
         .find(|intent| intent.id == ticket.target.attempt)
         .ok_or_else(|| Error::denied("management attachment has no accepted grant"))?;
     if intent.instance != instance.id
-        || intent.request.to_string() != request_id
+        || intent.request != request_id
         || intent.action_digest != remote::action_digest(action)?
         || intent.desired != Desired::Open
         || UnixMillis::now().reached(intent.expires_ms)
@@ -272,8 +272,8 @@ fn prepare_managed(
     Ok(Prepared::Managed {
         request: copy::Request {
             version: cell_protocol::VERSION,
-            attempt_id: intent.id.to_string(),
-            request_id: request_id.to_owned(),
+            attempt_id: intent.id,
+            request_id,
             action: action.clone(),
         },
         id: intent.id,
@@ -303,9 +303,9 @@ impl Running<'_> {
                 id,
                 grant,
             } => {
-                if grant.storage_attempt != attempt.to_string()
-                    || grant.attachment != attachment.to_string()
-                    || grant.id != id.to_string()
+                if grant.storage_attempt != attempt
+                    || grant.attachment != *attachment
+                    || grant.id != *id
                 {
                     return Err(Error::denied("workspace data ticket changed authority"));
                 }
@@ -316,7 +316,7 @@ impl Running<'_> {
                 )?))
             }
             Operation::WorkspaceStorage { request } => {
-                if request.storage_attempt != attempt.to_string() {
+                if request.storage_attempt != attempt {
                     return Err(Error::denied(
                         "workspace RPC differs from the authorized storage execution",
                     ));
@@ -335,8 +335,8 @@ impl Running<'_> {
                     &mut wire,
                     &copy::Request {
                         version: cell_protocol::VERSION,
-                        attempt_id: attempt.to_string(),
-                        request_id: request_id.clone(),
+                        attempt_id: attempt,
+                        request_id: *request_id,
                         action: action.clone(),
                     },
                 )?;
@@ -364,7 +364,7 @@ impl Running<'_> {
                     &mut wire,
                     &cell_protocol::session::Attach {
                         version: cell_protocol::VERSION,
-                        attempt_id: attempt.to_string(),
+                        attempt_id: attempt,
                         exec_id: exec_id.clone(),
                         offset: *offset,
                     },
@@ -425,7 +425,7 @@ fn detach(wire: DeadlineStream) -> Result<UnixStream> {
 
 async fn serve(
     root: &Path,
-    session: Session,
+    session: WorkerSession,
     ticket: Ticket,
     management: ManagementHandle,
 ) -> Result<()> {
@@ -448,7 +448,7 @@ pub(crate) async fn answer<
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 >(
     root: &Path,
-    session: Session,
+    session: WorkerSession,
     ticket: Ticket,
     mut channel: T,
     management: ManagementHandle,

@@ -1,14 +1,14 @@
 use std::collections::HashSet;
 
-use cell_model::{DesiredState, Instance, NodeId, VolumeId};
+use cell_model::{DesiredState, Instance, NodeId, VolumeId, cluster::WorkerSession};
 use rusqlite::{Connection, params};
+use cell_model::volume::{Volume, VolumeState};
 
 use super::{StoreError, Transactions, WorkerJournal, agent, node};
 use crate::{
     store::records,
     versions,
     volume::{
-        Volume, VolumeState,
         remote::{self as protocol, Report, Snapshot},
     },
 };
@@ -118,19 +118,13 @@ fn advances(old: &VolumeState, next: &VolumeState) -> bool {
 impl WorkerJournal {
     pub(crate) fn accept_volumes(
         &mut self,
-        session: crate::cluster::sessions::Session,
+        session: WorkerSession,
         snapshot: &Snapshot,
     ) -> Result<(), StoreError> {
         protocol::digest(snapshot)?;
         let tx = self.connection.write()?;
-        let cluster = node::read_cluster(&tx)?;
-        let state = agent::read(&tx)?;
-        if cluster.map(|c| c.0) != Some(snapshot.cluster)
-            || snapshot.node != session.node
-            || node::read_identity(&tx)? != session.node
-            || state.agent != Some(session.agent)
-            || state.controller_epoch != session.controller_epoch.get()
-        {
+        agent::check_session(&tx, &session)?;
+        if snapshot.cluster != session.cluster || snapshot.node != session.node {
             return Err(StoreError::invalid(
                 "volume catalogue belongs to another worker session",
             ));

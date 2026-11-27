@@ -11,6 +11,7 @@ use cell_image::MAX_SOURCE_BYTES;
 use cell_model::{PreparationId, RequestId, TransferId};
 use serde::Serialize;
 use tokio::sync::OwnedSemaphorePermit;
+use cell_model::api::route;
 
 use super::{
     ApiState,
@@ -18,7 +19,6 @@ use super::{
     transfer,
 };
 use crate::{
-    client::route,
     error::{Error, Result},
     image,
     preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation},
@@ -224,12 +224,12 @@ pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::IMAGE_IMPORTS, post(import_image))
         .route(route::IMAGE_CATALOG, get(image_list))
-        .route("/v1/image-catalog/{*name}", get(image_inspect))
+        .route(route::IMAGE, get(image_inspect))
         .route(route::IMAGE_PULLS, post(pull_image))
-        .route("/v1/image-pulls/{id}", get(pull_status))
-        .route("/v1/image-preparations/{id}", get(preparation))
+        .route(route::IMAGE_PULL, get(pull_status))
+        .route(route::IMAGE_PREPARATION, get(preparation))
         .route(route::CACHE_PRUNES, post(prune))
-        .route("/v1/cache/prunes/{id}", get(prune_status))
-        .route("/v1/artifacts/{id}", put(upload))
-        .route("/v1/images/{id}", post(import))
+        .route(route::CACHE_PRUNE, get(prune_status))
+        .route(route::ARTIFACT, put(upload))
+        .route(route::PREPARED_IMAGE, post(import))
 }

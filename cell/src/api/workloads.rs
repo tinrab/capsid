@@ -4,13 +4,13 @@ use axum::{
     routing::{get, post},
 };
 use cell_model::{IdempotentRequest, JobRunId};
+use cell_model::api::route;
+use cell_model::job::{RetryRequest, Run};
 
 use super::{ApiState, control::workloads as control};
 use crate::{
     autoscale::{self, queue},
-    client::route,
     error::{Error, Result},
-    job::{RetryRequest, Run},
     workload::{
         DeployRequest, Inspection, RevisionInspection, RollbackRequest, ScaleRequest, Workload,
     },
@@ -142,21 +142,21 @@ pub(crate) async fn queue_report(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::WORKLOADS, get(list).post(deploy))
-        .route("/v1/workloads/{target}", get(inspect))
-        .route("/v1/workloads/{target}/revisions", get(revisions))
-        .route("/v1/workloads/{target}/runs", get(runs))
-        .route("/v1/workloads/{target}/runs/{run}", get(run))
-        .route("/v1/workloads/{target}/retry", post(retry))
-        .route("/v1/workloads/{target}/rollback", post(rollback))
-        .route("/v1/workloads/{target}/scale", post(scale))
-        .route("/v1/workloads/{target}/autoscale", post(autoscale))
+        .route(route::WORKLOAD, get(inspect))
+        .route(route::WORKLOAD_REVISIONS, get(revisions))
+        .route(route::WORKLOAD_RUNS, get(runs))
+        .route(route::WORKLOAD_RUN, get(run))
+        .route(route::WORKLOAD_RETRY, post(retry))
+        .route(route::WORKLOAD_ROLLBACK, post(rollback))
+        .route(route::WORKLOAD_SCALE, post(scale))
+        .route(route::WORKLOAD_AUTOSCALE, post(autoscale))
         .route(
-            "/v1/workloads/{target}/autoscale/queue",
+            route::WORKLOAD_QUEUE,
             get(queue).post(queue_mutate),
         )
         .route(
-            "/v1/workloads/{target}/autoscale/queue/report",
+            route::WORKLOAD_QUEUE_REPORT,
             post(queue_report),
         )
-        .route("/v1/workloads/{target}/remove", post(remove))
+        .route(route::WORKLOAD_REMOVE, post(remove))
 }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{AttemptId, Error, Result};
 
 pub const KERNEL_ARGUMENT: &str = "cell.boot";
 
@@ -14,8 +14,6 @@ pub const CONTAINER_DATA: &str = "/.cell/data";
 pub const CONTAINER_PROXY: &str = "127.0.0.1:3128";
 
 pub const BOOT_FILE: &str = "boot.json";
-
-const MAX_ATTEMPT_BYTES: usize = 128;
 
 const MAX_CONFIG_BYTES: usize = 4096;
 
@@ -58,7 +56,7 @@ impl Network {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BootConfig {
-    pub attempt: String,
+    pub attempt: AttemptId,
 
     pub platform: Platform,
 
@@ -103,16 +101,6 @@ impl BootConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.attempt.is_empty()
-            || self.attempt.len() > MAX_ATTEMPT_BYTES
-            || !self
-                .attempt
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        {
-            return Err(Error::Invalid("invalid boot attempt identity"));
-        }
-
         if self.tcp_ports.contains(&0) {
             return Err(Error::Invalid("invalid boot TCP port"));
         }
@@ -134,7 +122,7 @@ mod tests {
 
     fn config() -> BootConfig {
         BootConfig {
-            attempt: "0b6f3c1e-2a4d-4b8e-9f10-1234567890ab".into(),
+            attempt: AttemptId::from_uuid(uuid::Uuid::from_u128(0x0b6f_3c1e_2a4d_4b8e_9f10_1234_5678_90ab)),
             platform: Platform::Vm,
             purpose: Purpose::Application,
             fresh_template: false,
@@ -159,10 +147,10 @@ mod tests {
         assert!(BootConfig::from_kernel_command_line("cell.boot=!!").is_err());
         let oversized = format!("cell.boot={}", "a".repeat(8192));
         assert!(BootConfig::from_kernel_command_line(&oversized).is_err());
+        let mut escape = serde_json::to_value(config())?;
+        escape["attempt"] = "../escape".into();
+        assert!(BootConfig::decode(&serde_json::to_vec(&escape)?).is_err());
         let mut invalid = config();
-        invalid.attempt = "../escape".into();
-        assert!(BootConfig::decode(&serde_json::to_vec(&invalid)?).is_err());
-        invalid = config();
         invalid.tcp_ports.push(0);
         assert!(BootConfig::decode(&serde_json::to_vec(&invalid)?).is_err());
         assert!(BootConfig::decode(br#"{"attempt":"a","unknown":true}"#).is_err());

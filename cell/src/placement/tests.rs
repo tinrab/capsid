@@ -1,16 +1,16 @@
-use std::{fs, num::NonZeroU64, path::Path, slice};
+use std::{collections::BTreeMap, fs, num::NonZeroU64, path::Path, slice};
 
 use cell_model::{
     DesiredState, EgressPolicy, NamedCreation, NetworkId, OperationKind, PreparationId, RunSpec,
     Runtime, SecretReference, VolumeId, private_network::Attachment,
     time::UnixMillis,
 };
+use cell_model::job::Outcome;
 
 use super::*;
 use crate::{
     drain::DrainRequest,
     host::StateLayout,
-    job::Outcome,
     node::{Capability, Capacity, Ingress, Scheduling},
     runs::RunSource,
     store::{ControllerStore, NewInstance, Resource},
@@ -215,7 +215,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     )?;
     let mut finished = run.clone();
     finished.attempts = 1;
-    finished.state = crate::job::State::Finished {
+    finished.state = cell_model::job::State::Finished {
         result: Outcome::Exited {
             attempt: creation.instance.attempt,
             outcome: cell_protocol::ExitOutcome::Code(0),
@@ -482,14 +482,14 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
 fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Result {
     use cell_model::VolumeMount;
 
-    use crate::volume::{VolumeSpec, VolumeState};
+    use cell_model::volume::{VolumeSpec, VolumeState};
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let workers = [candidate(2), candidate(8)];
     let volume_spec = VolumeSpec {
         runtime: Default::default(),
-        filesystem: crate::volume::Filesystem::Ext4,
+        filesystem: cell_model::volume::Filesystem::Ext4,
         name: valid_name("data"),
         size_mib: 32,
         uid: 0,
@@ -617,7 +617,7 @@ fn candidate(cpu: usize) -> Candidate {
             diagnostic_unjailed: true,
             minimum_isolation: Default::default(),
             scheduling: Some(Scheduling {
-                labels: BTreeMap::from([("zone".into(), "a".into())]),
+                labels: Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))?,
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
@@ -768,11 +768,11 @@ fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Resul
     let (_, spec) = input("first")?;
     let mut worker = candidate(1);
     assert!(labels_match(
-        &BTreeMap::from([("zone".into(), "a".into())]),
+        &Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))?,
         &worker.report
     ));
     assert!(!labels_match(
-        &BTreeMap::from([("zone".into(), "b".into())]),
+        &Labels::try_from(BTreeMap::from([("zone".into(), "b".into())]))?,
         &worker.report
     ));
     // Every change below independently makes an otherwise fitting node ineligible.

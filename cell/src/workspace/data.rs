@@ -1,8 +1,6 @@
 use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
-use cell_model::{
-    AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
-};
+use cell_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId};
 use cell_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
@@ -12,13 +10,12 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
+use cell_model::workspace::{Attachment, DetachMode, Grant, Intent, MountState};
 
-use super::{DetachMode, Grant, Intent, MountState};
 use crate::{
-    client::Attachment,
     cluster::attachments::{self, Broker, Operation, Target},
     error::Error,
-    net::hop,
+    net::{Attachment, hop},
     node::Capability,
     runtime::Channel,
     store::ControllerStore,
@@ -79,7 +76,7 @@ pub(crate) fn authorize(
     source: Source,
     node: Option<NodeId>,
     opening: bool,
-) -> io::Result<(super::Attachment, Instance)> {
+) -> io::Result<(Attachment, Instance)> {
     let attachment = store.find_workspace_attachment(source.attachment)?;
     let client = store.find_instance(source.instance)?;
     let workspace = store.find_workspace(&attachment.workspace.to_string())?;
@@ -176,9 +173,9 @@ pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> io::Result<Unix
         &mut wire,
         &DataRequest {
             version: cell_protocol::VERSION,
-            storage_attempt: authority.storage_attempt.clone(),
-            grant: authority.id.clone(),
-            attempt: authority.attempt.clone(),
+            storage_attempt: authority.storage_attempt,
+            grant: authority.id,
+            attempt: authority.attempt,
         },
     )?;
     match cell_protocol::read_frame::<DataResponse>(&mut wire)? {

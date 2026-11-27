@@ -1,7 +1,8 @@
 use hyper::http::Method;
+use cell_model::cluster::Role;
 
 use crate::{
-    cluster::{BODY_LIMIT, Role, controllers, dispatch::EXECUTION_BODY_LIMIT, egress_authority},
+    cluster::{BODY_LIMIT, controllers, dispatch::EXECUTION_BODY_LIMIT, egress_authority},
     egress::grants::MAX_CREDENTIAL_BYTES,
     error::{Error, Result},
 };

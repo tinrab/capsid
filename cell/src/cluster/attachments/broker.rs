@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 use tokio::{io::DuplexStream, sync::oneshot};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
+use cell_model::cluster::WorkerSession;
 
 use super::{
     Access, Channel, Claim, MAX_STREAMS, MAX_STREAMS_PER_NODE, Operation, PENDING_TTL, PREPARE_TTL,
     Registration, Target, Ticket, direct,
 };
 use crate::{
-    cluster::sessions::Session,
     error::{Error, Result},
     host,
     node::Report,
@@ -24,7 +24,7 @@ use crate::{
 pub(crate) struct Entry {
     pub(crate) direct: Option<direct::EntryState>,
     pub(crate) ticket: Ticket,
-    pub(crate) session: Option<Session>,
+    pub(crate) session: Option<WorkerSession>,
     pub(crate) deadline: Instant,
     // Set once a worker holds transport for this ticket. Workers prepare only after it.
     pub(crate) claimed: bool,
@@ -198,7 +198,7 @@ impl Broker {
         Ok(Channel::new(stream, &cancel, registration))
     }
 
-    pub(crate) fn poll(&self, session: Session, worker: &Report) -> Result<Vec<u8>> {
+    pub(crate) fn poll(&self, session: WorkerSession, worker: &Report) -> Result<Vec<u8>> {
         let mut entries = host::lock(&self.entries);
         let now = Instant::now();
         let mut tickets = Vec::new();

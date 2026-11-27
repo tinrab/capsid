@@ -7,15 +7,13 @@ use axum::{
     routing::{get, post},
 };
 use cell_model::{IdempotentRequest, WorkspaceAttachmentId};
+use cell_model::api::route;
+use cell_model::workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace};
 
 use super::{ApiState, Error, control::workspaces as control, switching_protocols};
 use crate::{
-    client::route,
     error::Result,
-    workspace::{
-        AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace,
-        data::{self, Source},
-    },
+    workspace::data::{self, Source},
 };
 
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -118,11 +116,11 @@ pub(crate) async fn data(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/workspace-data", post(data))
+        .route(route::WORKSPACE_DATA, post(data))
         .route(route::WORKSPACES, get(list).post(create))
-        .route("/v1/workspaces/{target}", get(inspect))
-        .route("/v1/workspaces/{target}/attach", post(attach))
-        .route("/v1/workspaces/{target}/remove", post(remove))
-        .route("/v1/workspace-attachments/{id}", get(attachment))
-        .route("/v1/workspace-attachments/{id}/detach", post(detach))
+        .route(route::WORKSPACE, get(inspect))
+        .route(route::WORKSPACE_ATTACH, post(attach))
+        .route(route::WORKSPACE_REMOVE, post(remove))
+        .route(route::WORKSPACE_ATTACHMENT, get(attachment))
+        .route(route::WORKSPACE_DETACH, post(detach))
 }

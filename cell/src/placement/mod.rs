@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use cell_model::{
     Instance, InstanceId, InstanceSpec, Isolation, NodeId, ObservedState, RequestId, Runtime,
-    WorkloadId,
+    WorkloadId, cluster::Labels,
 };
 use rusqlite::Connection;
+use cell_model::volume::VolumeState;
 
 use crate::{
     cluster::{egress_authority, ingress, private_services},
@@ -12,7 +13,6 @@ use crate::{
     image::ARCHITECTURE,
     node::{Capability, Ingress, Report, Scheduling},
     store::{self, StoreError, drain, failure, job_groups, workloads},
-    volume::VolumeState,
     worker::admission::{Footprint, Reservations},
 };
 
@@ -393,12 +393,11 @@ impl Rejection {
     }
 }
 
-pub(crate) fn labels_match(required: &BTreeMap<String, String>, report: &Report) -> bool {
-    report.scheduling.as_ref().is_some_and(|capabilities| {
-        required
-            .iter()
-            .all(|(key, value)| capabilities.labels.get(key) == Some(value))
-    })
+pub(crate) fn labels_match(required: &Labels, report: &Report) -> bool {
+    report
+        .scheduling
+        .as_ref()
+        .is_some_and(|capabilities| capabilities.labels.contains(required))
 }
 
 #[cfg(test)]

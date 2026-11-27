@@ -6,6 +6,7 @@ use cell_model::{
     OperationState, PreparationId, RequestId, RunSpec, Source, StartupStage, VolumeMount,
     VolumeMountRequest,
 };
+use cell_model::volume::{VolumeSpec, VolumeState};
 
 use super::*;
 use crate::{
@@ -13,7 +14,6 @@ use crate::{
     logs::{COMPLETION_RETENTION, LOG_CAPACITY, LogStream, RetainedLog},
     runs::RunSource,
     store::WorkerJournal,
-    volume::{VolumeSpec, VolumeState},
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -26,7 +26,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
     let request = RequestId::new();
     let spec = VolumeSpec {
         runtime: Default::default(),
-        filesystem: crate::volume::Filesystem::Ext4,
+        filesystem: cell_model::volume::Filesystem::Ext4,
         name: valid_name("remote"),
         size_mib: 32,
         uid: 0,
@@ -102,7 +102,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
         RequestId::new(),
         VolumeSpec {
             runtime: Default::default(),
-            filesystem: crate::volume::Filesystem::Ext4,
+            filesystem: cell_model::volume::Filesystem::Ext4,
             name: valid_name("data"),
             size_mib: 32,
             uid: 0,
@@ -127,7 +127,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
         RequestId::new(),
         VolumeSpec {
             runtime: Default::default(),
-            filesystem: crate::volume::Filesystem::Ext4,
+            filesystem: cell_model::volume::Filesystem::Ext4,
             name: valid_name("local"),
             size_mib: 32,
             uid: 0,
@@ -581,7 +581,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let spec = VolumeSpec {
         runtime: Default::default(),
-        filesystem: crate::volume::Filesystem::Ext4,
+        filesystem: cell_model::volume::Filesystem::Ext4,
         name: valid_name("data"),
         size_mib: 32,
         uid: 1001,
@@ -657,7 +657,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
     let mut store = ControllerStore::open(&path)?;
     let allocation = VolumeSpec {
         runtime: Default::default(),
-        filesystem: crate::volume::Filesystem::Ext4,
+        filesystem: cell_model::volume::Filesystem::Ext4,
         name: valid_name("data"),
         size_mib: 32,
         uid: 0,

@@ -7,13 +7,14 @@ use std::{
 };
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     error::Result,
     job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
     workload::{Inspection as WorkloadInspection, Spec as WorkloadSpec},
 };
 use cell_model::{IdempotentRequest, RequestId};
 use clap::Subcommand;
+use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -90,12 +91,12 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         } => return wait_for(client, &target, Duration::from_secs(timeout_seconds), json).await,
         Command::Cancel { target, request } => {
             let request_id = request.announce("job group cancellation", json);
-            let path = format!("{}/cancel", path(&target)?);
+            let path = route::job_group_cancel(route::selector(&target)?);
             finish(client, &path, request_id, json).await?;
         }
         Command::Rm { target, request } => {
             let request_id = request.announce("job group removal", json);
-            let path = format!("{}/remove", path(&target)?);
+            let path = route::job_group_remove(route::selector(&target)?);
             finish(client, &path, request_id, json).await?;
         }
     }
@@ -136,7 +137,7 @@ async fn submit(client: &Client, target: String, file: PathBuf, request: Request
         spec: WorkloadSpec::read(&file)?,
         request_id: request.announce("job group submission", json),
     };
-    let path = format!("{}/submit", path(&target)?);
+    let path = route::job_group_submit(route::selector(&target)?);
     let response: WorkloadInspection = client.post(&path, &request).await?;
     output::show(json, &response, |out| {
         writeln!(
@@ -196,7 +197,7 @@ async fn wait_for(
 }
 
 fn path(target: &str) -> Result<String> {
-    route::select(route::JOB_GROUPS, target)
+    Ok(route::job_group(route::selector(target)?))
 }
 
 fn show(inspection: &Inspection, json: bool) -> io::Result<()> {

@@ -4,9 +4,10 @@ use cell_model::{ClusterId, NodeId, RequestId};
 use rcgen::KeyPair;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use cell_model::cluster::Role;
 
 use super::{
-    Certificate, MemberInfo, Role, digest,
+    Certificate, MemberInfo, digest,
     membership::{load_membership_as, lock, remove_synced, verify_as},
     pki, present, private_read,
     registry::Registry,
@@ -25,6 +26,7 @@ pub struct RecoveryRequest {
 
     pub request_id: RequestId,
 
+    #[serde(with = "cell_protocol::encoding")]
     pub csr: Vec<u8>,
 }
 

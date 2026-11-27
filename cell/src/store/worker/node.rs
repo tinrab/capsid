@@ -2,9 +2,10 @@ use std::{fs, io::ErrorKind, path::Path};
 
 use cell_model::{ClusterId, NodeId};
 use rusqlite::{Connection, OptionalExtension};
+use cell_model::cluster::Role;
 
 use super::{StoreError, Transactions, WorkerJournal, records};
-use crate::{cluster::Role, host::StateLayout};
+use crate::host::StateLayout;
 
 pub(crate) fn read_identity(connection: &Connection) -> Result<NodeId, StoreError> {
     connection
@@ -112,11 +113,7 @@ impl WorkerJournal {
                 )?;
                 tx.execute(
                     "UPDATE node_role SET role = ?1 WHERE id = 1",
-                    [match role {
-                        Role::Worker => "worker",
-                        Role::Proxy => "proxy",
-                        Role::Controller => "controller",
-                    }],
+                    [role.as_str()],
                 )?;
             }
         }

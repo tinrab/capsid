@@ -6,11 +6,9 @@ use std::{
 
 use cell_model::NodeId;
 use rusqlite::{Connection, OptionalExtension, params};
+use cell_model::cluster::{Endpoint, Role};
 
-use super::{
-    CERT_SECONDS, Certificate, Endpoint, Enrollment, Grant, Identity, MemberInfo, Renewal, Role,
-    digest, pki, present,
-};
+use super::{CERT_SECONDS, Certificate, Enrollment, Grant, Identity, MemberInfo, Renewal, digest, pki, present};
 use crate::{
     cluster::PeerDigest,
     error::{Error, Result},
@@ -40,14 +38,6 @@ pub(crate) fn controllers(connection: &Connection) -> Result<Vec<Endpoint>> {
         .filter_map(|address| address.parse::<SocketAddr>().ok())
         .filter_map(|address| Endpoint::try_from(address).ok())
         .collect())
-}
-
-fn role_name(role: Role) -> &'static str {
-    match role {
-        Role::Worker => "worker",
-        Role::Proxy => "proxy",
-        Role::Controller => "controller",
-    }
 }
 
 fn controller(directory: &Path) -> PathBuf {
@@ -176,7 +166,7 @@ impl<'a> Registry<'a> {
             .optional()?;
         match token {
             Some((role, expires, None))
-                if role == role_name(Role::Controller) && expires > current => {}
+                if role == Role::Controller.as_str() && expires > current => {}
             _ => {
                 return Err(Error::denied(
                     "controller credential is invalid, expired, or used",
@@ -242,7 +232,7 @@ impl<'a> Registry<'a> {
 
         tx.execute(
             "INSERT INTO tokens(hash,role,expires) VALUES(?1,?2,?3)",
-            params![digest(token.as_bytes()), role_name(role), expires_at],
+            params![digest(token.as_bytes()), role.as_str(), expires_at],
         )?;
         tx.commit()?;
         let mut cluster = self.identity.info.clone();
@@ -286,7 +276,7 @@ impl<'a> Registry<'a> {
             csr_hash,
             certificate,
         } = token.ok_or_else(|| Error::internal("enrollment credential is unknown"))?;
-        if role != role_name(request.role) {
+        if role != request.role.as_str() {
             return Err(Error::internal(
                 "enrollment credential has a different role",
             ));
@@ -508,14 +498,14 @@ fn authorize_role(
         .query_row(
             "SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node WHERE
         c.hash=?1 AND c.expires>?2 AND n.revoked=0 AND n.role=?3",
-            params![peer, current, role_name(role)],
+            params![peer, current, role.as_str()],
             |r| r.get(0),
         )
         .optional()?;
     let certificate: Certificate = serde_json::from_str(&record.ok_or_else(|| {
         Error::denied(format!(
             "{} identity is unknown, expired, or revoked",
-            role_name(role)
+            role.as_str()
         ))
     })?)?;
     Ok(certificate.member)

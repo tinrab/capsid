@@ -4,8 +4,8 @@ use cell_model::AttemptId;
 use cell_protocol::ErrorReport;
 use hyper_util::rt::TokioIo;
 use tokio_util::sync::CancellationToken;
+use cell_model::api::CopyRequest;
 
-use super::{ApiState, CopyRequest};
 use crate::{
     diagnostic,
     error::{Error, Result},
@@ -47,8 +47,8 @@ pub(crate) async fn relay(
             staging,
             cell_protocol::copy::Request {
                 version: cell_protocol::VERSION,
-                attempt_id: id.to_string(),
-                request_id: request.request_id.to_string(),
+                attempt_id: id,
+                request_id: request.request_id,
                 action: request.action,
             },
             &control,

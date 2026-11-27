@@ -12,7 +12,7 @@ use std::{
 use cell_files::{Owner, Root, Snapshot};
 use cell_guest::{Error, Result, Server, files::TEMPORARY_PREFIX, transport::Transport};
 use cell_protocol::{
-    ContentDigest, ErrorReport,
+    AttemptId, ContentDigest, ErrorReport, RequestId,
     copy::{self, Ack, Action, Receipt, Request, Response},
     ports, read_frame, write_frame,
 };
@@ -25,8 +25,6 @@ use crate::platform;
 const WIRE_POLL: Duration = Duration::from_millis(100);
 
 const REJECTION_DRAIN: Duration = Duration::from_secs(2);
-
-const MAX_REQUEST_ID_BYTES: usize = 128;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -141,7 +139,7 @@ impl Disk {
         Ok(count)
     }
 
-    fn read(&self, id: &str) -> Result<Option<Record>> {
+    fn read(&self, id: RequestId) -> Result<Option<Record>> {
         let fd = match fs::openat(
             &self.journal,
             format!("{id}.json"),
@@ -172,7 +170,7 @@ impl Disk {
         Ok(Some(record))
     }
 
-    fn save(&self, id: &str, record: &Record) -> Result<()> {
+    fn save(&self, id: RequestId, record: &Record) -> Result<()> {
         let bytes = serde_json::to_vec(record)?;
         if bytes.len() > cell_protocol::MAX_FRAME_BYTES {
             return Err(Error::Corrupt("copy journal record exceeds its limit"));
@@ -204,13 +202,13 @@ fn private_directory(parent: &Root, name: &CStr) -> Result<Root> {
 
 #[derive(Default)]
 struct Live {
-    active: BTreeSet<String>,
+    active: BTreeSet<RequestId>,
     history: usize,
 }
 
 struct Slot {
     live: Arc<Mutex<Live>>,
-    id: String,
+    id: RequestId,
 }
 
 impl Drop for Slot {
@@ -284,7 +282,7 @@ impl Write for Wire {
 }
 
 fn complete(wire: &mut Wire, receipt: Receipt) -> Result<()> {
-    let id = receipt.request_id.clone();
+    let id = receipt.request_id;
     write_frame(wire, &Response::Complete { receipt })?;
     let ack: Ack = read_frame(wire)?;
     if ack.request_id != id {
@@ -317,22 +315,16 @@ fn rejected(message: &str) -> Response {
     }
 }
 
-fn valid_request(request: &Request, attempt: &str, owner: Option<Owner>) -> bool {
+fn valid_request(request: &Request, attempt: AttemptId, owner: Option<Owner>) -> bool {
     request.version == cell_protocol::VERSION
         && request.attempt_id == attempt
         && owner.is_some()
-        && !request.request_id.is_empty()
-        && request.request_id.len() <= MAX_REQUEST_ID_BYTES
-        && request
-            .request_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         && request.action.validate().is_ok()
 }
 
 fn transfer(
     mut handshake: Handshake,
-    attempt: &str,
+    attempt: AttemptId,
     owner: &Mutex<Option<Owner>>,
     disk: &Disk,
     live: Arc<Mutex<Live>>,
@@ -349,7 +341,7 @@ fn transfer(
 
     {
         let mut live = cell_guest::lock(&live, "copy admission")?;
-        if live.active.len() >= copy::MAX_ACTIVE || !live.active.insert(request.request_id.clone())
+        if live.active.len() >= copy::MAX_ACTIVE || !live.active.insert(request.request_id)
         {
             return respond(
                 &mut handshake,
@@ -360,7 +352,7 @@ fn transfer(
 
     let _slot = Slot {
         live: Arc::clone(&live),
-        id: request.request_id.clone(),
+        id: request.request_id,
     };
     let mut wire = Wire {
         socket: handshake.into_socket(),
@@ -376,7 +368,7 @@ fn transfer(
                 return Ok(());
             };
             let upload = Upload {
-                id: &request.request_id,
+                id: request.request_id,
                 identity,
                 scratch: &scratch,
                 disk,
@@ -391,7 +383,7 @@ fn download(
     root: &Root,
     path: &[u8],
     scratch: &Path,
-    request_id: String,
+    request_id: RequestId,
 ) -> Result<()> {
     respond(wire, &Response::Ready)?;
     let snapshot = match Snapshot::capture(root, path, scratch) {
@@ -416,7 +408,7 @@ fn admit_upload(
     disk: &Disk,
     live: &Mutex<Live>,
 ) -> Result<Option<Record>> {
-    let record = match disk.read(&request.request_id)? {
+    let record = match disk.read(request.request_id)? {
         Some(record) if record.action != request.action => {
             respond(
                 wire,
@@ -442,7 +434,7 @@ fn admit_upload(
                 action: request.action.clone(),
                 state: State::Receiving,
             };
-            disk.save(&request.request_id, &record)?;
+            disk.save(request.request_id, &record)?;
             live.history += 1;
             record
         }
@@ -467,7 +459,7 @@ fn admit_upload(
 }
 
 struct Upload<'a> {
-    id: &'a str,
+    id: RequestId,
     identity: &'a ContentDigest,
     scratch: &'a Path,
     disk: &'a Disk,
@@ -508,7 +500,7 @@ impl Upload<'_> {
             }
         };
         let receipt = Receipt {
-            request_id: self.id.to_owned(),
+            request_id: self.id,
             identity: self.identity.clone(),
             entries: publication.entries,
             bytes: publication.bytes,
@@ -527,7 +519,7 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    pub fn start(transport: &Transport, attempt: String) -> Result<Self> {
+    pub fn start(transport: &Transport, attempt: AttemptId) -> Result<Self> {
         let disk = Arc::new(Disk::open()?);
         let live = Arc::new(Mutex::new(Live {
             active: BTreeSet::new(),
@@ -541,7 +533,7 @@ impl Service {
             move |handshake, stop| {
                 transfer(
                     handshake,
-                    &attempt,
+                    attempt,
                     &context,
                     &disk,
                     Arc::clone(&live),

@@ -30,7 +30,6 @@ use std::{path::Path, sync::Arc};
 
 use cell_model::{Instance, InstanceId, VolumeId};
 pub(crate) use dispatch::{recovery_ownership, referenced_images};
-pub use instances::Creation;
 pub(crate) use instances::find_volume;
 use instances::{
     CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, bind_copy_in, find_creation,
@@ -41,15 +40,13 @@ pub use management::ManagementLease;
 pub(crate) use management::reservations as management_reservations;
 pub(crate) use pools::PoolAccess;
 pub(crate) use private_network::{Backend, Backends};
-pub use registry_logins::RegistryLogin;
 pub use runs::NewInstance;
 pub(crate) use runs::{Placement, has_local_instances};
 pub(crate) use workspaces::GrantReport;
+use cell_model::volume::Volume;
 
-use super::{
-    AuthorityEpoch, Leadership, Resource, Selector, StoreError, authority, receipts, records,
-};
-use crate::{cluster::controllers::ControllerStatus, ledger::Commits, volume::Volume};
+use super::{AuthorityEpoch, Leadership, Resource, Selector, StoreError, authority, receipts, records};
+use crate::{cluster::controllers::ControllerStatus, ledger::Commits};
 
 pub struct ControllerStore {
     pub(crate) connection: authority::ReplicatedConnection,

@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use cell_model::{AgentId, RequestId, Runtime, time::BootId};
 use rcgen::KeyPair;
+use cell_model::cluster::WorkerSession;
 
 use super::*;
 use crate::{
@@ -25,7 +26,7 @@ struct Fixture {
     worker: NodeId,
     worker_peer: PeerDigest,
     epoch: NonZeroU64,
-    session: cluster::sessions::Session,
+    session: WorkerSession,
     report: Heartbeat,
 }
 

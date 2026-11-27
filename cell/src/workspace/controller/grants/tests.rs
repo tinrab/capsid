@@ -1,11 +1,12 @@
 use cell_model::{RequestId, WorkspaceGrantId};
+use cell_model::workspace::{Access, AttachRequest};
 
 use super::*;
 use crate::{
     runtime::Channel,
     store::NewInstance,
     testing::{Result, valid_name},
-    workspace::{Access, AttachRequest, controller::tests::fixture as workspace_fixture},
+    workspace::controller::tests::fixture as workspace_fixture,
 };
 
 fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
@@ -56,7 +57,7 @@ fn test_scope_mismatch_cannot_activate_or_revoke_a_grant() -> Result {
     let (_root, mut store, work) = fixture()?;
     let mut invalid = receipt(&work, StorageGrantState::Active);
     if let StorageResult::Grant { grant } = &mut invalid {
-        grant.spec.attempt = AttemptId::new().to_string();
+        grant.spec.attempt = AttemptId::new();
     }
     assert!(apply(&mut store, &work, invalid).is_err());
     assert_eq!(

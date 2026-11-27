@@ -1,19 +1,17 @@
 use cell_model::{Instance, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId};
 use rusqlite::Connection;
+use cell_model::workspace::{Access, AttachRequest, Attachment, DetachMode, DetachRequest, Execution, Grant, Intent, MountState, State, Workspace};
 
 use super::{
     ControllerStore, Receipt, StoreError, accepts_attachment, attachment, attachments, conflict,
     find, insert_attachment, insert_receipt, receipt, records, save_attachment,
-};
-use crate::workspace::{
-    self, Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace,
 };
 
 impl ControllerStore {
     pub fn attach_workspace(
         &mut self,
         target: &str,
-        input: workspace::AttachRequest,
+        input: AttachRequest,
     ) -> Result<Attachment, StoreError> {
         let tx = self.connection.write()?;
         let value = attach(&tx, target, input)?;
@@ -24,7 +22,7 @@ impl ControllerStore {
     pub fn detach_workspace(
         &mut self,
         id: WorkspaceAttachmentId,
-        input: workspace::DetachRequest,
+        input: DetachRequest,
     ) -> Result<Attachment, StoreError> {
         let tx = self.connection.write()?;
         if let Some(old) = receipt(&tx, input.request_id)? {
@@ -41,9 +39,9 @@ impl ControllerStore {
         match value.intent {
             Intent::Attached => {}
             Intent::Detached {
-                mode: workspace::DetachMode::Graceful,
+                mode: DetachMode::Graceful,
                 ..
-            } if input.mode == workspace::DetachMode::Revoke => {}
+            } if input.mode == DetachMode::Revoke => {}
             _ => {
                 return Err(StoreError::Conflict(
                     "attachment cleanup was already accepted; reuse its receipt".into(),
@@ -67,7 +65,7 @@ impl ControllerStore {
     }
 }
 
-pub(crate) fn apply_detach(value: &mut Attachment, input: &workspace::DetachRequest) {
+pub(crate) fn apply_detach(value: &mut Attachment, input: &DetachRequest) {
     value.intent = Intent::Detached {
         request: input.request_id,
         mode: input.mode,
@@ -79,7 +77,7 @@ pub(crate) fn apply_detach(value: &mut Attachment, input: &workspace::DetachRequ
         value.execution.mount = MountState::Detached;
     }
 
-    if input.mode == workspace::DetachMode::Revoke || value.execution.mount == MountState::Detached
+    if input.mode == DetachMode::Revoke || value.execution.mount == MountState::Detached
     {
         value.execution.grant = match value.execution.grant {
             Grant::Granting { storage_attempt } | Grant::Active { storage_attempt } => {
@@ -99,7 +97,7 @@ pub(crate) fn apply_detach(value: &mut Attachment, input: &workspace::DetachRequ
 pub(crate) fn attach(
     connection: &Connection,
     target: &str,
-    input: workspace::AttachRequest,
+    input: AttachRequest,
 ) -> Result<Attachment, StoreError> {
     cell_protocol::workspace::validate_target(&input.target)?;
     if let Some(old) = receipt(connection, input.request_id)? {
@@ -159,7 +157,7 @@ pub(crate) fn attach(
 fn attaching_client(
     connection: &Connection,
     workspace: &Workspace,
-    input: &workspace::AttachRequest,
+    input: &AttachRequest,
 ) -> Result<Instance, StoreError> {
     let client: Instance = records::find_named(connection, &input.instance)?;
     if !accepts_attachment(&client) || client.attempt != input.expected_attempt {

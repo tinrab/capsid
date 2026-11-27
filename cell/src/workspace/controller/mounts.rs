@@ -6,6 +6,7 @@ use cell_protocol::{
     workspace::{self, MountStatus},
 };
 use tokio::sync::oneshot;
+use cell_model::workspace::{Attachment, DetachMode, Grant, Intent, MountState};
 
 use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
     fault,
     runtime::Channel,
     store::ControllerStore,
-    workspace::{Attachment, DetachMode, Grant, Intent, MountState, client_ready, data, storage},
+    workspace::{client_ready, data, storage},
 };
 
 const MAX_PENDING: usize = 4;
@@ -172,8 +173,8 @@ impl Controller {
         action: Action,
     ) {
         let binding = workspace::Mount {
-            attachment: value.id.to_string(),
-            grant: value.execution.id.to_string(),
+            attachment: value.id,
+            grant: value.execution.id,
             generation: value.execution.generation,
             target: value.target.clone(),
             access: value.access,
@@ -326,7 +327,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> Result<Observation> {
             work,
             Arc::clone(&broker),
             GuestAction::WorkspaceMountStatus {
-                grant: work.binding.grant.clone(),
+                grant: work.binding.grant,
             },
         )
         .await?;
@@ -354,7 +355,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> Result<Observation> {
                     work,
                     broker,
                     GuestAction::WorkspaceUnmount {
-                        grant: work.binding.grant.clone(),
+                        grant: work.binding.grant,
                         force,
                     },
                 )
@@ -374,10 +375,10 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> Result<Observation> {
             binding: work.binding.clone(),
         },
         Action::Inspect => GuestAction::WorkspaceMountStatus {
-            grant: work.binding.grant.clone(),
+            grant: work.binding.grant,
         },
         Action::Unmount { force } => GuestAction::WorkspaceUnmount {
-            grant: work.binding.grant.clone(),
+            grant: work.binding.grant,
             force,
         },
     };

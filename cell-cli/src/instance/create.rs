@@ -7,12 +7,9 @@ use std::{
 };
 
 use cell::{
-    api::{CreateRequest, RunRequest},
-    client::{Client, route},
+    client::Client,
     error::{Error, Result},
     runs::{RunResponse, RunStage, RunState},
-    store::Creation,
-    volume, workspace,
 };
 use cell_model::{
     EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ObservedState,
@@ -21,11 +18,13 @@ use cell_model::{
     ledger::Binding,
     private_network::{Attachment, ServicePort},
     restart::Policy,
+    volume, workspace,
     validate_secret_bindings,
     Name,
 };
 use cell_protocol::{ReadinessProbe, StopSignal};
 use clap::Args;
+use cell_model::api::{CreateRequest, Creation, RunRequest, route};
 
 use super::logs::{self, Follow};
 use crate::{cli::RequestArgs, egress, output, private_network, secret, wait};
@@ -433,7 +432,7 @@ async fn resolve_mounts(
     let mut selected = Vec::new();
     for mount in mounts {
         let inspection: volume::Inspection = client
-            .get(&route::select(route::VOLUMES, &mount.volume)?)
+            .get(&route::volume(route::selector(&mount.volume)?))
             .await?;
         selected.push(VolumeMount {
             volume: inspection.volume.id,
@@ -451,7 +450,7 @@ async fn resolve_workspaces(
     let mut selected = Vec::new();
     for mount in mounts {
         let inspection: workspace::Inspection = client
-            .get(&route::select(route::WORKSPACES, &mount.workspace)?)
+            .get(&route::workspace(route::selector(&mount.workspace)?))
             .await?;
         selected.push(WorkspaceMount {
             workspace: inspection.workspace.id,
@@ -463,7 +462,7 @@ async fn resolve_workspaces(
 }
 
 async fn wait_run(client: &Client, request: RequestId, response: RunResponse) -> Result<Creation> {
-    let path = route::item(route::RUNS, request);
+    let path = route::run(request);
     let mut observed = wait::Observed::new(client, path, response);
     let mut previous = None;
     wait::until(
@@ -511,7 +510,7 @@ fn stage_name(stage: RunStage) -> &'static str {
 }
 
 async fn wait_removed(client: &Client, instance: InstanceId) -> Result<()> {
-    let path = route::item(route::INSTANCES, instance);
+    let path = route::instance(instance);
     wait::until(
         REMOVAL_TIMEOUT,
         async || {

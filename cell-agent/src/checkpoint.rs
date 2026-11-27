@@ -5,7 +5,7 @@ use std::{
 
 use cell_guest::{Error, Result};
 use cell_protocol::{
-    VERSION,
+    AttemptId, CheckpointId, VERSION,
     checkpoint::{Phase, Status},
 };
 use nix::{
@@ -23,12 +23,12 @@ pub(crate) struct Barrier {
 }
 
 impl Barrier {
-    pub(crate) fn new(checkpoint: String, attempt: String) -> Self {
+    pub(crate) fn new(checkpoint: CheckpointId, attempt: AttemptId) -> Self {
         Self {
             status: Status {
                 version: VERSION,
                 checkpoint,
-                source_attempt: attempt.clone(),
+                source_attempt: attempt,
                 attempt,
                 phase: Phase::Preparing,
             },
@@ -40,7 +40,7 @@ impl Barrier {
         &self.status
     }
 
-    pub(crate) fn bind(&mut self, checkpoint: &str, attempt: &str) -> Result<()> {
+    pub(crate) fn bind(&mut self, checkpoint: CheckpointId, attempt: AttemptId) -> Result<()> {
         if self.status.checkpoint != checkpoint
             || !matches!(self.status.phase, Phase::Quiesced | Phase::Bound)
             || attempt == self.status.source_attempt
@@ -51,7 +51,7 @@ impl Barrier {
             ));
         }
 
-        self.status.attempt = attempt.into();
+        self.status.attempt = attempt;
         self.status.phase = Phase::Bound;
         Ok(())
     }
@@ -175,14 +175,15 @@ mod tests {
 
     #[test]
     fn test_restore_binding_fences_source_and_cannot_change_again() -> Result<()> {
-        let mut barrier = Barrier::new("checkpoint".into(), "source".into());
-        assert!(barrier.bind("checkpoint", "new").is_err());
+        let (checkpoint, source, new) = (CheckpointId::new(), AttemptId::new(), AttemptId::new());
+        let mut barrier = Barrier::new(checkpoint, source);
+        assert!(barrier.bind(checkpoint, new).is_err());
         barrier.status.phase = Phase::Quiesced;
-        assert!(barrier.bind("other", "new").is_err());
-        assert!(barrier.bind("checkpoint", "source").is_err());
-        barrier.bind("checkpoint", "new")?;
-        barrier.bind("checkpoint", "new")?;
-        assert!(barrier.bind("checkpoint", "different").is_err());
+        assert!(barrier.bind(CheckpointId::new(), new).is_err());
+        assert!(barrier.bind(checkpoint, source).is_err());
+        barrier.bind(checkpoint, new)?;
+        barrier.bind(checkpoint, new)?;
+        assert!(barrier.bind(checkpoint, AttemptId::new()).is_err());
         assert_eq!(barrier.status.phase, Phase::Bound);
         Ok(())
     }

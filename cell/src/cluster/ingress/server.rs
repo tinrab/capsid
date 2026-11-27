@@ -8,20 +8,20 @@ use std::{
 use cell_protocol::forwarding;
 use tokio::{net::TcpListener, sync::watch};
 use tokio_rustls::TlsAcceptor;
+use cell_model::cluster::{Endpoint, WorkerSession};
 
 use super::{
     ALPN,
     credentials::{IngressGrant, TTL},
 };
 use crate::{
-    client::Stream,
     cluster::{
-        Endpoint, PeerDigest, attachments::direct, backend::Backend, membership::load_membership,
-        now, p2p::Origin, pki, private_services, sessions::Session,
-    },
+        PeerDigest, attachments::direct, backend::Backend, membership::load_membership,
+        now, p2p::Origin, pki, private_services, },
     error::{Error, Result},
     host::{self, ServiceTask},
     net,
+    net::Stream,
     runtime::Purpose,
 };
 
@@ -39,7 +39,7 @@ pub(crate) async fn listen(
     root: PathBuf,
     endpoint: Endpoint,
     direct: Option<direct::worker::Context>,
-    private: Option<watch::Receiver<Option<Session>>>,
+    private: Option<watch::Receiver<Option<WorkerSession>>>,
 ) -> Result<ServiceTask> {
     if !server_capable(&root)? {
         return Err(Error::unsupported(
@@ -63,7 +63,7 @@ pub(crate) async fn serve<T>(
     root: PathBuf,
     socket: T,
     direct: Option<direct::worker::Context>,
-    private: Option<watch::Receiver<Option<Session>>>,
+    private: Option<watch::Receiver<Option<WorkerSession>>>,
     origin: Option<Origin>,
 ) -> Result<()>
 where

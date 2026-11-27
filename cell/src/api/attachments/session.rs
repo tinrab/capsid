@@ -1,15 +1,17 @@
 use std::time::Duration;
 
 use axum::response::Response;
-use cell_model::RequestId;
+use cell_model::{RequestId, api::EXEC_PROTOCOL};
 use tokio::sync::OwnedSemaphorePermit;
 
 use super::{Client, Selection};
 use crate::{
-    api::{ApiState, AttachmentStream, EXEC_PROTOCOL},
+    api::ApiState,
     cluster::attachments::{self as transport, Operation},
     error::{Error, Result},
-    host, runtime,
+    host,
+    net::Stream,
+    runtime,
 };
 
 const REMOTE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -23,7 +25,7 @@ pub(crate) async fn attach_session(
     permit: OwnedSemaphorePermit,
 ) -> Result<Response> {
     let exec_id = exec.to_string();
-    let guest: Box<dyn AttachmentStream> = match selection {
+    let guest: Box<dyn Stream> = match selection {
         Selection::Remote { target } => {
             let operation = Operation::Attach { exec_id, offset };
             if let Some(plan) = state.relay_plan(target.node, client.proxy).await? {

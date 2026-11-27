@@ -3,13 +3,14 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 use cell_model::{RequestId, SECRET_NAME, SecretBindings, SecretReference};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
+use cell_model::api::SecretMetadata;
 
 use super::{
     ControllerStore, StoreError,
     receipts::{self, RequestKind},
     records,
 };
-use crate::secrets::{Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Metadata, Value};
+use crate::secrets::{Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Value};
 
 const KEY_CHECK: &[u8] = b"cell-managed-secret-key-v1";
 
@@ -21,7 +22,7 @@ const PUT_SECRET: &str = "
 #[serde(deny_unknown_fields)]
 struct Receipt {
     expected: Option<SecretReference>,
-    result: Metadata,
+    result: SecretMetadata,
 }
 
 fn key_context(authority: Uuid) -> Result<Context, StoreError> {
@@ -54,7 +55,7 @@ fn check_key(connection: &Connection, key: &HostKey, authority: Uuid) -> Result<
     }
 }
 
-fn metadata(connection: &Connection, name: &str) -> Result<Option<Metadata>, StoreError> {
+fn metadata(connection: &Connection, name: &str) -> Result<Option<SecretMetadata>, StoreError> {
     let row = connection
         .query_row(
             "SELECT id, revision FROM managed_secrets WHERE name = ?1",
@@ -66,8 +67,8 @@ fn metadata(connection: &Connection, name: &str) -> Result<Option<Metadata>, Sto
         .transpose()
 }
 
-fn stored_metadata(name: String, id: String, revision: i64) -> Result<Metadata, StoreError> {
-    Ok(Metadata {
+fn stored_metadata(name: String, id: String, revision: i64) -> Result<SecretMetadata, StoreError> {
+    Ok(SecretMetadata {
         name,
         reference: SecretReference {
             id: Uuid::parse_str(&id).map_err(|_| StoreError::Corrupt("secret identity"))?,
@@ -155,7 +156,7 @@ impl ControllerStore {
         check_key(&self.connection, key, self.authority_epoch()?.0)
     }
 
-    pub fn list_secrets(&self) -> Result<Vec<Metadata>, StoreError> {
+    pub fn list_secrets(&self) -> Result<Vec<SecretMetadata>, StoreError> {
         let mut statement = self
             .connection
             .prepare("SELECT name, id, revision FROM managed_secrets ORDER BY name")?;
@@ -180,7 +181,7 @@ impl ControllerStore {
         name: &str,
         expected: Option<SecretReference>,
         plaintext: &[u8],
-    ) -> Result<Metadata, StoreError> {
+    ) -> Result<SecretMetadata, StoreError> {
         SECRET_NAME.validate(name)?;
         if plaintext.len() > MAX_SECRET_BYTES {
             return Err(StoreError::Conflict("secret exceeds 64 KiB".into()));
@@ -228,7 +229,7 @@ impl ControllerStore {
             revision: NonZeroU64::new(revision)
                 .ok_or_else(|| StoreError::Corrupt("secret revision"))?,
         };
-        let result = Metadata {
+        let result = SecretMetadata {
             name: name.to_owned(),
             reference,
         };
@@ -255,7 +256,7 @@ impl ControllerStore {
         Ok(result)
     }
 
-    pub fn get_secret(&self, name: &str) -> Result<Option<Metadata>, StoreError> {
+    pub fn get_secret(&self, name: &str) -> Result<Option<SecretMetadata>, StoreError> {
         SECRET_NAME.validate(name)?;
         metadata(&self.connection, name)
     }

@@ -24,24 +24,11 @@ mod tcp;
 mod workspaces;
 
 pub(crate) use attachments::{Purpose, Selection, select};
-pub use cluster::Revocation;
-pub use pools::ClaimRelease;
-pub use registry_logins::{RegistryLogout, RegistryLogoutRequest};
 pub use server::serve;
 
 pub use crate::cluster::attachments::AttachmentUsage;
 
 const UPLOAD_CONCURRENCY: u32 = 2;
-
-pub const VERSION_HEADER: &str = "x-cell-api";
-
-pub const FOLLOWER_HEADER: &str = "x-cell-follower";
-
-pub const FILES_PROTOCOL: &str = "cell-files-v1";
-
-pub const EXEC_PROTOCOL: &str = "cell-exec-v1";
-
-pub const TCP_PROTOCOL: &str = "cell-tcp-v1";
 
 use std::{
     collections::HashSet,
@@ -56,7 +43,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use cell_model::{AttemptId, InstanceSpec, NodeId, RequestId, RunSpec, TransferId};
+use cell_model::{AttemptId, TransferId, api::TRANSFER_HEADER};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, oneshot};
 
@@ -66,6 +53,7 @@ use crate::{
     error::{Error, Result},
     ledger::Commits,
     management::{self, Disposal},
+    net::Stream,
     netns::NetworkOptions,
     preparation::BuilderConcurrency,
     runtime::{Channel, RuntimeMode},
@@ -73,28 +61,6 @@ use crate::{
 };
 
 const HANGUP_POLL_INTERVAL: Duration = Duration::from_millis(10);
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<NodeId>,
-
-    pub request_id: RequestId,
-
-    pub spec: InstanceSpec,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RunRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<NodeId>,
-
-    pub request_id: RequestId,
-
-    pub run: RunSpec,
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Health {
@@ -112,59 +78,6 @@ pub struct Health {
     pub max_routed_targets: usize,
 
     pub historical_attempt_capacity: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InstanceRequest {
-    pub request_id: RequestId,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_attempt: Option<AttemptId>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExecRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_attempt: Option<AttemptId>,
-
-    pub request_id: RequestId,
-
-    pub argv: Vec<String>,
-
-    #[serde(default)]
-    pub overrides: cell_protocol::ExecOverrides,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExecSessionRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_attempt: Option<AttemptId>,
-
-    pub request_id: RequestId,
-
-    pub argv: Vec<String>,
-
-    #[serde(default)]
-    pub overrides: cell_protocol::ExecOverrides,
-
-    pub options: cell_protocol::session::Options,
-
-    #[serde(default)]
-    pub initial_size: Option<cell_protocol::session::Size>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CopyRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_attempt: Option<AttemptId>,
-
-    pub request_id: RequestId,
-
-    pub action: cell_protocol::copy::Action,
 }
 
 pub(crate) struct GuestEndpoint {
@@ -335,7 +248,7 @@ pub struct DaemonOptions {
 
 pub(crate) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>, Error> {
     headers
-        .get("x-cell-transfer")
+        .get(TRANSFER_HEADER)
         .map(|value| {
             value
                 .to_str()
@@ -371,16 +284,9 @@ pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> 
     }
 }
 
-pub(crate) trait AttachmentStream:
-    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
-{
-}
-
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AttachmentStream for T {}
-
 pub(crate) async fn proxy_session(
     upgraded: hyper::upgrade::Upgraded,
-    mut guest: impl AttachmentStream,
+    mut guest: impl Stream,
     descriptor: Arc<OwnedFd>,
 ) -> Result<()> {
     let mut client = hyper_util::rt::TokioIo::new(upgraded);

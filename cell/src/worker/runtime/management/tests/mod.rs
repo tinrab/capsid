@@ -1,10 +1,10 @@
 use std::{fs, num::NonZeroU64, path::Path, thread, time::Instant};
 
 use cell_model::{ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, time::UnixMillis};
+use cell_model::cluster::{Role, WorkerSession};
 
 use super::*;
 use crate::{
-    cluster::Role,
     execution::Delivery,
     host::StateLayout,
     runtime::RuntimeMode,
@@ -44,10 +44,12 @@ fn stopped(root: &Path, paths: DriverPaths) -> Result<(Worker, WorkerJournal, De
     )?;
     let command = source.worker_command(node, None)?.ok_or("no command")?;
     let delivery = Delivery {
-        cluster,
-        node,
-        agent,
-        controller_epoch: NonZeroU64::MIN,
+        session: WorkerSession {
+            cluster,
+            node,
+            agent,
+            controller_epoch: NonZeroU64::MIN,
+        },
         command,
     };
     journal.accept_execution(&delivery)?;
@@ -91,8 +93,8 @@ fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent>
 fn request(intent: &Intent) -> cell_protocol::copy::Request {
     cell_protocol::copy::Request {
         version: cell_protocol::VERSION,
-        attempt_id: intent.id.to_string(),
-        request_id: intent.request.to_string(),
+        attempt_id: intent.id,
+        request_id: intent.request,
         action: cell_protocol::copy::Action::Download {
             path: b"/tmp/result".to_vec(),
         },

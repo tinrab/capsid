@@ -2,6 +2,7 @@ use cell_model::{
     Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind,
     time::{BootTime, UnixMillis},
 };
+use cell_model::job::RetryPolicy;
 
 use super::*;
 use crate::{
@@ -22,7 +23,7 @@ use cell_model::PendingReason;
 use std::fs;
 use std::{path::PathBuf, slice, time::Instant};
 
-use crate::{job::RetryPolicy, testing::Result};
+use crate::testing::Result;
 
 struct Fixture {
     _root: tempfile::TempDir,

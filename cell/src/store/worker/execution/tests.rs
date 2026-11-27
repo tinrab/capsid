@@ -4,6 +4,7 @@ use cell_model::{
     ClusterId, DesiredState, InstanceSpec, NodeId, OperationId, RequestId, Resources, StartupStage,
     WorkspaceAttachmentId,
 };
+use cell_model::cluster::WorkerSession;
 
 use super::*;
 use crate::{
@@ -25,7 +26,7 @@ fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Resu
         .instance
         .startup_workspaces
         .push(cell_protocol::workspace::RequiredMount {
-            attachment: WorkspaceAttachmentId::new().to_string(),
+            attachment: WorkspaceAttachmentId::new(),
             target: "/workspaces/required".into(),
             access: cell_protocol::workspace::Access::ReadOnly,
         });
@@ -98,14 +99,16 @@ impl Fixture {
         let attempts = source.list_attempts(instance.id)?;
         let mut journal = WorkerJournal::open(&root.path().join("worker/worker.db"))?;
         let cluster = ClusterId::new();
-        journal.join_cluster(cluster, &"b".repeat(64), crate::cluster::Role::Worker)?;
+        journal.join_cluster(cluster, &"b".repeat(64), cell_model::cluster::Role::Worker)?;
         let agent = journal.begin_agent()?.tag;
         journal.accept_controller_epoch(NonZeroU64::MIN)?;
         let delivery = Delivery {
-            cluster,
-            node: journal.node_id()?,
-            agent,
-            controller_epoch: NonZeroU64::MIN,
+            session: WorkerSession {
+                cluster,
+                node: journal.node_id()?,
+                agent,
+                controller_epoch: NonZeroU64::MIN,
+            },
             command: Command {
                 management: Vec::new(),
                 collect: Vec::new(),

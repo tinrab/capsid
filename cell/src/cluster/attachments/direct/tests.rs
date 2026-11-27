@@ -6,11 +6,12 @@ use std::{
 
 use cell_model::{AgentId, AgentTag, AttemptId, Category, InstanceId};
 use rcgen::KeyPair;
+use cell_model::cluster::Role;
 
 use super::*;
 use crate::{
     cluster::{
-        Enrollment, PeerDigest, Role, attachments::MAX_STREAMS_PER_NODE, registry::Registry,
+        Enrollment, PeerDigest, attachments::MAX_STREAMS_PER_NODE, registry::Registry,
         testing::reporting,
     },
     error,
@@ -154,7 +155,8 @@ impl Fixture {
     fn request(&self, value: &Delegation) -> Result<DirectRequest> {
         let leaf = pki::certificates(&value.certificate)?.remove(0);
         Ok(DirectRequest {
-            session: Session {
+            session: WorkerSession {
+                cluster: self.identity.info.id,
                 node: self.plan.worker,
                 agent: tag(1)?,
                 controller_epoch: self.plan.epoch,

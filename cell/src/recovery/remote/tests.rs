@@ -1,6 +1,7 @@
 use std::{fs, num::NonZeroU64};
 
 use cell_model::{ObservedState, OperationKind, RequestId};
+use cell_model::volume::{Filesystem, VolumeSpec, VolumeState};
 
 use super::*;
 use crate::{
@@ -10,7 +11,6 @@ use crate::{
     recovery::{self, Blocker, tests},
     store::{ControllerStore, NewInstance},
     testing::{Result, small_spec, valid_name},
-    volume::{Filesystem, VolumeSpec, VolumeState},
     worker::{CleanupState, WorkerRecord},
 };
 

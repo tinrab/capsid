@@ -11,10 +11,10 @@ use super::{
     credentials::{Configuration, path},
 };
 use crate::{
-    client::Attachment,
     cluster::{now, p2p, pki, private_read},
     error::{Error, Result},
     host,
+    net::Attachment,
     workload::PublicationTarget,
 };
 

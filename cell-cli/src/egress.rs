@@ -1,18 +1,17 @@
 use std::{fs::File, path::PathBuf, process::ExitCode};
 
 use cell::{
-    client::{Client, route},
+    client::Client,
     egress::{
         access::{Definition, Entry, PutRequest, RemoveRequest},
         grants::{Grant, Inspection, OperationFilter, OperationPage},
     },
     error::{Error, Result},
 };
-use cell_model::{
-    EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId,
-};
+use cell_model::{EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId};
 use cell_protocol::read_bounded;
 use clap::Subcommand;
+use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -102,7 +101,7 @@ pub(crate) async fn selection(client: &Client, selector: &str) -> Result<EgressP
 pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
     match command {
         Command::Status(args) => {
-            let path = format!("{}/egress", route::select(route::INSTANCES, &args.target)?);
+            let path = route::instance_egress(route::selector(&args.target)?);
             let inspection: Inspection = client.get(&path).await?;
             output::print_json(&inspection)?;
         }
@@ -169,7 +168,7 @@ async fn revoke(client: &Client, id: EgressGrantId, request: RequestArgs, json: 
     let request = IdempotentRequest {
         request_id: request.announce("egress revocation", json),
     };
-    let path = format!("{}/revoke", route::item(route::EGRESS_GRANTS, id));
+    let path = route::egress_grant_revoke(id);
     let grant: Grant = client.post(&path, &request).await?;
     output::print_json(&grant)?;
     Ok(())
@@ -178,7 +177,7 @@ async fn revoke(client: &Client, id: EgressGrantId, request: RequestArgs, json: 
 async fn operations(client: &Client, id: EgressGrantId, after: Option<RequestId>, state: OperationFilter) -> Result<()> {
     let mut path = format!(
         "{}/operations?state={state}",
-        route::item(route::EGRESS_GRANTS, id)
+        route::egress_grant(id)
     );
     if let Some(after) = after {
         path.push_str(&format!("&after={after}"));
@@ -190,9 +189,9 @@ async fn operations(client: &Client, id: EgressGrantId, after: Option<RequestId>
 }
 
 async fn grant(client: &Client, id: EgressGrantId, details: bool) -> Result<()> {
-    let path = route::item(route::EGRESS_GRANTS, id);
+    let path = route::egress_grant(id);
     if details {
-        let inspection: Inspection = client.get(&format!("{path}/inspection")).await?;
+        let inspection: Inspection = client.get(&route::egress_grant_inspection(id)).await?;
         output::print_json(&inspection)?;
     } else {
         let grant: Grant = client.get(&path).await?;

@@ -1,8 +1,9 @@
 use std::num::NonZeroU16;
 
 use cell_model::Resources;
+use cell_model::workspace::CreateRequest;
 
-use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec, workspace};
+use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec};
 use crate::{job::group::Spec, store::NewInstance, testing::valid_name, workload::State};
 
 fn requested(access: Access) -> cell_model::WorkspaceMountRequest {
@@ -93,7 +94,7 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
         f.store
             .observe_workspace_removed(f.workspace.id, remove, f.storage.attempt)?
     );
-    let next = f.store.create_workspace(workspace::CreateRequest {
+    let next = f.store.create_workspace(CreateRequest {
         request_id: RequestId::new(),
         name: valid_name("shared"),
         storage: f.storage.id.to_string(),

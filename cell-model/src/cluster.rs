@@ -1,0 +1,232 @@
+use std::{
+    collections::BTreeMap,
+    fmt,
+    net::{IpAddr, SocketAddr},
+    num::NonZeroU64,
+    str::FromStr,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AgentTag, ClusterId, NodeId,
+    error::{Error, Result},
+};
+
+pub const MAX_LABELS: usize = 32;
+
+pub const MAX_LABEL_KEY_BYTES: usize = 63;
+
+pub const MAX_LABEL_VALUE_BYTES: usize = 127;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Worker,
+
+    Proxy,
+
+    Controller,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "worker",
+            Self::Proxy => "proxy",
+            Self::Controller => "controller",
+        }
+    }
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Role {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "worker" => Ok(Self::Worker),
+            "proxy" => Ok(Self::Proxy),
+            "controller" => Ok(Self::Controller),
+            _ => Err(Error::invalid("role must be worker, proxy, or controller")),
+        }
+    }
+}
+
+#[cfg(feature = "sql")]
+impl rusqlite::ToSql for Role {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(rusqlite::types::ToSqlOutput::from(self.as_str()))
+    }
+}
+
+#[cfg(feature = "sql")]
+impl rusqlite::types::FromSql for Role {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        value
+            .as_str()?
+            .parse()
+            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerSession {
+    pub cluster: ClusterId,
+
+    pub node: NodeId,
+
+    pub agent: AgentTag,
+
+    pub controller_epoch: NonZeroU64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SocketAddr", into = "SocketAddr")]
+pub struct Endpoint(SocketAddr);
+
+impl TryFrom<SocketAddr> for Endpoint {
+    type Error = Error;
+
+    fn try_from(value: SocketAddr) -> Result<Self> {
+        let private = match value.ip() {
+            IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+            IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+        };
+        if !private || value.port() == 0 {
+            return Err(Error::invalid(
+                "cluster endpoint requires an explicit private or loopback IP and nonzero port",
+            ));
+        }
+        Ok(Self(value))
+    }
+}
+
+impl From<Endpoint> for SocketAddr {
+    fn from(value: Endpoint) -> Self {
+        value.0
+    }
+}
+
+impl FromStr for Endpoint {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        value
+            .parse::<SocketAddr>()
+            .map_err(|_| Error::invalid("invalid cluster endpoint"))?
+            .try_into()
+    }
+}
+
+impl fmt::Display for Endpoint {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "BTreeMap<String, String>", into = "BTreeMap<String, String>")]
+pub struct Labels(BTreeMap<String, String>);
+
+impl Labels {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn contains(&self, required: &Labels) -> bool {
+        required
+            .iter()
+            .all(|(key, value)| self.get(key) == Some(value))
+    }
+}
+
+impl TryFrom<BTreeMap<String, String>> for Labels {
+    type Error = Error;
+
+    fn try_from(labels: BTreeMap<String, String>) -> Result<Self> {
+        let invalid = labels.len() > MAX_LABELS
+            || labels.iter().any(|(key, value)| {
+                key.is_empty()
+                    || key.len() > MAX_LABEL_KEY_BYTES
+                    || value.is_empty()
+                    || value.len() > MAX_LABEL_VALUE_BYTES
+                    || !key
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
+                    || value.chars().any(char::is_control)
+            });
+        if invalid {
+            return Err(Error::invalid(
+                "labels require at most 32 nonempty KEY=VALUE pairs; keys use letters, digits, . _ - /",
+            ));
+        }
+        Ok(Self(labels))
+    }
+}
+
+impl From<Labels> for BTreeMap<String, String> {
+    fn from(labels: Labels) -> Self {
+        labels.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn label(key: &str, value: &str) -> Result<Labels> {
+        Labels::try_from(BTreeMap::from([(key.to_owned(), value.to_owned())]))
+    }
+
+    #[test]
+    fn test_labels_are_bounded_and_printable() {
+        assert!(label("zone/a", "west-1").is_ok());
+        assert!(label("", "west").is_err());
+        assert!(label("zone", "").is_err());
+        assert!(label("zone a", "west").is_err());
+        assert!(label("zone", "we\nst").is_err());
+        assert!(label(&"k".repeat(64), "west").is_err());
+        let many: BTreeMap<String, String> = (0..33)
+            .map(|index| (format!("key{index}"), "value".to_owned()))
+            .collect();
+        assert!(Labels::try_from(many).is_err());
+    }
+
+    #[test]
+    fn test_roles_round_trip_through_their_names() -> Result<()> {
+        for role in [Role::Worker, Role::Proxy, Role::Controller] {
+            assert_eq!(role.as_str().parse::<Role>()?, role);
+        }
+        assert!("observer".parse::<Role>().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_endpoints_require_a_private_address_and_port() {
+        assert!("10.0.0.1:7000".parse::<Endpoint>().is_ok());
+        assert!("127.0.0.1:7000".parse::<Endpoint>().is_ok());
+        assert!("192.0.2.10:7000".parse::<Endpoint>().is_err());
+        assert!("10.0.0.1:0".parse::<Endpoint>().is_err());
+    }
+}

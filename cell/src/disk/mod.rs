@@ -149,8 +149,8 @@ impl Drop for DiskLock {
 }
 
 impl DiskLease {
-    pub(crate) fn ownership(root: &Path, disk: Disk) -> Result<crate::volume::Ownership> {
-        use crate::volume::Ownership;
+    pub(crate) fn ownership(root: &Path, disk: Disk) -> Result<cell_model::volume::Ownership> {
+        use cell_model::volume::Ownership;
 
         let path = root
             .join("disk-leases")
@@ -748,7 +748,7 @@ fn busy(disk: Disk) -> Error {
 }
 
 pub(crate) struct RecoveryInventory {
-    pub disks: Vec<(Disk, crate::volume::Ownership)>,
+    pub disks: Vec<(Disk, cell_model::volume::Ownership)>,
     pub unresolved_groups: Vec<AttemptId>,
 }
 

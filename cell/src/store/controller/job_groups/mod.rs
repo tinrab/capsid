@@ -4,9 +4,7 @@ mod submit;
 
 use cell_model::{Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId};
 pub(crate) use dispatch::Observation;
-use rusqlite::{
-    Connection, Error::FromSqlConversionFailure, OptionalExtension, Row, params, types::Type,
-};
+use rusqlite::{Connection, Error::FromSqlConversionFailure, OptionalExtension, Row, params, types::Type};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -245,7 +243,7 @@ pub(crate) fn admitted(connection: &Connection, workload: WorkloadId) -> Result<
             .is_some_and(|run| {
                 matches!(
                     run.state,
-                    crate::job::State::Pending | crate::job::State::Retrying { .. }
+                    cell_model::job::State::Pending | cell_model::job::State::Retrying { .. }
                 )
             }))
 }

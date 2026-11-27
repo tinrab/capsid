@@ -22,12 +22,13 @@ pub use service::Service;
 pub(crate) use service::identity;
 
 use cell_model::Category;
+use cell_model::cluster::Endpoint;
 
-use super::{Endpoint, Identity, Info, attachments::Broker, p2p, peers};
+use super::{Identity, Info, attachments::Broker, p2p, peers};
 use crate::{
     api::ExecutionHandle,
-    client::Attachment,
     error::{Error, Result},
+    net::Attachment,
 };
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);

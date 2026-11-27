@@ -5,9 +5,9 @@ use std::{
 };
 
 use cell_model::TransferId;
+use cell_protocol::Hasher;
 use futures_util::{Stream, StreamExt};
 use hyper::body::Bytes;
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use super::{ArtifactCache, ObjectSpec, TransferReceipt, Writer, WriterKind};
@@ -85,7 +85,7 @@ impl Upload {
         Error: From<E>,
     {
         let length = self.object.bytes;
-        let mut hash = Sha256::new();
+        let mut hasher = Hasher::default();
         let mut count = 0u64;
         while let Some(chunk) = tokio::time::timeout(STALL_TIMEOUT, body.next())
             .await
@@ -97,13 +97,13 @@ impl Upload {
                 return Err(Error::invalid("artifact exceeds declared length"));
             }
 
-            hash.update(&chunk);
+            hasher.update(&chunk);
             if let UploadTarget::Staged { file, .. } = &mut self.destination {
                 file.write_all(&chunk).await?;
             }
         }
 
-        if count != length || format!("{:x}", hash.finalize()) != self.object.digest.hex() {
+        if count != length || hasher.digest() != self.object.digest {
             return Err(Error::invalid("artifact size or checksum mismatch"));
         }
 

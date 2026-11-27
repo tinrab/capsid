@@ -37,7 +37,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::{AUTHORITY_TIMEOUT, Authority, Metered, broker, request};
 use crate::{
-    client::Attachment,
     egress::{
         access::BrokerRoute,
         grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
@@ -45,6 +44,7 @@ use crate::{
     },
     error::{Error, Result, retained_category},
     host::{self, lock},
+    net::Attachment,
     secrets::Value,
 };
 
