@@ -172,9 +172,14 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             unavailable.controllers = vec![free_address()?.try_into()?];
             // The live peer path must not rescue an unavailable selected TCP endpoint.
             assert!(
-                cluster::transport::connect(&unavailable, unavailable.primary()?, Traffic::Control)
-                    .await
-                    .is_err()
+                cluster::transport::connect(
+                    &worker,
+                    &unavailable,
+                    unavailable.primary()?,
+                    Traffic::Control
+                )
+                .await
+                .is_err()
             );
         }
         let alpn = b"cell-peer-data-test-v1";
@@ -779,6 +784,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     // Peer replacement retires peer authority. The independently selected TCP
     // control certificate still authenticates this same enrolled node.
     let authenticated: MemberInfo = cluster::transport::request(
+        &node,
         &member.cluster,
         Some(member.credentials()),
         Route::Identity(Role::Worker),

@@ -1,9 +1,4 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    str::FromStr,
-    time::Duration,
-};
+use std::{fs, path::Path, str::FromStr, time::Duration};
 
 use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
@@ -57,8 +52,6 @@ pub struct Info {
     pub libp2p: Option<cell_p2p::PeerId>,
 
     pub controllers: Vec<Endpoint>,
-    #[serde(skip)]
-    pub peer_directory: Option<PathBuf>,
 }
 
 impl Info {

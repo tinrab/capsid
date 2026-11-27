@@ -73,7 +73,7 @@ async fn connect(root: &Path, session: WorkerSession, source: Source) -> Result<
         let config = Arc::clone(&config);
         async move {
             let route = Route::WorkspaceData;
-            let stream = transport::connect(info, target, route.traffic()).await?;
+            let stream = transport::connect(root, info, target, route.traffic()).await?;
             let name = rustls::pki_types::ServerName::IpAddress(target.address().ip().into());
             let tls = TlsConnector::from(config).connect(name, stream).await?;
             Ok(

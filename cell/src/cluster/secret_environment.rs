@@ -199,6 +199,7 @@ impl Source {
         };
         let bytes = Zeroizing::new(
             super::transport::request_bytes(
+                &self.root,
                 &membership.cluster,
                 Some(membership.credentials()),
                 Route::SecretEnvironment,

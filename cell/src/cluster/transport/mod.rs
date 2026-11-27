@@ -8,7 +8,7 @@ mod service;
 use std::{
     error::Error as StdError,
     num::NonZeroU64,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -59,13 +59,19 @@ impl From<HttpError> for Error {
     }
 }
 
-pub(crate) async fn connect(info: &Info, target: Endpoint, traffic: Traffic) -> Result<Attachment> {
+pub(crate) async fn connect(
+    root: &Path,
+    info: &Info,
+    target: Endpoint,
+    traffic: Traffic,
+) -> Result<Attachment> {
     let protocol = match traffic {
         Traffic::Control => peers::CONTROL_PROTOCOL,
         Traffic::Bulk => peers::BULK_PROTOCOL,
     };
+    let peer = info.libp2p.map(|_| p2p::local_directory(root));
     p2p::connect_destination(
-        info.peer_directory.as_deref(),
+        peer.as_deref(),
         control_destination(info, target)?,
         protocol,
     )

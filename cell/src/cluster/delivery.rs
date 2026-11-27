@@ -196,6 +196,7 @@ async fn poll(
     };
     let member = load_membership(root, Role::Worker)?;
     let reply: Polled = transport::request(
+        root,
         &member.cluster,
         Some(member.credentials()),
         Route::Execution,
@@ -340,6 +341,7 @@ async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<(
                 offset,
             };
             let bytes = transport::request_bytes(
+                root,
                 &member.cluster,
                 Some(member.credentials()),
                 Route::Artifact,

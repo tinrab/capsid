@@ -216,6 +216,7 @@ async fn control<T: serde::de::DeserializeOwned>(
     tokio::time::timeout(
         forwarding::CONNECT_TIMEOUT,
         transport::request(
+            root,
             &member.cluster,
             Some(member.credentials()),
             Route::Private,

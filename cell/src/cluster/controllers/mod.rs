@@ -150,6 +150,7 @@ async fn join_cluster(
     }
 
     let bytes = transport::request_bytes(
+        root,
         &grant.cluster,
         None,
         Route::JoinController,

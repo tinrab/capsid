@@ -450,6 +450,7 @@ impl<'a> Relay<'a> {
             workers: self.acknowledged.clone(),
         });
         let response = transport::request::<Snapshot>(
+            self.root,
             &member.cluster,
             Some(member.credentials()),
             Route::ProxyRelay,

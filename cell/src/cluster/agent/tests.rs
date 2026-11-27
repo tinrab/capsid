@@ -166,6 +166,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
         report,
     };
     let error = transport::request::<Ack>(
+        &worker,
         &after.cluster,
         Some(after.credentials()),
         Route::Heartbeat,
@@ -200,6 +201,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
         &serde_json::json!({"request":request,"key":key.key}),
     )?;
     let accepted: Certificate = transport::request(
+        &worker,
         &before.cluster,
         Some(before.credentials()),
         Route::Renew(Role::Worker),

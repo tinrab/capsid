@@ -350,6 +350,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         workers: BTreeMap::new(),
     };
     let snapshot: Snapshot = cluster::transport::request(
+        root.path(),
         &info,
         Some(Credentials {
             certificate: &cert.certificate,

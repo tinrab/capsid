@@ -247,7 +247,7 @@ async fn test_superseded_recovery_receipts_never_reactivate_old_credentials_and_
     let old = load_membership(&worker, Role::Worker)?;
     let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
     let first = service.recover_credentials(request.clone()).await?;
-    assert!(verify(&old, Role::Worker).await.is_err());
+    assert!(verify(&worker, &old, Role::Worker).await.is_err());
     let mut changed = request.clone();
     changed.csr = SigningRequest::generate()?.csr;
     assert!(service.recover_credentials(changed).await.is_err());
@@ -274,7 +274,7 @@ async fn test_failed_recovery_transaction_preserves_the_original_credential_and_
         RAISE(ABORT,'injected credential publication failure'); END;",
     )?;
     assert!(service.recover_credentials(request.clone()).await.is_err());
-    verify(&old, Role::Worker).await?;
+    verify(&worker, &old, Role::Worker).await?;
     assert_eq!(
         registry
             .connection

@@ -70,6 +70,7 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
         ]
     );
     let denied = transport::request::<MemberInfo>(
+        root.path(),
         &info,
         Some(before.credentials()),
         Route::Identity(Role::Worker),
@@ -139,7 +140,8 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         token: grant.token,
         csr,
     };
-    let accepted: Certificate = transport::request(&info, None, Route::Enroll, &enrollment).await?;
+    let accepted: Certificate =
+        transport::request(root.path(), &info, None, Route::Enroll, &enrollment).await?;
     assert!(!state.membership().exists());
     assert_eq!(
         cluster::join(&state, &file, None, Role::Proxy)
@@ -157,6 +159,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         &serde_json::json!({"request":renewal,"key":new_key.key}),
     )?;
     let accepted: Certificate = transport::request(
+        root.path(),
         &info,
         Some(Credentials {
             certificate: &accepted.certificate,

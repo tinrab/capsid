@@ -36,7 +36,6 @@ pub fn bootstrap(node: NodeId, endpoint: Endpoint, current: UnixMillis) -> Resul
             ca_certificate: certificate.pem(),
             libp2p: None,
             control_transport: ControlTransport::Tcp,
-            peer_directory: None,
         },
         ca_key: key.serialize_pem(),
         node,

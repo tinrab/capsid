@@ -126,7 +126,8 @@ impl ControllerConnections {
         let info = peer_info(identity, address)?;
         let issued = self.credentials(identity)?;
         let config = Arc::new(cell_identity::client(&info, Some(issued.credentials()))?);
-        let stream = transport::connect(&info, info.primary()?, Traffic::Control).await?;
+        let stream =
+            transport::connect(&self.root, &info, info.primary()?, Traffic::Control).await?;
         let name = ServerName::IpAddress(address.ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
         let (sender, connection) = http1::handshake(TokioIo::new(stream))

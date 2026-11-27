@@ -1,4 +1,4 @@
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{io, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use cell_host::ServiceTask;
 use cell_identity::{ControlTransport, Credentials, Info};
@@ -28,12 +28,13 @@ const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_ATTEMPTS: usize = 8;
 
 pub(crate) async fn attachment_connect(
+    root: &Path,
     info: &Info,
     credentials: Credentials<'_>,
     claim: &Claim,
 ) -> Result<TokioIo<Upgraded>> {
     any_controller(info, |target| {
-        attachment_once(info, target, credentials, claim)
+        attachment_once(root, info, target, credentials, claim)
     })
     .await
 }
@@ -57,6 +58,7 @@ where
 }
 
 async fn attachment_once(
+    root: &Path,
     info: &Info,
     target: Endpoint,
     credentials: Credentials<'_>,
@@ -66,7 +68,7 @@ async fn attachment_once(
     let body = serde_json::to_vec(claim)?;
     cell_host::with_deadline(ATTACHMENT_TIMEOUT, "worker attachment handshake", async {
         let route = Route::Attachment;
-        let stream = connect(info, target, route.traffic()).await?;
+        let stream = connect(root, info, target, route.traffic()).await?;
         let name = ServerName::IpAddress(target.address().ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
@@ -108,17 +110,19 @@ async fn attachment_once(
 }
 
 pub(crate) async fn request<T: DeserializeOwned>(
+    root: &Path,
     info: &Info,
     credentials: Option<Credentials<'_>>,
     route: Route,
     body: &impl Serialize,
 ) -> Result<T> {
-    let bytes = request_bytes(info, credentials, route, body).await?;
+    let bytes = request_bytes(root, info, credentials, route, body).await?;
     serde_json::from_slice(&bytes)
         .map_err(|error| Error::internal("invalid cluster response").with_source(error))
 }
 
 pub(crate) async fn request_bytes(
+    root: &Path,
     info: &Info,
     credentials: Option<Credentials<'_>>,
     route: Route,
@@ -144,7 +148,7 @@ pub(crate) async fn request_bytes(
         }
 
         tried.push(endpoint);
-        match request_once(info, endpoint, credentials, route, &body).await {
+        match request_once(root, info, endpoint, credentials, route, &body).await {
             Err(error) if not_executed(&error) && tried.len() < MAX_ATTEMPTS => {
                 if let Some(leader) = leader_hint(&error)
                     && info.control_transport == ControlTransport::Tcp
@@ -172,6 +176,7 @@ fn leader_hint(error: &Error) -> Option<Endpoint> {
 }
 
 async fn request_once(
+    root: &Path,
     info: &Info,
     target: Endpoint,
     credentials: Option<Credentials<'_>>,
@@ -181,7 +186,7 @@ async fn request_once(
     let config = Arc::new(cell_identity::client(info, credentials)?);
     let body = Bytes::copy_from_slice(body);
     let exchange = async {
-        let stream = connect(info, target, route.traffic()).await?;
+        let stream = connect(root, info, target, route.traffic()).await?;
         let name = ServerName::IpAddress(target.address().ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream))

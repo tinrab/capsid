@@ -324,6 +324,7 @@ impl Source {
         let bytes = tokio::time::timeout(
             FORWARD_TIMEOUT,
             transport::request_bytes(
+                &self.root,
                 &membership.cluster,
                 Some(membership.credentials()),
                 route,

@@ -167,7 +167,7 @@ pub(crate) fn load_membership(root: &Path, role: Role) -> Result<Membership> {
         member.cluster.controllers = controllers;
     }
 
-    member.cluster = with_local_peer(member.cluster, root)?;
+    member.cluster.validate()?;
     if member.certificate.member.role != role {
         return Err(Error::invalid("node credentials have a different role"));
     }
@@ -253,8 +253,9 @@ pub(crate) fn remove_synced(path: &Path) -> Result<()> {
     Ok(cell_host::sync_parent(path)?)
 }
 
-pub(crate) async fn verify(membership: &Membership, role: Role) -> Result<MemberInfo> {
+pub(crate) async fn verify(root: &Path, membership: &Membership, role: Role) -> Result<MemberInfo> {
     let actual: MemberInfo = transport::request(
+        root,
         &membership.cluster,
         Some(membership.credentials()),
         Route::Identity(node_role(role)?),
@@ -291,8 +292,7 @@ pub async fn join(
     let _lock = lock(root)?;
     let root = fs::canonicalize(root)?;
     prepare_enrollment(&root, &grant, profile, role)?;
-    let mut grant = grant;
-    grant.cluster = with_local_peer(grant.cluster, &root)?;
+    grant.cluster.validate()?;
     let network = Network::client(&root, &grant.cluster).await?;
     let result = join_locked(root, grant, role).await;
     Network::finish(network, result).await
@@ -463,8 +463,8 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
         role,
     )?;
     drop(journal);
-    let mut pending = pending_enrollment(&root, grant, node)?;
-    pending.grant.cluster = with_local_peer(pending.grant.cluster, &root)?;
+    let pending = pending_enrollment(&root, grant, node)?;
+    pending.grant.cluster.validate()?;
     let request = Enrollment {
         cluster: pending.grant.cluster.id,
         node,
@@ -473,7 +473,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
         csr: pending.csr,
     };
     let certificate: Certificate =
-        transport::request(&pending.grant.cluster, None, Route::Enroll, &request).await?;
+        transport::request(&root, &pending.grant.cluster, None, Route::Enroll, &request).await?;
     if certificate.member.cluster != pending.grant.cluster.id
         || certificate.member.node != node
         || certificate.member.role != role
@@ -489,7 +489,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
         certificate,
     };
     publish(&root, &membership, role).await?;
-    let result = verify(&membership, role).await?;
+    let result = verify(&root, &membership, role).await?;
     cell_host::atomic_json(&root.membership(), &membership)?;
     remove_synced(&root.enrollment_pending())?;
     Ok(result)
@@ -507,7 +507,7 @@ async fn resume_enrolled(root: &Path, grant: &Grant, role: Role) -> Result<Membe
         super::peers::bind_locked(root, role).await?;
     }
 
-    let result = verify(&member, role).await?;
+    let result = verify(root, &member, role).await?;
     if present(&root.enrollment_pending())? {
         remove_synced(&root.enrollment_pending())?;
     }
@@ -539,12 +539,6 @@ fn pending_enrollment(root: &Path, grant: Grant, node: NodeId) -> Result<Pending
     Ok(pending)
 }
 
-fn with_local_peer(mut info: Info, root: &Path) -> Result<Info> {
-    info.validate()?;
-    info.peer_directory = info.libp2p.map(|_| p2p::local_directory(root));
-    Ok(info)
-}
-
 // A libp2p node binds its peer key with the new credentials before the
 // identity check, which travels over that binding.
 async fn publish(root: &Path, membership: &Membership, role: Role) -> Result<()> {
@@ -559,7 +553,7 @@ pub async fn probe(root: &Path, role: Role) -> Result<MemberInfo> {
     let membership = load_membership(root, role)?;
     let network = Network::client(root, &membership.cluster).await?;
     let result = async {
-        let info = verify(&membership, role).await?;
+        let info = verify(root, &membership, role).await?;
         if membership.cluster.libp2p.is_some() {
             super::peers::local_binding(root, &membership).await?;
         }
@@ -601,6 +595,7 @@ pub(crate) async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> 
         pending
     };
     let certificate: Certificate = transport::request(
+        root,
         &membership.cluster,
         Some(membership.credentials()),
         Route::Renew(node_role(role)?),
@@ -619,7 +614,7 @@ pub(crate) async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> 
     membership.key = pending.key;
     membership.certificate = certificate;
     publish(root, &membership, role).await?;
-    let result = verify(&membership, role).await?;
+    let result = verify(root, &membership, role).await?;
     cell_host::atomic_json(&root.membership(), &membership)?;
     remove_synced(&path)?;
     Ok(result)

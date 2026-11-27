@@ -140,6 +140,7 @@ impl SessionWork<WorkerSession> for Tickets {
         let result = async {
             let member = load_membership(&self.root, Role::Worker)?;
             transport::request::<Vec<Ticket>>(
+                &self.root,
                 &member.cluster,
                 Some(member.credentials()),
                 Route::Attachments,
@@ -433,6 +434,7 @@ async fn serve(
     // obtain a stream expires unclaimed, so the controller knows it never started.
     let member = load_membership(root, Role::Worker)?;
     let channel = transport::attachment_connect(
+        root,
         &member.cluster,
         member.credentials(),
         &Claim {

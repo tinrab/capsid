@@ -148,6 +148,7 @@ impl ClientState {
 }
 
 struct Heartbeats {
+    root: PathBuf,
     journal: WorkerJournal,
     tag: AgentTag,
     last_epoch: u64,
@@ -161,6 +162,7 @@ impl Heartbeats {
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_agent()?;
         Ok(Self {
+            root: root.to_owned(),
             journal,
             tag: started.tag,
             last_epoch: started.controller_epoch,
@@ -192,6 +194,7 @@ impl Heartbeats {
             .as_ref()
             .ok_or_else(|| Error::internal("worker report was not prepared"))?;
         let ack: Ack = match transport::request(
+            &self.root,
             &membership.cluster,
             Some(membership.credentials()),
             Route::Heartbeat,
@@ -231,6 +234,7 @@ impl Heartbeats {
             last_controller_epoch: self.last_epoch,
         };
         let connected: Connected = transport::request(
+            &self.root,
             &membership.cluster,
             Some(membership.credentials()),
             Route::Connect,
@@ -283,6 +287,7 @@ impl Heartbeats {
         let _ = tokio::time::timeout(
             DISCONNECT_TIMEOUT,
             transport::request::<Ack>(
+                &self.root,
                 &membership.cluster,
                 Some(membership.credentials()),
                 Route::Disconnect,

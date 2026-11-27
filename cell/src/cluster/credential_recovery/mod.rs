@@ -130,7 +130,7 @@ pub async fn recover(root: &Path, response: RecoveryCertificate, role: Role) -> 
             super::peers::bind_membership(root, role, &membership).await?;
         }
 
-        let result = verify(&membership, role).await?;
+        let result = verify(root, &membership, role).await?;
         cell_host::atomic_json(&root.membership(), &membership)?;
         let renewal = root.renewal_pending();
         if present(&renewal)? {

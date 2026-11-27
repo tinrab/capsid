@@ -48,7 +48,7 @@ async fn authorize(root: &Path, role: cluster::Role, remote: PeerId) -> Result<A
         let remote = if member.cluster.libp2p == Some(remote) {
             None
         } else {
-            Some(peers::current_binding(&member, remote).await?)
+            Some(peers::current_binding(root, &member, remote).await?)
         };
         Ok(Authority {
             local_generation: local.generation,

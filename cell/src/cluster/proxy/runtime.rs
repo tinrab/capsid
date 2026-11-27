@@ -101,6 +101,7 @@ pub async fn release(root: &Path) -> Result<()> {
     };
     let network = Network::client(root, &member.cluster).await?;
     let closed: Result<Released> = transport::request(
+        root,
         &member.cluster,
         Some(member.credentials()),
         Route::ProxyClose,
@@ -359,6 +360,7 @@ impl<'a> ServiceProxy<'a> {
             observation: self.observation.clone(),
         });
         transport::request(
+            self.root,
             &self.renewer.membership().cluster,
             Some(self.renewer.membership().credentials()),
             Route::ProxyRoutes,
@@ -470,6 +472,7 @@ impl<'a> ServiceProxy<'a> {
                 workload: Some(snapshot.workload),
             };
             transport::request::<Released>(
+                self.root,
                 &self.renewer.membership().cluster,
                 Some(self.renewer.membership().credentials()),
                 Route::ProxyClose,

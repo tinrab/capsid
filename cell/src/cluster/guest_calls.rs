@@ -24,6 +24,7 @@ pub(crate) async fn call(
 ) -> Result<GuestReply> {
     let member = load_membership(root, Role::Worker)?;
     transport::request(
+        root,
         &member.cluster,
         Some(member.credentials()),
         Route::Guest,

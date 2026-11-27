@@ -276,6 +276,7 @@ pub(crate) async fn bind_membership(
         }
     };
     let binding: Binding = transport::request(
+        root,
         &member.cluster,
         Some(member.credentials()),
         Route::PeerBinding(membership::node_role(role)?),
@@ -427,10 +428,12 @@ pub(crate) struct Check {
 }
 
 pub(crate) async fn current_binding(
+    root: &Path,
     member: &membership::Membership,
     peer: PeerId,
 ) -> Result<Binding> {
     let binding: Binding = transport::request(
+        root,
         &member.cluster,
         Some(member.credentials()),
         Route::PeerAuthority(membership::node_role(member.certificate.member.role)?),
@@ -453,7 +456,7 @@ pub(crate) async fn current_binding(
 
 pub(crate) async fn local_binding(root: &Path, member: &membership::Membership) -> Result<Binding> {
     let own = PeerIdentity::load(&p2p::local_directory(root))?.peer_id();
-    let binding = current_binding(member, own).await?;
+    let binding = current_binding(root, member, own).await?;
     let expected = &member.certificate.member;
     if binding.node != expected.node
         || binding.role != expected.role
