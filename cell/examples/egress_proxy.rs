@@ -6,14 +6,14 @@ use std::{
 };
 
 use cell::{
-    egress::{
-        access::{Definition, Destination, Limits, Operation, Permission, Policy},
-        gateway::{self, Authority, Authorized},
-        grants::{Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
-    },
     internal,
     netns::{NetworkLease, NetworkOptions, NetworkPlan, Uplink},
     store::{ControllerStore, NewInstance},
+};
+use cell_egress::{
+    access::{Definition, Destination, Limits, Operation, Permission, Policy},
+    gateway::{self, Authority, Authorized},
+    grants::{Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
 };
 use cell_host::StateLayout;
 use cell_model::{
@@ -122,7 +122,7 @@ fn now() -> io::Result<i64> {
 }
 
 impl Authority for Fixture {
-    async fn request(&self, action: Action) -> cell::error::Result<Authorized> {
+    async fn request(&self, action: Action) -> cell_egress::Result<Authorized> {
         Ok(self.account(action).await?)
     }
 }
@@ -234,7 +234,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
         database: config.root.controller_db(),
         loss: Mutex::new(ReplyLoss::Idle),
     });
-    let resolver = cell::egress::resolver::Resolver::create(
+    let resolver = cell_egress::resolver::Resolver::create(
         SocketAddrV4::new(config.dns_upstream, DNS_PORT),
         cell::netns::blocked_networks()?,
         config.protected.iter().copied().collect(),
@@ -245,7 +245,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     {
         let listener = tokio::net::UnixListener::bind(socket)?;
         let app = axum::Router::new().route(route::EGRESS_LOCAL, axum::routing::post(
-            |axum::extract::State(authority): axum::extract::State<Arc<Fixture>>, axum::Json(request): axum::Json<cell::egress::grants::Request>| async move {
+            |axum::extract::State(authority): axum::extract::State<Arc<Fixture>>, axum::Json(request): axum::Json<cell_egress::grants::Request>| async move {
                 if request.handle != authority.handle {
                     return Err(axum::http::StatusCode::FORBIDDEN);
                 }

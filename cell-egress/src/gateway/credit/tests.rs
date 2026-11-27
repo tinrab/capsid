@@ -11,11 +11,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
 use crate::{
-    egress::{
-        access::{Destination, Operation},
-        grants::{Response, Target},
-    },
+    access::{Destination, Operation},
     error::io_category,
+    grants::{Response, Target},
     testing::Result,
 };
 

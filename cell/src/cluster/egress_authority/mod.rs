@@ -1,5 +1,6 @@
 use std::{num::NonZeroU64, path::Path};
 
+use cell_egress::grants::{self, Handle, Scope};
 use cell_model::{
     AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, ProcessIdentity,
     cluster::WorkerSession, time::BootId,
@@ -8,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use super::dispatch::{Reply, Worker};
 use crate::{
-    egress::grants::{self, Handle, Scope},
     error::{Error, Result},
     node::Capability,
     secrets::HostKey,

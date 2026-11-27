@@ -1,13 +1,11 @@
 use std::{fs::File, path::PathBuf, process::ExitCode};
 
-use cell::{
-    egress::{
-        access::{Definition, Entry, PutRequest, RemoveRequest},
-        grants::{Grant, Inspection, OperationFilter, OperationPage},
-    },
-    error::{Error, Result},
-};
+use cell::error::{Error, Result};
 use cell_client::Client;
+use cell_egress::{
+    access::{Definition, Entry, PutRequest, RemoveRequest},
+    grants::{Grant, Inspection, OperationFilter, OperationPage},
+};
 use cell_model::{
     EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId, Validate,
     api::route,

@@ -1,5 +1,6 @@
 use std::mem;
 
+use cell_egress::access;
 use cell_host::StateLayout;
 use cell_model::{
     AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState,
@@ -14,7 +15,6 @@ use crate::{
         sessions,
         testing::{Cluster, reporting},
     },
-    egress::access,
     error,
     execution::{self, Command},
     node::{Capability, Capacity},

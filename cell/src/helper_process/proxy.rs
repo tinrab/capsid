@@ -6,6 +6,11 @@ use std::{
     time::Duration,
 };
 
+use cell_egress::{
+    gateway::{self, Authority as _, Listeners},
+    grants::Action,
+    resolver::{LiveProtection, Resolver},
+};
 use cell_host::{AttemptDir, IgnoreNotFound, StateLayout};
 use cell_model::{AttemptId, RequestId};
 use cell_protocol::network;
@@ -15,11 +20,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::LocalAuthority;
 use crate::{
-    egress::{
-        gateway::{self, Authority as _, Listeners},
-        grants::Action,
-        resolver::{LiveProtection, Resolver},
-    },
     error::{Error, Result},
     netns::{self, NetworkOptions, PROXY_STOP, protection},
 };
@@ -140,12 +140,12 @@ fn resolver(
         .copied()
         .collect();
     let root: PathBuf = root.to_owned();
-    Resolver::create(
+    Ok(Resolver::create(
         SocketAddrV4::new(options.dns_upstream, DNS_PORT),
         netns::blocked_networks()?,
         protected,
     )?
-    .with_live_protection(LiveProtection::new(move || protection::read(&root)))
+    .with_live_protection(LiveProtection::new(move || Ok(protection::read(&root)?)))?)
 }
 
 async fn stop_requested(directory: &AttemptDir) -> io::Result<()> {

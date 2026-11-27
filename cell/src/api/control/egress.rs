@@ -1,16 +1,16 @@
+use cell_egress::{
+    access::{Definition, Entry, RemoveRequest},
+    grants::{
+        self, CredentialRequest, Grant, Handle, Inspection, OperationFilter, OperationPage,
+        Response,
+    },
+};
 use cell_model::{
     EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, time::UnixMillis,
 };
 
 use crate::{
     controller::{Context, Request},
-    egress::{
-        access::{Definition, Entry, RemoveRequest},
-        grants::{
-            self, CredentialRequest, Grant, Handle, Inspection, OperationFilter, OperationPage,
-            Response,
-        },
-    },
     error::{Error, Result},
     store::ControllerStore,
     versions,

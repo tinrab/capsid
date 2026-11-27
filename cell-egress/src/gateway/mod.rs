@@ -46,7 +46,7 @@ pub fn proxied(runtime: Runtime, egress: EgressPolicy) -> Proxied {
 }
 
 // A lost connection to the authority is a busy authority, not a denial.
-pub(crate) fn authority_error(error: Error) -> Error {
+pub fn authority_error(error: Error) -> Error {
     let unreachable = matches!(&error, Error::Io(error) | Error::Client(cell_client::Error::Io(error)) if matches!(
         error.kind(),
         io::ErrorKind::NotFound

@@ -6,6 +6,7 @@ use std::{
     sync::Arc,
 };
 
+use cell_egress::grants::{self, Handle};
 use cell_host::StateLayout;
 use cell_model::{
     AttemptId, ClusterId, DesiredState, InstanceId, NodeId,
@@ -28,7 +29,6 @@ use crate::{
     attachment::{self, Access, Broker, Target},
     cluster::PeerDigest,
     controller::{Context, Request},
-    egress::grants::{self, Handle},
     error::{Error, Result},
     execution::{Delivery, Observation, Receipt},
     guest::{self, GuestReply},

@@ -1,5 +1,6 @@
 use std::{num::NonZeroU64, path::PathBuf};
 
+use cell_egress::grants::{Handle, Scope};
 use cell_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
     checkpoint::{RestoreSource, State},
@@ -7,7 +8,6 @@ use cell_model::{
 };
 
 use crate::{
-    egress::grants::{Handle, Scope},
     error::{Error, Result},
     logs::RetainedLog,
     secrets::{HostKey, LaunchEnvironment},

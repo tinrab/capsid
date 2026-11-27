@@ -37,6 +37,13 @@ pub(crate) fn retained_category(error: &(dyn StdError + 'static)) -> Option<Cate
             };
         }
 
+        if let Some(egress) = error.downcast_ref::<cell_egress::Error>() {
+            return match egress {
+                cell_egress::Error::Io(_) => None,
+                egress => Some(egress.category()),
+            };
+        }
+
         if let Some(client) = error.downcast_ref::<cell_client::Error>() {
             return match client {
                 cell_client::Error::Io(_) => None,
@@ -64,6 +71,10 @@ fn next<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + '
 
     if let Some(cell_host::Error::Io(io)) = error.downcast_ref::<cell_host::Error>() {
         return Some(io);
+    }
+
+    if let Some(egress) = error.downcast_ref::<cell_egress::Error>() {
+        return egress.inner();
     }
 
     match error.downcast_ref::<Error>() {
@@ -169,6 +180,32 @@ pub enum Error {
 
     #[error(transparent)]
     Host(cell_host::Error),
+
+    #[error(transparent)]
+    Egress(cell_egress::Error),
+}
+
+impl From<cell_egress::Error> for Error {
+    fn from(error: cell_egress::Error) -> Self {
+        match error {
+            cell_egress::Error::Io(error) => error.into(),
+            cell_egress::Error::Client(error) => Self::Client(error),
+            error => Self::Egress(error),
+        }
+    }
+}
+
+// An egress authority that `cell` implements reports its failure to the
+// gateway with the category it had here.
+impl From<Error> for cell_egress::Error {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Io(error) => Self::Io(error),
+            Error::Client(error) => Self::Client(error),
+            Error::Egress(error) => error,
+            error => Self::new(error.category(), error.report().to_string()).with_source(error),
+        }
+    }
 }
 
 impl From<cell_host::Error> for Error {
@@ -292,6 +329,7 @@ impl Error {
             Self::Docker(_) => Category::Internal,
             Self::Client(error) => error.category(),
             Self::Host(error) => error.category(),
+            Self::Egress(error) => error.category(),
         }
     }
 
@@ -313,6 +351,7 @@ impl Error {
             Self::Docker(error) => Some(error),
             Self::Client(error) => Some(error),
             Self::Host(error) => Some(error),
+            Self::Egress(error) => Some(error),
         }
     }
 

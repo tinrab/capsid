@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use cell_egress::gateway;
 use cell_host::{AttemptDir, IgnoreNotFound, StateLayout};
 use cell_model::{AttemptId, ProcessIdentity, time::BootId};
 use cell_protocol::network;
@@ -24,7 +25,6 @@ use super::{
 };
 use crate::{
     cluster,
-    egress::gateway,
     error::{Error, Result},
     private_network, versions,
 };

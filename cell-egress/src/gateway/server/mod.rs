@@ -41,12 +41,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::{AUTHORITY_TIMEOUT, Authority, Metered, broker, request};
 use crate::{
-    egress::{
-        access::BrokerRoute,
-        grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
-        resolver::Resolver,
-    },
+    access::BrokerRoute,
     error::{Error, Result, retained_category},
+    grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
+    resolver::Resolver,
 };
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;

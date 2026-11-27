@@ -7,20 +7,18 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use cell_egress::{
+    access::{Entry, PutRequest, RemoveRequest},
+    grants::{
+        CredentialRequest, Grant, Inspection, OperationFilter, OperationPage, Request,
+        Response as Granted,
+    },
+};
 use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, api::route};
 use serde::Deserialize;
 
 use super::{ApiState, control::egress as control};
-use crate::{
-    egress::{
-        access::{Entry, PutRequest, RemoveRequest},
-        grants::{
-            CredentialRequest, Grant, Inspection, OperationFilter, OperationPage, Request,
-            Response as Granted,
-        },
-    },
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(3);
 

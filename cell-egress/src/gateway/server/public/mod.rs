@@ -22,8 +22,8 @@ use super::{
     Body, Listeners, MAX_CONNECTIONS, body, exchange, rejection, relay, request, response, server,
 };
 use crate::{
-    egress::resolver::Resolver,
     error::{Error, Result},
+    resolver::Resolver,
 };
 
 type Tunnel = Mutex<Option<(OnUpgrade, TcpStream)>>;

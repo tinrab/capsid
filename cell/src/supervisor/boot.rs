@@ -11,6 +11,7 @@ use std::{
     thread::JoinHandle,
 };
 
+use cell_egress::gateway::{self, Proxied};
 use cell_host::{AttemptDir, StateLayout, reason};
 use cell_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
@@ -26,7 +27,6 @@ use super::{
 use crate::{
     checkpoint,
     disk::{self, Disk, DiskClaims},
-    egress::gateway::{self, Proxied},
     error::{Error, Result},
     fault,
     image::{self, PreparedImage},

@@ -7,6 +7,7 @@ members = [
     "cell-builder",
     "cell-cli",
     "cell-client",
+    "cell-egress",
     "cell-files",
     "cell-guest",
     "cell-host",
@@ -28,6 +29,7 @@ default-members = [
     "cell-builder",
     "cell-cli",
     "cell-client",
+    "cell-egress",
     "cell-files",
     "cell-guest",
     "cell-host",
@@ -52,6 +54,7 @@ license-file = "LICENSE"
 [workspace.dependencies]
 cell = { path = "cell" }
 cell-client = { path = "cell-client" }
+cell-egress = { path = "cell-egress" }
 cell-files = { path = "cell-files" }
 cell-guest = { path = "cell-guest" }
 cell-host = { path = "cell-host" }

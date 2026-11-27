@@ -1,3 +1,7 @@
+use cell_egress::{
+    access::{Definition, Destination, Limits, Operation, Permission, Policy},
+    grants::{Handle, Issue, Scope, Target},
+};
 use cell_host::StateLayout;
 use cell_model::{
     Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind, Valid,
@@ -8,10 +12,6 @@ use cell_model::{
 use super::*;
 use crate::{
     controller::Core,
-    egress::{
-        access::{Definition, Destination, Limits, Operation, Permission, Policy},
-        grants::{Handle, Issue, Scope, Target},
-    },
     store::{NewInstance, Placement, controller::failure::WorkerPresence},
 };
 

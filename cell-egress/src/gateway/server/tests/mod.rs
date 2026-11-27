@@ -4,39 +4,27 @@ use cell_model::EgressGrantId;
 use tokio::io::AsyncReadExt as _;
 
 use super::*;
-use crate::{egress::gateway::authority_error, error::io_category, store::StoreError, testing};
+use crate::{error::io_category, gateway::authority_error, testing};
 
 #[test]
-fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transport_hops()
--> testing::Result {
-    for (error, category, code) in [
-        (
-            StoreError::quota_exceeded("restricted budget exhausted"),
-            Category::QuotaExceeded,
-            "quota_exceeded",
-        ),
-        (
-            StoreError::busy("accounting handlers full"),
-            Category::Busy,
-            "authority_unavailable",
-        ),
+fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transport_hops() {
+    for (category, code) in [
+        (Category::QuotaExceeded, "quota_exceeded"),
+        (Category::Busy, "authority_unavailable"),
     ] {
-        let boundary = Error::from(error);
-        // Controller -> worker -> local helper, including plain-text adapter errors.
-        let remote: io::Error =
-            Error::response(category.status(), &serde_json::to_vec(&boundary)?).into();
+        // Worker -> local helper, including plain-text adapter errors.
+        let remote: io::Error = Error::new(category, "authority rejected the operation").into();
         assert_eq!(io_category(&remote), category);
         let remote = io::Error::other(io::Error::other(remote));
         assert_eq!(io_category(&remote), category);
-        let local = Error::response(
-            io_category(&remote).status(),
-            b"authority denied or unavailable",
+        let local = Error::new(
+            Category::from_status(io_category(&remote).status()),
+            "authority denied or unavailable",
         );
         let response = rejection(&local);
         assert_eq!(response.status().as_u16(), category.status());
         assert_eq!(response.headers()["x-cell-egress-error"], code);
     }
-    Ok(())
 }
 
 #[test]
@@ -53,7 +41,7 @@ fn test_missing_authority_socket_is_unavailable_while_a_missing_grant_keeps_its_
 #[tokio::test]
 async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailable()
 -> testing::Result {
-    use crate::egress::{
+    use crate::{
         gateway::Authorized,
         grants::{Reservation, Response},
     };

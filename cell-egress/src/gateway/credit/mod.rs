@@ -15,8 +15,8 @@ use tokio::{
 
 use super::{Authority, Authorized};
 use crate::{
-    egress::grants::{Action, OperationState, Reply, Reservation},
     error::{Error, Result},
+    grants::{Action, OperationState, Reply, Reservation},
 };
 
 const CREDIT_CHUNK: u64 = 4096;

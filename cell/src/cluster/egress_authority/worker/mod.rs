@@ -32,6 +32,10 @@ use super::{Action, AuthorityRequest, Termination};
 use crate::error::retained_category;
 #[cfg(feature = "fault-injection")]
 use crate::fault;
+use cell_egress::{
+    gateway,
+    grants::{Handle, Scope},
+};
 use cell_host::{ServiceTask, net};
 use cell_model::{AttemptId, Instance, InstanceId, PendingReason};
 
@@ -39,10 +43,6 @@ use crate::{
     cluster::{
         membership::load_membership,
         transport::{self, Route},
-    },
-    egress::{
-        gateway,
-        grants::{Handle, Scope},
     },
     error::{Error, Result},
     versions,
@@ -335,7 +335,7 @@ impl Source {
         )
         .await
         .map_err(|_| unavailable())?
-        .map_err(gateway::authority_error)?;
+        .map_err(|error| Error::from(gateway::authority_error(error.into())))?;
         if cell_host::lock(&self.shared).session != Some(session) {
             let _erased = Zeroizing::new(bytes);
             return Err(unavailable());
@@ -407,7 +407,7 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
     #[cfg(feature = "fault-injection")]
     let checkpoint = match &action {
         Action::Account { request } => {
-            use crate::egress::grants::Action as Accounting;
+            use cell_egress::grants::Action as Accounting;
             match &request.action {
                 Accounting::Reserve { id, .. } => Some(("egress_reserve_reply", *id)),
                 Accounting::Dispatch { id } => Some(("egress_dispatch_reply", *id)),

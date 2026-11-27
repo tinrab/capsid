@@ -2,6 +2,10 @@ mod inspection;
 mod lifecycle;
 mod operations;
 
+use cell_egress::{
+    access::{Definition, Limits, Policy},
+    grants::{Action, Grant, Handle, Reply, Reservation, Response, Scope, State, Target, Usage},
+};
 use cell_model::{AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -11,15 +15,7 @@ use super::{
     receipts::{self, RequestKind},
     records, resolve, validate_selection,
 };
-use crate::{
-    egress::{
-        access::{Definition, Limits, Policy},
-        grants::{
-            Action, Grant, Handle, Reply, Reservation, Response, Scope, State, Target, Usage,
-        },
-    },
-    store::{Resource, controller::find_instance},
-};
+use crate::store::{Resource, controller::find_instance};
 
 const PUT_GRANT: &str = "
     INSERT INTO egress_grants VALUES (?1, ?2, ?3, ?4)

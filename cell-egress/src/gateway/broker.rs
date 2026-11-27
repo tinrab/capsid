@@ -8,8 +8,9 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 use zeroize::Zeroizing;
 
 use crate::{
-    egress::{access::BrokerRoute, grants::MAX_CREDENTIAL_BYTES},
+    access::BrokerRoute,
     error::{Error, Result, retained_category},
+    grants::MAX_CREDENTIAL_BYTES,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);

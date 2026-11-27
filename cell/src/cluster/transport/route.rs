@@ -1,10 +1,8 @@
+use cell_egress::grants::MAX_CREDENTIAL_BYTES;
 use cell_model::cluster::Role;
 use hyper::http::Method;
 
-use crate::{
-    cluster::{BODY_LIMIT, controllers, dispatch::EXECUTION_BODY_LIMIT, egress_authority},
-    egress::grants::MAX_CREDENTIAL_BYTES,
-};
+use crate::cluster::{BODY_LIMIT, controllers, dispatch::EXECUTION_BODY_LIMIT, egress_authority};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Traffic {

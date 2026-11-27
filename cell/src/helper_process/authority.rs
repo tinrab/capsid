@@ -1,20 +1,16 @@
 use std::path::PathBuf;
 
 use cell_client::Client;
+use cell_egress::{
+    Error, Result,
+    gateway::{AUTHORITY_TIMEOUT, Authority, Authorized, authority_error},
+    grants::{Action, CredentialRequest, Handle, MAX_CREDENTIAL_BYTES, Reply, Request, Response},
+};
 use cell_host::secret::Value;
 use cell_model::{RequestId, api::route};
 use tokio::time::Instant;
 
-use crate::{
-    egress::{
-        gateway::{AUTHORITY_TIMEOUT, Authority, Authorized, authority_error},
-        grants::{
-            Action, CredentialRequest, Handle, MAX_CREDENTIAL_BYTES, Reply, Request, Response,
-        },
-    },
-    error::{Error, Result},
-    versions,
-};
+use crate::versions;
 
 // The gateway's accounting authority, reached through the worker API socket.
 pub(crate) struct LocalAuthority {

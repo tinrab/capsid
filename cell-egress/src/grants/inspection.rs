@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Grant, Reservation, Usage};
 use crate::{
-    egress::access::{BrokerRoute, Policy},
+    access::{BrokerRoute, Policy},
     error::Error,
 };
 

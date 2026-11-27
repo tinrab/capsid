@@ -3,6 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_egress::grants::Scope;
 use cell_host::{AttemptDir, IgnoreNotFound, StateLayout, diagnostic, reason, systemd};
 use cell_model::{
     AttemptId, Category, DesiredState, Instance, ObservedState, PendingReason, Runtime,
@@ -14,7 +15,6 @@ use super::Worker;
 use crate::{
     checkpoint::restore,
     disk::{self, Disk, DiskLease},
-    egress::grants::Scope,
     error::{Error, Result, find, retained_category},
     fault,
     logs::{LogStream, RetainedLog},

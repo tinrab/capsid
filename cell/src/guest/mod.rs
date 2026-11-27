@@ -3,6 +3,11 @@ pub(crate) mod gateway;
 
 use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
+use cell_egress::{
+    access::Destination,
+    gateway::proxy_address,
+    grants::{Allowance, Usage},
+};
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId, time::UnixMillis,
     workload::Spec,
@@ -13,11 +18,6 @@ use tokio::time::Instant;
 
 use crate::{
     attachment,
-    egress::{
-        access::Destination,
-        gateway::proxy_address,
-        grants::{Allowance, Usage},
-    },
     error::{Error, Result},
     ledger::{Commits, LedgerOperation, LedgerReply},
     logs::LogStream,

@@ -5,6 +5,7 @@ mod startup;
 use std::{env, ffi::OsString, process};
 
 pub(crate) use boot::run as run_supervisor;
+use cell_egress::gateway;
 use cell_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort,
     RuntimeMode, WorkloadId, checkpoint::RestoreSource, time::BootId,
@@ -13,7 +14,6 @@ pub(crate) use monitor::capture;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    egress::gateway,
     netns::NetworkOptions,
     private_network,
     runtime::{self, DiskSource, LaunchSpec, Purpose, RuntimeConfig},

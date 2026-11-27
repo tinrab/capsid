@@ -8,11 +8,9 @@ use hyper::{
 };
 
 use crate::{
-    egress::{
-        access::{BrokerRoute, Destination, Operation},
-        grants::Target,
-    },
+    access::{BrokerRoute, Destination, Operation},
     error::{Error, Result},
+    grants::Target,
 };
 
 const MAX_HEADERS: usize = 64;

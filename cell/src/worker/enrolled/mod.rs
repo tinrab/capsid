@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use cell_egress::grants::{Handle, Scope};
 use cell_host::{StateLayout, diagnostic};
 use cell_model::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState};
 use cell_protocol::ErrorReport;
@@ -17,7 +18,6 @@ pub(crate) use management::Handle as ManagementHandle;
 use super::{IntentStore, Worker};
 use crate::{
     cluster::{egress_authority, secret_environment},
-    egress::grants::{Handle, Scope},
     error::{Error, Result},
     logs::RetainedLog,
     node::{Capability, Report},

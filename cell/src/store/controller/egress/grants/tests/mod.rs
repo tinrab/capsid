@@ -2,15 +2,15 @@ mod inspection;
 
 use std::{fs, path::Path};
 
+use cell_egress::{
+    access::{Destination, Operation, Permission},
+    grants::{Issue, OperationState, Outcome},
+};
 use cell_host::StateLayout;
 use cell_model::{EgressPolicy, InstanceSpec, NodeId, Valid};
 
 use super::*;
 use crate::{
-    egress::{
-        access::{Destination, Operation, Permission},
-        grants::{Issue, OperationState, Outcome},
-    },
     store::NewInstance,
     testing::{self, Result},
 };
@@ -80,6 +80,44 @@ fn target() -> Result<Target> {
         destination: Destination::authority("example.com:443", None)?,
         operation: Operation::Connect,
     })
+}
+
+// The gateway keeps cleaning up after a revocation; see
+// `cell_egress::gateway` for the gateway side of this contract.
+#[test]
+fn test_revoked_grant_accepts_cleanup_without_restoring_allowances() -> Result {
+    let Fixture {
+        mut store,
+        grant,
+        handle,
+        ..
+    } = fixture(Path::new(":memory:"))?;
+    let id = RequestId::new();
+    let target = target()?;
+    store.reserve_egress_operation(id, &handle, target.clone(), 1000)?;
+    store.reserve_egress_bytes(id, &handle, 7, 1000)?;
+    store.dispatch_egress_operation(id, &handle, 1000)?;
+    store.revoke_egress_grant(RequestId::new(), grant.id, 1000)?;
+    assert!(store.egress_request(&handle, Action::Check, 1000).is_err());
+    let response = store.egress_request(&handle, Action::Cancel { id, target }, 1000)?;
+    assert!(matches!(
+        response.reply,
+        Reply::Reservation(Reservation {
+            state: OperationState::Closed { .. },
+            ..
+        })
+    ));
+    let retained = store.find_egress_grant(grant.id)?;
+    assert_eq!(
+        retained.usage,
+        Usage {
+            requests: 1,
+            bytes: 7,
+            active: 0
+        }
+    );
+    assert!(matches!(retained.state, State::Revoked { .. }));
+    Ok(())
 }
 
 #[test]
@@ -531,7 +569,9 @@ fn test_denied_targets_clock_regression_and_expiry_do_not_admit_or_spend() -> Re
 
 #[test]
 fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner() -> Result {
-    use crate::{egress::access::BrokerRoute, secrets::HostKey};
+    use cell_egress::access::BrokerRoute;
+
+    use crate::secrets::HostKey;
 
     let root = tempfile::tempdir()?;
     let Fixture {
@@ -663,10 +703,10 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
 
 #[test]
 fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> Result {
+    use cell_egress::access::BrokerRoute;
     use cell_model::time::UnixMillis;
 
     use crate::{
-        egress::access::BrokerRoute,
         guest::{GuestCall, GuestOperation, GuestReply, execute},
         secrets::HostKey,
     };

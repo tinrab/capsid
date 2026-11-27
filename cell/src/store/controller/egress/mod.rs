@@ -2,6 +2,7 @@ mod grants;
 
 use std::{mem, num::NonZeroU64};
 
+use cell_egress::access::{Definition, Entry, Policy};
 use cell_model::{EgressPolicy, NAME, PolicyReference, RequestId, Valid, Validate};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,6 @@ use super::{
     receipts::{self, RequestKind},
     records,
 };
-use crate::egress::access::{Definition, Entry, Policy};
 
 const CURRENT: &str = "
     SELECT r.record FROM egress_catalog c

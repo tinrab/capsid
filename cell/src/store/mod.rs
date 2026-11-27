@@ -100,6 +100,12 @@ impl From<Error> for StoreError {
     }
 }
 
+impl From<cell_egress::Error> for StoreError {
+    fn from(error: cell_egress::Error) -> Self {
+        Error::from(error).into()
+    }
+}
+
 impl From<cell_protocol::Error> for StoreError {
     fn from(error: cell_protocol::Error) -> Self {
         Self::Io(error.into())

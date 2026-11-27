@@ -1,5 +1,9 @@
 use std::path::Path;
 
+use cell_egress::{
+    access::Destination,
+    grants::{Allowance, Authorization, OperationFilter},
+};
 use cell_host::StateLayout;
 use cell_model::{EgressPolicy, InstanceSpec, OperationKind, Valid};
 
@@ -8,10 +12,6 @@ use super::{
     Outcome, RequestId, Result, Scope, Usage, fixture, fixture_with_requests, params, target,
 };
 use crate::{
-    egress::{
-        access::Destination,
-        grants::{Allowance, Authorization, OperationFilter},
-    },
     store::{NewInstance, controller::egress::grants::inspection::operation_query},
     testing,
 };
@@ -226,7 +226,9 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
 
 #[test]
 fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> Result {
-    use crate::{egress::access::BrokerRoute, secrets::HostKey};
+    use cell_egress::access::BrokerRoute;
+
+    use crate::secrets::HostKey;
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..

@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_egress::gateway::{self, Proxied};
 use cell_host::{StateLayout, systemd};
 use cell_model::{
     AttemptId, Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
@@ -15,7 +16,6 @@ use cell_model::{
 
 use super::Worker;
 use crate::{
-    egress::gateway::{self, Proxied},
     error::{Error, Result},
     fault, image,
     internal::{Invocation, Task},

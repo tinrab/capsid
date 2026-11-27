@@ -1,11 +1,11 @@
 use std::fs;
 
+use cell_egress::access::{Destination, Limits, Operation, Permission, Policy};
 use cell_host::StateLayout;
 use cell_model::{NamedCreation, PreparationId, SecretReference, workload::Spec};
 
 use super::*;
 use crate::{
-    egress::access::{Destination, Limits, Operation, Permission, Policy},
     store::NewInstance,
     testing::{self, Result},
     workload::AcquisitionState,
@@ -161,7 +161,9 @@ fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
 
 #[test]
 fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Result {
-    use crate::{egress::access::BrokerRoute, secrets::HostKey};
+    use cell_egress::access::BrokerRoute;
+
+    use crate::secrets::HostKey;
 
     let root = tempfile::tempdir()?;
     let key_path = root.path().join("host.key");

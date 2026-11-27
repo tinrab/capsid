@@ -11,7 +11,6 @@ pub mod daemon;
 pub mod disk;
 pub mod doctor;
 pub mod drain;
-pub mod egress;
 pub mod error;
 pub mod execution;
 mod fault;

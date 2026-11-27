@@ -44,12 +44,14 @@ Run Python through `uv`; the justfile does this for every script.
 
 ## Repository layout
 
-- `cell`: the host service: the HTTP API on a Unix socket, controllers, workers, admission, networking and egress, volumes, images, and the Firecracker and Docker runtimes.
+- `cell`: the host service: the HTTP API on a Unix socket, controllers, workers, admission, networking, volumes, images, and the Firecracker and Docker runtimes.
 - `cell-cli`: the `cell` binary: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks, which call into `cell`.
 - `cell-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
   The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `cell::cluster::Delegator` implements.
 - `cell-host`: the host primitives below `cell`: durable and atomic files, the state layout, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
   Its `Error` carries a `Category`, which `cell::error` keeps when it converts or classifies one.
+- `cell-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
+  The gateway reaches its accounting authority through the `Authority` trait, which `cell` implements; `cell` stores the grants and converts `cell_egress::Error` with its category.
 - `cell-agent`: the guest init and supervisor, PID 1 in every guest.
 - `cell-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `cell-workspace`: the guest service behind shared workspaces.

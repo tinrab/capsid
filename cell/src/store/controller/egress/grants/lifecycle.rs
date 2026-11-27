@@ -1,5 +1,12 @@
 use std::collections::BTreeMap;
 
+use cell_egress::{
+    access::Definition,
+    grants::{
+        Grant, Handle, Issue, OperationState, Outcome, Reservation, Scope, Snapshot, State, Target,
+        Usage,
+    },
+};
 use cell_host::secret::Value;
 use cell_model::{EgressGrantId, RequestId};
 use rusqlite::{Connection, params};
@@ -11,16 +18,7 @@ use super::{
     receipts::{self, RequestKind},
     records, release, resolve, save, save_operation, target_limits, validate_selection,
 };
-use crate::{
-    egress::{
-        access::Definition,
-        grants::{
-            Grant, Handle, Issue, OperationState, Outcome, Reservation, Scope, Snapshot, State,
-            Target, Usage,
-        },
-    },
-    secrets::HostKey,
-};
+use crate::secrets::HostKey;
 
 const MAX_BROKER_CREDENTIAL_BYTES: usize = 4096;
 

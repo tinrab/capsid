@@ -1,16 +1,16 @@
 use std::collections::BTreeMap;
 
-use cell_model::{EgressGrantId, RequestId};
-use rusqlite::{Connection, params};
-
-use super::{ControllerStore, StoreError, execution, load, operation, policy, records, resolve};
-use crate::egress::{
+use cell_egress::{
     access::{Definition, Limits},
     grants::{
         Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
         Reservation, State, Usage,
     },
 };
+use cell_model::{EgressGrantId, RequestId};
+use rusqlite::{Connection, params};
+
+use super::{ControllerStore, StoreError, execution, load, operation, policy, records, resolve};
 
 fn balances(limits: &Limits, usage: &Usage) -> Allowance {
     Allowance {

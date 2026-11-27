@@ -13,7 +13,6 @@ use std::{
 use cell_model::{EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runtime};
 
 use crate::{
-    egress,
     error::{Error, Result},
     netns, volume,
 };
@@ -249,7 +248,7 @@ impl Footprint<'_> {
                 },
             )
             .saturating_add(if self.egress.policy().is_some() {
-                egress::gateway::MEMORY_MIB
+                cell_egress::gateway::MEMORY_MIB
             } else {
                 0
             })

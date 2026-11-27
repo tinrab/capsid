@@ -644,6 +644,7 @@ dependencies = [
  "axum",
  "bollard",
  "cell-client",
+ "cell-egress",
  "cell-files",
  "cell-host",
  "cell-image",
@@ -722,6 +723,7 @@ version = "0.1.0-alpha.3"
 dependencies = [
  "cell",
  "cell-client",
+ "cell-egress",
  "cell-host",
  "cell-model",
  "cell-p2p",
@@ -757,6 +759,32 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+ "zeroize",
+]
+
+[[package]]
+name = "cell-egress"
+version = "0.1.0"
+dependencies = [
+ "cell-client",
+ "cell-host",
+ "cell-model",
+ "cell-protocol",
+ "futures-util",
+ "hickory-resolver",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ipnet",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "uuid",
  "zeroize",
 ]
 

@@ -1,5 +1,11 @@
 use std::fs;
 
+use cell_egress::{
+    access::{Definition, Destination, Operation},
+    grants::{
+        self, Action, Handle, Issue, OperationFilter, OperationState, Outcome, Reply, Scope, Target,
+    },
+};
 use cell_host::StateLayout;
 use cell_model::{
     Category, EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState,
@@ -15,13 +21,6 @@ use crate::{
         instances::{Create, Run},
     },
     controller::{Core, Request, execute},
-    egress::{
-        access::{Definition, Destination, Operation},
-        grants::{
-            self, Action, Handle, Issue, OperationFilter, OperationState, Outcome, Reply, Scope,
-            Target,
-        },
-    },
     runs::RunResponse,
     store::{NewInstance, WorkerJournal},
     testing,
