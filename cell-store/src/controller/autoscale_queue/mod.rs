@@ -396,43 +396,7 @@ impl ControllerStore {
             ));
         }
 
-        let mut active = 0_u64;
-        for (index, worker) in report.workers.iter().enumerate() {
-            if worker.active > capacity_per_replica
-                || report.workers[..index]
-                    .iter()
-                    .any(|old| old.target.instance == worker.target.instance)
-            {
-                return Err(StoreError::conflict(
-                    "queue report includes duplicate or over-capacity worker activity",
-                ));
-            }
-
-            if !current_target(&tx, &workload, &worker.target)? {
-                return Err(StoreError::conflict(
-                    "queue report includes a stale worker attempt; inspect current workers before reporting again",
-                ));
-            }
-
-            active += u64::from(worker.active);
-            if worker.active != 0
-                && state.retirement.as_ref().is_some_and(|operation| {
-                    operation.target == worker.target
-                        && matches!(operation.phase, Phase::Idle | Phase::Retiring { .. })
-                })
-            {
-                return Err(StoreError::conflict(
-                    "idle-acknowledged worker cannot hold or claim more tasks",
-                ));
-            }
-        }
-
-        if active != report.active {
-            return Err(StoreError::conflict(
-                "queue active count does not equal current worker activity",
-            ));
-        }
-
+        check_workers(&tx, &workload, &state, report, capacity_per_replica)?;
         let observer = control.observer.ok_or_else(|| {
             StoreError::conflict("controller has not started observing this policy")
         })?;
@@ -589,6 +553,52 @@ pub(crate) fn commit_retirement(
         decision: decision.request_id,
     };
     put(tx, workload.id, &state)
+}
+
+fn check_workers(
+    connection: &Connection,
+    workload: &Workload,
+    state: &State,
+    report: &Report,
+    capacity_per_replica: u32,
+) -> Result<(), StoreError> {
+    let mut active = 0_u64;
+    for (index, worker) in report.workers.iter().enumerate() {
+        if worker.active > capacity_per_replica
+            || report.workers[..index]
+                .iter()
+                .any(|old| old.target.instance == worker.target.instance)
+        {
+            return Err(StoreError::conflict(
+                "queue report includes duplicate or over-capacity worker activity",
+            ));
+        }
+
+        if !current_target(connection, workload, &worker.target)? {
+            return Err(StoreError::conflict(
+                "queue report includes a stale worker attempt; inspect current workers before reporting again",
+            ));
+        }
+
+        active += u64::from(worker.active);
+        if worker.active != 0
+            && state.retirement.as_ref().is_some_and(|operation| {
+                operation.target == worker.target
+                    && matches!(operation.phase, Phase::Idle | Phase::Retiring { .. })
+            })
+        {
+            return Err(StoreError::conflict(
+                "idle-acknowledged worker cannot hold or claim more tasks",
+            ));
+        }
+    }
+
+    if active != report.active {
+        return Err(StoreError::conflict(
+            "queue active count does not equal current worker activity",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

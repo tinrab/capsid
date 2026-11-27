@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use cell_host::{IgnoreNotFound, StateLayout};
+use cell_host::{IgnoreNotFound, PreparationDir, StateLayout};
 use cell_model::{AttemptId, ProcessIdentity, RuntimeMode, time::BootId, versions};
 use cell_protocol::image::{FailureCategory, ImageFailure};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
@@ -277,37 +277,17 @@ pub(crate) fn observe(
     attempt: AttemptId,
     boot: &BootId,
 ) -> Result<Option<Observation>> {
-    let directory = root.preparation(id);
-    let read = || -> Result<Record> { Ok(cell_host::read_json(&directory.guard())?) };
-    let validate = |record: &Record| -> Result<()> {
-        if record.schema_version != versions::PREPARATION_GUARD
-            || record.id != id
-            || record.attempt != attempt
-        {
-            return Err(Error::internal(
-                "preparation lifetime receipt identity or version mismatch",
-            ));
-        }
-        Ok(())
+    let receipts = Receipts {
+        directory: root.preparation(id),
+        id,
+        attempt,
     };
-    let read_snapshot = || -> Result<Option<Snapshot>> {
-        match cell_host::read_json_optional::<Snapshot>(&directory.status())? {
-            Some(snapshot) if snapshot.id == id && snapshot.attempt == attempt => {
-                Ok(Some(snapshot))
-            }
-            Some(_) => Err(Error::internal(
-                "preparation worker snapshot identity mismatch",
-            )),
-            None => Ok(None),
-        }
-    };
-    let Some(mut record) = read().ignore_not_found()? else {
+    let Some(record) = receipts.record_if_present()? else {
         return Ok(None);
     };
-    validate(&record)?;
     if record.host_boot_id != *boot {
         return Ok(Some(Observation::Terminated {
-            snapshot: read_snapshot()?,
+            snapshot: receipts.snapshot()?,
             outcome: failure(
                 FailureCategory::Interrupted,
                 "host reboot interrupted image preparation",
@@ -317,22 +297,21 @@ pub(crate) fn observe(
 
     if cell_host::process_is_live(&record.owner)? {
         return Ok(Some(Observation::Active {
-            snapshot: read_snapshot()?,
+            snapshot: receipts.snapshot()?,
         }));
     }
 
     // A dead sole writer cannot publish another receipt. Read its final value
     // after proving death rather than acting on a potentially stale snapshot.
-    let final_record = read()?;
+    let final_record = receipts.record()?;
     if final_record.owner != record.owner || final_record.host_boot_id != record.host_boot_id {
         return Err(Error::internal(
             "preparation lifetime receipt changed owners",
         ));
     }
 
-    record = final_record;
-    validate(&record)?;
-    let snapshot = read_snapshot()?;
+    let record = final_record;
+    let snapshot = receipts.snapshot()?;
     if let Some(snapshot) = &snapshot
         && (record.worker.as_ref() != Some(&snapshot.supervisor) || snapshot.host_boot_id != *boot)
     {
@@ -346,28 +325,83 @@ pub(crate) fn observe(
     }
 
     if let Some(worker) = &record.worker {
-        cell_host::terminate_process(worker)?;
-        if !cell_host::process_is_live(worker)? {
-            // Freeze the writer's final child receipts before terminating them.
-            if let Some(latest) = read_snapshot()? {
-                if latest.supervisor != *worker {
-                    return Err(Error::internal("preparation worker changed"));
-                }
-
-                if let FormatterState::Running { process } = &latest.formatter {
-                    cell_host::terminate_process(process)?;
-                }
-                if let ProcessState::Running { process } = &latest.runtime {
-                    cell_host::terminate_process(process)?;
-                }
-            }
-        }
+        receipts.terminate_worker(worker)?;
     }
     Ok(Some(Observation::Unknown {
         snapshot,
         reason: "preparation lifetime guard disappeared without confirming descendant termination"
             .to_owned(),
     }))
+}
+
+struct Receipts {
+    directory: PreparationDir,
+    id: PreparationId,
+    attempt: AttemptId,
+}
+
+impl Receipts {
+    fn record_if_present(&self) -> Result<Option<Record>> {
+        let Some(record) = cell_host::read_json_optional::<Record>(&self.directory.guard())? else {
+            return Ok(None);
+        };
+        self.validate(&record)?;
+        Ok(Some(record))
+    }
+
+    fn record(&self) -> Result<Record> {
+        let record = cell_host::read_json(&self.directory.guard())?;
+        self.validate(&record)?;
+        Ok(record)
+    }
+
+    fn validate(&self, record: &Record) -> Result<()> {
+        if record.schema_version != versions::PREPARATION_GUARD
+            || record.id != self.id
+            || record.attempt != self.attempt
+        {
+            return Err(Error::internal(
+                "preparation lifetime receipt identity or version mismatch",
+            ));
+        }
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Result<Option<Snapshot>> {
+        match cell_host::read_json_optional::<Snapshot>(&self.directory.status())? {
+            Some(snapshot) if snapshot.id == self.id && snapshot.attempt == self.attempt => {
+                Ok(Some(snapshot))
+            }
+            Some(_) => Err(Error::internal(
+                "preparation worker snapshot identity mismatch",
+            )),
+            None => Ok(None),
+        }
+    }
+
+    fn terminate_worker(&self, worker: &ProcessIdentity) -> Result<()> {
+        cell_host::terminate_process(worker)?;
+        if cell_host::process_is_live(worker)? {
+            return Ok(());
+        }
+
+        // Freeze the writer's final child receipts before terminating them.
+        let Some(latest) = self.snapshot()? else {
+            return Ok(());
+        };
+        if latest.supervisor != *worker {
+            return Err(Error::internal("preparation worker changed"));
+        }
+
+        if let FormatterState::Running { process } = &latest.formatter {
+            cell_host::terminate_process(process)?;
+        }
+
+        if let ProcessState::Running { process } = &latest.runtime {
+            cell_host::terminate_process(process)?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, String)>> {

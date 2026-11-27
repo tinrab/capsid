@@ -1,4 +1,5 @@
 mod boot;
+pub(crate) mod checkpoint;
 mod monitor;
 mod startup;
 

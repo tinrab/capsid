@@ -6,10 +6,12 @@ use cell_model::{
 use cell_store::PoolAccess;
 
 use crate::{
-    checkpoint::{quota, verify_manifest},
     controller::{Context, Request},
     error::{Error, Result},
-    supervisor::SupervisorConfig,
+    supervisor::{
+        SupervisorConfig,
+        checkpoint::{quota, verify_manifest},
+    },
     worker::IntentStore,
 };
 

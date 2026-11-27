@@ -183,10 +183,7 @@ fn reconcile_controllers(
     report("volume provisioning", volumes.poll(context));
     report("workspace storage reconciliation", workspaces.poll(context));
     report("job reconciliation", job::controller::poll(context));
-    report(
-        "checkpoint reconciliation",
-        checkpoint::controller::poll(context),
-    );
+    report("checkpoint reconciliation", checkpoint::poll(context));
     report("filesystem templates", templates.poll(context));
 }
 

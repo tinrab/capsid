@@ -174,32 +174,7 @@ impl Worker {
         drop(validation);
         let directory = self.root.attempt(instance.attempt);
         cell_host::private_directory(&directory)?;
-        let private_context = instance
-            .spec
-            .private_network
-            .as_ref()
-            .map(|attachment| -> Result<_> {
-                let network = if self.private_gateway_kind == GatewayKind::WorkerRelay {
-                    let networks: Vec<Network> =
-                        cell_host::read_json(&self.root.join("private-networks.json"))?;
-                    networks.into_iter().find(|n| n.id == attachment.network)
-                } else {
-                    self.private_catalog.get(&attachment.network).cloned()
-                }
-                .ok_or_else(|| Error::internal("private network catalogue is unavailable"))?;
-                network.validate_attachment(attachment)?;
-                Ok(private_network::Context {
-                    instance: instance.id,
-                    attempt: instance.attempt,
-                    attachment: attachment.clone(),
-                    network,
-                    gateway_kind: self.private_gateway_kind,
-                    api_socket: self.private_api.clone().ok_or_else(|| {
-                        Error::internal("private gateway control endpoint is unavailable")
-                    })?,
-                })
-            })
-            .transpose()?;
+        let private_context = self.private_context(instance)?;
         let config = SupervisorConfig {
             restricted_context: if instance.spec.egress.policy().is_some() {
                 Some(gateway::Context {
@@ -240,6 +215,31 @@ impl Worker {
         cell_host::sync_directory(&directory)?;
         fault::point(&self.root, "worker_launch_intent", instance.attempt)?;
         self.spawn_supervisor(instance, environment.as_ref())
+    }
+
+    fn private_context(&self, instance: &Instance) -> Result<Option<private_network::Context>> {
+        let Some(attachment) = &instance.spec.private_network else {
+            return Ok(None);
+        };
+        let network = if self.private_gateway_kind == GatewayKind::WorkerRelay {
+            let networks: Vec<Network> =
+                cell_host::read_json(&self.root.join("private-networks.json"))?;
+            networks.into_iter().find(|n| n.id == attachment.network)
+        } else {
+            self.private_catalog.get(&attachment.network).cloned()
+        }
+        .ok_or_else(|| Error::internal("private network catalogue is unavailable"))?;
+        network.validate_attachment(attachment)?;
+        Ok(Some(private_network::Context {
+            instance: instance.id,
+            attempt: instance.attempt,
+            attachment: attachment.clone(),
+            network,
+            gateway_kind: self.private_gateway_kind,
+            api_socket: self.private_api.clone().ok_or_else(|| {
+                Error::internal("private gateway control endpoint is unavailable")
+            })?,
+        }))
     }
 
     pub(crate) fn retry_bootstrap(

@@ -8,11 +8,13 @@ use cell_model::{
 };
 use cell_protocol::{ErrorReport, reason};
 
-use super::{CaptureFailure, CaptureIntent, directory, verify_manifest};
 use crate::{
     controller::Context,
     error::{Error, Result},
-    supervisor::{ProcessState, Snapshot, SupervisorConfig},
+    supervisor::{
+        ProcessState, Snapshot, SupervisorConfig,
+        checkpoint::{CaptureFailure, CaptureIntent, directory, verify_manifest},
+    },
 };
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {

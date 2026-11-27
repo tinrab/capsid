@@ -19,9 +19,13 @@ use cell_model::{
 use cell_protocol::{GuestAction, GuestResult, GuestState, reason};
 use cell_vmm::{Channel, Exit, Process, RuntimeConfig, label};
 
-use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, boot::Attempt, startup};
-use crate::{
+use super::{
+    ProcessState, Snapshot, StopIntent, SupervisorConfig,
+    boot::Attempt,
     checkpoint::{self, CaptureFailure, CaptureIntent},
+    startup,
+};
+use crate::{
     error::{Error, Result},
     fault,
     netns::NetworkLease,

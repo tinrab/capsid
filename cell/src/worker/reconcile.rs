@@ -17,11 +17,10 @@ use cell_protocol::{ErrorReport, reason};
 
 use super::Worker;
 use crate::{
-    checkpoint::restore,
     disk::{self, Disk, DiskLease},
     error::{Error, Result, find, retained_category},
     fault, netns,
-    supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
+    supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig, checkpoint::restore},
     worker::IntentStore,
 };
 

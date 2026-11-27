@@ -49,10 +49,10 @@ fn image(root: &Path, cache: &ArtifactCache) -> Result<(ContentDigest, ObjectSpe
 
 fn catalog(root: &Path) -> Result<preparation::Controller> {
     Ok(preparation::Controller::open(
-        root.to_owned(),
-        None,
+        root,
         RuntimeMode::DiagnosticUnjailed,
         crate::testing::drivers(),
+        None,
         preparation::BuilderConcurrency::default(),
     )?)
 }

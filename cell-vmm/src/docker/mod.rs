@@ -7,7 +7,7 @@ use std::{
     future::Future,
     os::unix::fs::FileTypeExt,
     path::{Path, PathBuf},
-    sync::{LazyLock, mpsc},
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
@@ -89,19 +89,21 @@ fn container_name(instance: InstanceId) -> String {
 #[derive(Clone)]
 pub struct Engine {
     client: Client,
+    runtime: Arc<ClientRuntime>,
 }
 
 impl Engine {
     pub fn connect(socket: &Path) -> Result<Self> {
+        let runtime = Arc::new(ClientRuntime::create()?);
         let socket = socket.to_string_lossy().into_owned();
-        let client = block_on(async move {
+        let client = runtime.block_on(async move {
             Ok(Client::connect_with_unix(
                 &socket,
                 TIMEOUT.as_secs(),
                 API_DEFAULT_VERSION,
             )?)
         })?;
-        Ok(Self { client })
+        Ok(Self { client, runtime })
     }
 
     fn call<T, F>(&self, exchange: impl FnOnce(Client) -> F) -> Result<T>
@@ -109,7 +111,7 @@ impl Engine {
         T: Send + 'static,
         F: Future<Output = Result<T>> + Send + 'static,
     {
-        block_on(exchange(self.client.clone()))
+        self.runtime.block_on(exchange(self.client.clone()))
     }
 
     pub fn prepare(
@@ -119,15 +121,7 @@ impl Engine {
         docker: &Docker,
         image: &ContainerImage,
     ) -> Result<()> {
-        let channel = channel_directory(state, launch.instance);
-        cell_host::private_directory(&channel)?;
-        for entry in fs::read_dir(&channel)? {
-            let entry = entry?;
-            if entry.file_type()?.is_socket() || entry.file_name() == BOOT_FILE {
-                fs::remove_file(entry.path())?;
-            }
-        }
-
+        let channel = reset_channel(state, launch.instance)?;
         cell_host::atomic_json(
             &channel.join(BOOT_FILE),
             &boot_config(launch, Platform::Container)?,
@@ -162,32 +156,8 @@ impl Engine {
             load_archive(&client, &archive, &manifest).await?;
         }
 
-        // Concurrent supervisors must not hand one GPU to two containers.
         let _assignment = if gpus > 0 {
-            let lock = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(&lock)?;
-            lock.lock()?;
-            let assigned = assigned_gpus(&client, &owner).await?;
-            let free: Vec<_> = available
-                .into_iter()
-                .filter(|device| !assigned.contains(device))
-                .take(gpus)
-                .collect();
-            if free.len() < gpus {
-                return Err(Error::from(PendingReason::GpuCapacity));
-            }
-
-            if let Some(host) = &mut body.host_config {
-                host.device_requests = Some(vec![DeviceRequest {
-                    driver: Some("cdi".to_owned()),
-                    device_ids: Some(free),
-                    ..Default::default()
-                }]);
-            }
-            Some(lock)
+            Some(assign_gpus(&client, &lock, &owner, available, gpus, &mut body).await?)
         } else {
             None
         };
@@ -204,6 +174,54 @@ impl Engine {
         Ok(())
     })
     }
+}
+
+fn reset_channel(state: &Path, instance: InstanceId) -> Result<PathBuf> {
+    let channel = channel_directory(state, instance);
+    cell_host::private_directory(&channel)?;
+    for entry in fs::read_dir(&channel)? {
+        let entry = entry?;
+        if entry.file_type()?.is_socket() || entry.file_name() == BOOT_FILE {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(channel)
+}
+
+// Concurrent supervisors must not hand one GPU to two containers, so the
+// returned lock stays held until the container that names the devices exists.
+async fn assign_gpus(
+    client: &Client,
+    lock: &Path,
+    owner: &str,
+    available: Vec<String>,
+    gpus: usize,
+    body: &mut ContainerCreateBody,
+) -> Result<fs::File> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(lock)?;
+    lock.lock()?;
+    let assigned = assigned_gpus(client, owner).await?;
+    let free: Vec<_> = available
+        .into_iter()
+        .filter(|device| !assigned.contains(device))
+        .take(gpus)
+        .collect();
+    if free.len() < gpus {
+        return Err(Error::from(PendingReason::GpuCapacity));
+    }
+
+    if let Some(host) = &mut body.host_config {
+        host.device_requests = Some(vec![DeviceRequest {
+            driver: Some("cdi".to_owned()),
+            device_ids: Some(free),
+            ..Default::default()
+        }]);
+    }
+    Ok(lock)
 }
 
 pub fn spec(
@@ -720,32 +738,47 @@ fn conflict(error: &DockerError) -> bool {
     )
 }
 
-static RUNTIME: LazyLock<std::io::Result<tokio::runtime::Runtime>> = LazyLock::new(|| {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .thread_name("cell-docker")
-        .enable_all()
-        .build()
-});
+// The engine's own runtime. Docker calls come from synchronous worker and
+// supervisor threads, some of them inside another runtime, so they run here and
+// the caller waits for the result.
+struct ClientRuntime(Option<tokio::runtime::Runtime>);
 
-// Docker calls come from synchronous worker and supervisor threads, some of them
-// inside another runtime, so they run on one shared runtime and wait for the result.
-fn block_on<T: Send + 'static>(
-    future: impl Future<Output = Result<T>> + Send + 'static,
-) -> Result<T> {
-    let runtime = RUNTIME.as_ref().map_err(|error| {
-        Error::internal(format!(
-            "docker client runtime is unavailable: {}",
-            error.report()
-        ))
-    })?;
-    let (sender, receiver) = mpsc::sync_channel(1);
-    runtime.spawn(async move {
-        let _ = sender.send(future.await);
-    });
-    receiver
-        .recv()
-        .map_err(|_| Error::internal("docker client task stopped"))?
+impl ClientRuntime {
+    fn create() -> Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("cell-docker")
+            .enable_all()
+            .build()?;
+        Ok(Self(Some(runtime)))
+    }
+
+    fn block_on<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = Result<T>> + Send + 'static,
+    ) -> Result<T> {
+        let runtime = self
+            .0
+            .as_ref()
+            .ok_or_else(|| Error::internal("docker client runtime stopped"))?;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        runtime.spawn(async move {
+            let _ = sender.send(future.await);
+        });
+        receiver
+            .recv()
+            .map_err(|_| Error::internal("docker client task stopped"))?
+    }
+}
+
+impl Drop for ClientRuntime {
+    // The last engine may be dropped inside an async task, where a blocking
+    // runtime shutdown would panic.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 #[cfg(test)]

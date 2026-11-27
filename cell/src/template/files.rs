@@ -18,12 +18,12 @@ use cell_store::{ControllerStore, reservation::Reservations};
 
 use super::DISK_HEADROOM;
 use crate::{
-    checkpoint::{open_file, verify_artifact},
     disk::{Disk, DiskLease},
     error::{Error, Result},
     fault,
     image::PreparedImage,
     storage::ArtifactCache,
+    supervisor::checkpoint::{open_file, verify_artifact},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);

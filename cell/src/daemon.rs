@@ -64,13 +64,7 @@ pub struct Config {
 
 pub async fn serve(config: Config) -> Result<()> {
     let Config {
-        host:
-            Host {
-                root,
-                mode,
-                drivers,
-                network,
-            },
+        host,
         socket,
         secret_key_file,
         guest_assets,
@@ -78,8 +72,9 @@ pub async fn serve(config: Config) -> Result<()> {
         builder_concurrency,
         registry,
     } = config;
-    let lock = lock_state(&root)?;
-    let root = fs::canonicalize(root)?;
+    let lock = lock_state(&host.root)?;
+    let root = fs::canonicalize(&host.root)?;
+    let mode = host.mode;
     let secret_key = load_secret_key(secret_key_file.as_deref(), &root)?;
     let secret_key_configured = secret_key.is_some();
     check_state(&root)?;
@@ -94,59 +89,41 @@ pub async fn serve(config: Config) -> Result<()> {
         Some(key) => store.check_secret_key(key)?,
         None => true,
     };
-    let workspace_gateway = workspace::gateway::Service::start(
-        root.clone(),
-        mode,
-        workspace::gateway::Endpoint::Local(socket.clone()),
-    );
-    let guest_gateway = guest::gateway::Service::start(
-        root.clone(),
-        mode,
-        guest::gateway::Endpoint::Local(socket.clone()),
-    );
-    let mut worker = Worker::open(WorkerConfig {
-        network,
-        workspace_gateway: Some(workspace_gateway.handle()),
-        guest_gateway: Some(guest_gateway.handle()),
-        private_gateway: Some(PrivateGateway {
-            kind: GatewayKind::ControllerApi,
-            socket: absolute(&socket)?,
-        }),
-        private_networks: store.list_private_networks()?,
-        secret_key: secret_key.clone(),
-        ..WorkerConfig::new(root.clone(), mode, drivers.clone())
-    })?;
-    worker.bind_controller(&store)?;
-    worker.admission_mut().publication_memory_mib = store.publication_memory_mib()?;
+    let drivers = host.drivers.clone();
+    let gateways = Gateways::start(&root, mode, &socket);
+    let worker = open_worker(
+        Host {
+            root: root.clone(),
+            ..host
+        },
+        &gateways,
+        &socket,
+        &store,
+        secret_key.clone(),
+    )?;
     let cluster = Arc::new(Service::new(root.clone(), authority.clone()));
     recovery::check_worker_history(&root)?;
     let cache = ArtifactCache::configure(&root, cache_limit_bytes)?;
-    let mut controllers = Controllers::open(
+    let controllers = Controllers::open(
         &root,
         mode,
         drivers,
         guest_assets.as_deref(),
         builder_concurrency,
         registry,
-    )?;
-    controllers
-        .pruner
-        .recover(&store, &mut controllers.images)?;
+    )?
+    .recover(&store)?;
     let listener = api::bind(&socket).await?;
     cluster.resume(worker.inspect_node()?.id).await?;
     let (controller, receiver) = Channel::create();
     let commits = store.ledger_commits();
     cluster.attach_execution(controller.execution(Arc::clone(&commits)));
-    let workspaces = workspace::Controller::new(
-        tokio::runtime::Handle::current(),
-        Arc::clone(&cluster.attachments),
-    );
     let actor = controllers.into_actor(
         root.clone(),
         store,
         worker,
         secret_key,
-        workspaces,
+        &cluster,
         key_checked,
     );
     let actor = thread::spawn(move || actor.run(receiver));
@@ -168,12 +145,62 @@ pub async fn serve(config: Config) -> Result<()> {
     )
     .await;
     cluster.shutdown().await;
-    workspace_gateway.shutdown().await;
-    guest_gateway.shutdown().await;
+    gateways.shutdown().await;
     drain(&uploads, &socket, actor).await?;
     drop(authority);
     drop(lock);
     result
+}
+
+struct Gateways {
+    workspace: workspace::gateway::Service,
+    guest: guest::gateway::Service,
+}
+
+impl Gateways {
+    fn start(root: &Path, mode: RuntimeMode, socket: &Path) -> Self {
+        Self {
+            workspace: workspace::gateway::Service::start(
+                root.to_owned(),
+                mode,
+                workspace::gateway::Endpoint::Local(socket.to_owned()),
+            ),
+            guest: guest::gateway::Service::start(
+                root.to_owned(),
+                mode,
+                guest::gateway::Endpoint::Local(socket.to_owned()),
+            ),
+        }
+    }
+
+    async fn shutdown(self) {
+        self.workspace.shutdown().await;
+        self.guest.shutdown().await;
+    }
+}
+
+fn open_worker(
+    host: Host,
+    gateways: &Gateways,
+    socket: &Path,
+    store: &ControllerStore,
+    secret_key: Option<Arc<HostKey>>,
+) -> Result<Worker> {
+    let mut worker = Worker::open(WorkerConfig {
+        network: host.network,
+        workspace_gateway: Some(gateways.workspace.handle()),
+        guest_gateway: Some(gateways.guest.handle()),
+        private_gateway: Some(PrivateGateway {
+            kind: GatewayKind::ControllerApi,
+            socket: absolute(socket)?,
+        }),
+        private_networks: store.list_private_networks()?,
+        secret_key,
+        ..WorkerConfig::new(host.root, host.mode, host.drivers)
+    })?;
+    worker.bind_controller(store)?;
+    worker.admission_mut().publication_memory_mib = store.publication_memory_mib()?;
+    Ok(worker)
 }
 
 struct Controllers {
@@ -195,10 +222,10 @@ impl Controllers {
         registry: RegistryOptions,
     ) -> Result<Self> {
         let images = preparation::Controller::open(
-            root.to_owned(),
-            guest_assets,
+            root,
             mode,
             drivers.clone(),
+            guest_assets,
             builder_concurrency,
         )?;
         let management = management::Controller::open(
@@ -209,7 +236,7 @@ impl Controllers {
             Disposal::Release,
         )?;
         let publishers = workload::Publishers::open(root, drivers.executable.clone())?;
-        let volumes = volume::Controller::open(root, drivers, mode)?;
+        let volumes = volume::Controller::open(root, mode, drivers)?;
         let pulls = pull::Controller::open(root, registry)?;
         let pruner = pruning::Controller::open(root)?;
         Ok(Self {
@@ -222,15 +249,24 @@ impl Controllers {
         })
     }
 
+    fn recover(mut self, store: &ControllerStore) -> Result<Self> {
+        self.pruner.recover(store, &mut self.images)?;
+        Ok(self)
+    }
+
     fn into_actor(
         self,
         root: PathBuf,
         store: ControllerStore,
         worker: Worker,
         secret_key: Option<Arc<HostKey>>,
-        workspaces: workspace::Controller,
+        cluster: &Service,
         key_checked: bool,
     ) -> Actor {
+        let workspaces = workspace::Controller::new(
+            tokio::runtime::Handle::current(),
+            Arc::clone(&cluster.attachments),
+        );
         Actor {
             core: Core {
                 root,

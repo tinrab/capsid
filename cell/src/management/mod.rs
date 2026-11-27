@@ -327,16 +327,7 @@ impl Controller {
             ));
         }
 
-        let retained = match instance.spec.runtime {
-            Runtime::Firecracker => self
-                .root
-                .join("instances")
-                .join(instance.id.to_string())
-                .join("private.ext4")
-                .try_exists()?,
-            Runtime::Docker => self.drivers.engine()?.exists(instance.id)?,
-        };
-        if !retained {
+        if !self.retained(instance)? {
             return Err(Error::not_found(
                 "instance has no retained writable filesystem",
             ));
@@ -394,6 +385,18 @@ impl Controller {
         // Poll owns bootstrap from this point; failure or controller loss never
         // discards the reservation or creates a second logical job.
         Ok(attempt)
+    }
+
+    fn retained(&self, instance: &Instance) -> Result<bool> {
+        Ok(match instance.spec.runtime {
+            Runtime::Firecracker => self
+                .root
+                .join("instances")
+                .join(instance.id.to_string())
+                .join("private.ext4")
+                .try_exists()?,
+            Runtime::Docker => self.drivers.engine()?.exists(instance.id)?,
+        })
     }
 
     pub(crate) fn close(&mut self, id: AttemptId, disposal: Disposal) -> Result<()> {

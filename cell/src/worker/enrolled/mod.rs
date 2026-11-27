@@ -156,7 +156,7 @@ impl Enrolled {
             }
         }
 
-        let mut volumes = Volumes::open(&worker.root, worker.drivers.clone(), worker.mode)?;
+        let mut volumes = Volumes::open(&worker.root, worker.mode, worker.drivers.clone())?;
         worker.admission.volumes = volume::controller::reservations(&worker.root, &intents).ok();
         let mut management = management::Coordinator::open(&worker, &intents)?;
         management.poll(&mut worker, &mut intents)?;

@@ -29,12 +29,11 @@ use cell_vmm::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DiskClaimState, ProcessState, Snapshot, SupervisorConfig,
+    DiskClaimState, ProcessState, Snapshot, SupervisorConfig, checkpoint,
     monitor::{self, Monitor},
     startup,
 };
 use crate::{
-    checkpoint,
     disk::{self, Disk, DiskClaims},
     error::{Error, Result},
     fault,
@@ -318,20 +317,10 @@ impl Attempt<'_> {
             Err(error) => return self.status.fail(StartupStage::Application, &error),
         };
         let environment = proxy_environment(self.config, environment)?;
-        if let RuntimeConfig::Docker(settings) = &self.config.runtime {
-            match Engine::connect(&settings.socket) {
-                Ok(engine) => self.engine = Some(engine),
-                Err(error) => return self.status.fail(StartupStage::Preparation, &error),
-            }
-        }
-
-        let mut disk = match claim_disks(self.state, self.config) {
+        let mut disk = match self.claim_resources() {
             Ok(disk) => disk,
             Err(error) => return self.status.fail(StartupStage::Preparation, &error),
         };
-        if disk.is_some() {
-            self.status.snapshot.disk_claims = DiskClaimState::Claimed;
-        }
 
         self.status.write()?;
         let publications = match TcpPorts::bind(self.config.host_ports()) {
@@ -398,6 +387,18 @@ impl Attempt<'_> {
         };
         let result = self.monitor(&root, &mut launched, environment);
         self.shut_down(launched, result)
+    }
+
+    fn claim_resources(&mut self) -> Result<Option<DiskClaims>> {
+        if let RuntimeConfig::Docker(settings) = &self.config.runtime {
+            self.engine = Some(Engine::connect(&settings.socket)?);
+        }
+
+        let disk = claim_disks(self.state, self.config)?;
+        if disk.is_some() {
+            self.status.snapshot.disk_claims = DiskClaimState::Claimed;
+        }
+        Ok(disk)
     }
 
     fn prepare(&self, disk: Option<&mut DiskClaims>) -> Result<()> {

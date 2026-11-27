@@ -1,5 +1,4 @@
 mod capture;
-pub(crate) mod controller;
 pub(crate) mod quota;
 pub(crate) mod restore;
 
@@ -28,9 +27,9 @@ use crate::{
     supervisor::SupervisorConfig,
 };
 
-pub const STORAGE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
+pub(crate) const STORAGE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 
-pub const DISK_HEADROOM: u64 = 20 * 1024 * 1024 * 1024;
+pub(crate) const DISK_HEADROOM: u64 = 20 * 1024 * 1024 * 1024;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 

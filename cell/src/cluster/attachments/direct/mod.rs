@@ -217,6 +217,16 @@ fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Gran
     Ok(grant)
 }
 
+// How long a delegated ticket may wait for its claim, and how long the claimed
+// attachment may run.
+fn windows(operation: &Operation) -> (Duration, Duration) {
+    match operation {
+        Operation::ManagedCopy { .. } => (MANAGED_CLAIM_TTL, cell_protocol::copy::DEADLINE),
+        Operation::Copy { .. } => (CLAIM_TTL, cell_protocol::copy::DEADLINE),
+        _ => (CLAIM_TTL, SESSION_LIFETIME),
+    }
+}
+
 impl Broker {
     pub(crate) fn delegate(
         self: &Arc<Self>,
@@ -263,21 +273,8 @@ impl Broker {
             return Err(Error::busy("remote attachment capacity is unavailable"));
         }
 
-        let managed = matches!(delegation.ticket.operation, Operation::ManagedCopy { .. });
-        let pending = if managed {
-            MANAGED_CLAIM_TTL
-        } else {
-            CLAIM_TTL
-        };
-        let limit = Instant::now()
-            + if matches!(
-                delegation.ticket.operation,
-                Operation::Copy { .. } | Operation::ManagedCopy { .. }
-            ) {
-                cell_protocol::copy::DEADLINE
-            } else {
-                SESSION_LIFETIME
-            };
+        let (pending, lifetime) = windows(&delegation.ticket.operation);
+        let limit = Instant::now() + lifetime;
         let retained = delegation.ticket.clone();
         entries.insert(
             id,
@@ -300,6 +297,11 @@ impl Broker {
             },
         );
         drop(entries);
+        self.spawn_reaper(id);
+        Ok(delegation)
+    }
+
+    fn spawn_reaper(self: &Arc<Self>, id: Uuid) {
         let broker = Arc::downgrade(self);
         let stop = self.stop.clone();
         self.tasks.spawn(async move {
@@ -316,7 +318,6 @@ impl Broker {
                 }
             }
         });
-        Ok(delegation)
     }
 
     // Expires a direct ticket at its deadline; returns whether it is still held.

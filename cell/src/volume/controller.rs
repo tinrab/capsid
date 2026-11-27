@@ -132,7 +132,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub(crate) fn open(root: &Path, drivers: Drivers, mode: RuntimeMode) -> Result<Self> {
+    pub(crate) fn open(root: &Path, mode: RuntimeMode, drivers: Drivers) -> Result<Self> {
         cell_host::private_directory(&root.join("volumes"))?;
         Ok(Self {
             root: root.to_owned(),

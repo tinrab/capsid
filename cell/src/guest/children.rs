@@ -67,24 +67,7 @@ pub(crate) fn execute(
             offset,
         } => {
             let instance = replica_instance(store, parent, name, *replica)?;
-            let target = instance.id.to_string();
-            let purpose = Purpose::Logs {
-                offset: *offset,
-                stream: *stream,
-            };
-            match select(store, root, &target, *attempt, purpose)? {
-                Selection::Complete { result } => logs(result, attempt.unwrap_or(instance.attempt)),
-                Selection::Remote { target } => {
-                    Ok(GuestReply::Attach(Box::new(Attachment::Logs {
-                        target,
-                        offset: *offset,
-                        stream: *stream,
-                    })))
-                }
-                Selection::Local { attempt, .. } => {
-                    logs(local(root, attempt, *offset, *stream)?, attempt)
-                }
-            }
+            child_logs(root, store, &instance, *attempt, *offset, *stream)
         }
         ChildOperation::Exec {
             name,
@@ -94,36 +77,7 @@ pub(crate) fn execute(
             argv,
         } => {
             let instance = replica_instance(store, parent, name, *replica)?;
-            let expected = attempt.unwrap_or(instance.attempt);
-            let target = instance.id.to_string();
-            let selection = select(store, root, &target, Some(expected), Purpose::Command)?;
-            if !matches!(
-                selection,
-                Selection::Remote { .. }
-                    | Selection::Local {
-                        channel: Some(_),
-                        running: true,
-                        ..
-                    }
-            ) {
-                return Err(Error::conflict("child replica is not running"));
-            }
-
-            let request_id = request.to_string();
-            let action = match argv {
-                Some(argv) => GuestAction::Exec {
-                    argv: argv.clone(),
-                    overrides: ExecOverrides::default(),
-                },
-                None => GuestAction::ExecStatus {
-                    exec_id: request_id.clone(),
-                },
-            };
-            Ok(GuestReply::Attach(Box::new(Attachment::Exec {
-                selection: Box::new(selection),
-                request_id,
-                action,
-            })))
+            child_exec(root, store, &instance, *attempt, *request, argv.as_deref())
         }
         ChildOperation::Remove { request, name } => {
             let workload = store.find_child(parent.id, name)?;
@@ -131,6 +85,67 @@ pub(crate) fn execute(
             describe(root, store, name, workload)
         }
     }
+}
+
+fn child_logs(
+    root: &Path,
+    store: &ControllerStore,
+    instance: &Instance,
+    attempt: Option<AttemptId>,
+    offset: u64,
+    stream: LogStream,
+) -> Result<GuestReply, Error> {
+    let target = instance.id.to_string();
+    let purpose = Purpose::Logs { offset, stream };
+    match select(store, root, &target, attempt, purpose)? {
+        Selection::Complete { result } => logs(result, attempt.unwrap_or(instance.attempt)),
+        Selection::Remote { target } => Ok(GuestReply::Attach(Box::new(Attachment::Logs {
+            target,
+            offset,
+            stream,
+        }))),
+        Selection::Local { attempt, .. } => logs(local(root, attempt, offset, stream)?, attempt),
+    }
+}
+
+fn child_exec(
+    root: &Path,
+    store: &ControllerStore,
+    instance: &Instance,
+    attempt: Option<AttemptId>,
+    request: RequestId,
+    argv: Option<&[String]>,
+) -> Result<GuestReply, Error> {
+    let expected = attempt.unwrap_or(instance.attempt);
+    let target = instance.id.to_string();
+    let selection = select(store, root, &target, Some(expected), Purpose::Command)?;
+    if !matches!(
+        selection,
+        Selection::Remote { .. }
+            | Selection::Local {
+                channel: Some(_),
+                running: true,
+                ..
+            }
+    ) {
+        return Err(Error::conflict("child replica is not running"));
+    }
+
+    let request_id = request.to_string();
+    let action = match argv {
+        Some(argv) => GuestAction::Exec {
+            argv: argv.to_vec(),
+            overrides: ExecOverrides::default(),
+        },
+        None => GuestAction::ExecStatus {
+            exec_id: request_id.clone(),
+        },
+    };
+    Ok(GuestReply::Attach(Box::new(Attachment::Exec {
+        selection: Box::new(selection),
+        request_id,
+        action,
+    })))
 }
 
 pub(crate) async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<GuestReply> {

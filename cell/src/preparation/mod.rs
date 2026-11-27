@@ -203,17 +203,17 @@ impl Controller {
     }
 
     pub fn open(
-        root: PathBuf,
-        assets: Option<&Path>,
+        root: &Path,
         mode: RuntimeMode,
         drivers: Drivers,
+        assets: Option<&Path>,
         concurrency: BuilderConcurrency,
     ) -> Result<Self> {
         cell_host::private_directory(&root.preparations())?;
         cell_host::private_directory(&root.conversions())?;
-        let catalog = ImageCatalog::open(&root)?;
+        let catalog = ImageCatalog::open(root)?;
         Ok(Self {
-            root,
+            root: root.to_owned(),
             catalog,
             assets: assets.map(Assets::load).transpose()?,
             drivers,
@@ -929,10 +929,10 @@ mod tests {
         fs::write(root.artifact(&archive), b"opaque archive")?;
         let drivers = crate::testing::drivers;
         let mut store = Controller::open(
-            root.clone(),
-            Some(&path),
+            &root,
             RuntimeMode::DiagnosticUnjailed,
             drivers(),
+            Some(&path),
             BuilderConcurrency::default(),
         )?;
         let request = ImportRequest {
@@ -953,10 +953,10 @@ mod tests {
         assert_eq!(store.list()?.len(), 2);
         drop(store);
         let mut reopened = Controller::open(
-            root,
-            Some(&path),
+            &root,
             RuntimeMode::DiagnosticUnjailed,
             drivers(),
+            Some(&path),
             BuilderConcurrency::default(),
         )?;
         let retry = reopened.import(request.clone())?;

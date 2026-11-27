@@ -264,18 +264,7 @@ impl ControllerStore {
     ) -> Result<(), StoreError> {
         let id = observation.instance.id;
         check_sequences(observation)?;
-        let channel =
-            channel(&self.connection, node)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-        if channel
-            .accepted
-            .as_ref()
-            .is_none_or(|r| observation.command_sequence > r.sequence)
-        {
-            return Err(StoreError::conflict(
-                "worker observation precedes durable command acceptance",
-            ));
-        }
-
+        check_accepted(&self.connection, node, observation)?;
         let current = find_instance(&self.connection, id)?;
         if current.worker != Some(node) {
             return Err(StoreError::conflict(
@@ -635,6 +624,24 @@ fn without_log_tails(observation: &Observation) -> Observation {
         }
     }
     retained
+}
+
+fn check_accepted(
+    connection: &Connection,
+    node: NodeId,
+    observation: &Observation,
+) -> Result<(), StoreError> {
+    let channel = channel(connection, node)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    if channel
+        .accepted
+        .as_ref()
+        .is_none_or(|r| observation.command_sequence > r.sequence)
+    {
+        return Err(StoreError::conflict(
+            "worker observation precedes durable command acceptance",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -321,32 +321,8 @@ impl ControllerStore {
         }
 
         let existing = leases(&tx, None)?;
-        for lease in &existing {
-            if lease.intent.instance == parent.id
-                && lease.intent.request == request.request
-                && lease.action != request.action
-            {
-                return Err(StoreError::conflict(
-                    "copy request ID was already bound to different contents or destination",
-                ));
-            }
-            if lease.intent.instance == parent.id && !lease.state.terminated() {
-                return if lease.intent.request == request.request
-                    && lease.action == request.action
-                    && lease.intent.desired == Desired::Open
-                    && !request.now.reached(lease.intent.expires_ms)
-                {
-                    Ok(lease.clone())
-                } else {
-                    Err(StoreError::busy(
-                        "instance has an active management operation",
-                    ))
-                };
-            }
-        }
-
-        if existing.iter().filter(|lease| lease.node == node).count() >= protocol::MAX_JOBS {
-            return Err(StoreError::busy("worker management capacity is full"));
+        if let Some(lease) = existing_lease(&existing, &parent, node, request)? {
+            return Ok(lease);
         }
 
         let intent = Intent {
@@ -464,6 +440,44 @@ impl ControllerStore {
             .filter_map(|lease| lease.intent.runtime_image)
             .collect())
     }
+}
+
+// Returns the open lease this request already holds; refuses a conflicting or
+// concurrent operation on the instance, or a worker at capacity.
+fn existing_lease(
+    existing: &[ManagementLease],
+    parent: &Instance,
+    node: NodeId,
+    request: &protocol::Request,
+) -> Result<Option<ManagementLease>, StoreError> {
+    for lease in existing {
+        if lease.intent.instance == parent.id
+            && lease.intent.request == request.request
+            && lease.action != request.action
+        {
+            return Err(StoreError::conflict(
+                "copy request ID was already bound to different contents or destination",
+            ));
+        }
+        if lease.intent.instance == parent.id && !lease.state.terminated() {
+            return if lease.intent.request == request.request
+                && lease.action == request.action
+                && lease.intent.desired == Desired::Open
+                && !request.now.reached(lease.intent.expires_ms)
+            {
+                Ok(Some(lease.clone()))
+            } else {
+                Err(StoreError::busy(
+                    "instance has an active management operation",
+                ))
+            };
+        }
+    }
+
+    if existing.iter().filter(|lease| lease.node == node).count() >= protocol::MAX_JOBS {
+        return Err(StoreError::busy("worker management capacity is full"));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

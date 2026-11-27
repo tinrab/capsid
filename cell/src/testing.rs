@@ -92,10 +92,10 @@ pub(crate) fn worker(state: &Path) -> crate::error::Result<Worker> {
 pub(crate) fn core(state: &Path) -> crate::error::Result<Core> {
     let worker = worker(state)?;
     let images = preparation::Controller::open(
-        state.to_owned(),
-        None,
+        state,
         RuntimeMode::DiagnosticUnjailed,
         drivers(),
+        None,
         BuilderConcurrency::default(),
     )?;
     let management = management::Controller::open(
