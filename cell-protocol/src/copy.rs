@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, ContentDigest, Error, RequestId, Result, encoding};
+use crate::{AttemptId, ContentDigest, Error, RequestId, Result, encoding, path::is_absolute};
 
 pub const MAX_ACTIVE: usize = 2;
 
@@ -53,9 +53,7 @@ impl Action {
 
     pub fn validate(&self) -> Result<()> {
         let path = self.path();
-        if !crate::path::is_absolute(path)
-            || path.split(|byte| *byte == b'/').any(|part| part == b"..")
-        {
+        if !is_absolute(path) || path.split(|byte| *byte == b'/').any(|part| part == b"..") {
             return Err(Error::Invalid(
                 "copy requires an absolute guest path without parent traversal",
             ));

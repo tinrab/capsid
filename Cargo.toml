@@ -134,4 +134,4 @@ expect_used = "warn"
 
 [workspace.metadata.no-slop.rules]
 no-dense-statement-runs = "off"
-no-inline-crate-paths = "off"
+no-inline-crate-paths = "error"

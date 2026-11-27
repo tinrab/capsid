@@ -4,7 +4,10 @@ mod reference;
 pub use models::{ErrorInfo, ErrorResponse, TagList};
 pub use reference::{Reference, Registry, RepositoryName, Selector, Tag};
 
-use crate::ValidationError;
+use crate::{
+    ValidationError,
+    validation::{identifier, invalid, missing},
+};
 
 pub const SPEC_VERSION: &str = "1.1.1";
 
@@ -22,12 +25,12 @@ crate::string_enum! {
 }
 
 fn code_valid(value: &str) -> Result<(), ValidationError> {
-    crate::validation::identifier(value)?;
+    identifier(value)?;
     if !value
         .bytes()
         .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
     {
-        return Err(crate::validation::invalid(
+        return Err(invalid(
             "registry error codes require uppercase letters or underscores",
         ));
     }
@@ -51,10 +54,7 @@ fn validate_tag_list(value: &TagList) -> Result<(), ValidationError> {
 
 fn validate_error_response(value: &ErrorResponse) -> Result<(), ValidationError> {
     if value.errors.is_empty() {
-        return Err(
-            crate::validation::missing("registry error response must contain an error")
-                .at("errors"),
-        );
+        return Err(missing("registry error response must contain an error").at("errors"));
     }
     Ok(())
 }

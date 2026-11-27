@@ -114,7 +114,7 @@ The rules include:
 - paths never climb with `super::super::`; name the item from `crate::`;
 - `io::Error::other` and `io::Error::new` never take a written message (a literal or `format!`) outside tests and examples; return the crate's typed error, wrapped in `io::Error::new` where a trait requires `io::Result`;
 - literal durations such as `Duration::from_secs(5)` are named constants, not written in function bodies, outside tests;
-- function bodies name items through imports rather than `crate::a::b` paths (`no-inline-crate-paths`, off until its findings are fixed).
+- function bodies name items through imports rather than `crate::a::b` paths (`no-inline-crate-paths`).
 
 Exceptions take the form `// no-slop-allow: <rule> -- <reason>` on the line before the target.
 

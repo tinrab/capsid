@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, num::NonZeroU16, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::{Error, Result, path::is_absolute};
 
 const MAX_HTTP_PATH_BYTES: usize = 2048;
 
@@ -247,7 +247,7 @@ impl ExecOverrides {
 }
 
 fn validate_path(path: &str) -> Result<()> {
-    if !crate::path::is_absolute(path.as_bytes()) {
+    if !is_absolute(path.as_bytes()) {
         return Err(Error::Invalid(
             "process paths must be absolute guest paths of at most 4096 bytes",
         ));

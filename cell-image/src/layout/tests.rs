@@ -173,7 +173,7 @@ fn test_unsupported_entry_types_fail_before_materialization() -> Result {
 #[test]
 fn test_extension_size_is_bounded_before_reading_its_payload() -> Result {
     for kind in *b"xgLK" {
-        let bytes = layer(&[], kind, crate::archive::MAX_HEADER_BYTES + 1)?;
+        let bytes = layer(&[], kind, archive::MAX_HEADER_BYTES + 1)?;
         let error = verify(&bytes)
             .err()
             .ok_or("oversized extension was accepted")?;

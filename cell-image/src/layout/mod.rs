@@ -17,9 +17,10 @@ use flate2::read::MultiGzDecoder;
 use serde::de::DeserializeOwned;
 
 use crate::{
-    Error, ImageLimits, MAX_DOCUMENT_BYTES, Result,
+    Error, ImageLimits, MAX_DOCUMENT_BYTES, Result, archive,
     defaults::image_defaults,
     error::{input_error, invalid},
+    metadata,
     selection::{self, Documents, LayerEncoding},
 };
 
@@ -216,8 +217,8 @@ fn verify_layer(
     let available = limits.expanded_bytes.saturating_sub(budget.expanded);
     let mut source = HashingReader::new(source.take(available.saturating_add(1)));
     let mut declared = 0u64;
-    crate::archive::visit(&mut source, |entry, _body| {
-        crate::metadata::validate(entry)?;
+    archive::visit(&mut source, |entry, _body| {
+        metadata::validate(entry)?;
         budget.files += 1;
         declared = declared
             .checked_add(entry.size)

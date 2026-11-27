@@ -1,4 +1,4 @@
-use std::{error::Error, future::Future, io};
+use std::{error, future::Future, io};
 
 use openraft::{
     SnapshotMeta, Vote,
@@ -11,7 +11,7 @@ use openraft::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{BasicNode, NodeId, Raft, TypeConfig};
+use crate::{BasicNode, Error, NodeId, Raft, TypeConfig};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,12 +118,12 @@ impl<T: Transport> RaftNetworkFactory<TypeConfig> for Network<T> {
     }
 }
 
-fn unexpected<E: Error>() -> RPCError<NodeId, BasicNode, E> {
-    RPCError::Unreachable(Unreachable::new(&crate::Error::MismatchedResponse))
+fn unexpected<E: error::Error>() -> RPCError<NodeId, BasicNode, E> {
+    RPCError::Unreachable(Unreachable::new(&Error::MismatchedResponse))
 }
 
 impl<T: Transport> Connection<T> {
-    async fn send<E: Error>(
+    async fn send<E: error::Error>(
         &self,
         request: Request,
     ) -> Result<Response, RPCError<NodeId, BasicNode, E>> {

@@ -35,9 +35,13 @@ use crate::{
         transport::{self, Route},
     },
     error::{Error, Result},
+    management::transfer,
     supervisor::{Snapshot, SupervisorConfig},
     worker::ManagementHandle,
-    workspace::{data::NODE_LIMIT, storage},
+    workspace::{
+        data::{self, NODE_LIMIT},
+        storage,
+    },
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -315,9 +319,7 @@ impl Running<'_> {
                 }
 
                 let channel = storage::endpoint(self.root, self.instance)?;
-                Ok(Prepared::WorkspaceData(crate::workspace::data::admit(
-                    &channel, grant,
-                )?))
+                Ok(Prepared::WorkspaceData(data::admit(&channel, grant)?))
             }
             Operation::WorkspaceStorage { request } => {
                 if request.storage_attempt != attempt {
@@ -542,8 +544,7 @@ where
     // while the bounded helper is starting.
     write_frame(&mut channel, &copy::Response::Ready).await?;
     let (mut channel, result) = tokio::task::spawn_blocking(move || {
-        let result =
-            crate::management::transfer::run(&mut channel, staging, request, &owner, cancel);
+        let result = transfer::run(&mut channel, staging, request, &owner, cancel);
         (channel, result)
     })
     .await?;

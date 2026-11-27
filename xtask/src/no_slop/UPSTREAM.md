@@ -30,8 +30,7 @@ Policy in the root `Cargo.toml`:
 
 - `no-dense-statement-runs` is `off`.
   It found 974 runs and has no fix, so satisfying it would mean blank lines chosen by a script.
-- `no-inline-crate-paths` is `off` until its findings are fixed.
-  On 2026-11-27 it found 58, 49 of them in `cell`.
+- `no-inline-crate-paths` is `error`.
 
 `no-source-in-error-display` is on: an error's message leaves out its source, and every boundary that turns an error into text, such as the API response body, the CLI, diagnostics, persisted reasons, and guest reports, formats it with `cell_protocol::ErrorReport::report`, which joins the source chain as `a: b: c`.
 

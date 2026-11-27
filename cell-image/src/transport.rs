@@ -13,7 +13,7 @@ use rustix::{
 };
 
 use crate::{
-    Error, ImageLimits,
+    Error, ImageLimits, archive,
     error::{input_error, invalid},
 };
 
@@ -142,7 +142,7 @@ pub fn unpack_transport(
     let maximum = limits.source_bytes.saturating_add(1);
     let mut source = source.take(maximum);
     let (mut total, mut files) = (0u64, 0u64);
-    crate::archive::visit(&mut source, |entry, body| {
+    archive::visit(&mut source, |entry, body| {
         files += 1;
         if files > limits.files {
             return Err(Error::Limit("the transport entry limit"));

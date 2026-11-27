@@ -25,6 +25,7 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
+    image,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
 };
 
@@ -300,7 +301,7 @@ fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
 async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<()> {
     let id = &image.id;
     let manifest = &image.manifest;
-    let objects = crate::image::transfer_objects(id, manifest)?;
+    let objects = image::transfer_objects(id, manifest)?;
     let cache = ArtifactCache::open(root);
     let transfer = TransferId::new();
     // The agent uses a multi-thread executor. Keep blocking work inside this
@@ -321,14 +322,15 @@ async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<(
         let cached = tokio::task::block_in_place(|| -> Result<bool> {
             Ok(existing.is_file()
                 && existing.metadata()?.len() == object.bytes
-                && crate::image::file_digest(&existing)? == object.digest)
+                && image::file_digest(&existing)? == object.digest)
         })?;
         if cached {
             continue;
         }
 
-        let mut staging =
-            tokio::task::block_in_place(|| tempfile::NamedTempFile::new_in(writer.staging()?))?;
+        let mut staging = tokio::task::block_in_place(|| -> Result<_> {
+            Ok(tempfile::NamedTempFile::new_in(writer.staging()?)?)
+        })?;
         let mut offset = 0;
         while offset < object.bytes {
             let member = load_membership(root, Role::Worker)?;
@@ -365,7 +367,7 @@ async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<(
         })?;
     }
     tokio::task::block_in_place(|| -> Result<()> {
-        crate::image::import_manifest(root, id, manifest, &writer)?;
+        image::import_manifest(root, id, manifest, &writer)?;
         writer.finish()?;
         cache.lock()?.consume(transfer)?;
         Ok(())
@@ -412,11 +414,11 @@ mod tests {
             std::fs::create_dir_all(root.path().images())?;
             let temporary = tempfile::NamedTempFile::new_in(root.path())?;
             temporary.as_file().set_len(16 * 1024 * 1024)?;
-            let digest = crate::image::file_digest(temporary.path())?;
+            let digest = image::file_digest(temporary.path())?;
             let artifact = root.path().artifact(&digest);
             std::fs::rename(temporary.path(), &artifact)?;
             let manifest =
-                crate::image::test_manifest(digest.hex(), &digest, 16 * 1024 * 1024, "/bin/true");
+                image::test_manifest(digest.hex(), &digest, 16 * 1024 * 1024, "/bin/true");
             let id = ContentDigest::of(&manifest);
             let directory = root.path().image(&id);
             std::fs::create_dir(&directory)?;
