@@ -15,6 +15,7 @@ use crate::{
     error::{Error, Result},
     host,
     node::{Capability, Ingress, Report},
+    store::controller::failure::WorkerPresence,
     versions,
 };
 
@@ -100,6 +101,16 @@ pub struct Node {
     pub observation_age_ms: Option<u64>,
 
     pub report: Option<Report>,
+}
+
+impl Node {
+    pub(crate) fn worker_presence(&self) -> Option<WorkerPresence> {
+        (self.role == Role::Worker).then(|| WorkerPresence {
+            node: self.id,
+            online: self.availability == Availability::Online,
+            reported: self.report.is_some(),
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -387,43 +398,9 @@ impl Registry<'_> {
             ));
         }
 
-        let cap = &request.report.capacity;
-        if request
+        request
             .report
-            .peer_network
-            .is_some_and(|reservation| !reservation.fits(cap.memory_total_mib))
-            || request.report.peer_network.is_none()
-                && (self.identity.info.libp2p.is_some()
-                    || matches!(request.report.ingress, Some(Ingress::Libp2p { .. })))
-        {
-            return Err(Error::invalid(
-                "invalid or missing peer networking memory reservation",
-            ));
-        }
-
-        if let Some(scheduling) = &request.report.scheduling {
-            if scheduling.overhead_mib < 128
-                || scheduling.overhead_mib > cap.memory_total_mib
-                || scheduling.public_egress_mib > cap.memory_total_mib
-            {
-                return Err(Error::invalid("invalid worker scheduling budget"));
-            }
-        }
-
-        if request.report.operating_system != "linux"
-            || request.report.architecture != "x86_64"
-            || request.report.runtimes.is_empty()
-            || cap.logical_cpus == 0
-            || cap.logical_cpus > 4096
-            || cap.memory_total_mib == 0
-            || cap.memory_available_mib > cap.memory_total_mib
-            || cap.storage_total_bytes == 0
-            || cap.storage_available_bytes > cap.storage_total_bytes
-        {
-            return Err(Error::invalid(
-                "invalid or unsupported worker capacity report",
-            ));
-        }
+            .validate(self.identity.info.libp2p.is_some())?;
 
         let Phase::Connected { last } = &stored.phase else {
             return Err(Error::conflict("worker incarnation was closed"));

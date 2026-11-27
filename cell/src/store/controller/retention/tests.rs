@@ -14,7 +14,7 @@ fn test_collection_batches_rotate_between_owners_with_large_histories() -> Resul
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     for name in ["one", "two"] {
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":name, "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
+            "name":name, "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/false"], "environment":{},
             "resources":cell_model::Resources::default()
         }))?;
         let instance = store
@@ -52,7 +52,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
+        "name":"history", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/false"], "environment":{},
         "resources":cell_model::Resources::default(), "restart":"on_failure"
     }))?;
     let creation = store.create_instance(NewInstance::new(RequestId::new(), spec))?;

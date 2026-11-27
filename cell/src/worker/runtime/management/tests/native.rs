@@ -12,6 +12,8 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_model::cluster::{Role, WorkerSession};
+use cell_model::RuntimeMode;
+use cell_protocol::ContentDigest;
 
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Worker, WorkerJournal, host,
@@ -22,7 +24,7 @@ use crate::{
     host::StateLayout,
     image::PreparedImage,
     node::Capability,
-    runtime::{Channel, Firecracker, RuntimeMode},
+    runtime::{Channel, Firecracker},
     store::{ControllerStore, NewInstance, StoreError},
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     testing::Result,
@@ -141,22 +143,22 @@ fn sync(
     Err("command/observation synchronization did not converge".into())
 }
 
-fn install(root: &Path, prepared: &PreparedImage) -> Result<String> {
+fn install(root: &Path, prepared: &PreparedImage) -> Result<ContentDigest> {
     let manifest = prepared.transfer_manifest()?;
-    let id = image::content_id(&manifest);
-    let directory = root.join("images").join(&id);
+    let id = ContentDigest::of(&manifest);
+    let directory = image::directory(root, &id);
     fs::create_dir_all(&directory)?;
     for artifact in [&prepared.kernel, &prepared.runtime, &prepared.application] {
-        let target = directory.join(artifact.sha256());
+        let target = directory.join(artifact.digest.hex());
         if !target.exists() {
-            link_or_copy(artifact.path(), &target)?;
+            link_or_copy(&artifact.path, &target)?;
         }
     }
-    fs::write(directory.join("prepared.json"), manifest)?;
+    fs::write(image::manifest_path(root, &id), manifest)?;
     Ok(id)
 }
 
-fn variant(root: &Path, original: &PreparedImage, assets: &Path) -> Result<String> {
+fn variant(root: &Path, original: &PreparedImage, assets: &Path) -> Result<ContentDigest> {
     let bundle: serde_json::Value = host::read_json(assets)?;
     let mut manifest: serde_json::Value = serde_json::from_slice(&original.transfer_manifest()?)?;
     let directory = root.join("variant-input");
@@ -167,14 +169,18 @@ fn variant(root: &Path, original: &PreparedImage, assets: &Path) -> Result<Strin
             .as_str()
             .ok_or("missing packaged asset path")?;
         let source = assets.parent().ok_or("no assets directory")?.join(name);
-        let digest = asset["sha256"].as_str().ok_or("missing asset digest")?;
-        link_or_copy(&source, &directory.join(digest))?;
-        manifest[field] =
-            serde_json::json!({"path":digest,"sha256":digest,"size_bytes":asset["size_bytes"]});
+        let digest: ContentDigest = asset["digest"]
+            .as_str()
+            .ok_or("missing asset digest")?
+            .parse()?;
+        link_or_copy(&source, &directory.join(digest.hex()))?;
+        manifest[field] = serde_json::json!({
+            "path":digest.hex(), "digest":digest, "size_bytes":asset["size_bytes"]
+        });
     }
     link_or_copy(
-        original.application.path(),
-        &directory.join(original.application.sha256()),
+        &original.application.path,
+        &directory.join(original.application.digest.hex()),
     )?;
     fs::write(
         directory.join("prepared.json"),
@@ -201,7 +207,7 @@ fn begin(
     journal: &mut WorkerJournal,
     delivery: &mut Delivery,
     runtime: &Runtime,
-    image: &str,
+    image: &ContentDigest,
     action: cell_protocol::copy::Action,
 ) -> Result<Intent> {
     let parent = source.find_instance("managed")?;
@@ -214,7 +220,7 @@ fn begin(
         expected_attempt: parent.attempt,
         request: RequestId::new(),
         action,
-        runtime_image: Some(image.into()),
+        runtime_image: Some(image.clone()),
         temporary_bytes: cell_files::MAX_BYTES + 160 * 1024 * 1024,
         now_ms: UnixMillis::now(),
     };

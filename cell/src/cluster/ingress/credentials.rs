@@ -7,6 +7,7 @@ use std::{
 
 use cell_model::{
     AttemptId, Category, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
+    publication::PublicationTarget,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +17,6 @@ use crate::{
     host::{self, IgnoreNotFound},
     node::Ingress,
     versions,
-    workload::PublicationTarget,
 };
 
 pub(crate) const TTL: i64 = 300;

@@ -1,17 +1,19 @@
-use cell_model::{DesiredState, ObservedState, RequestId, WorkloadId, time::BootTime};
+use cell_model::{
+    DesiredState, ObservedState, RequestId, WorkloadId,
+    autoscale::{
+        Control, Decision, Mode, Source,
+        queue::{Authority, Mutation, Observation, Operation, Phase, Report, Retirement, State},
+    },
+    publication::PublicationTarget,
+    time::BootTime,
+    workload::{Lifecycle, MAX_REPLICAS, Workload},
+};
 use rusqlite::{Connection, Transaction, params};
 
 use super::{
     ControllerStore, StoreError, autoscale, find_instance,
     receipts::{self, RequestKind},
     records, workloads,
-};
-use crate::{
-    autoscale::{
-        Control, Decision, Mode, Source,
-        queue::{Authority, Mutation, Observation, Operation, Phase, Report, Retirement, State},
-    },
-    workload::{Lifecycle, MAX_REPLICAS, PublicationTarget, Workload},
 };
 
 const PUT: &str = "
@@ -87,7 +89,7 @@ fn current_target(
 ) -> Result<bool, StoreError> {
     if !workload.replicas.iter().any(|replica| {
         replica.state
-            == crate::workload::State::Bound {
+            == cell_model::workload::State::Bound {
                 instance: target.instance,
             }
             && replica.revision == target.revision

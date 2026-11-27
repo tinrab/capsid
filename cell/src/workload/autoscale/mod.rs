@@ -6,17 +6,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{DesiredState, ObservedState, time::BootTime};
+use cell_model::{
+    DesiredState, ObservedState,
+    autoscale::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window},
+    publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
+    time::BootTime,
+    workload::{State, Workload},
+};
 use cell_protocol::ErrorReport;
 
-use super::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window};
 use crate::{
     controller::Context,
     diagnostic,
     error::{Error, Result},
     publication, reason,
     store::ControllerStore,
-    workload::{PublicationTarget, State, Workload},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -234,7 +238,7 @@ fn evaluate(
                 .collected_at
                 .ms
                 .saturating_sub(old.collected_at.ms)
-                > publication::SAMPLE_MAX_AGE_MS
+                > SAMPLE_MAX_AGE_MS
     });
     if changed_owner {
         control.window = None;

@@ -1,23 +1,23 @@
 use std::{path::Path, slice};
 
 use cell_model::{
-    Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
-    time::{BootTime, UnixMillis},
-    Name,
-};
-
-use crate::{
+    Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, RequestId,
     autoscale::{
         Action, ExecutionLifecycle, Mutation,
-        controller::Controller,
         queue::{
             Activity, Authority, Mutation as QueueMutation, Operation, Phase, Report, Retirement,
         },
     },
+    publication::PublicationTarget,
+    time::{BootTime, UnixMillis},
+    workload::{Spec, State},
+};
+
+use crate::{
     host::StateLayout,
     store::{ControllerStore, NewInstance},
     testing::Result,
-    workload::{PublicationTarget, Spec, State},
+    workload::{autoscale::Controller, controller::queue_lifecycle},
 };
 
 fn time(millis: u64) -> BootTime {
@@ -90,7 +90,7 @@ fn submit(store: &mut ControllerStore, value: &Report, millis: u64) -> Result {
 
 fn lifecycle(store: &ControllerStore) -> Result<ExecutionLifecycle> {
     let workload = store.find_workload("workers")?;
-    Ok(ExecutionLifecycle::observe(
+    Ok(queue_lifecycle(
         &store.get_autoscale(workload.id)?.ok_or("missing policy")?,
         &store.autoscale_queue(workload.id)?,
         &workload,

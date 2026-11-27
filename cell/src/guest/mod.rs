@@ -3,7 +3,10 @@ pub(crate) mod gateway;
 
 use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
-use cell_model::{AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId, time::UnixMillis};
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId, time::UnixMillis,
+    workload::Spec,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -14,7 +17,6 @@ use crate::{
     ledger::{Commits, LedgerOperation, LedgerReply},
     logs::LogStream,
     store::ControllerStore,
-    workload::Spec,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

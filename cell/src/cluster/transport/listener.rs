@@ -105,7 +105,8 @@ impl Listener {
         };
         let leadership = registry.leadership();
         let artifacts = {
-            let (root, connections) = (root.as_ref().clone(), leadership.connections());
+            let root = root.as_ref().clone();
+            let connections = Arc::new(controllers::ControllerConnections::new(&root));
             ServiceTask::spawn("controller artifact replication", move |_| async move {
                 artifacts::run(root, connections).await;
                 Ok(())

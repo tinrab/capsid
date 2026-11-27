@@ -7,7 +7,8 @@ use tokio::sync::OwnedSemaphorePermit;
 use super::{Client, Selection};
 use crate::{
     api::ApiState,
-    cluster::attachments::{self as transport, Operation},
+    attachment::Operation,
+    cluster::attachments as transport,
     error::{Error, Result},
     host,
     net::Stream,

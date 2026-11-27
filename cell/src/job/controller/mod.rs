@@ -1,9 +1,14 @@
 use std::collections::BTreeMap;
 
-use cell_model::{AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage, time::BootTime};
+use cell_model::{
+    AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage, time::BootTime,
+};
 use cell_protocol::ErrorReport;
 use cell_model::failure::{Retirement, Uncertainty};
-use cell_model::job::{Outcome, RetryPlan, Run, Settings, State};
+use cell_model::{
+    job::{Outcome, RetryPlan, Run, Settings, State},
+    workload::{Lifecycle, State as WorkloadState, Workload},
+};
 
 use crate::{
     cluster,
@@ -11,7 +16,6 @@ use crate::{
     error::{Error, Result},
     fault, management, reason,
     store::{ControllerStore, StoreError},
-    workload::{Lifecycle, State as WorkloadState, Workload},
 };
 
 struct Step<'a> {

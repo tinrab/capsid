@@ -1,7 +1,7 @@
-use cell_model::NamedCreation;
+use cell_model::{NamedCreation, workload::Spec};
 
 use super::*;
-use crate::{host::StateLayout, store::NewInstance, testing::Result, workload::Spec};
+use crate::{host::StateLayout, store::NewInstance, testing::Result};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(
@@ -43,7 +43,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     let selected = store.request_revision_source(revision.id)?;
     assert_eq!(selected.request_id, source.request_id);
     assert_eq!(selected.state, pin);
-    assert!(store.list_workload_images()?.contains(&"a".repeat(64)));
+    assert!(store.list_workload_images()?.contains(&crate::testing::image_id('a')));
     assert_eq!(store.deploy_workload(receipt, definition()?)?, workload);
     store.observe_revision_source(&selected, AcquisitionState::Queued)?;
     assert_eq!(store.find_revision_source(revision.id)?, selected);

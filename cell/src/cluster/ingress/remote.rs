@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cell_model::{NodeId, WorkloadId};
+use cell_model::{NodeId, WorkloadId, publication::PublicationTarget};
 use cell_protocol::forwarding;
 
 use super::{
@@ -15,7 +15,6 @@ use crate::{
     error::{Error, Result},
     host,
     net::Attachment,
-    workload::PublicationTarget,
 };
 
 // A route to a published port on another worker, carried over the cluster's

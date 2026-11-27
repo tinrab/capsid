@@ -4,6 +4,7 @@ use std::{
     io,
     os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
     time::Duration,
 };
@@ -22,9 +23,10 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use cell_model::cluster::WorkerSession;
 use cell_model::api::route;
+use cell_model::RuntimeMode;
 
 use super::data::Source;
-use crate::{diagnostic, host, runtime::RuntimeMode};
+use crate::{diagnostic, host, net::Attachment};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -47,10 +49,15 @@ impl Handle {
     }
 }
 
+pub(crate) type Connection = Pin<Box<dyn Future<Output = io::Result<Attachment>> + Send>>;
+
+// Opens a workspace data stream through the cluster for a worker's session.
+pub(crate) type Connector = Arc<dyn Fn(WorkerSession, Source) -> Connection + Send + Sync>;
+
 #[derive(Clone)]
 pub(crate) enum Endpoint {
     Local(PathBuf),
-    Worker,
+    Worker(Connector),
 }
 
 pub(crate) struct Service {
@@ -326,14 +333,14 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
                 )
                 .await?
             }
-            Endpoint::Worker => {
+            Endpoint::Worker(connect) => {
                 let session = (*context.session.borrow()).ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::NotConnected,
                         "workspace source worker is disconnected",
                     )
                 })?;
-                crate::cluster::workspaces::connect(&context.root, session, source).await?
+                connect(session, source).await?
             }
         };
         let mut response = Vec::new();

@@ -7,11 +7,12 @@ use cell_model::{
 use rustix::fs::MetadataExt;
 
 use crate::{
-    cluster::{self, egress_authority::MEMORY_MIB},
+    cluster,
     error::{Error, Result},
     fault,
     host::StateLayout,
     netns::protection,
+    node::EGRESS_AUTHORITY_MEMORY_MIB,
     pull::ACQUISITION_RESERVATION,
     restart,
     worker::{
@@ -33,7 +34,11 @@ impl Worker {
                     memory_mib: self
                         .peer_network
                         .map_or(0, |reservation| reservation.memory_mib)
-                        + if self.egress_authority { MEMORY_MIB } else { 0 },
+                        + if self.egress_authority {
+                            EGRESS_AUTHORITY_MEMORY_MIB
+                        } else {
+                            0
+                        },
                     disk_bytes: 0,
                 },
         )

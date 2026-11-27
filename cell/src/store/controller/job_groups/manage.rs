@@ -1,6 +1,9 @@
 use cell_model::{JobGroupId, OperationKind, RequestId};
 use rusqlite::Connection;
-use cell_model::job::{Outcome, Run, State as JobState};
+use cell_model::{
+    job::{Outcome, Run, State as JobState},
+    workload::{Lifecycle, Replica, State as ReplicaState},
+};
 
 use super::{
     ControllerStore, Membership, Request, StoreError, find, find_by_id, insert_receipt, members,
@@ -15,7 +18,6 @@ use crate::{
         controller::{find_intent, jobs, request_in_transaction, save_intent},
         receipts::{self, RequestKind},
     },
-    workload::{Lifecycle, Replica, State as ReplicaState},
 };
 
 fn matches_target(target: &str, accepted: &str, group: JobGroupId) -> bool {

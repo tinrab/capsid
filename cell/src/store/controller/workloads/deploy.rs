@@ -1,4 +1,10 @@
-use cell_model::{JobRunId, RequestId, RevisionId, Source, VolumeMount, WorkloadId};
+use cell_model::{
+    JobRunId, RequestId, RevisionId, Source, VolumeMount, WorkloadId,
+    workload::{
+        Kind, Lifecycle, MAX_WORKLOADS, Placement, Revision, Spec, Template, UpdateStrategy,
+        Workload,
+    },
+};
 use rusqlite::{Connection, Transaction, params};
 
 use super::{
@@ -16,10 +22,7 @@ use crate::{
         },
         receipts::RequestKind,
     },
-    workload::{
-        AcquisitionState, Kind, Lifecycle, MAX_WORKLOADS, Placement, Revision, Spec, Template,
-        UpdateStrategy, Workload,
-    },
+    workload::AcquisitionState,
 };
 
 const DECLARED_WORKLOADS: &str = "SELECT COUNT(*) FROM workloads WHERE name IS NOT NULL";

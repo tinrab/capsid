@@ -10,12 +10,16 @@ use cell_protocol::{
     CheckpointId, Hasher,
     checkpoint::{Action, Phase},
 };
+use cell_model::{
+    RuntimeMode,
+    checkpoint::{Artifact, Manifest},
+};
 
-use super::{Manifest, TIMEOUT, capture, directory, open_file, validate};
+use super::{TIMEOUT, capture, directory, open_file, validate, verify_manifest};
 use crate::{
     error::{Error, Result},
     host::{self, IgnoreNotFound},
-    runtime::{self, RuntimeMode, firecracker, firecracker::VmState},
+    runtime::{self, firecracker, firecracker::VmState},
     supervisor::SupervisorConfig,
 };
 
@@ -69,7 +73,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Resu
         ));
     }
 
-    manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
+    verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
     for (source, name, expected) in [
         (directory.join("memory"), "restore-memory", &manifest.memory),
         (
@@ -105,7 +109,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Resu
     Ok(())
 }
 
-fn copy(source: &Path, target: &Path, expected: &super::Artifact) -> Result<()> {
+fn copy(source: &Path, target: &Path, expected: &Artifact) -> Result<()> {
     let mut source = open_file(source)?.take(expected.size_bytes.saturating_add(1));
     let mut target = OpenOptions::new()
         .create_new(true)

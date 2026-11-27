@@ -104,7 +104,11 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let upstreams = Arc::new(Upstreams {
-        resolver: Resolver::create(&Default::default(), &[])?,
+        resolver: Resolver::create(
+            std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(1, 1, 1, 1), 53),
+            Vec::new(),
+            Default::default(),
+        )?,
         brokers: Default::default(),
         tls: None,
         proxy: cell_protocol::network::PROXY_ADDRESS.to_owned(),

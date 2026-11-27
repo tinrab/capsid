@@ -9,6 +9,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_protocol::ErrorReport;
+use cell_model::RuntimeMode;
 
 use super::Worker;
 use crate::{
@@ -21,7 +22,6 @@ use crate::{
     host::{AttemptDir, StateLayout, systemd},
     logs::{LogStream, RetainedLog},
     netns,
-    runtime::RuntimeMode,
     supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
     versions,
     worker::{CleanupState, IntentStore, WorkerRecord},
@@ -467,12 +467,7 @@ impl Worker {
         }
 
         if instance.worker.is_some() {
-            match fs::symlink_metadata(
-                self.root
-                    .join("images")
-                    .join(&instance.spec.image)
-                    .join("prepared.json"),
-            ) {
+            match fs::symlink_metadata(crate::image::manifest_path(&self.root, &instance.spec.image)) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(error) => return Err(error.into()),
                 Ok(_) => {}

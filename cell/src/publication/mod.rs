@@ -5,20 +5,20 @@ mod tcp;
 pub(crate) mod wire;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     fs::{self, OpenOptions, TryLockError},
     io,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::{Child, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 use cell_model::{
-    Instance, InstanceId, ProcessIdentity, PublishedPort, WorkloadId, time::BootTime,
+    Instance, ProcessIdentity, PublishedPort, WorkloadId,
+    publication::{Http, HttpInspection, Publication, PublicationTarget, SAMPLE_MAX_AGE_MS},
+    time::BootTime,
 };
-use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 pub(crate) use tcp::TcpPorts;
 use wire::{Route, Snapshot};
@@ -28,32 +28,17 @@ use self::{
     routing::{Backends, Endpoint, Routing, Upstream},
 };
 use crate::{
-    cluster::{self, ingress::Remote, proxy::routes},
-    controller::Context,
-    diagnostic,
+    cluster::ingress::Remote,
     error::{Error, Result},
     fault,
-    host::{
-        self, IgnoreNotFound, StateLayout,
-        internal::{Invocation, Task},
-    },
+    host::{self, IgnoreNotFound, StateLayout},
     reason,
     runtime::{Channel, Purpose},
-    store::ControllerStore,
     supervisor::SupervisorConfig,
     versions,
-    workload::{
-        HttpInspection, Lifecycle, Placement, Publication, PublicationTarget, Replica, Revision,
-        State, Workload,
-    },
 };
 
-const RETRY_INTERVAL: Duration = Duration::from_secs(1);
-
 const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
-
-// How old a publisher's connection sample may be before observers ignore it.
-pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 
 pub(crate) struct ConnectionSample {
     pub http: Option<HttpInspection>,
@@ -119,10 +104,16 @@ struct Config {
     workload: WorkloadId,
     ports: Vec<PublishedPort>,
     #[serde(default)]
-    http: Option<crate::workload::Http>,
+    http: Option<Http>,
 }
 
-fn directory(root: &Path, id: WorkloadId) -> PathBuf {
+#[derive(Serialize)]
+struct Stop {
+    version: u32,
+    workload: WorkloadId,
+}
+
+pub(crate) fn directory(root: &Path, id: WorkloadId) -> PathBuf {
     root.join("publishers").join(id.to_string())
 }
 
@@ -135,12 +126,6 @@ fn alive(snapshot: &Snapshot) -> Result<bool> {
 }
 
 pub(crate) fn inspect(root: &Path, id: WorkloadId) -> Result<Publication> {
-    let mut publication = local_inspect(root, id)?;
-    routes::merge(root, id, &mut publication)?;
-    Ok(publication)
-}
-
-fn local_inspect(root: &Path, id: WorkloadId) -> Result<Publication> {
     let snapshot = read_snapshot(root, id)?;
     if let Some(snapshot) = snapshot
         && alive(&snapshot)?
@@ -169,10 +154,6 @@ fn local_inspect(root: &Path, id: WorkloadId) -> Result<Publication> {
 }
 
 pub(crate) fn stopped(root: &Path, id: WorkloadId) -> Result<bool> {
-    Ok(local_stopped(root, id)? && routes::stopped(root, id)?)
-}
-
-fn local_stopped(root: &Path, id: WorkloadId) -> Result<bool> {
     if read_snapshot(root, id)?
         .as_ref()
         .map(alive)
@@ -202,7 +183,7 @@ fn local_stopped(root: &Path, id: WorkloadId) -> Result<bool> {
     }
 }
 
-fn mirror(root: &Path, id: WorkloadId, route: &Route) -> Result<()> {
+pub(crate) fn mirror(root: &Path, id: WorkloadId, route: &Route) -> Result<()> {
     let path = directory(root, id).join("route.json");
     match Route::read(&path) {
         Ok(old) if old == *route => Ok(()),
@@ -212,257 +193,50 @@ fn mirror(root: &Path, id: WorkloadId, route: &Route) -> Result<()> {
     }
 }
 
-pub(crate) fn acknowledged(root: &Path, id: WorkloadId) -> Result<Option<Publication>> {
-    let Some(route) = Route::read(&directory(root, id).join("route.json")).ignore_not_found()?
-    else {
-        return Ok(None);
-    };
-    let publication = inspect(root, id)?;
-    Ok((publication.bound
-        && publication.error.is_none()
-        && publication.generation == Some(route.generation)
-        && publication.targets == route.targets)
-        .then_some(publication))
-}
-
-pub(crate) fn withdrawn(
+pub(crate) fn configure(
     root: &Path,
     id: WorkloadId,
-    instances: &[InstanceId],
-) -> Result<Option<Publication>> {
-    let Some(route) = Route::read(&directory(root, id).join("route.json")).ignore_not_found()?
-    else {
-        return Ok(None);
-    };
-    // A late bootstrap must also load a route that excludes these instances.
-    if route
-        .targets
-        .iter()
-        .any(|target| instances.contains(&target.instance))
-    {
-        return Ok(None);
-    }
-
-    let publication = inspect(root, id)?;
-    if publication.process.is_some() {
-        return Ok((publication.generation == Some(route.generation)
-            && publication.targets == route.targets)
-            .then_some(publication));
-    }
-    Ok(stopped(root, id)?.then_some(publication))
-}
-
-pub(crate) struct Controller {
-    root: PathBuf,
-    cell: PathBuf,
-    children: Vec<Child>,
-    retries: HashMap<WorkloadId, Instant>,
-}
-
-impl Controller {
-    pub fn open(root: &Path, cell: PathBuf) -> Result<Self> {
-        host::private_directory(&root.join("publishers"))?;
-        Ok(Self {
-            root: root.into(),
-            cell,
-            children: Vec::new(),
-            retries: HashMap::new(),
-        })
-    }
-
-    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
-        let store = &mut *context.store;
-        self.children
-            .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
-        let workloads = store.list_workloads()?;
-        self.retries
-            .retain(|id, _| workloads.iter().any(|w| w.id == *id));
-        for workload in workloads {
-            if !workload.managed_publications() {
-                continue;
-            }
-
-            let revision = store.find_workload_revision(workload.revision)?;
-            if revision.spec.launch.published_ports.is_empty() {
-                continue;
-            }
-            if let Err(error) = self.publish(store, &workload, &revision) {
-                diagnostic::error!("service publisher {}: {}", workload.id, error.report());
-            }
-        }
-        Ok(())
-    }
-
-    pub fn withdraw(&mut self) -> Result<()> {
-        for entry in fs::read_dir(self.root.join("publishers"))? {
-            let entry = entry?;
-            let Some(id) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse::<WorkloadId>().ok())
-            else {
-                continue;
-            };
-            let dir = entry.path();
-            if !dir.join("stop.json").exists() && !local_stopped(&self.root, id)? {
-                host::atomic_json(
-                    &dir.join("stop.json"),
-                    &serde_json::json!({"version":versions::STATE_RECORD,"workload":id}),
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    fn publish(
-        &mut self,
-        store: &mut ControllerStore,
-        workload: &Workload,
-        revision: &Revision,
-    ) -> Result<()> {
-        let dir = directory(&self.root, workload.id);
-        host::private_directory(&dir)?;
-        if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
-            if !dir.join("stop.json").exists() {
-                host::atomic_json(
-                    &dir.join("stop.json"),
-                    &serde_json::json!({"version":versions::STATE_RECORD,"workload":workload.id}),
-                )?;
-            }
-
-            cluster::ingress::retain(&self.root, workload.id, &[])?;
-            return Ok(());
-        }
-
-        // A publisher withdrawn while another controller led may serve again.
-        if dir.join("stop.json").exists() && local_stopped(&self.root, workload.id)? {
-            fs::remove_file(dir.join("stop.json"))?;
-        }
-
-        let config = write_config(&dir, workload, revision)?;
-        if config.http.is_some() {
-            write_http_policy(&dir, store, workload)?;
-        }
-
-        let ready = self.ready_targets(store, workload, revision)?;
-        self.ensure_publisher(workload.id)?;
-        let route = store.publish_route(workload.id, ready.clone())?;
-        mirror(&self.root, workload.id, &route)?;
-        cluster::ingress::retain(&self.root, workload.id, &ready)?;
-        Ok(())
-    }
-
-    fn ready_targets(
-        &self,
-        store: &ControllerStore,
-        workload: &Workload,
-        revision: &Revision,
-    ) -> Result<Vec<PublicationTarget>> {
-        let nodes = if matches!(revision.spec.placement, Placement::Cluster { .. }) {
-            cluster::placement_candidates(&self.root, &Default::default())?
-        } else {
-            Vec::new()
-        };
-        let mut ready = Vec::new();
-        for replica in &workload.replicas {
-            if !matches!(replica.state, State::Bound { .. }) {
-                continue;
-            }
-
-            let Some(target) = serving_target(store, replica)? else {
-                continue;
-            };
-            let instance = store.find_instance(target.instance)?;
-            if let Some(node) = instance.worker {
-                let Some(ingress) = nodes
-                    .iter()
-                    .find(|candidate| {
-                        candidate.node == node && cluster::ingress::capable(&candidate.report)
-                    })
-                    .and_then(|candidate| candidate.report.ingress)
-                else {
-                    continue;
-                };
-                cluster::ingress::prepare(
-                    &self.root,
-                    workload.id,
-                    &target,
-                    node,
-                    ingress,
-                    &instance.spec.published_ports,
-                )?;
-            }
-
-            ready.push(target);
-        }
-        Ok(ready)
-    }
-
-    fn ensure_publisher(&mut self, workload: WorkloadId) -> Result<()> {
-        let running = read_snapshot(&self.root, workload)?
-            .as_ref()
-            .map(alive)
-            .transpose()?
-            .unwrap_or(false);
-        if running
-            || self
-                .retries
-                .get(&workload)
-                .is_some_and(|last| last.elapsed() < RETRY_INTERVAL)
-        {
-            return Ok(());
-        }
-
-        self.children.push(
-            Invocation::new(&self.root, Task::PublishService { workload })
-                .command(&self.cell)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?,
-        );
-        self.retries.insert(workload, Instant::now());
-        Ok(())
-    }
-}
-
-fn write_config(dir: &Path, workload: &Workload, revision: &Revision) -> Result<Config> {
+    ports: &[PublishedPort],
+    http: Option<&Http>,
+) -> Result<()> {
+    let dir = directory(root, id);
     let config = Config {
         version: versions::STATE_RECORD,
-        workload: workload.id,
-        ports: revision.spec.launch.published_ports.clone(),
-        http: revision.spec.http.clone(),
+        workload: id,
+        ports: ports.to_vec(),
+        http: http.cloned(),
     };
     match host::read_json::<Config>(&dir.join("config.json")) {
         Ok(old)
             if old.version == versions::STATE_RECORD
-                && old.workload == workload.id
+                && old.workload == id
                 && old.http == config.http
                 && PublishedPort::same_bindings(&old.ports, &config.ports) =>
         {
-            Ok(config)
+            Ok(())
         }
         Ok(_) => Err(Error::internal(
             "publisher bindings differ from their immutable declaration",
         )),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             host::atomic_json(&dir.join("config.json"), &config)?;
-            Ok(config)
+            Ok(())
         }
         Err(e) => Err(e.into()),
     }
 }
 
-fn write_http_policy(dir: &Path, store: &ControllerStore, workload: &Workload) -> Result<()> {
-    let control = store.get_autoscale(workload.id)?;
+pub(crate) fn write_http_policy(
+    root: &Path,
+    id: WorkloadId,
+    generation: u64,
+    accepting: bool,
+) -> Result<()> {
     let policy = http::Policy {
-        generation: control.as_ref().map_or(0, |control| control.generation),
-        accepting: workload.desired_replicas > 0
-            || control
-                .as_ref()
-                .is_some_and(|control| control.mode.is_active()),
+        generation,
+        accepting,
     };
-    let path = dir.join("http-policy.json");
+    let path = directory(root, id).join("http-policy.json");
     let current = host::read_json_optional::<http::Policy>(&path)?;
     if current.as_ref() != Some(&policy) {
         host::atomic_json(&path, &policy)?;
@@ -470,17 +244,61 @@ fn write_http_policy(dir: &Path, store: &ControllerStore, workload: &Workload) -
     Ok(())
 }
 
-fn serving_target(store: &ControllerStore, replica: &Replica) -> Result<Option<PublicationTarget>> {
-    Ok(store
-        .get_creation(replica.run_request)?
-        .and_then(|creation| {
-            let instance = creation.instance;
-            instance.serves_traffic().then_some(PublicationTarget {
-                revision: replica.revision,
-                instance: instance.id,
-                attempt: instance.attempt,
-            })
-        }))
+pub(crate) fn read_route(root: &Path, id: WorkloadId) -> Result<Option<Route>> {
+    Route::read(&directory(root, id).join("route.json")).ignore_not_found()
+}
+
+pub(crate) fn running(root: &Path, id: WorkloadId) -> Result<bool> {
+    Ok(read_snapshot(root, id)?
+        .as_ref()
+        .map(alive)
+        .transpose()?
+        .unwrap_or(false))
+}
+
+pub(crate) fn open_directory(root: &Path, id: WorkloadId) -> Result<()> {
+    Ok(host::private_directory(&directory(root, id))?)
+}
+
+pub(crate) fn open_root(root: &Path) -> Result<()> {
+    Ok(host::private_directory(&root.join("publishers"))?)
+}
+
+pub(crate) fn request_stop(root: &Path, id: WorkloadId) -> Result<()> {
+    let path = directory(root, id).join("stop.json");
+    if !path.exists() {
+        host::atomic_json(&path, &Stop {
+            version: versions::STATE_RECORD,
+            workload: id,
+        })?;
+    }
+    Ok(())
+}
+
+// A publisher withdrawn while another controller led may serve again.
+pub(crate) fn clear_stop(root: &Path, id: WorkloadId) -> Result<()> {
+    let path = directory(root, id).join("stop.json");
+    if path.exists() && stopped(root, id)? {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn withdraw_all(root: &Path) -> Result<()> {
+    for entry in fs::read_dir(root.join("publishers"))? {
+        let entry = entry?;
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<WorkloadId>().ok())
+        else {
+            continue;
+        };
+        if !stopped(root, id)? {
+            request_stop(root, id)?;
+        }
+    }
+    Ok(())
 }
 
 fn endpoint(

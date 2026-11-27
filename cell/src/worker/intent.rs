@@ -1,9 +1,12 @@
 use std::{num::NonZeroU64, path::PathBuf};
 
-use cell_model::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, time::UnixMillis};
+use cell_model::{
+    Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
+    checkpoint::{RestoreSource, State},
+    time::UnixMillis,
+};
 
 use crate::{
-    checkpoint::{RestoreSource, State},
     egress::grants::{Handle, Scope},
     error::{Error, Result},
     logs::RetainedLog,

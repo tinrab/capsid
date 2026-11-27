@@ -13,13 +13,13 @@ use super::{ApiState, control::nodes as control, peer};
 use crate::{
     cluster::{
         Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, TokenRequest,
-        controllers::ControllerStatus,
         peers::{Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership},
     },
     drain::{DrainRequest, Inspection as Drain, Mode},
     error::{Error, Result},
     node,
+    store::ControllerStatus,
 };
 
 const RUNTIME_QUERY_TIMEOUT: Duration = Duration::from_secs(3);

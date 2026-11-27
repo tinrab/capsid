@@ -583,12 +583,11 @@ fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken)
             ));
         }
 
-        if intent.runtime_image.as_ref().is_none_or(|image| {
-            root.join("images")
-                .join(image)
-                .join("prepared.json")
-                .is_file()
-        }) {
+        if intent
+            .runtime_image
+            .as_ref()
+            .is_none_or(|image| crate::image::manifest_path(root, image).is_file())
+        {
             return Ok(());
         }
 

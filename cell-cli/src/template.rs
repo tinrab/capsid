@@ -7,9 +7,11 @@ use std::{
 use cell::{
     client::Client,
     error::{Error, Result},
+};
+use cell_model::{
+    Category, IdempotentRequest,
     template::{CreateRequest, Inspection, State},
 };
-use cell_model::{Category, IdempotentRequest};
 use cell_protocol::ErrorReport;
 use clap::Subcommand;
 use cell_model::api::route;

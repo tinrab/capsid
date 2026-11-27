@@ -3,13 +3,16 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use cell_model::IdempotentRequest;
-use cell_model::api::route;
+use cell_model::{
+    IdempotentRequest,
+    api::route,
+    private_network::{CreateRequest, Inspection, Network},
+};
 
 use super::{ApiState, Error, control::networks as control};
 use crate::{
     error::Result,
-    private_network::{ConnectRequest, CreateRequest, Inspection, Network, Route},
+    private_network::{ConnectRequest, Route},
 };
 
 pub(crate) async fn create(

@@ -87,10 +87,10 @@ fn main() -> io::Result<()> {
             let invocation = Invocation::parse(helper.iter().cloned()).map_err(io::Error::other)?;
             match invocation.task {
                 Task::NetworkDns { attempt } => {
-                    Ok(cell::netns::run_dns(&invocation.state_dir, attempt)?)
+                    Ok(cell::helper_process::run_dns(&invocation.state_dir, attempt)?)
                 }
                 Task::NetworkProxy { attempt } => {
-                    Ok(cell::netns::run_proxy(&invocation.state_dir, attempt)?)
+                    Ok(cell::helper_process::run_proxy(&invocation.state_dir, attempt)?)
                 }
                 _ => Err(io::Error::other("unknown helper")),
             }

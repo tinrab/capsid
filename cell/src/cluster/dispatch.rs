@@ -7,12 +7,14 @@ use std::{
 };
 
 use cell_model::{AttemptId, DesiredState, InstanceId, NodeId, time::UnixMillis};
+use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 use cell_model::cluster::{Labels, Role, WorkerSession};
+use cell_model::private_network::Network;
 
 use super::{
     Identity,
-    attachments::{self, Access, Broker, Target, direct},
+    attachments::{self, Broker, direct},
     egress_authority, guest_calls, private_services,
     proxy::routes as proxy_routes,
     registry::Registry,
@@ -20,6 +22,7 @@ use super::{
     workspaces,
 };
 use crate::{
+    attachment::{Access, Target},
     cluster::PeerDigest,
     error::{Error, Result},
     execution::{Delivery, Observation, Receipt},
@@ -27,7 +30,6 @@ use crate::{
     management::remote::Desired,
     node::{Capability, Report},
     placement::{self, Candidate},
-    private_network::Network,
     secrets::{self, HostKey},
     store::{ControllerStore, ManagementLease, StoreError},
     volume::remote::{self, Snapshot},
@@ -77,7 +79,7 @@ pub(crate) struct Image {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<AttemptId>,
     pub instance: InstanceId,
-    pub id: String,
+    pub id: ContentDigest,
     #[serde(with = "cell_protocol::encoding")]
     pub manifest: Vec<u8>,
 }
@@ -89,8 +91,8 @@ pub(crate) struct Asset {
     pub management: Option<AttemptId>,
     pub session: WorkerSession,
     pub instance: InstanceId,
-    pub image: String,
-    pub digest: String,
+    pub image: ContentDigest,
+    pub digest: ContentDigest,
     pub offset: u64,
 }
 
@@ -528,8 +530,7 @@ impl Worker<'_, '_> {
             };
             let instance = store.find_instance(request.instance)?;
             if instance.worker != Some(request.session.node)
-                || allowed_image.as_deref() != Some(request.image.as_str())
-                || !image::valid_content_id(&request.digest)
+                || allowed_image.as_ref() != Some(&request.image)
             {
                 return Err(Error::denied(
                     "artifact does not belong to an assigned worker image",
@@ -558,10 +559,8 @@ fn volume_snapshot(
     Ok((facts.digest.as_deref() != Some(current.as_str())).then_some(snapshot))
 }
 
-fn prepared_manifest(root: &Path, image: &str) -> Result<Vec<u8>> {
-    Ok(fs::read(
-        root.join("images").join(image).join("prepared.json"),
-    )?)
+fn prepared_manifest(root: &Path, id: &ContentDigest) -> Result<Vec<u8>> {
+    Ok(fs::read(image::manifest_path(root, id))?)
 }
 
 fn management_image(
@@ -611,18 +610,18 @@ fn instance_image(
 }
 
 fn read_chunk(root: &Path, request: &Asset) -> Result<Vec<u8>> {
-    let directory = root.join("images").join(&request.image);
+    let directory = image::directory(root, &request.image);
     let manifest = fs::read(directory.join("prepared.json"))?;
     let objects = image::transfer_objects(&request.image, &manifest)?;
     let object = objects
         .iter()
-        .find(|object| object.digest.hex() == request.digest)
+        .find(|object| object.digest == request.digest)
         .ok_or_else(|| Error::denied("artifact is outside the assigned image"))?;
     if request.offset >= object.bytes {
         return Err(Error::invalid("artifact offset exceeds content"));
     }
 
-    let mut file = File::open(directory.join(&request.digest))?;
+    let mut file = File::open(directory.join(request.digest.hex()))?;
     if file.metadata()?.len() != object.bytes {
         return Err(Error::internal(
             "cached artifact length differs from its manifest",

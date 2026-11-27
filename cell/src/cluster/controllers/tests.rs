@@ -1,5 +1,6 @@
 use std::{
     net::SocketAddr,
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -12,7 +13,7 @@ use crate::{
     cluster::Service,
     host::StateLayout,
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
-    store::{ControllerStore, NewInstance, StoreError},
+    store::{Authority, ControllerStore, NewInstance, StoreError},
     testing::{Result, free_address, valid_name},
 };
 
@@ -23,7 +24,15 @@ fn address() -> Result<SocketAddr> {
 struct Controller {
     root: tempfile::TempDir,
     store: Option<ControllerStore>,
+    authority: Option<Authority>,
+    connections: Arc<ControllerConnections>,
     service: Service,
+}
+
+fn start(root: &Path) -> Result<(Authority, Arc<ControllerConnections>)> {
+    let connections = Arc::new(ControllerConnections::new(root));
+    let authority = Authority::start(&root.controller_db(), RaftPeers(Arc::clone(&connections)))?;
+    Ok((authority, connections))
 }
 
 impl Controller {
@@ -34,11 +43,13 @@ impl Controller {
     async fn stop(&mut self) {
         self.service.shutdown().await;
         self.store = None;
+        self.authority = None;
     }
 }
 
 async fn first() -> Result<Controller> {
     let root = tempfile::tempdir()?;
+    let (authority, connections) = start(root.path())?;
     let store = ControllerStore::open(&root.path().controller_db())?;
     let service = Service::default();
     service
@@ -52,6 +63,8 @@ async fn first() -> Result<Controller> {
     Ok(Controller {
         root,
         store: Some(store),
+        authority: Some(authority),
+        connections,
         service,
     })
 }
@@ -64,12 +77,15 @@ async fn join(leader: &Controller) -> Result<Controller> {
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
     join_cluster(root.path(), &grant, node, address()?).await?;
+    let (authority, connections) = start(root.path())?;
     let store = ControllerStore::open(&root.path().controller_db())?;
     let service = Service::default();
     service.resume(root.path(), node).await?;
     Ok(Controller {
         root,
         store: Some(store),
+        authority: Some(authority),
+        connections,
         service,
     })
 }
@@ -148,7 +164,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     })
     .await?;
     // The leader keeps one connection per follower instead of one per message.
-    wait(|| Ok(a.store()?.leadership().connections().idle() == 2)).await?;
+    wait(|| Ok(a.connections.idle() == 2)).await?;
     assert_eq!(append(a.store.as_mut().ok_or("stopped")?, json!("one"))?, 1);
     for follower in [&b, &c] {
         wait(|| Ok(entries(follower.store()?).is_ok_and(|e| e == [json!("one")]))).await?;
@@ -199,8 +215,10 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     wait(|| Ok(entries(follower.store()?).is_ok_and(|e| e == expected))).await?;
 
     // The old leader restarts from its own state and rejoins as a follower.
-    let store = ControllerStore::open(&a.root.path().controller_db())?;
-    a.store = Some(store);
+    let (authority, connections) = start(a.root.path())?;
+    a.authority = Some(authority);
+    a.connections = connections;
+    a.store = Some(ControllerStore::open(&a.root.path().controller_db())?);
     let node = Identity::clone(&private_read::<Identity>(
         &a.root.path().join("cluster/identity.json"),
     )?)
@@ -270,7 +288,7 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
 
 fn local_spec() -> Result<InstanceSpec> {
     Ok(serde_json::from_value(json!({
-        "name": "local", "image": "a".repeat(64), "argv": ["/bin/true"], "environment": {},
+        "name": "local", "image": format!("sha256:{}", "a".repeat(64)), "argv": ["/bin/true"], "environment": {},
         "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
     }))?)
 }

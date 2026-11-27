@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{ObservedState, StartupStage, time::UnixMillis};
+use cell_model::{ObservedState, StartupStage, pool::Deadline, time::UnixMillis};
 use cell_protocol::{ErrorReport, GuestAction, GuestResult, GuestState};
 
 use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, boot::Attempt, startup};
@@ -18,7 +18,7 @@ use crate::{
     fault, host,
     logs::{LogStream, RetainedLog},
     netns::NetworkLease,
-    pool::{Deadline, controller::DEADLINE_FILE},
+    pool::controller::DEADLINE_FILE,
     publication::TcpPorts,
     runtime::{Channel, Exit, Process, RuntimeConfig, label},
     secrets::LaunchEnvironment,

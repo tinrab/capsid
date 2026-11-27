@@ -8,7 +8,7 @@ use std::{
     process::{Child, ExitStatus},
 };
 
-use cell_model::{AttemptId, EgressPolicy, InstanceId, InstanceSpec};
+use cell_model::{AttemptId, EgressPolicy, InstanceId, InstanceSpec, RuntimeMode};
 use cell_protocol::boot::{self, BootConfig, Network, Platform};
 pub use channel::Channel;
 pub(crate) use channel::{CopyOpening, DeadlineStream, attached, label};
@@ -18,27 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    preparation::assets::Asset,
-    private_network,
+    image::{Artifact, ManagementRuntime},
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeMode {
-    Jailed,
-
-    DiagnosticUnjailed,
-}
-
-impl RuntimeMode {
-    pub fn selected(diagnostic_unjailed: bool) -> Self {
-        if diagnostic_unjailed {
-            Self::DiagnosticUnjailed
-        } else {
-            Self::Jailed
-        }
-    }
-}
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -53,10 +34,27 @@ pub(crate) enum Purpose {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ManagementRuntime {
-    pub kernel: Asset,
-    pub runtime: Asset,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiskSource {
+    Empty,
+
+    Template,
+
+    Existing,
+
+    Checkpoint,
+}
+
+// Host files a VM attempt boots from, resolved by its supervisor.
+pub(crate) struct BootFiles {
+    pub kernel: Artifact,
+
+    pub runtime: Artifact,
+
+    pub application: Artifact,
+
+    // Volume backing files in the order of the instance's mounts.
+    pub volumes: Vec<PathBuf>,
 }
 
 // What a runtime reads to prepare and start one attempt.
@@ -73,13 +71,9 @@ pub struct LaunchSpec<'a> {
 
     pub(crate) purpose: &'a Purpose,
 
-    pub(crate) private_context: Option<&'a private_network::Context>,
+    pub(crate) network: Network,
 
-    pub(crate) fresh_template: bool,
-
-    pub(crate) require_existing_disk: bool,
-
-    pub(crate) restoring: bool,
+    pub(crate) disk: DiskSource,
 }
 
 pub(crate) fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
@@ -189,8 +183,8 @@ pub(crate) fn boot_config(launch: &LaunchSpec<'_>, platform: Platform) -> Result
             Purpose::Application => boot::Purpose::Application,
             Purpose::Files { .. } => boot::Purpose::Files,
         },
-        fresh_template: launch.fresh_template,
-        network: guest_network(launch.spec.egress, launch.private_context.is_some()),
+        fresh_template: launch.disk == DiskSource::Template,
+        network: launch.network,
         tcp_ports: launch
             .spec
             .tcp_ports()?
@@ -202,7 +196,7 @@ pub(crate) fn boot_config(launch: &LaunchSpec<'_>, platform: Platform) -> Result
     Ok(boot)
 }
 
-fn guest_network(egress: EgressPolicy, private: bool) -> Network {
+pub(crate) fn guest_network(egress: EgressPolicy, private: bool) -> Network {
     if egress != EgressPolicy::None {
         Network::Egress
     } else if private {

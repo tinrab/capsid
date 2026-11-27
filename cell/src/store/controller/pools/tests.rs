@@ -1,17 +1,17 @@
 use cell_model::{
     AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
+    checkpoint::Artifact,
+    pool::{Change, Claim, ClaimRequest, ClaimState, End, Member, MemberState},
+    template::{CreateRequest, Manifest, State},
     time::UnixMillis,
 };
 
 use super::*;
 use crate::{
-    checkpoint::Artifact,
     host::{self, StateLayout},
-    pool::{Change, Claim, ClaimRequest, ClaimState, End, Member, MemberState},
     runs::RunSource,
     store::{ControllerStore, NewInstance},
-    template::{CreateRequest, Manifest, State},
-    testing::Result,
+    testing::{Result, image_id},
     versions,
 };
 
@@ -26,7 +26,7 @@ impl Fixture {
         let directory = tempfile::tempdir()?;
         let mut store = ControllerStore::open(&directory.path().controller_db())?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":"source","image":"a".repeat(64),"argv":["/bin/sleep","infinity"],"environment":{},
+            "name":"source","image":image_id('a'),"argv":["/bin/sleep","infinity"],"environment":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         let source = store
@@ -49,7 +49,7 @@ impl Fixture {
         let mut template = creating.clone();
         let artifact = Artifact {
             size_bytes: 32 * 1024 * 1024,
-            sha256: "b".repeat(64),
+            digest: image_id('b'),
         };
         template.state = State::Ready;
         template.manifest = Some(Manifest {

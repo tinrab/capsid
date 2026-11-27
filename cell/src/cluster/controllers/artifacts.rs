@@ -7,7 +7,7 @@ use std::{
 };
 
 use cell_model::TransferId;
-use cell_protocol::ErrorReport;
+use cell_protocol::{ContentDigest, ErrorReport};
 use serde::{Deserialize, Serialize};
 
 use super::ControllerConnections;
@@ -16,7 +16,7 @@ use crate::{
     diagnostic,
     error::{Error, Result},
     host::StateLayout,
-    image::{file_digest, import_manifest, transfer_objects, valid_content_id},
+    image::{self, file_digest, import_manifest, transfer_objects},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::{ReplicatedConnection, referenced_images},
 };
@@ -26,20 +26,16 @@ const INTERVAL: Duration = Duration::from_secs(2);
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Fetch {
-    image: String,
+    image: ContentDigest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    object: Option<String>,
+    object: Option<ContentDigest>,
     offset: u64,
 }
 
 pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
     let fetch: Fetch =
         serde_json::from_slice(body).map_err(|_| Error::invalid("invalid artifact request"))?;
-    if !valid_content_id(&fetch.image) {
-        return Err(Error::invalid("invalid image identity"));
-    }
-
-    let directory = root.join("images").join(&fetch.image);
+    let directory = image::directory(root, &fetch.image);
     let manifest = std::fs::read(directory.join("prepared.json"))?;
     let Some(object) = fetch.object else {
         return Ok(manifest);
@@ -47,13 +43,13 @@ pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
     let objects = transfer_objects(&fetch.image, &manifest)?;
     let spec = objects
         .iter()
-        .find(|spec| spec.digest.hex() == object)
+        .find(|spec| spec.digest == object)
         .ok_or_else(|| Error::denied("object is outside the requested image"))?;
     if fetch.offset >= spec.bytes {
         return Err(Error::invalid("artifact offset exceeds content"));
     }
 
-    let mut file = File::open(directory.join(&object))?;
+    let mut file = File::open(directory.join(object.hex()))?;
     if file.metadata()?.len() != spec.bytes {
         return Err(Error::internal(
             "cached artifact length differs from its manifest",
@@ -92,13 +88,7 @@ async fn replicate(root: &Path, connections: &ControllerConnections) -> Result<(
             let controller = ReplicatedConnection::open_controller(&root.controller_db())?;
             let missing: Vec<_> = referenced_images(&controller)?
                 .into_iter()
-                .filter(|image| {
-                    !root
-                        .join("images")
-                        .join(image)
-                        .join("prepared.json")
-                        .exists()
-                })
+                .filter(|id| !image::manifest_path(&root, id).exists())
                 .collect();
             Ok((missing, controller.peer_addresses()))
         })
@@ -145,14 +135,14 @@ async fn fetch(
     connections: &ControllerConnections,
     identity: &Identity,
     peer: &str,
-    image: &str,
+    image: &ContentDigest,
 ) -> Result<()> {
     let manifest = request(
         connections,
         identity,
         peer,
         &Fetch {
-            image: image.to_owned(),
+            image: image.clone(),
             object: None,
             offset: 0,
         },
@@ -167,7 +157,7 @@ async fn fetch(
             transfer,
             objects.clone(),
             Some(ManifestSpec {
-                digest: format!("sha256:{image}").parse()?,
+                digest: image.clone(),
                 bytes: manifest.len() as u64,
             }),
             WriterKind::Transfer,
@@ -193,8 +183,8 @@ async fn fetch(
                 identity,
                 peer,
                 &Fetch {
-                    image: image.to_owned(),
-                    object: Some(object.digest.hex().to_owned()),
+                    image: image.clone(),
+                    object: Some(object.digest.clone()),
                     offset,
                 },
             )

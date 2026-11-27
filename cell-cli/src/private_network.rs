@@ -1,16 +1,14 @@
 use std::process::ExitCode;
 
-use cell::{
-    client::Client,
-    error::Result,
-    private_network::{CreateRequest, Inspection, Network, NetworkSpec},
-};
+use cell::{client::Client, error::Result};
 use cell_model::{
     IdempotentRequest,
-    private_network::{Attachment, DnsLabel, ServicePort},
+    api::route,
+    private_network::{
+        Attachment, CreateRequest, DnsLabel, Inspection, Network, NetworkSpec, ServicePort,
+    },
 };
 use clap::Subcommand;
-use cell_model::api::route;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

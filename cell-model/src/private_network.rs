@@ -1,9 +1,9 @@
-use std::{collections::BTreeSet, fmt, num::NonZeroU16, str::FromStr};
+use std::{collections::BTreeSet, fmt, net::Ipv4Addr, num::NonZeroU16, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    NetworkId, PublishedPort,
+    AttemptId, InstanceId, NetworkId, NodeId, PublishedPort, RequestId, ServiceId,
     error::{Error, Result},
 };
 
@@ -143,6 +143,129 @@ impl Attachment {
     }
 }
 
+pub const MAX_SERVICES: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkSpec {
+    pub name: DnsLabel,
+
+    pub services: Vec<ServicePort>,
+}
+
+impl NetworkSpec {
+    pub fn validate(&self) -> Result<()> {
+        if self.services.is_empty() || self.services.len() > MAX_SERVICES {
+            return Err(Error::invalid(
+                "private network requires between 1 and 64 service ports",
+            ));
+        }
+        ServicePort::validate_distinct(&self.services)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    pub id: ServiceId,
+
+    pub name: DnsLabel,
+
+    pub address: Ipv4Addr,
+
+    pub ports: Vec<NonZeroU16>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Network {
+    pub id: NetworkId,
+
+    pub name: DnsLabel,
+
+    pub services: Vec<Service>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Inspection {
+    pub network: Network,
+
+    pub members: Vec<Member>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Member {
+    pub instance: InstanceId,
+
+    pub name: String,
+
+    pub attempt: AttemptId,
+
+    pub worker: Option<NodeId>,
+
+    pub active: bool,
+
+    pub ready: bool,
+
+    pub attachment: Attachment,
+
+    pub denial: Option<Denial>,
+
+    pub connections: Vec<ConnectionStatus>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Denial {
+    CallerInactive,
+
+    NoServicePermission,
+
+    NoReadyBackend,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConnectionStatus {
+    pub destination: ServicePort,
+
+    pub ready_backends: Vec<InstanceId>,
+
+    pub denial: Option<Denial>,
+}
+
+impl Network {
+    pub fn service(&self, port: &ServicePort) -> Result<&Service> {
+        self.services
+            .iter()
+            .find(|s| s.name == port.service && s.ports.contains(&port.port))
+            .ok_or_else(|| {
+                Error::invalid("private service or port is not declared in the selected network")
+            })
+    }
+
+    pub fn validate_attachment(&self, attachment: &Attachment) -> Result<()> {
+        attachment.validate()?;
+        if attachment.network != self.id {
+            return Err(Error::invalid(
+                "private attachment belongs to another network",
+            ));
+        }
+
+        for port in attachment.provide.iter().chain(&attachment.allow) {
+            self.service(port)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRequest {
+    pub request_id: RequestId,
+
+    pub spec: NetworkSpec,
+}
+
 pub fn tcp_ports(
     published_ports: &[PublishedPort],
     attachment: Option<&Attachment>,
@@ -162,4 +285,71 @@ pub fn tcp_ports(
         ));
     }
     Ok(ports)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Result;
+
+    #[test]
+    fn test_rejects_ambiguous_names_ports_and_duplicates() -> Result {
+        for bad in [
+            "",
+            "DB",
+            "a.b",
+            "-db",
+            "db-",
+            "a_b",
+            "a\0b",
+            "localhost",
+            "123",
+            "00000000-0000-0000-0000-000000000001",
+        ] {
+            assert!(bad.parse::<DnsLabel>().is_err(), "{bad:?}");
+        }
+        for bad in ["db", "db:0", "db:65536", "db:-1", "db:+1", "db:1:2"] {
+            assert!(bad.parse::<ServicePort>().is_err(), "{bad}");
+        }
+        let port: ServicePort = "db:5432".parse()?;
+        assert_eq!(serde_json::to_string(&port)?, "\"db:5432\"");
+        assert!(
+            NetworkSpec {
+                name: "app".parse()?,
+                services: vec![port.clone(), port]
+            }
+            .validate()
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_membership_does_not_imply_access_and_network_identity_is_fixed() -> Result {
+        let id = NetworkId::new();
+        let service = Service {
+            id: ServiceId::new(),
+            name: "db".parse()?,
+            address: Ipv4Addr::new(198, 19, 0, 1),
+            ports: vec![5432.try_into()?],
+        };
+        let network = Network {
+            id,
+            name: "app".parse()?,
+            services: vec![service],
+        };
+        let mut attachment = Attachment {
+            network: id,
+            provide: vec![],
+            allow: vec![],
+        };
+        network.validate_attachment(&attachment)?;
+        assert!(attachment.allow.is_empty());
+        attachment.allow.push("db:5433".parse()?);
+        assert!(network.validate_attachment(&attachment).is_err());
+        attachment.allow.clear();
+        attachment.network = NetworkId::new();
+        assert!(network.validate_attachment(&attachment).is_err());
+        Ok(())
+    }
 }

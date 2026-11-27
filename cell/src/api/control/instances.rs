@@ -11,11 +11,8 @@ use cell_model::api::{CopyRequest, CreateRequest, Creation, InstanceRequest, Run
 use super::{InstanceUse, Owners, Request, remote_attachment_guard, require_unpublished};
 use crate::{
     api::{GuestEndpoint, attachments},
-    cluster::{
-        self,
-        attachments::{Access, Target},
-        private_services,
-    },
+    attachment::{Access, Target},
+    cluster::{self, private_services},
     error::{Error, Result},
     host::{self, StateLayout},
     management::{
@@ -618,7 +615,7 @@ fn remote_copy_target(
         return stopped_remote_copy_target(owners, node, instance, request);
     }
 
-    cluster::attachments::require_copy(owners.root, node)?;
+    cluster::attachments::require_worker(owners.root, node, &[Capability::RemoteCopy])?;
     let target = Target {
         node,
         instance: instance.id,

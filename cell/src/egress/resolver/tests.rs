@@ -1,4 +1,8 @@
-use std::{fs, io, net::SocketAddr, sync::Arc};
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use cell_model::Category;
 use hickory_resolver::proto::{
@@ -14,9 +18,40 @@ fn destination() -> crate::error::Result<Destination> {
     Destination::authority("api.example.com:443", None)
 }
 
+// The networks in network/blocked4.nft, which the worker passes in production.
+fn blocked() -> Result<Vec<Ipv4Net>> {
+    Ok([
+        "0.0.0.0/8",
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.0.0.0/24",
+        "192.0.2.0/24",
+        "192.88.99.0/24",
+        "192.168.0.0/16",
+        "198.18.0.0/15",
+        "198.51.100.0/24",
+        "203.0.113.0/24",
+        "224.0.0.0/3",
+    ]
+    .iter()
+    .map(|network| network.parse())
+    .collect::<Result<_, _>>()?)
+}
+
+fn public_resolver(protected: impl IntoIterator<Item = Ipv4Addr>) -> Result<Resolver> {
+    Ok(Resolver::create(
+        SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 53),
+        blocked()?,
+        protected.into_iter().collect(),
+    )?)
+}
+
 #[tokio::test]
 async fn test_protected_answers_reject_the_entire_set_before_any_connection() -> Result {
-    let resolver = Resolver::create(&NetworkOptions::default(), &[Ipv4Addr::new(9, 9, 9, 9)])?;
+    let resolver = public_resolver([Ipv4Addr::new(9, 9, 9, 9)])?;
     let destination = destination()?;
     let public = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
     for denied in [
@@ -105,7 +140,7 @@ async fn test_dns_rebinding_cannot_reuse_a_previously_allowed_name_for_a_protect
         fixture(vec![vec![public], vec![Ipv4Addr::new(169, 254, 169, 254)]]).await?;
     // Only the trusted resolver upstream uses loopback in this host-only test.
     // Destination checks are identical to production and remain fail closed.
-    let resolver = Resolver::build(upstream, BTreeSet::new())?;
+    let resolver = Resolver::create(upstream, blocked()?, BTreeSet::new())?;
     let first = resolver.resolve(&destination()?).await?;
     assert_eq!(first.addresses, vec![SocketAddrV4::new(public, 443)]);
     let error = resolver
@@ -125,7 +160,7 @@ async fn test_a_mixed_dns_response_does_not_select_only_its_public_answer() -> R
         Ipv4Addr::new(10, 0, 0, 1),
     ]])
     .await?;
-    let resolver = Resolver::build(upstream, BTreeSet::new())?;
+    let resolver = Resolver::create(upstream, blocked()?, BTreeSet::new())?;
     let error = resolver
         .resolve(&destination()?)
         .await
@@ -143,7 +178,7 @@ async fn test_stalled_lookups_have_no_unbounded_admission_queue_and_cancellation
     let SocketAddr::V4(upstream) = socket.local_addr()? else {
         return Err("IPv4 fixture required".into());
     };
-    let resolver = Arc::new(Resolver::build(upstream, BTreeSet::new())?);
+    let resolver = Arc::new(Resolver::create(upstream, blocked()?, BTreeSet::new())?);
     let mut tasks = Vec::new();
     for _ in 0..MAX_LOOKUPS {
         let resolver = Arc::clone(&resolver);
@@ -180,14 +215,22 @@ async fn test_stalled_lookups_have_no_unbounded_admission_queue_and_cancellation
 
 #[tokio::test]
 async fn test_newly_protected_address_invalidates_mixed_and_already_resolved_targets() -> Result {
-    let root = tempfile::tempdir()?;
-    protection::publish(root.path(), [], None)?;
-    let resolver =
-        Resolver::create(&NetworkOptions::default(), &[])?.with_node_protection(root.path())?;
+    let protected = Arc::new(Mutex::new(Some(BTreeSet::new())));
+    let current = Arc::clone(&protected);
+    let resolver = public_resolver([])?.with_live_protection(LiveProtection::new(move || {
+        current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| Error::internal("node protection is unavailable"))
+    }))?;
+    let set = |value: Option<BTreeSet<Ipv4Addr>>| {
+        *protected.lock().unwrap_or_else(PoisonError::into_inner) = value;
+    };
     let public = IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4));
     let destination = destination()?;
     let resolved = resolver.screen(&destination, [public])?;
-    protection::publish(root.path(), [Ipv4Addr::new(1, 2, 3, 4)], None)?;
+    set(Some(BTreeSet::from([Ipv4Addr::new(1, 2, 3, 4)])));
     let error = resolved
         .connect()
         .await
@@ -202,7 +245,7 @@ async fn test_newly_protected_address_invalidates_mixed_and_already_resolved_tar
         mixed.err().ok_or("mixed set accepted")?.category(),
         Category::PermissionDenied
     );
-    fs::remove_file(root.path().join("network-protected.json"))?;
+    set(None);
     assert!(resolved.connect().await.is_err());
     assert!(resolver.screen(&destination, [public]).is_err());
     Ok(())

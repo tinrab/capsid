@@ -1,16 +1,15 @@
-pub(crate) mod controller;
-mod inspection;
 pub mod queue;
 
-use cell_model::{ProcessIdentity, RequestId, WorkloadId, time::BootTime};
-pub use inspection::ExecutionLifecycle;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    error::Error,
-    publication,
-    workload::{Kind, MAX_REPLICAS, Placement, PublicationTarget, Template},
+    ProcessIdentity, RequestId, WorkloadId,
+    error::{Error, Result},
+    publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
+    time::BootTime,
 };
+
+pub(crate) const REPLICA_BOUNDS: &str = "autoscale replica bounds require 0 <= min_replicas <= max_replicas and 1 <= max_replicas <= 16";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -42,23 +41,12 @@ impl Default for Policy {
 }
 
 impl Policy {
-    pub fn validate(&self, template: &Template) -> Result<(), Error> {
-        if self.max_replicas == 0
-            || self.min_replicas > self.max_replicas
-            || self.max_replicas > MAX_REPLICAS
-        {
-            return Err(Error::invalid(
-                "autoscale replica bounds require 0 <= min_replicas <= max_replicas and 1 <= max_replicas <= 16",
-            ));
+    pub fn validate(&self) -> Result<()> {
+        if self.max_replicas == 0 || self.min_replicas > self.max_replicas {
+            return Err(Error::invalid(REPLICA_BOUNDS));
         }
 
         self.source.validate()?;
-        if matches!(self.source, Source::Http { .. }) != template.http.is_some() {
-            return Err(Error::invalid(
-                "HTTP autoscaling requires HTTP publications; HTTP publications cannot use TCP or application queue demand",
-            ));
-        }
-
         if self.min_replicas == 0 && matches!(self.source, Source::Connections { .. }) {
             return Err(Error::invalid(
                 "connection policies require min_replicas >= 1; scale-to-zero requires an independent queue reporter or HTTP publications",
@@ -76,17 +64,6 @@ impl Policy {
         {
             return Err(Error::invalid(
                 "autoscale timings must be 1..86400000 milliseconds with a longer scale-down window",
-            ));
-        }
-
-        if template.kind != Kind::Service
-            || !matches!(template.placement, Placement::Local)
-            || matches!(self.source, Source::Connections { .. })
-                && template.launch.published_ports.is_empty()
-            || template.launch.has_exclusive_storage()
-        {
-            return Err(Error::invalid(
-                "autoscaling requires a local service without exclusive storage; connection policies also require managed TCP publications",
             ));
         }
         Ok(())
@@ -125,7 +102,7 @@ impl Default for Source {
 }
 
 impl Source {
-    fn validate(&self) -> Result<(), Error> {
+    fn validate(&self) -> Result<()> {
         match self {
             Self::Http {
                 concurrency_per_replica,
@@ -218,7 +195,7 @@ pub enum Demand {
 }
 
 impl Demand {
-    pub(crate) fn collected_at(&self) -> &BootTime {
+    pub fn collected_at(&self) -> &BootTime {
         match self {
             Self::Connections(sample) => &sample.collected_at,
             Self::Http(sample) => &sample.collected_at,
@@ -294,9 +271,33 @@ pub struct Control {
 
     pub progress: Progress,
 
-    pub(crate) observer: Option<uuid::Uuid>,
+    pub observer: Option<uuid::Uuid>,
 
     pub observer_started: Option<BootTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExecutionLifecycle {
+    Paused,
+
+    Removing,
+
+    Removed,
+
+    Quiescing,
+
+    Cancelling,
+
+    Retiring,
+
+    Draining,
+
+    Asleep,
+
+    Waking { blocked: Option<String> },
+
+    Running,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -316,7 +317,7 @@ pub struct Inspection {
 }
 
 impl Inspection {
-    pub(crate) fn new(
+    pub fn new(
         control: Control,
         queue: Option<queue::State>,
         now: &BootTime,
@@ -336,7 +337,7 @@ impl Inspection {
             .map(|collected_at| now.ms - collected_at.ms);
         let sample_max_age_ms = match control.policy.source {
             Source::Queue { report_ttl_ms, .. } => report_ttl_ms,
-            Source::Connections { .. } | Source::Http { .. } => publication::SAMPLE_MAX_AGE_MS,
+            Source::Connections { .. } | Source::Http { .. } => SAMPLE_MAX_AGE_MS,
         };
         Self {
             control,
@@ -363,97 +364,4 @@ pub struct Mutation {
     pub request_id: RequestId,
 
     pub action: Action,
-}
-
-#[cfg(test)]
-mod tests {
-    use cell_model::Category;
-
-    use super::*;
-    use crate::testing::Result;
-
-    #[test]
-    fn test_queue_zero_is_opt_in_and_connection_policies_keep_a_positive_minimum() -> Result {
-        assert_eq!(Policy::default().min_replicas, 1);
-        for source in ["image", "template"] {
-            let mut value = serde_json::json!({
-                "name":"workers", "kind":"service", "replicas":0, "egress":"none",
-                "autoscale":{"min_replicas":0,"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":2000,"idle_timeout_ms":10000}}
-            });
-            value[source] = "prepared".into();
-            let mut spec: crate::workload::Spec = serde_json::from_value(value)?;
-            spec.validate()?;
-            let policy = spec.autoscale.as_mut().ok_or("missing policy")?;
-            policy.max_replicas = 0;
-            assert!(spec.validate().is_err());
-            let policy = spec.autoscale.as_mut().ok_or("missing policy")?;
-            policy.max_replicas = 2;
-            policy.source = Source::default();
-            spec.template.launch.published_ports = vec!["8080:80".parse()?];
-            assert!(spec.validate().is_err());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn test_policy_rejects_invalid_bounds_timing_and_unsupported_services() -> Result {
-        let spec: crate::workload::Spec = serde_json::from_value(
-            serde_json::json!({"name":"web","kind":"service","image":"fixture","egress":"none","published_ports":["8080:80"],"autoscale":{}}),
-        )?;
-        spec.validate()?;
-        for patch in [
-            serde_json::json!({"min_replicas":0}),
-            serde_json::json!({"min_replicas":3}),
-            serde_json::json!({"max_replicas":17}),
-            serde_json::json!({"source":{"kind":"connections","lower_connections":8,"upper_connections":8}}),
-            serde_json::json!({"scale_up_window_ms":0}),
-            serde_json::json!({"cooldown_ms":86_400_001}),
-            serde_json::json!({"scale_down_window_ms":5_000}),
-        ] {
-            let policy: Policy = serde_json::from_value(patch.clone())?;
-            let error = policy
-                .validate(&spec.template)
-                .err()
-                .ok_or("accepted invalid policy")?;
-            assert_eq!(error.category(), Category::InvalidInput, "{patch}");
-        }
-        let mut job = spec.clone();
-        job.template.kind = Kind::Job;
-        assert!(job.validate().is_err());
-        let mut cluster = spec.clone();
-        cluster.template.placement = Placement::Cluster {
-            labels: Default::default(),
-        };
-        assert!(cluster.validate().is_err());
-        let mut unpublished = spec;
-        unpublished.template.launch.published_ports.clear();
-        assert!(unpublished.validate().is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn test_queue_policy_validates_capacity_deadlines_and_unpublished_workers() -> Result {
-        let mut value = serde_json::json!({"name":"workers","kind":"service","image":"fixture","egress":"none","autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}});
-        let spec: crate::workload::Spec = serde_json::from_value(value.clone())?;
-        spec.validate()?;
-        for (field, invalid) in [
-            ("capacity_per_replica", 0),
-            ("capacity_per_replica", 1_000_001),
-            ("report_ttl_ms", 0),
-            ("report_ttl_ms", 86_400_001),
-            ("idle_timeout_ms", 0),
-            ("idle_timeout_ms", 86_400_001),
-        ] {
-            let mut invalid_value = value.clone();
-            invalid_value["autoscale"]["source"][field] = invalid.into();
-            let invalid_spec: crate::workload::Spec = serde_json::from_value(invalid_value)?;
-            assert!(
-                invalid_spec.validate().is_err(),
-                "accepted {field}={invalid}"
-            );
-        }
-        value["autoscale"]["upper_connections"] = 5.into();
-        assert!(serde_json::from_value::<crate::workload::Spec>(value).is_err());
-        Ok(())
-    }
 }

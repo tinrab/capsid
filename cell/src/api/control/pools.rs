@@ -1,21 +1,25 @@
 use std::path::Path;
 
-use cell_model::{AttemptId, RequestId, time::UnixMillis};
+use cell_model::{
+    AttemptId, RequestId,
+    pool::{
+        ChangeRequest, Claim as PoolClaim, ClaimRequest, ClaimState, CreateRequest, End, Pool,
+        State,
+    },
+    time::UnixMillis,
+};
 
 use super::{Owners, Reply, Request};
 use crate::{
     error::{Error, Result},
     host,
-    pool::{
-        self, ChangeRequest, Claim as PoolClaim, ClaimRequest, ClaimState, End, Inspection, Pool,
-        State, controller,
-    },
+    pool::{Inspection, controller},
     store::ControllerStore,
     template::files,
 };
 
 pub(crate) struct Create {
-    pub(crate) request: pool::CreateRequest,
+    pub(crate) request: CreateRequest,
 }
 
 impl Request for Create {

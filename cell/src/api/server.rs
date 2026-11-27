@@ -20,6 +20,7 @@ use rustix::fs::{FileTypeExt, MetadataExt};
 use serde::Serialize;
 use tokio::{signal::unix::SignalKind, sync::Semaphore};
 use cell_model::api::{FOLLOWER_HEADER, VERSION_HEADER};
+use cell_model::RuntimeMode;
 
 use super::{
     ApiState, DaemonOptions, ExecutionHandle, Message, PeerSocket, UPLOAD_CONCURRENCY,
@@ -27,8 +28,10 @@ use super::{
     ledgers, networks, pools, registry_logins, secrets, templates, volumes, workloads, workspaces,
 };
 use crate::{
-    autoscale,
-    cluster::Service,
+    cluster::{
+        Service,
+        controllers::{ControllerConnections, RaftPeers},
+    },
     error::{Error, Result},
     host,
     host::StateLayout,
@@ -36,12 +39,12 @@ use crate::{
     preparation::Images,
     private_network::GatewayKind,
     pruning, pull, recovery,
-    runtime::RuntimeMode,
     secrets::HostKey,
     storage::ArtifactCache,
-    store::{ControllerStore, Leadership},
+    store::{Authority, ControllerStore, Leadership},
     template, versions,
     worker::{DriverPaths, PrivateGateway, Worker, WorkerConfig},
+    workload,
 };
 
 const CONTROL_QUEUE: usize = 128;
@@ -65,8 +68,12 @@ pub async fn serve(
     crate::cluster::check_standalone(&root)?;
     crate::store::check_controller_binding(&root)?;
     // Preserve the existing formatter upgrade fence before either DB migrates.
+    let authority = Authority::start(
+        &root.controller_db(),
+        RaftPeers(Arc::new(ControllerConnections::new(&root))),
+    )?;
     let store = ControllerStore::open(&root.controller_db())?;
-    let leadership = store.leadership();
+    let leadership = authority.leadership();
     let key_checked = match &secret_key {
         Some(key) => store.check_secret_key(key)?,
         None => true,
@@ -111,7 +118,7 @@ pub async fn serve(
         images.management_runtime(),
         Disposal::Release,
     )?;
-    let publishers = crate::publication::Controller::open(&root, paths.cell.clone())?;
+    let publishers = workload::Publishers::open(&root, paths.cell.clone())?;
     let volumes = crate::volume::Controller::open(&root, paths.cell, mode, paths.docker.as_ref())?;
     let pulls = pull::Controller::open(&root, options.registry)?;
     worker.reserve_publications(store.publication_memory_mib()?);
@@ -143,7 +150,7 @@ pub async fn serve(
         workspaces,
         secret_key,
         key_checked,
-        autoscale: autoscale::controller::Controller::new(),
+        autoscale: workload::autoscale::Controller::new(),
         templates: template::Controller::new(),
         pool_claims: pools::Pending::default(),
         leading: false,
@@ -176,6 +183,7 @@ pub async fn serve(
     workspace_gateway.shutdown().await;
     guest_gateway.shutdown().await;
     drain(&draining_uploads, &socket, actor).await?;
+    drop(authority);
     drop(lock);
     Ok(result?)
 }

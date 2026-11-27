@@ -8,7 +8,7 @@ use std::{
 };
 
 use cell_model::{AttemptId, time::UnixMillis};
-use cell_protocol::ErrorReport;
+use cell_protocol::{ContentDigest, ErrorReport};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -16,13 +16,13 @@ use crate::{
     error::{Error, Result},
     host,
     host::StateLayout,
-    image,
+    image::{self, ManagementRuntime},
     management::{
         self, Controller,
         remote::{self as protocol, Desired, Intent, Observation, State},
     },
     reason,
-    runtime::{Channel, ManagementRuntime},
+    runtime::Channel,
     store::WorkerJournal,
     worker::Worker,
 };
@@ -488,13 +488,13 @@ fn load_runtime(root: &Path, intent: &Intent) -> Result<Option<ManagementRuntime
     let Some(id) = &intent.runtime_image else {
         return Ok(None);
     };
-    let directory = root.join("images").join(id);
+    let directory = image::directory(root, id);
     let path = directory.join("prepared.json");
     let mut bytes = Vec::new();
     File::open(&path)?
         .take(MAX_RUNTIME_MANIFEST_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_RUNTIME_MANIFEST_BYTES || image::content_id(&bytes) != *id {
+    if bytes.len() as u64 > MAX_RUNTIME_MANIFEST_BYTES || ContentDigest::of(&bytes) != *id {
         return Err(Error::internal(
             "management runtime manifest identity differs from its grant",
         ));

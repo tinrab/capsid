@@ -1,17 +1,15 @@
 use std::{io, net::Ipv4Addr, num::NonZeroU16, path::Path, sync::Arc, time::Duration};
 
-use cell_model::AttemptId;
+use cell_model::{AttemptId, api::route};
 use cell_protocol::{forwarding, network};
 use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_util::sync::CancellationToken;
-use cell_model::api::route;
 
-use super::daemons;
 use crate::{
     client::Client,
     error::{Error, Result},
-    host, net,
+    host, net, netns,
     private_network::{ConnectRequest, Context, GatewayKind, Route},
 };
 
@@ -21,7 +19,7 @@ const SERVICE_NETWORK: [u8; 2] = [198, 19];
 // Serves 172.30.0.1:1054, where the instance policy redirects guest
 // connections to private service addresses.
 pub fn run_gateway(root: &Path, attempt: AttemptId) -> Result<()> {
-    let lease = daemons::owned_lease(root, attempt)?;
+    let lease = netns::owned_lease(root, attempt)?;
     let context = lease
         .private_context
         .ok_or_else(|| Error::conflict("private gateway has no attachment"))?;

@@ -1,24 +1,25 @@
 use std::path::Path;
 
-use super::Spec;
+use cell_model::workload::Spec;
+
 use crate::{error::Result, host};
 
 const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 
-impl Spec {
-    pub fn read(path: &Path) -> Result<Self> {
-        let spec: Self = host::read_toml(path, MAX_DEFINITION_BYTES)?;
-        spec.validate()?;
-        Ok(spec)
-    }
+pub fn read_definition(path: &Path) -> Result<Spec> {
+    let spec: Spec = host::read_toml(path, MAX_DEFINITION_BYTES)?;
+    spec.validate()?;
+    Ok(spec)
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
+    use cell_model::workload::Kind;
+
     use super::*;
-    use crate::{testing::Result, workload::Kind};
+    use crate::testing::Result;
 
     #[test]
     fn test_example_definitions_parse_and_validate() -> Result {
@@ -31,7 +32,7 @@ mod tests {
                     .extension()
                     .is_some_and(|extension| extension == "toml")
                 {
-                    Spec::read(&path)?;
+                    read_definition(&path)?;
                     checked += 1;
                 }
             }
@@ -98,15 +99,15 @@ mod tests {
                 &path,
                 format!("name='web'\nkind='service'\nimage='hello'\n{suffix}"),
             )?;
-            assert!(Spec::read(&path).is_err(), "accepted {suffix}");
+            assert!(read_definition(&path).is_err(), "accepted {suffix}");
         }
         fs::write(&path, "name='web'\nkind='unsupported'\nimage='hello'")?;
-        assert!(Spec::read(&path).is_err());
+        assert!(read_definition(&path).is_err());
         fs::write(
             &path,
             "name='batch'\nkind='job'\nimage='hello'\n[job]\nretry='on_failure'\nmax_attempts=3",
         )?;
-        assert_eq!(Spec::read(&path)?.template.kind, Kind::Job);
+        assert_eq!(read_definition(&path)?.template.kind, Kind::Job);
         Ok(())
     }
 }

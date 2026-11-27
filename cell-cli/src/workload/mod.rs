@@ -7,12 +7,12 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 use cell::{
     client::Client,
     error::{Error, Result},
-    workload::{
-        DeployRequest, Inspection, MAX_REPLICAS, RevisionInspection, RollbackRequest, ScaleRequest,
-        Spec, Workload,
-    },
+    workload::{Inspection, RevisionInspection, read_definition},
 };
-use cell_model::{IdempotentRequest, JobRunId, RevisionId};
+use cell_model::{
+    IdempotentRequest, JobRunId, RevisionId,
+    workload::{DeployRequest, MAX_REPLICAS, RollbackRequest, ScaleRequest, Workload},
+};
 use clap::{Args, Subcommand};
 use cell_model::api::route;
 use cell_model::job::{RetryRequest, Run as JobRun};
@@ -126,7 +126,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
 }
 
 async fn deploy(client: &Client, args: DeployArgs, json: bool) -> Result<ExitCode> {
-    let mut spec = Spec::read(&args.file)?;
+    let mut spec = read_definition(&args.file)?;
     if let Some(selector) = args.egress_policy {
         spec.template.launch.egress = egress::selection(client, &selector).await?;
     }

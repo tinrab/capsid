@@ -6,7 +6,7 @@ use cell_model::{
     restart::{Phase, Policy},
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use cell_model::volume::{Volume, VolumeState};
+cell_model::{volume::{Volume, VolumeState}, workload::{Lifecycle, State, UpdateStrategy, Workload}};
 
 use super::{
     ControllerStore, PoolAccess, Resource, Selector, StoreError, checkpoints, drain, failure, jobs,
@@ -17,7 +17,6 @@ use crate::{
     restart::Origin,
     runs::{RunIntent, RunState},
     worker::HISTORY_CAPACITY,
-    workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
 
 pub(crate) fn find_volume(connection: &Connection, target: &str) -> Result<Volume, StoreError> {

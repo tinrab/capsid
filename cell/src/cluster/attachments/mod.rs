@@ -3,15 +3,12 @@ mod channel;
 pub(crate) mod direct;
 pub(crate) mod worker;
 
-use std::{num::NonZeroU16, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 pub use broker::AttachmentUsage;
 pub(crate) use broker::{Broker, Claimed};
 use broker::{Entry, at_capacity};
-use cell_model::{
-    AttemptId, DesiredState, InstanceId, NodeId, RequestId, WorkspaceAttachmentId,
-    WorkspaceGrantId, time::UnixMillis,
-};
+use cell_model::{DesiredState, NodeId, time::UnixMillis};
 use channel::Registration;
 pub(crate) use channel::{Channel, read, result};
 use serde::{Deserialize, Serialize};
@@ -19,8 +16,8 @@ use uuid::Uuid;
 use cell_model::cluster::WorkerSession;
 
 use crate::{
+    attachment::{Access, Operation, Target},
     error::{Error, Result},
-    logs::LogStream,
     management::remote::Desired,
     node::Capability,
     store::ControllerStore,
@@ -33,101 +30,6 @@ const PENDING_TTL: Duration = Duration::from_secs(4);
 pub(crate) const PREPARE_TTL: Duration = Duration::from_secs(30);
 
 pub(crate) const PROTOCOL: &str = "cell-worker-attachment-v1";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Target {
-    pub node: NodeId,
-    pub instance: InstanceId,
-    pub attempt: AttemptId,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Operation {
-    WorkspaceClient {
-        request_id: String,
-        action: cell_protocol::GuestAction,
-    },
-    WorkspaceStorage {
-        request: cell_protocol::workspace::StorageRequest,
-    },
-    WorkspaceData {
-        attachment: WorkspaceAttachmentId,
-        id: WorkspaceGrantId,
-        grant: cell_protocol::workspace::GrantSpec,
-    },
-    Tcp {
-        port: NonZeroU16,
-    },
-    ManagedCopy {
-        request_id: RequestId,
-        action: cell_protocol::copy::Action,
-    },
-    Copy {
-        request_id: RequestId,
-        action: cell_protocol::copy::Action,
-    },
-    Control {
-        request_id: String,
-        action: cell_protocol::GuestAction,
-    },
-    Logs {
-        offset: u64,
-        stream: LogStream,
-    },
-    Attach {
-        exec_id: String,
-        offset: u64,
-    },
-}
-
-impl Operation {
-    fn capability(&self) -> Option<Capability> {
-        match self {
-            Self::Copy { .. } => Some(Capability::RemoteCopy),
-            Self::ManagedCopy { .. } => Some(Capability::Management),
-            Self::WorkspaceStorage { .. } => Some(Capability::WorkspaceStorage),
-            Self::WorkspaceData { .. } | Self::WorkspaceClient { .. } => {
-                Some(Capability::WorkspaceData)
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn is_data(&self) -> bool {
-        matches!(self, Self::WorkspaceData { .. })
-    }
-
-    pub(crate) fn access(&self) -> Access {
-        match self {
-            Self::WorkspaceData { attachment, id, .. } => Access::WorkspaceData {
-                attachment: *attachment,
-                grant: *id,
-            },
-            Self::WorkspaceStorage { .. } => Access::WorkspaceStorage,
-            Self::WorkspaceClient { .. } => Access::WorkspaceClient,
-            Self::Tcp { port } => Access::Tcp(*port),
-            Self::Logs { .. } => Access::Logs,
-            Self::ManagedCopy { .. } => Access::Management,
-            _ => Access::Application,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Access {
-    WorkspaceData {
-        attachment: WorkspaceAttachmentId,
-        grant: WorkspaceGrantId,
-    },
-    WorkspaceStorage,
-    WorkspaceClient,
-    Tcp(NonZeroU16),
-    Application,
-    Logs,
-    Management,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -250,31 +152,21 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
     Ok(())
 }
 
-pub(crate) fn require_capability(root: &Path, node: NodeId) -> Result<()> {
+pub(crate) fn require_worker(root: &Path, node: NodeId, required: &[Capability]) -> Result<()> {
     if super::dispatch::placement_candidates(root, &Default::default())?
         .iter()
-        .any(|n| n.node == node && n.report.has(Capability::Attachments))
-    {
-        return Ok(());
-    }
-    Err(Error::busy(
-        "remote attachment requires an online worker with attachment support",
-    ))
-}
-
-pub(crate) fn require_copy(root: &Path, node: NodeId) -> Result<()> {
-    if super::dispatch::placement_candidates(root, &Default::default())?
-        .iter()
-        .any(|n| {
-            n.node == node
-                && n.report.has(Capability::Attachments)
-                && n.report.has(Capability::RemoteCopy)
+        .any(|candidate| {
+            candidate.node == node
+                && candidate.report.has(Capability::Attachments)
+                && required
+                    .iter()
+                    .all(|capability| candidate.report.has(*capability))
         })
     {
         return Ok(());
     }
     Err(Error::busy(
-        "remote copy requires an online worker with copy support",
+        "worker does not advertise the attachment capabilities this operation needs",
     ))
 }
 

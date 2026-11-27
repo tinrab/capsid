@@ -1,4 +1,7 @@
-use cell_model::{JobGroupId, RequestId};
+use cell_model::{
+    JobGroupId, RequestId,
+    workload::{Kind, Spec, Workload},
+};
 use rusqlite::{Connection, params};
 
 use super::{
@@ -9,7 +12,6 @@ use crate::{
     job::group::{self, Group, State},
     runs::RunSource,
     store::{ControllerStore, StoreError, receipts::RequestKind},
-    workload::{Kind, Spec, Workload},
 };
 
 const MAX_SUBMISSION_BYTES: usize = 64 * 1024;

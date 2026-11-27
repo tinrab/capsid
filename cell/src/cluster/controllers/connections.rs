@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use cell_raft::{Request as RaftRequest, Response as RaftResponse};
+use cell_raft::{BasicNode, NodeId as MemberId, Request as RaftRequest, Response as RaftResponse};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::Bytes,
@@ -39,6 +39,20 @@ const CREDENTIAL_REFRESH_SECONDS: i64 = 60;
 struct Cached {
     expires_at: i64,
     issued: pki::Issued,
+}
+
+#[derive(Clone)]
+pub(crate) struct RaftPeers(pub(crate) Arc<ControllerConnections>);
+
+impl cell_raft::Transport for RaftPeers {
+    async fn call(
+        &self,
+        _target: MemberId,
+        node: &BasicNode,
+        request: RaftRequest,
+    ) -> std::io::Result<RaftResponse> {
+        Ok(self.0.raft(&node.addr, request).await?)
+    }
 }
 
 pub(crate) struct ControllerConnections {

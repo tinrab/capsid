@@ -11,7 +11,10 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, PublishedPort};
+use cell_model::{
+    AttemptId, PublishedPort,
+    publication::{Http, HttpInspection},
+};
 use hyper::{StatusCode, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
@@ -30,7 +33,6 @@ use super::{
 use crate::{
     error::{Error, Result},
     host::lock,
-    workload::{Http, HttpInspection},
 };
 
 type Clock = Arc<Mutex<Instant>>;

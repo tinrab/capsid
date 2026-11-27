@@ -3,8 +3,9 @@ use std::{ffi::OsString, process::ExitCode};
 use cell::{
     disk,
     error::{Error, Result},
+    helper_process,
     host::internal::{Invocation, Task},
-    netns, preparation, publication, supervisor, volume,
+    preparation, publication, supervisor, volume,
 };
 
 pub(crate) fn run(args: &[OsString]) -> Result<ExitCode> {
@@ -23,9 +24,9 @@ pub(crate) fn run(args: &[OsString]) -> Result<ExitCode> {
         Task::PrepareVolume { id } => volume::provision(state_dir, id)?,
         Task::PublishService { workload } => publication::serve_publisher(state_dir, workload)?,
         Task::Supervise { attempt } => supervisor::supervise_attempt(state_dir, attempt)?,
-        Task::NetworkGateway { attempt } => netns::run_gateway(state_dir, attempt)?,
-        Task::NetworkProxy { attempt } => netns::run_proxy(state_dir, attempt)?,
-        Task::NetworkDns { attempt } => netns::run_dns(state_dir, attempt)?,
+        Task::NetworkGateway { attempt } => helper_process::run_gateway(state_dir, attempt)?,
+        Task::NetworkProxy { attempt } => helper_process::run_proxy(state_dir, attempt)?,
+        Task::NetworkDns { attempt } => helper_process::run_dns(state_dir, attempt)?,
     }
     Ok(ExitCode::SUCCESS)
 }

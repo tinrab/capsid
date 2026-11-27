@@ -10,6 +10,7 @@ use cell_model::cluster::WorkerSession;
 
 use super::{Action, DirectGrant, DirectRequest, Reply, Ticket};
 use crate::{
+    attachment::Operation,
     cluster::{
         self, PeerDigest,
         membership::load_membership,
@@ -155,10 +156,7 @@ where
     }
 
     request.action = Action::Check;
-    let disconnect_on_fin = !matches!(
-        &ticket.operation,
-        cluster::attachments::Operation::Tcp { .. }
-    );
+    let disconnect_on_fin = !matches!(&ticket.operation, Operation::Tcp { .. });
     let work = async {
         cluster::attachments::worker::answer(&root, selected, ticket, stream, context.management)
             .await

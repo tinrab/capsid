@@ -1,10 +1,10 @@
 use std::num::NonZeroU16;
 
 use cell_model::Resources;
-use cell_model::workspace::CreateRequest;
+use cell_model::{workload::State, workspace::CreateRequest};
 
 use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec};
-use crate::{job::group::Spec, store::NewInstance, testing::valid_name, workload::State};
+use crate::{job::group::Spec, store::NewInstance, testing::valid_name};
 
 fn requested(access: Access) -> cell_model::WorkspaceMountRequest {
     cell_model::WorkspaceMountRequest {

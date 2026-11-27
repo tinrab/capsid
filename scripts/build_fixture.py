@@ -53,7 +53,7 @@ def main():
         if old == fingerprint:
             for key in ("kernel", "runtime", "application"):
                 artifact = manifest[key]
-                if digest(output / artifact["path"]) != artifact["sha256"]:
+                if f"sha256:{digest(output / artifact['path'])}" != artifact["digest"]:
                     parser.error(f"published {key} artifact failed its checksum")
             print(output / "prepared.json")
             return
@@ -100,12 +100,12 @@ def main():
             path.rename(staging / immutable_name)
             return {
                 "path": immutable_name,
-                "sha256": checksum,
+                "digest": f"sha256:{checksum}",
                 "size_bytes": (staging / immutable_name).stat().st_size,
             }
 
         manifest = {
-            "schema_version": 2,
+            "schema_version": 3,
             "architecture": "x86_64",
             "guest_protocol_version": PROTOCOL_VERSION,
             "firecracker_version": "1.17.0",
@@ -137,7 +137,7 @@ def main():
             try:
                 os.link(staging / artifact["path"], destination)
             except FileExistsError:
-                if digest(destination) != artifact["sha256"]:
+                if f"sha256:{digest(destination)}" != artifact["digest"]:
                     raise RuntimeError(
                         f"existing immutable artifact is corrupt: {destination}"
                     )

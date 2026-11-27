@@ -3,10 +3,11 @@ use cell_model::failure::Loss;
 
 use super::{Owners, Request};
 use crate::{
-    cluster::controllers::{self, ControllerStatus},
+    cluster::controllers,
     drain::{DrainRequest, Inspection as Drain, Policy},
     error::Result,
     node::Report,
+    store::ControllerStatus,
 };
 
 pub(crate) struct Controllers;

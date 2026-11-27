@@ -7,7 +7,9 @@ use std::{
     time::Duration,
 };
 
-use cell_raft::{LogStore, NodeId, Request, Response, applied_index, caught_up};
+use cell_raft::{
+    BasicNode, LogStore, NodeId, Request, Response, Transport, applied_index, caught_up,
+};
 use rusqlite::Connection as Sqlite;
 use tokio::sync::watch;
 
@@ -158,7 +160,50 @@ pub(crate) struct Shared {
 
 type Slot = Arc<Mutex<Weak<Shared>>>;
 
+// Per-request handles open the controller by path and join the group that the
+// daemon's `Authority` started for it.
 static GROUPS: Mutex<BTreeMap<PathBuf, Slot>> = Mutex::new(BTreeMap::new());
+
+// The transport of a group no `Authority` started: an in-memory test store or an
+// offline tool. It has no peers to reach.
+#[derive(Clone, Copy)]
+struct Isolated;
+
+impl Transport for Isolated {
+    async fn call(
+        &self,
+        _target: NodeId,
+        _node: &BasicNode,
+        _request: Request,
+    ) -> std::io::Result<Response> {
+        Err(Error::new(
+            ErrorKind::NotConnected,
+            "controller has no peer transport",
+        ))
+    }
+}
+
+pub(crate) struct Authority(Arc<Shared>);
+
+impl Authority {
+    pub(crate) fn start(path: &Path, transport: impl Transport) -> Result<Self, StoreError> {
+        let slot = slot(path);
+        let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.upgrade().is_some() {
+            return Err(StoreError::Authority(
+                "controller group is already running in this process".into(),
+            ));
+        }
+
+        let group = Arc::new(start(path, None, transport)?);
+        *slot = Arc::downgrade(&group);
+        Ok(Self(group))
+    }
+
+    pub(crate) fn leadership(&self) -> Leadership {
+        Leadership(Arc::clone(&self.0))
+    }
+}
 
 impl Shared {
     fn leader(&self) -> bool {
@@ -205,41 +250,39 @@ impl Leadership {
         self.0.group.leading()
     }
 
-    pub(crate) fn connections(&self) -> Arc<ControllerConnections> {
-        self.0.group.connections()
-    }
-
     pub(crate) fn follows(&self) -> bool {
         self.0.group.claimed_term(self.0.member).is_none()
     }
+}
+
+fn slot(path: &Path) -> Slot {
+    let mut groups = GROUPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    groups.retain(|_, slot| {
+        // Keep slots another thread holds or that still name a live group.
+        Arc::strong_count(slot) > 1
+            || slot
+                .try_lock()
+                .map_or(true, |group| group.strong_count() > 0)
+    });
+    Arc::clone(groups.entry(path.to_owned()).or_default())
 }
 
 fn shared(path: &Path) -> Result<Arc<Shared>, StoreError> {
     if path == Path::new(":memory:") {
         let directory = tempfile::tempdir()?;
         let path = directory.path().controller_db();
-        return start(&path, Some(directory)).map(Arc::new);
+        return start(&path, Some(directory), Isolated).map(Arc::new);
     }
 
-    let slot = {
-        let mut groups = GROUPS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        groups.retain(|_, slot| {
-            // Keep slots another thread holds or that still name a live group.
-            Arc::strong_count(slot) > 1
-                || slot
-                    .try_lock()
-                    .map_or(true, |group| group.strong_count() > 0)
-        });
-        Arc::clone(groups.entry(path.to_owned()).or_default())
-    };
+    let slot = slot(path);
     let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(group) = slot.upgrade() {
         return Ok(group);
     }
 
-    let group = Arc::new(start(path, None)?);
+    let group = Arc::new(start(path, None, Isolated)?);
     *slot = Arc::downgrade(&group);
     Ok(group)
 }
@@ -259,7 +302,11 @@ fn prepare(path: &Path, fresh: bool, database: Database) -> Result<Sqlite, Store
     Ok(projection)
 }
 
-fn start(path: &Path, ephemeral: Option<tempfile::TempDir>) -> Result<Shared, StoreError> {
+fn start(
+    path: &Path,
+    ephemeral: Option<tempfile::TempDir>,
+    transport: impl Transport,
+) -> Result<Shared, StoreError> {
     let log = log_path(path);
     let fresh = !regular(&log)?;
     let (member, joining) = if fresh {
@@ -301,8 +348,7 @@ fn start(path: &Path, ephemeral: Option<tempfile::TempDir>) -> Result<Shared, St
         .iter()
         .map(|(name, path)| (*name, path.clone()))
         .collect();
-    let root = path.parent().unwrap_or_else(|| Path::new(".")).to_owned();
-    let group = Group::start(&databases, &log, mode, member, &root)?;
+    let group = Group::start(&databases, &log, mode, member, transport)?;
     if mode == Mode::Joining {
         // Once started, the member restarts from its own log like any other.
         LogStore::open(&log)?.remove_label(JOINING_LABEL)?;
@@ -321,12 +367,12 @@ fn start(path: &Path, ephemeral: Option<tempfile::TempDir>) -> Result<Shared, St
 
 mod connection;
 mod group;
+mod status;
 
 use connection::history;
 pub(crate) use connection::{ReplicatedConnection, Transaction};
 use group::{Group, Mode};
-
-use crate::cluster::controllers::ControllerConnections;
+pub use status::{ControllerRole, ControllerStatus};
 
 #[cfg(test)]
 mod tests;

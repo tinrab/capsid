@@ -5,7 +5,11 @@ use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 use cell_model::{AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use cell_model::cluster::{Endpoint, Role};
+use cell_model::{
+    cluster::{Endpoint, Role},
+    publication::Publication,
+    workload::{Kind, Lifecycle, Placement, Workload},
+};
 
 use crate::{
     cluster::{
@@ -19,7 +23,7 @@ use crate::{
     publication::wire::Route,
     store::ControllerStore,
     versions,
-    workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Placement, Publication, Workload},
+    workload::MAX_OWNED_REPLICAS,
 };
 
 const MAX_SERVICE_BYTES: usize = 128;

@@ -3,17 +3,16 @@ use cell_model::{
     time::{BootTime, UnixMillis},
 };
 use cell_model::job::RetryPolicy;
+use cell_model::RuntimeMode;
 
 use super::*;
 use crate::{
-    cluster::{Availability, Node},
     egress::{
         access::{Definition, Destination, Limits, Operation, Permission, Policy},
         grants::{Handle, Issue, Scope, Target},
     },
     host::StateLayout,
-    runtime::RuntimeMode,
-    store::{NewInstance, Placement},
+    store::{NewInstance, Placement, controller::failure::WorkerPresence},
     worker::{Worker, WorkerConfig},
 };
 
@@ -84,7 +83,7 @@ impl Fixture {
         let revision = store.find_workload_revision(workload.revision)?;
         let run = revision.spec.run(revision.id);
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},
+            "name":run.name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/true"],"environment":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32},"egress":run.launch.egress
         }))?;
         let instance = store
@@ -328,14 +327,11 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
     let node = NodeId::new();
     let mut fixture = Fixture::on(Some(node))?;
     fixture.poll(1000)?;
-    let mut report: Node = serde_json::from_value(serde_json::json!({
-        "id":node,"role":"worker","availability":"offline","agent":null,
-        "controller_epoch":1,"last_sequence":1,"observation_age_ms":0,
-        "report":{"id":node,"boot_id":"worker-boot","architecture":"x86_64",
-            "operating_system":"linux","runtimes":["firecracker"],"diagnostic_unjailed":true,
-            "capacity":{"logical_cpus":8,"memory_total_mib":8192,"memory_available_mib":8192,
-                "storage_total_bytes":10000000000u64,"storage_available_bytes":10000000000u64}}
-    }))?;
+    let mut report = WorkerPresence {
+        node,
+        online: false,
+        reported: true,
+    };
     fixture
         .store
         .observe_worker_availability(1, &now(1000), slice::from_ref(&report))?;
@@ -347,7 +343,7 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
     assert_eq!(unknown.attempts, 1);
     assert!(matches!(unknown.state, State::Unknown { .. }));
     assert!(unknown.unavailability.is_some());
-    report.availability = Availability::Online;
+    report.online = true;
     fixture
         .store
         .observe_worker_availability(1, &now(32000), &[report])?;

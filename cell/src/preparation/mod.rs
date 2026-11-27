@@ -31,6 +31,7 @@ pub use inspection::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use cell_model::RuntimeMode;
 
 use crate::{
     error::{Error, Result},
@@ -39,9 +40,9 @@ use crate::{
         internal::{Invocation, Task},
         systemd,
     },
-    pruning::Roots,
     pull,
-    runtime::{ManagementRuntime, RuntimeMode},
+    image::ManagementRuntime,
+    storage::Roots,
     store::{self, Database},
     supervisor::{self, ProcessState},
     versions,
@@ -104,7 +105,7 @@ pub struct ImportRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreparedRecord {
-    pub id: String,
+    pub id: ContentDigest,
 
     pub manifest: ContentDigest,
 
@@ -268,7 +269,7 @@ impl Images {
         check_source(&self.root.join("artifacts").join(request.archive.hex()))?;
         // This transport key avoids repeated conversion of identical uploads.
         // The resulting OCI manifest digest remains the semantic image identity.
-        let cache_key = crate::image::content_id(
+        let cache_key = ContentDigest::of(
             serde_json::to_string(&(
                 request.archive.clone(),
                 request.reference.clone(),
@@ -276,7 +277,9 @@ impl Images {
                 request.runtime,
             ))?
             .as_bytes(),
-        );
+        )
+        .hex()
+        .to_owned();
         let reusable = self.reusable(&cache_key)?;
         let created = reusable.is_none();
         let job = reusable.unwrap_or_else(|| Preparation {
@@ -503,7 +506,7 @@ impl Images {
                 continue;
             }
 
-            roots.objects.insert(job.request.archive.hex().to_owned());
+            roots.objects.insert(job.request.archive.clone());
             if let PreparationState::Ready { image, .. } = &job.state {
                 roots.images.insert(image.id.clone());
             }
@@ -515,13 +518,19 @@ impl Images {
         Ok(roots)
     }
 
-    pub(crate) fn eviction_candidates(&self, images: &[String]) -> Result<Vec<PreparationId>> {
+    pub(crate) fn eviction_candidates(
+        &self,
+        images: &[ContentDigest],
+    ) -> Result<Vec<PreparationId>> {
         Ok(self.jobs()?.into_iter().filter_map(|job| {
             matches!(&job.state, PreparationState::Ready { image, .. } if images.contains(&image.id)).then_some(job.id)
         }).collect())
     }
 
-    pub(crate) fn newer_cache_roots(&self, evicted: &[PreparationId]) -> Result<Vec<String>> {
+    pub(crate) fn newer_cache_roots(
+        &self,
+        evicted: &[PreparationId],
+    ) -> Result<Vec<ContentDigest>> {
         Ok(self
             .jobs()?
             .into_iter()
@@ -821,7 +830,7 @@ fn terminal_state(snapshot: Option<&Snapshot>) -> PreparationState {
 pub(crate) fn snapshot_images(
     root: &Path,
     jobs: &[(PreparationId, AttemptId)],
-) -> Result<Vec<String>> {
+) -> Result<Vec<ContentDigest>> {
     let mut images = Vec::new();
     for (id, attempt) in jobs {
         let path = executor::directory(root, *id).join("status.json");
@@ -1012,7 +1021,7 @@ mod tests {
         for name in ["vmlinux", "builder.ext4", "runtime.ext4", "cell-agent"] {
             let bytes = name.as_bytes();
             fs::write(assets.join(name), bytes)?;
-            artifacts.insert(name.to_owned(),serde_json::json!({"path":name,"size_bytes":bytes.len(),"sha256":crate::image::content_id(bytes)}));
+            artifacts.insert(name.to_owned(),serde_json::json!({"path":name,"size_bytes":bytes.len(),"digest":ContentDigest::of(bytes)}));
         }
         let path = assets.join("builder.json");
         fs::write(
@@ -1064,7 +1073,7 @@ mod tests {
         let mut completed = retry.clone();
         completed.state = PreparationState::Ready {
             image: Box::new(PreparedRecord {
-                id: "a".repeat(64),
+                id: ContentDigest::of(b"prepared"),
                 manifest: ContentDigest::read(b"manifest".as_slice())?,
                 defaults: ImageDefaults {
                     entrypoint: vec!["/app".to_owned()],

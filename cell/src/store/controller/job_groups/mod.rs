@@ -2,7 +2,10 @@ mod dispatch;
 mod manage;
 mod submit;
 
-use cell_model::{Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId};
+use cell_model::{
+    Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId,
+    workload::{Spec, Workload},
+};
 pub(crate) use dispatch::Observation;
 use rusqlite::{Connection, Error::FromSqlConversionFailure, OptionalExtension, Row, params, types::Type};
 use serde::{Deserialize, Serialize};
@@ -13,10 +16,7 @@ use super::{
     records::{self, Named},
     workloads,
 };
-use crate::{
-    job::group::{self, Group, State},
-    workload::{Spec, Workload},
-};
+use crate::job::group::{self, Group, State};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Membership {

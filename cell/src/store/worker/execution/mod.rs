@@ -77,7 +77,9 @@ pub(crate) fn read(connection: &Connection) -> Result<Option<Receipt>, StoreErro
     )?;
     match (sequence, digest) {
         (0, None) => Ok(None),
-        (sequence, Some(digest)) if sequence > 0 && crate::image::valid_content_id(&digest) => {
+        (sequence, Some(digest))
+            if sequence > 0 && cell_protocol::ContentDigest::from_hex(&digest).is_ok() =>
+        {
             Ok(Some(Receipt {
                 sequence: positive(sequence)?,
                 digest,
@@ -466,10 +468,8 @@ fn check_command(
 
     incoming.spec.validate()?;
     super::volumes::check_worker_mounts(connection, incoming, delivery.session.node)?;
-    if !crate::image::valid_content_id(&incoming.spec.image)
-        || incoming.spec.argv.first().is_none_or(|v| v.is_empty())
-    {
-        return Err(StoreError::invalid("invalid worker image or executable"));
+    if incoming.spec.argv.first().is_none_or(|v| v.is_empty()) {
+        return Err(StoreError::invalid("invalid worker executable"));
     }
 
     let attempts: HashSet<_> = command.attempts.iter().map(|a| a.id).collect();

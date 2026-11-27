@@ -2,12 +2,12 @@ use std::{fs, num::NonZeroU64, path::Path, thread, time::Instant};
 
 use cell_model::{ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, time::UnixMillis};
 use cell_model::cluster::{Role, WorkerSession};
+use cell_model::RuntimeMode;
 
 use super::*;
 use crate::{
     execution::Delivery,
     host::StateLayout,
-    runtime::RuntimeMode,
     store::{ControllerStore, NewInstance},
     testing::Result,
     worker::{CleanupState, DriverPaths, Runtime, WorkerConfig, WorkerRecord},
@@ -31,7 +31,7 @@ fn stopped(root: &Path, paths: DriverPaths) -> Result<(Worker, WorkerJournal, De
     journal.accept_controller_epoch(NonZeroU64::MIN)?;
     let mut source = ControllerStore::open(Path::new(":memory:"))?;
     let spec: InstanceSpec = serde_json::from_value(
-        serde_json::json!({"name":"managed","image":"a".repeat(64),"argv":["/bin/false"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+        serde_json::json!({"name":"managed","image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/false"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     let parent = source
         .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?

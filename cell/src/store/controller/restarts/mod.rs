@@ -4,9 +4,9 @@ use cell_model::{
     time::BootTime,
 };
 
-use super::{ControllerStore, StoreError, put_instance, request_in_transaction};
+use super::{ControllerStore, StoreError, placement, put_instance, request_in_transaction};
 use crate::{
-    placement::{self, Candidate},
+    placement::Candidate,
     restart::{Decision, Origin, decision},
 };
 

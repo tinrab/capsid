@@ -41,7 +41,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<
             egress: Default::default(),
             published_ports: Vec::new(),
             name: valid_name("cancelled"),
-            image: "unused".to_owned(),
+            image: crate::testing::image_id('0'),
             argv: vec!["/app/hello".to_owned()],
             environment: Default::default(),
             process: Default::default(),

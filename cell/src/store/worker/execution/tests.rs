@@ -90,7 +90,7 @@ impl Fixture {
         fs::create_dir(root.path().join("worker"))?;
         let mut source = ControllerStore::open(&root.path().join("source.db"))?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":"accepted","image":"a".repeat(64),"argv":["/bin/true"],"environment":{},
+            "name":"accepted","image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/true"],"environment":{},
             "resources":Resources {vcpus:1,memory_mib:128,writable_mib:32,gpus:0}
         }))?;
         let instance = source

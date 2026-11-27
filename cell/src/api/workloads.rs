@@ -5,15 +5,16 @@ use axum::{
 };
 use cell_model::{IdempotentRequest, JobRunId};
 use cell_model::api::route;
-use cell_model::job::{RetryRequest, Run};
+use cell_model::{
+    autoscale::{self, queue},
+    job::{RetryRequest, Run},
+    workload::{DeployRequest, RollbackRequest, ScaleRequest, Workload},
+};
 
 use super::{ApiState, control::workloads as control};
 use crate::{
-    autoscale::{self, queue},
     error::{Error, Result},
-    workload::{
-        DeployRequest, Inspection, RevisionInspection, RollbackRequest, ScaleRequest, Workload,
-    },
+    workload::{Inspection, RevisionInspection},
 };
 
 pub(crate) async fn deploy(

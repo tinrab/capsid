@@ -134,7 +134,9 @@ def main():
         timings.append(fixture.timing(source, "ordinary cached image", started))
         image = source["spec"]["image"]
         report["prepared_image"] = image
-        report["prepared_manifest"] = str(root / "images" / image / "prepared.json")
+        report["prepared_manifest"] = str(
+            root / "images" / image.removeprefix("sha256:") / "prepared.json"
+        )
         check("ordinary cached Python sandbox executes a first command")
 
         project = root / "project"

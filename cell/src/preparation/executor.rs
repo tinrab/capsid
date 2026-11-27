@@ -21,22 +21,20 @@ use cell_protocol::{
     ports, read_frame, write_frame,
 };
 use serde::{Deserialize, Serialize};
+use cell_model::RuntimeMode;
 
 use super::{
     BUILDER_GUEST_MIB, BUILDER_VCPUS, ImportRequest, PreparedRecord, ResolvedSource,
-    assets::{Asset, Assets},
+    assets::Assets,
     cache::{Conversion, ConversionKey},
 };
 use crate::{
     error::{Error, Result},
     fault, host,
     host::systemd,
-    image::{self, Content},
+    image::{self, Artifact},
     logs::RetainedLog,
-    runtime::{
-        Channel, RuntimeMode,
-        firecracker::{Drive, VmConfig},
-    },
+    runtime::{Channel, firecracker::{Drive, VmConfig}},
     storage::{ArtifactCache, Writer, WriterKind},
     supervisor::{self, ProcessState},
     versions,
@@ -529,24 +527,18 @@ fn publish_output(
     config.assets.runtime.verify()?;
     let kernel = &config.assets.kernel;
     let runtime = &config.assets.runtime;
-    let application = Asset {
+    let application = Artifact {
         path: vm.join("application.ext4"),
-        sha256: ContentDigest::read(File::open(vm.join("application.ext4"))?)?
-            .hex()
-            .to_owned(),
+        digest: ContentDigest::read(File::open(vm.join("application.ext4"))?)?,
         size_bytes: output_bytes,
     };
-    let content = |asset: &Asset| Content {
-        sha256: asset.sha256.clone(),
-        size_bytes: asset.size_bytes,
-    };
     let manifest = image::transfer_manifest(
-        [content(kernel), content(runtime), content(&application)],
+        [kernel, runtime, &application],
         resolution.defaults.argv(),
         resolution.defaults.environment.clone(),
         process,
     )?;
-    let id = image::content_id(&manifest);
+    let id = ContentDigest::of(&manifest);
     let (objects, metadata) = image::manifest_requirements(&id, &manifest)?;
     let publication = ArtifactCache::open(root).reserve(
         TransferId::new(),
@@ -604,12 +596,9 @@ fn prepare_container(
     host::atomic_json(&directory.join("status.json"), snapshot)?;
     let manifest = image::container_manifest(
         &resolved.manifest,
-        Content {
-            sha256: config.request.archive.hex().to_owned(),
-            size_bytes,
-        },
+        &Artifact::cached(config.request.archive.clone(), size_bytes),
     )?;
-    let id = image::content_id(&manifest);
+    let id = ContentDigest::of(&manifest);
     let (objects, metadata) = image::manifest_requirements(&id, &manifest)?;
     let publication = ArtifactCache::open(root).reserve(
         TransferId::new(),

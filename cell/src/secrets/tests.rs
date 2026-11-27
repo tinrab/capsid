@@ -255,7 +255,7 @@ fn test_input_preserves_binary_bytes_and_rejects_excess_data() -> Result<()> {
 
 fn handoff_fixture() -> Result<(InstanceSpec, LaunchEnvironment)> {
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"bound", "image":"a".repeat(64), "argv":["/bin/true"], "environment":{"LANG":"C"},
+        "name":"bound", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/true"], "environment":{"LANG":"C"},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))
     .map_err(io::Error::other)?;

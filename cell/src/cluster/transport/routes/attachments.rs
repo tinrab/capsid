@@ -13,11 +13,10 @@ use cell_model::cluster::WorkerSession;
 
 use super::{parse, require_peer};
 use crate::{
+    attachment::{Access, Target},
     cluster::{
         PeerDigest,
-        attachments::{
-            Access, Claim, Claimed, PREPARE_TTL, PROTOCOL, AttachmentPoll, Target, direct::Handshake,
-        },
+        attachments::{AttachmentPoll, Claim, Claimed, PREPARE_TTL, PROTOCOL, direct::Handshake},
         dispatch,
         registry::Registry,
         transport::{Context, HttpError, Route},

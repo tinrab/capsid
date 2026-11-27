@@ -1,17 +1,18 @@
-use cell_model::{Instance, InstanceSpec, Name, OperationKind, RunSpec};
+use cell_model::{
+    Instance, InstanceSpec, Name, OperationKind, RunSpec, checkpoint::Artifact, template::Manifest,
+};
 
 use super::*;
 use crate::{
     host::StateLayout,
     store::NewInstance,
-    template::Manifest,
-    testing::{Result, valid_name},
+    testing::{Result, image_id, valid_name},
     versions,
 };
 
 fn stopped(store: &mut ControllerStore) -> Result<Instance> {
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"source","image":"a".repeat(64),"argv":["/bin/sh"],"environment":{"TOKEN":"not-copied"},
+        "name":"source","image":image_id('a'),"argv":["/bin/sh"],"environment":{"TOKEN":"not-copied"},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let instance = store
@@ -38,9 +39,9 @@ fn capture(store: &mut ControllerStore) -> Result<(CreateRequest, Template)> {
 }
 
 fn ready(store: &mut ControllerStore, record: &Template) -> Result<Template> {
-    let artifact = crate::checkpoint::Artifact {
+    let artifact = Artifact {
         size_bytes: 32 * 1024 * 1024,
-        sha256: "b".repeat(64),
+        digest: image_id('b'),
     };
     let mut next = record.clone();
     next.state = State::Ready;
@@ -230,7 +231,7 @@ fn job_source(
     store: &ControllerStore,
     record: &Template,
     name: &str,
-) -> Result<(crate::workload::Spec, RunSource)> {
+) -> Result<(cell_model::workload::Spec, RunSource)> {
     let definition = serde_json::from_value(serde_json::json!({
         "name":name,"kind":"job","template":"python","egress":"none",
         "argv":["/bin/true"],"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -257,7 +258,7 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
     let (_, record) = capture(&mut store)?;
     let record = ready(&mut store, &record)?;
     let (mut definition, selection) = job_source(&store, &record, "workers")?;
-    definition.template.kind = crate::workload::Kind::Service;
+    definition.template.kind = cell_model::workload::Kind::Service;
     let accepted = RequestId::new();
     let first = store.deploy_workload_with_source(accepted, definition.clone(), Some(selection))?;
     let pinned = store.find_revision_source(first.revision)?;
@@ -267,7 +268,7 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
     assert_eq!(store.find_revision_source(first.revision)?, pinned);
     assert_eq!(store.deploy_workload(accepted, definition.clone())?, first);
     let (mut rejected, selection) = job_source(&store, &record, "new-service")?;
-    rejected.template.kind = crate::workload::Kind::Service;
+    rejected.template.kind = cell_model::workload::Kind::Service;
     assert!(matches!(
         store.deploy_workload_with_source(RequestId::new(), rejected, Some(selection)),
         Err(StoreError::Conflict(_))
@@ -313,7 +314,7 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
             deleting.id,
             replica.id,
             &replica.state,
-            crate::workload::State::Removed,
+            cell_model::workload::State::Removed,
         )?;
     }
     store.finish_workload_removal(first.id)?;
@@ -399,13 +400,13 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
 
 #[test]
 fn test_template_jobs_and_services_wait_for_capacity_without_allocating_attempts() -> Result {
-    for kind in [crate::workload::Kind::Job, crate::workload::Kind::Service] {
+    for kind in [cell_model::workload::Kind::Job, cell_model::workload::Kind::Service] {
         capacity_wait(kind)?;
     }
     Ok(())
 }
 
-fn capacity_wait(kind: crate::workload::Kind) -> Result {
+fn capacity_wait(kind: cell_model::workload::Kind) -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
     let mut worker = crate::testing::worker(&root)?;
@@ -417,11 +418,10 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
     let (mut definition, selection) = job_source(&store, &record, "waiting")?;
     definition.template.kind = kind;
     let job = store.deploy_workload_with_source(RequestId::new(), definition, Some(selection))?;
-    let metadata = root.join("images").join(&record.image);
-    std::fs::create_dir_all(&metadata)?;
+    std::fs::create_dir_all(crate::image::directory(&root, &record.image))?;
     std::fs::write(
-        metadata.join("prepared.json"),
-        crate::image::test_manifest("unopened.ext4", &"0".repeat(64), 1, "/bin/true"),
+        crate::image::manifest_path(&root, &record.image),
+        crate::image::test_manifest("unopened.ext4", &image_id('0'), 1, "/bin/true"),
     )?;
     worker.reserve_auxiliary(Some(crate::worker::admission::Reservations {
         memory_mib: crate::worker::admission::host_memory()?.total_mib,
@@ -505,7 +505,7 @@ fn test_job_template_reference_survives_stopping_and_releases_after_removal() ->
         deleting.id,
         replica.id,
         &replica.state,
-        crate::workload::State::Removed,
+        cell_model::workload::State::Removed,
     )?;
     store.finish_workload_removal(deleting.id)?;
     // A declaration tombstone cannot hide a retained execution's disk ownership.

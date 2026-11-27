@@ -10,11 +10,9 @@ use tokio::io::AsyncReadExt as _;
 
 use super::{Client, PEER_DATA_UPGRADE, exchange};
 use crate::{
+    attachment::Operation,
     cluster::{
-        attachments::{
-            Operation,
-            direct::{self, Delegation},
-        },
+        attachments::direct::{self, Delegation},
         connect_destination,
         peers::DATA_PROTOCOL,
     },

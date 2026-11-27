@@ -5,10 +5,6 @@ use std::{
 };
 
 use cell::{
-    autoscale::{
-        Action, Mutation,
-        queue::{Mutation as QueueMutation, Report, State},
-    },
     client::Client,
     error::{Error, Result},
     workload::Inspection,
@@ -16,7 +12,13 @@ use cell::{
 use cell_protocol::read_bounded;
 use clap::{Args, Subcommand};
 use serde::de::DeserializeOwned;
-use cell_model::api::route;
+use cell_model::{
+    api::route,
+    autoscale::{
+        Action, Mutation,
+        queue::{Mutation as QueueMutation, Report, State},
+    },
+};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

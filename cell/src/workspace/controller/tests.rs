@@ -36,7 +36,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 runtime: Runtime::Firecracker,
                 workspaces: Vec::new(),
                 name: valid_name("storage"),
-                image: "image".into(),
+                image: crate::testing::image_id('0'),
                 argv: vec!["/bin/cell-workspace".into()],
                 environment: Default::default(),
                 process: Default::default(),

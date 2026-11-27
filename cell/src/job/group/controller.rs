@@ -1,11 +1,13 @@
-use cell_model::{Instance, ObservedState};
+use cell_model::{
+    Instance, ObservedState,
+    workload::{Lifecycle, Workload},
+};
 
 use super::State;
 use crate::{
     controller::Context,
     error::{Error, Result},
-    store::job_groups::Observation,
-    workload::{Lifecycle, Workload},
+    store::controller::job_groups::Observation,
 };
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {

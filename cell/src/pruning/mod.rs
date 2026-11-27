@@ -7,8 +7,8 @@ use std::{
     thread,
 };
 
-use cell_model::{AttemptId, PreparationId, RequestId};
-use cell_protocol::ErrorReport;
+use cell_model::{AttemptId, PreparationId, RequestId, template::State};
+use cell_protocol::{ContentDigest, ErrorReport};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -20,14 +20,11 @@ use crate::{
     preparation::{Images, PreparedRecord},
     runs,
     runtime::docker,
-    storage::{ArtifactCache, CacheLock, CacheUsage},
+    storage::{ArtifactCache, CacheLock, CacheUsage, Roots},
     store::{self, ControllerStore, Database},
     supervisor::SupervisorConfig,
-    template::State,
     workload::sources,
 };
-
-const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,17 +62,10 @@ pub struct PruneOperation {
     pub state: PruneState,
 }
 
-#[derive(Default)]
-pub(crate) struct Roots {
-    pub images: HashSet<String>,
-    pub objects: HashSet<String>,
-    pub preparations: Vec<(PreparationId, AttemptId)>,
-}
-
 #[derive(Serialize, Deserialize)]
 struct Plan {
-    images: Vec<String>,
-    artifacts: Vec<String>,
+    images: Vec<ContentDigest>,
+    artifacts: Vec<ContentDigest>,
     conversions: Vec<String>,
     used_before: u64,
     catalog: Vec<PreparationId>,
@@ -276,11 +266,9 @@ impl Controller {
                     .images
                     .extend(images.newer_cache_roots(&previous.catalog)?);
                 // Data outside the original plan cannot be collected by its retry.
-                for entry in entries(&self.root.join("images"))? {
-                    if let Some(id) = entry.file_name().to_str().filter(|id| {
-                        image::valid_content_id(id) && !previous.images.iter().any(|old| old == id)
-                    }) {
-                        protected.images.insert(id.to_owned());
+                for id in cached(&self.root.join("images"))? {
+                    if !previous.images.contains(&id) {
+                        protected.images.insert(id);
                     }
                 }
             }
@@ -291,13 +279,13 @@ impl Controller {
                     + previous
                         .images
                         .iter()
-                        .filter(|id| !self.root.join("images").join(id).exists())
+                        .filter(|id| !image::directory(&self.root, id).exists())
                         .count();
                 prepared.plan.removed_artifacts = previous.removed_artifacts
                     + previous
                         .artifacts
                         .iter()
-                        .filter(|id| !self.root.join("artifacts").join(id).exists())
+                        .filter(|id| !self.root.join("artifacts").join(id.hex()).exists())
                         .count();
                 prepared
                     .plan
@@ -345,6 +333,19 @@ fn roots(root: &Path, store: &ControllerStore, images: &Images, all: bool) -> Re
 
 fn entries(path: &Path) -> Result<Vec<fs::DirEntry>> {
     Ok(fs::read_dir(path)?.collect::<io::Result<_>>()?)
+}
+
+// Lists the entries of a cache directory that are named by a content digest.
+fn cached(path: &Path) -> Result<Vec<ContentDigest>> {
+    Ok(entries(path)?
+        .into_iter()
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .and_then(|name| ContentDigest::from_hex(name).ok())
+        })
+        .collect())
 }
 
 fn prepare(
@@ -427,7 +428,7 @@ fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
         let Some(key) = entry
             .file_name()
             .to_str()
-            .filter(|name| image::valid_content_id(name))
+            .filter(|name| ContentDigest::from_hex(name).is_ok())
             .map(str::to_owned)
         else {
             continue;
@@ -446,11 +447,10 @@ fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
         let record: Option<PreparedRecord> =
             host::read_json_optional(&entry.path().join("ready.json"))?;
         if let Some(record) = &record {
-            if !image::valid_content_id(&record.id)
-                || record
-                    .conversion
-                    .as_ref()
-                    .is_none_or(|value| value.hex() != key)
+            if record
+                .conversion
+                .as_ref()
+                .is_none_or(|value| value.hex() != key)
             {
                 return Err(Error::internal("cached conversion identity is corrupt"));
             }
@@ -471,16 +471,10 @@ fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
 fn protect_manifest_objects(
     root: &Path,
     roots: &mut Roots,
-    required: &HashSet<String>,
+    required: &HashSet<ContentDigest>,
 ) -> Result<()> {
     for id in &roots.images {
-        if !image::valid_content_id(id) {
-            return Err(Error::internal(
-                "cache reference has an invalid prepared image ID",
-            ));
-        }
-
-        let path = root.join("images").join(id).join("prepared.json");
+        let path = image::manifest_path(root, id);
         let file = match File::open(&path) {
             Ok(file) => file,
             // A writer's pinned manifest may still be in private staging.
@@ -490,27 +484,24 @@ fn protect_manifest_objects(
             Err(error) => return Err(error.into()),
         };
         let mut bytes = Vec::new();
-        file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes)?;
+        file.take(image::MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut bytes)?;
         let (objects, _) = image::manifest_requirements(id, &bytes)?;
-        roots.objects.extend(
-            objects
-                .into_iter()
-                .map(|object| object.digest.hex().to_owned()),
-        );
+        roots
+            .objects
+            .extend(objects.into_iter().map(|object| object.digest));
     }
     Ok(())
 }
 
-fn candidates(root: &Path, parent: &str, protected: &HashSet<String>) -> Result<Vec<String>> {
-    Ok(entries(&root.join(parent))?
+fn candidates(
+    root: &Path,
+    parent: &str,
+    protected: &HashSet<ContentDigest>,
+) -> Result<Vec<ContentDigest>> {
+    Ok(cached(&root.join(parent))?
         .into_iter()
-        .filter_map(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .filter(|name| image::valid_content_id(name) && !protected.contains(*name))
-                .map(str::to_owned)
-        })
+        .filter(|id| !protected.contains(id))
         .collect())
 }
 
@@ -532,12 +523,12 @@ fn delete(root: &Path, prepared: Prepared) -> Result<PruneState> {
             docker::forget_image(root, id, &image.manifest)?;
         }
 
-        fs::remove_dir_all(root.join("images").join(id)).ignore_not_found()?;
+        fs::remove_dir_all(image::directory(root, id)).ignore_not_found()?;
     }
 
     host::sync_directory(root.join("images"))?;
     for id in &prepared.plan.artifacts {
-        remove_file(&root.join("artifacts").join(id))?;
+        remove_file(&root.join("artifacts").join(id.hex()))?;
     }
 
     host::sync_directory(root.join("artifacts"))?;

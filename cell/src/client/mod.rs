@@ -19,6 +19,7 @@ use cell_model::{
     Category, InstanceId, RequestId, TransferId,
     api::{self, route},
 };
+use cell_protocol::ContentDigest;
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -33,7 +34,7 @@ use tokio_util::io::ReaderStream;
 use crate::{
     error::{Error, Result},
     host,
-    image::{self, PreparedImage},
+    image::PreparedImage,
     net::Attachment,
 };
 
@@ -193,7 +194,7 @@ impl Client {
         }
     }
 
-    pub async fn upload_image(&self, path: &Path) -> Result<cell_protocol::ContentDigest> {
+    pub async fn upload_image(&self, path: &Path) -> Result<ContentDigest> {
         let path = path.to_owned();
         let (file, digest, length) = tokio::task::spawn_blocking(move || -> io::Result<_> {
             use std::io::Seek;
@@ -220,7 +221,7 @@ impl Client {
                 ));
             }
 
-            let digest = cell_protocol::ContentDigest::read(&mut file)?;
+            let digest = ContentDigest::read(&mut file)?;
             file.rewind()?;
             Ok((file, digest, length))
         })
@@ -230,7 +231,7 @@ impl Client {
                 .boxed_unsync();
         self.send(
             Method::PUT,
-            &route::artifact(digest.hex()),
+            &route::artifact(&digest),
             body,
             length,
         )
@@ -392,23 +393,23 @@ impl Client {
         )?)
     }
 
-    pub async fn import(&self, path: &Path) -> Result<(String, PreparedImage)> {
+    pub async fn import(&self, path: &Path) -> Result<(ContentDigest, PreparedImage)> {
         let image = PreparedImage::load(path)?;
         for artifact in [&image.kernel, &image.runtime, &image.application] {
-            let file = tokio::fs::File::open(artifact.path()).await?;
+            let file = tokio::fs::File::open(&artifact.path).await?;
             let body = StreamBody::new(ReaderStream::new(file).map_ok(Frame::data)).boxed_unsync();
             self.send(
                 Method::PUT,
-                &route::artifact(artifact.sha256()),
+                &route::artifact(&artifact.digest),
                 body,
-                artifact.size_bytes(),
+                artifact.size_bytes,
             )
             .await?;
         }
 
         let bytes = image.transfer_manifest()?;
-        let id = image::content_id(&bytes);
-        let _: serde_json::Value = self.post_bytes(&route::prepared_image(id), bytes).await?;
+        let id = ContentDigest::of(&bytes);
+        let _: serde_json::Value = self.post_bytes(&route::prepared_image(&id), bytes).await?;
         Ok((id, image))
     }
 }

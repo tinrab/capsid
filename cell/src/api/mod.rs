@@ -46,6 +46,7 @@ use axum::{
 use cell_model::{AttemptId, TransferId, api::TRANSFER_HEADER};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, oneshot};
+use cell_model::RuntimeMode;
 
 use crate::{
     cluster::{ControlRequest, Service},
@@ -56,7 +57,7 @@ use crate::{
     net::Stream,
     netns::NetworkOptions,
     preparation::BuilderConcurrency,
-    runtime::{Channel, RuntimeMode},
+    runtime::Channel,
     storage::ArtifactCache,
 };
 

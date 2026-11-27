@@ -4,17 +4,19 @@ use cell_model::AttemptId;
 use cell_protocol::network;
 use rustix::process::Resource;
 
-use super::{Budget, daemons};
-use crate::error::Result;
+use crate::{
+    error::Result,
+    netns::{self, Budget},
+};
 
 const MIB: u64 = 1024 * 1024;
 
 pub fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
-    let lease = daemons::owned_lease(root, attempt)?;
+    let lease = netns::owned_lease(root, attempt)?;
     // Debug mode processes TCP synchronously and lets a stalled client block UDP.
     // PID 1 death kills every TCP worker; --kill-child ties it to our owner.
     let budget = Budget::load()?;
-    daemons::limit_resources(&[
+    netns::limit_resources(&[
         (Resource::As, u64::from(budget.dns_address_space_mib) * MIB),
         (Resource::Nofile, u64::from(budget.dns_descriptors)),
         (Resource::Core, 0),

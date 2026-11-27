@@ -69,7 +69,7 @@ def main():
         old = json.loads((output / "builder.json").read_text())
         if old["inputs"] == fingerprint:
             for artifact in old["artifacts"].values():
-                assert digest(output / artifact["path"]) == artifact["sha256"], (
+                assert f"sha256:{digest(output / artifact['path'])}" == artifact["digest"], (
                     "corrupt builder artifact"
                 )
             print(output / "builder.json")
@@ -136,7 +136,7 @@ def main():
                 assert digest(output / immutable) == checksum
             artifacts[name] = {
                 "path": immutable,
-                "sha256": checksum,
+                "digest": f"sha256:{checksum}",
                 "size_bytes": path.stat().st_size,
             }
         assert fingerprint == {name: digest(path) for name, path in sources.items()}, (

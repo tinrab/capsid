@@ -18,7 +18,6 @@ use super::{
     command::{self, Namespace},
     daemons::{self, Daemon, Kind},
     policy, preflight, protection,
-    proxy::PROXY_STOP,
     slots::{self, SLOTS},
     uplink,
 };
@@ -29,6 +28,8 @@ use crate::{
     host::{self, AttemptDir, IgnoreNotFound, StateLayout},
     private_network, versions,
 };
+
+pub(crate) const PROXY_STOP: &str = "proxy-stop.json";
 
 const PROXY_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 

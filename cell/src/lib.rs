@@ -2,7 +2,7 @@
 compile_error!("Cell builds for Linux only");
 
 pub mod api;
-pub mod autoscale;
+mod attachment;
 pub mod checkpoint;
 pub mod client;
 pub mod cluster;
@@ -16,6 +16,7 @@ pub mod error;
 pub mod execution;
 mod fault;
 pub mod guest;
+pub mod helper_process;
 pub mod host;
 pub mod image;
 pub mod job;

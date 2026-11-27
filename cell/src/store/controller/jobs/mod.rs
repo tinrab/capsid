@@ -3,18 +3,17 @@ use cell_model::{
     OperationKind, RequestId, time::BootTime,
 };
 use rusqlite::{Connection, Transaction, params};
-use cell_model::job::{Outcome, RetryPlan, RetryRequest, Run, State};
+use cell_model::{
+    job::{Outcome, RetryPlan, RetryRequest, Run, State},
+    workload::{Lifecycle, State as WorkloadState, Workload},
+};
 
 use super::{
-    ControllerStore, Resource, StoreError, find_instance,
+    ControllerStore, Resource, StoreError, find_instance, placement,
     receipts::{self, RequestKind},
     records, workloads,
 };
-use crate::{
-    placement::{self, Candidate},
-    restart::Origin,
-    workload::{Lifecycle, State as WorkloadState, Workload},
-};
+use crate::{placement::Candidate, restart::Origin};
 
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run, StoreError> {
     records::find(

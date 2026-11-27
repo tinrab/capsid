@@ -1,13 +1,16 @@
 use std::{cmp::Ordering, path::Path};
 
-use cell_model::time::BootTime;
+use cell_model::{
+    autoscale::{Control, Demand, Direction, HttpDemand, Progress, Source},
+    publication::SAMPLE_MAX_AGE_MS,
+    time::BootTime,
+    workload::Workload,
+};
 
 use crate::{
-    autoscale::{Control, Demand, Direction, HttpDemand, Progress, Source},
     error::{Error, Result},
     publication,
     store::ControllerStore,
-    workload::Workload,
 };
 
 pub(crate) fn observe(
@@ -66,7 +69,7 @@ pub(crate) fn observe(
                     .collected_at
                     .ms
                     .saturating_sub(old.collected_at.ms)
-                    > publication::SAMPLE_MAX_AGE_MS
+                    > SAMPLE_MAX_AGE_MS
         }
         _ => true,
     }) {
@@ -117,15 +120,14 @@ pub(crate) fn observe(
 
 #[cfg(test)]
 mod tests {
-    use cell_model::RequestId;
+    use cell_model::{RequestId, workload::Spec};
 
     use super::*;
     use crate::{
-        autoscale::controller::Controller,
+        workload::autoscale::Controller,
         host::{self, StateLayout},
         testing::Result,
         versions,
-        workload::Spec,
     };
 
     #[test]
@@ -152,7 +154,7 @@ mod tests {
         let mut snapshot = serde_json::json!({"version":versions::STATE_RECORD,"workload":workload.id,"host_boot_id":now.boot_id,
             "process":host::process_identity(std::process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
             "metrics":{"version":versions::STATE_RECORD,"collected_at":now},
-            "http":{"limits":crate::workload::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
+            "http":{"limits":cell_model::publication::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         host::atomic_json(&directory.join("status.json"), &snapshot)?;
         runtime.scale(root.path(), &mut store, policy.clone(), &now)?;
         assert_eq!(store.find_workload("api")?.desired_replicas, 0);

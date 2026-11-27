@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
-use cell_model::{AttemptId, Instance, RequestId};
+use cell_model::{AttemptId, Instance, RequestId, workload::Workload};
 use cell_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -8,11 +8,12 @@ use serde_json::{Value, json};
 use super::{ChildOperation, GuestReply};
 use crate::{
     api::{Purpose, Selection, select},
-    cluster::attachments::{Broker, Operation, Target, result},
+    attachment::{Operation, Target},
+    cluster::attachments::{Broker, result},
     error::{Error, Result},
     logs::{LogStream, local},
     store::ControllerStore,
-    workload::{Workload, controller::inspect},
+    workload::controller::inspect,
 };
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);

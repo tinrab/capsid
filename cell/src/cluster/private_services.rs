@@ -11,7 +11,7 @@ use tokio::{net::UnixStream, sync::watch};
 use cell_model::cluster::WorkerSession;
 
 use super::{
-    Availability, backend::Backend, ingress, membership::load_membership, p2p, pki,
+    Availability, backend::Backend, membership::load_membership, p2p, pki,
     registry::Registry, transport, worker_inventory,
 };
 use crate::{
@@ -19,7 +19,7 @@ use crate::{
     error::{Error, Result},
     host::{self, ServiceTask, StateLayout},
     net::{self, Stream, read_frame, write_frame},
-    node::{Capability, Ingress, Report},
+    node::{Ingress, Report},
     private_network::{self, ConnectRequest},
     store::{Backends, ControllerStore, WorkerJournal},
 };
@@ -54,17 +54,13 @@ pub(crate) enum PrivateServiceRequest {
     },
 }
 
-pub(crate) fn capable(report: &Report) -> bool {
-    report.has(Capability::PrivateNetworks) && ingress::capable(report)
-}
-
 pub(crate) fn require(root: &Path, node: NodeId) -> Result<()> {
     let (_, nodes) = worker_inventory(root)?
         .ok_or_else(|| Error::denied("private worker requires a cluster"))?;
     if !nodes.iter().any(|n| {
         n.id == node
             && n.availability == Availability::Online
-            && n.report.as_ref().is_some_and(capable)
+            && n.report.as_ref().is_some_and(Report::serves_private_networks)
     }) {
         return Err(Error::denied(
             "private worker requires online private-service capability and direct ingress",
@@ -83,7 +79,7 @@ pub(crate) fn execute(
 ) -> Result<Vec<u8>> {
     let authenticate = |registry: &mut Registry<'_>, peer: &PeerDigest, session| {
         registry.with_execution(peer, session, epoch, |report| {
-            if capable(report) {
+            if report.serves_private_networks() {
                 Ok(())
             } else {
                 Err(Error::denied(
@@ -107,7 +103,7 @@ pub(crate) fn execute(
                     let node = nodes.iter().find(|n| {
                         Some(n.id) == target.worker
                             && n.availability == Availability::Online
-                            && n.report.as_ref().is_some_and(capable)
+                            && n.report.as_ref().is_some_and(Report::serves_private_networks)
                     })?;
                     Some((target, node))
                 })

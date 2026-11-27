@@ -1,6 +1,8 @@
 use cell_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationKind,
-    OperationState, RequestId, restart::Phase,
+    OperationState, RequestId,
+    checkpoint::{Checkpoint, CreateRequest, RestoreSource, State},
+    restart::Phase,
 };
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -13,10 +15,7 @@ use super::{
     records::{self, Named},
     request_in_transaction, workloads, workspaces,
 };
-use crate::{
-    checkpoint::{Checkpoint, CreateRequest, RestoreSource, State},
-    restart::Origin,
-};
+use crate::restart::Origin;
 
 #[derive(Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -593,7 +592,7 @@ mod tests {
             isolation: Default::default(),
             runtime: Runtime::Firecracker,
             name: valid_name(name),
-            image: "image".into(),
+            image: crate::testing::image_id('0'),
             argv: vec!["/app/session".into()],
             environment: Default::default(),
             process: Default::default(),

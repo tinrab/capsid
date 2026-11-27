@@ -1,11 +1,14 @@
-use cell_model::{DesiredState, IdempotentRequest, ObservedState, RequestId};
+use cell_model::{
+    DesiredState, IdempotentRequest, ObservedState, RequestId,
+    template::{self, Inspection, State},
+};
 
 use super::{Owners, Request};
 use crate::{
     error::{Error, Result},
     storage::ArtifactCache,
     store::PoolAccess,
-    template::{self, Inspection, State, files},
+    template::files,
     worker::IntentStore,
 };
 

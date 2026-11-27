@@ -2,7 +2,10 @@ use std::{fs, net::TcpListener, slice};
 
 use cell_model::{AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId};
 use rcgen::KeyPair;
-use cell_model::cluster::{Endpoint, Role};
+use cell_model::{
+    cluster::{Endpoint, Role},
+    publication::PublicationTarget,
+};
 
 use super::{
     credentials::{IngressGrant, path},
@@ -13,7 +16,6 @@ use crate::{
     node::Ingress,
     testing::Result,
     versions,
-    workload::PublicationTarget,
 };
 
 #[test]

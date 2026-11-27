@@ -10,7 +10,19 @@ use cell_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    image::ARCHITECTURE,
+    versions,
+};
+
+pub(crate) const OPERATING_SYSTEM: &str = "linux";
+
+pub(crate) const EGRESS_AUTHORITY_MEMORY_MIB: u64 = 64;
+
+const MIN_SCHEDULING_OVERHEAD_MIB: u64 = 128;
+
+const MAX_LOGICAL_CPUS: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +92,67 @@ pub struct Report {
 impl Report {
     pub fn has(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
+    }
+
+    pub(crate) fn validate(&self, peer_networking: bool) -> Result<()> {
+        let capacity = &self.capacity;
+        let peer_ingress = matches!(self.ingress, Some(Ingress::Libp2p { .. }));
+        let reservation_valid = match self.peer_network {
+            Some(reservation) => reservation.fits(capacity.memory_total_mib),
+            None => !peer_networking && !peer_ingress,
+        };
+        if !reservation_valid {
+            return Err(Error::invalid(
+                "invalid or missing peer networking memory reservation",
+            ));
+        }
+
+        if let Some(scheduling) = &self.scheduling
+            && (scheduling.overhead_mib < MIN_SCHEDULING_OVERHEAD_MIB
+                || scheduling.overhead_mib > capacity.memory_total_mib
+                || scheduling.public_egress_mib > capacity.memory_total_mib)
+        {
+            return Err(Error::invalid("invalid worker scheduling budget"));
+        }
+
+        if !self.native_platform()
+            || self.runtimes.is_empty()
+            || capacity.logical_cpus == 0
+            || capacity.logical_cpus > MAX_LOGICAL_CPUS
+            || capacity.memory_total_mib == 0
+            || capacity.memory_available_mib > capacity.memory_total_mib
+            || capacity.storage_total_bytes == 0
+            || capacity.storage_available_bytes > capacity.storage_total_bytes
+        {
+            return Err(Error::invalid(
+                "invalid or unsupported worker capacity report",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn native_platform(&self) -> bool {
+        self.architecture == ARCHITECTURE && self.operating_system == OPERATING_SYSTEM
+    }
+
+    pub(crate) fn serves_ingress(&self) -> bool {
+        self.ingress.is_some_and(|ingress| {
+            ingress.available()
+                && ingress.version() == versions::CLUSTER_PROTOCOL
+                && ingress.validate().is_ok()
+        })
+    }
+
+    pub(crate) fn serves_private_networks(&self) -> bool {
+        self.has(Capability::PrivateNetworks) && self.serves_ingress()
+    }
+
+    pub(crate) fn egress_authority_memory_mib(&self) -> u64 {
+        if self.has(Capability::RestrictedEgress) {
+            EGRESS_AUTHORITY_MEMORY_MIB
+        } else {
+            0
+        }
     }
 }
 

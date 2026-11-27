@@ -7,7 +7,7 @@ use crate::{host::StateLayout, restart::delay_ms, store::NewInstance, testing::R
 
 fn instance(store: &mut ControllerStore, policy: Policy) -> Result<Instance> {
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"retry", "image":"a".repeat(64), "argv":["/bin/true"], "environment":{},
+        "name":"retry", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/true"], "environment":{},
         "resources":cell_model::Resources::default(), "restart":policy
     }))?;
     Ok(store
@@ -196,7 +196,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
     let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
     let node = NodeId::new();
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"remote", "image":"a".repeat(64), "argv":["/bin/true"], "environment":{},
+        "name":"remote", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/true"], "environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}, "restart":Policy::OnFailure
     }))?;
     let first = store

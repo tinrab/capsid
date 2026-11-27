@@ -103,6 +103,24 @@ impl FromStr for Isolation {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeMode {
+    Jailed,
+
+    DiagnosticUnjailed,
+}
+
+impl RuntimeMode {
+    pub fn selected(diagnostic_unjailed: bool) -> Self {
+        if diagnostic_unjailed {
+            Self::DiagnosticUnjailed
+        } else {
+            Self::Jailed
+        }
+    }
+}
+
 pub const MAX_VCPUS: u8 = 32;
 
 pub const MIN_MEMORY_MIB: u32 = 128;

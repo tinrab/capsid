@@ -16,6 +16,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use serde::{Deserialize, Serialize};
+use cell_model::RuntimeMode;
 
 use crate::{
     disk::{Disk, DiskLease},
@@ -23,7 +24,8 @@ use crate::{
     fault, host,
     host::{StateLayout, systemd},
     management::remote::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
-    runtime::{Channel, ManagementRuntime, Purpose, RuntimeMode},
+    image::ManagementRuntime,
+    runtime::{Channel, Purpose},
     supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
     versions,
     worker::{DriverPaths, Worker, admission::Reservations},

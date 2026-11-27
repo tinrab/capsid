@@ -544,7 +544,7 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
     assert!(startup_mounts(&f.store.connection, f.client.id)?.is_empty());
     let error = f
         .store
-        .create_checkpoint(&crate::checkpoint::CreateRequest {
+        .create_checkpoint(&cell_model::checkpoint::CreateRequest {
             request_id: RequestId::new(),
             instance: f.client.id.to_string(),
             name: None,

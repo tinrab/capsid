@@ -1,14 +1,12 @@
 pub(crate) mod artifacts;
 mod connections;
-mod status;
 
 use std::{net::SocketAddr, path::Path};
 
 use cell_model::NodeId;
 use cell_raft::Request;
-pub(crate) use connections::ControllerConnections;
+pub(crate) use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
-pub use status::ControllerStatus;
 use x509_parser::extensions::GeneralName;
 use cell_model::cluster::{Endpoint, Role};
 

@@ -6,17 +6,16 @@ use std::{env, ffi::OsString, process};
 
 pub use boot::supervise_attempt;
 use cell_model::{
-    AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort, WorkloadId,
-    time::BootId,
+    AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort,
+    RuntimeMode, WorkloadId, checkpoint::RestoreSource, time::BootId,
 };
 pub(crate) use monitor::capture;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    checkpoint::RestoreSource,
     egress::gateway,
     netns::NetworkOptions,
-    runtime::{LaunchSpec, Purpose, RuntimeConfig, RuntimeMode},
+    runtime::{self, DiskSource, LaunchSpec, Purpose, RuntimeConfig},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,10 +75,16 @@ impl SupervisorConfig {
             spec: &self.spec,
             runtime: &self.runtime,
             purpose: &self.purpose,
-            private_context: self.private_context.as_ref(),
-            fresh_template: self.template.is_some() && !self.require_existing_disk,
-            require_existing_disk: self.require_existing_disk,
-            restoring: self.restore.is_some(),
+            network: runtime::guest_network(self.spec.egress, self.private_context.is_some()),
+            disk: if self.restore.is_some() {
+                DiskSource::Checkpoint
+            } else if self.require_existing_disk {
+                DiskSource::Existing
+            } else if self.template.is_some() {
+                DiskSource::Template
+            } else {
+                DiskSource::Empty
+            },
         }
     }
 

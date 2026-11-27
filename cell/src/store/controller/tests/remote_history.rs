@@ -39,7 +39,7 @@ impl Fixture {
         let node = journal.node_id()?;
         let mut source = ControllerStore::open(&root.path().join("source.db"))?;
         let spec: InstanceSpec = serde_json::from_value(
-            serde_json::json!({"name":"retained","image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":Resources::default()}),
+            serde_json::json!({"name":"retained","image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/true"],"environment":{},"resources":Resources::default()}),
         )?;
         let initial = source
             .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?

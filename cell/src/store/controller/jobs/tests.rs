@@ -1,4 +1,4 @@
-use cell_model::{Instance, OperationKind, time::UnixMillis};
+use cell_model::{Instance, OperationKind, time::UnixMillis, workload::Spec};
 
 use super::*;
 use crate::{
@@ -6,7 +6,6 @@ use crate::{
     node::Capability,
     store::{NewInstance, Placement},
     testing::{Result, valid_name},
-    workload::Spec,
 };
 
 fn capacity(node: cell_model::NodeId, cpu: usize, memory: u64) -> Result<Vec<Candidate>> {
@@ -68,7 +67,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             .pop()
             .ok_or("missing member")?;
         store.reconcile_job_groups(
-            &[crate::store::job_groups::Observation {
+            &[crate::store::controller::job_groups::Observation {
                 member,
                 run,
                 instance: Some(store.find_instance(instance.id)?),
@@ -92,7 +91,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             .pop()
             .ok_or("missing member")?;
         store.reconcile_job_groups(
-            &[crate::store::job_groups::Observation {
+            &[crate::store::controller::job_groups::Observation {
                 member,
                 run: run.clone(),
                 instance: Some(store.find_instance(instance.id)?),
@@ -101,7 +100,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             &now,
         )?;
         assert_eq!(store.inspect_job_group("group")?.occupied, 1);
-        assert!(crate::store::job_groups::dormant(
+        assert!(crate::store::controller::job_groups::dormant(
             &store.connection,
             &store.find_instance(instance.id)?
         )?);
@@ -185,7 +184,7 @@ fn setup_on(
             .ok_or("missing member")?;
         let run = store.find_job_run("batch", workload.job.ok_or("missing run")?)?;
         store.reconcile_job_groups(
-            &[crate::store::job_groups::Observation {
+            &[crate::store::controller::job_groups::Observation {
                 member,
                 run,
                 instance: None,

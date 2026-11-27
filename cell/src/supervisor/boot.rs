@@ -1,15 +1,19 @@
 use std::{
     error::Error as StdError,
-    fs::{File, TryLockError},
+    fs::{self, File, OpenOptions, TryLockError},
     io,
-    os::{fd::AsFd, unix::net::UnixStream},
+    os::{
+        fd::AsFd,
+        unix::{fs::PermissionsExt as _, net::UnixStream},
+    },
     path::{Path, PathBuf},
     process::{self, Stdio},
     thread::JoinHandle,
 };
 
-use cell_model::{AttemptId, EgressPolicy, ObservedState, StartupStage};
+use cell_model::{AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage};
 use cell_protocol::ErrorReport;
+use rustix::fs::MetadataExt as _;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -23,18 +27,21 @@ use crate::{
     egress::gateway::{self, Proxied},
     error::{Error, Result},
     fault,
-    host::{self, AttemptDir, StateLayout},
-    image,
+    host::{
+        self, AttemptDir, StateLayout,
+        internal::{Invocation, Task},
+    },
+    image::{self, PreparedImage},
     logs::LogStream,
     netns::{NetworkLease, NetworkPlan, Uplink},
     publication::TcpPorts,
     reason,
     runtime::{
-        self, Channel, Process, Purpose, RuntimeConfig, RuntimeMode, docker::Engine, firecracker,
+        self, BootFiles, Channel, Process, Purpose, RuntimeConfig, docker::Engine, firecracker,
     },
     secrets::{self, LaunchEnvironment},
     template::files,
-    versions,
+    versions, volume,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -112,6 +119,105 @@ fn validate(config: &SupervisorConfig, attempt: AttemptId) -> Result<()> {
             "file management boots cannot publish ports or enable egress",
         ));
     }
+
+    validate_private_attachment(config)
+}
+
+fn validate_private_attachment(config: &SupervisorConfig) -> Result<()> {
+    match (&config.spec.private_network, &config.private_context) {
+        (None, None) => Ok(()),
+        (Some(attachment), Some(context))
+            if context.instance == config.instance
+                && context.attempt == config.attempt
+                && &context.attachment == attachment =>
+        {
+            Ok(context.network.validate_attachment(attachment)?)
+        }
+        _ => Err(Error::internal(
+            "private attachment does not match trusted launch context",
+        )),
+    }
+}
+
+fn boot_files(state: &Path, config: &SupervisorConfig) -> Result<BootFiles> {
+    let image = PreparedImage::open(state, &config.spec.image)?;
+    // A file-management boot runs its own kernel and runtime instead of the image's.
+    let (kernel, runtime) = match &config.purpose {
+        Purpose::Files {
+            runtime: Some(management),
+            ..
+        } => {
+            management.kernel.verify()?;
+            management.runtime.verify()?;
+            (management.kernel.clone(), management.runtime.clone())
+        }
+        _ => (image.kernel, image.runtime),
+    };
+    Ok(BootFiles {
+        kernel,
+        runtime,
+        application: image.application,
+        volumes: volume_backings(state, config),
+    })
+}
+
+fn volume_backings(state: &Path, config: &SupervisorConfig) -> Vec<PathBuf> {
+    config
+        .spec
+        .mounts
+        .iter()
+        .map(|mount| volume::directory(state, mount.volume).join("data.ext4"))
+        .collect()
+}
+
+fn instance_directory(state: &Path, config: &SupervisorConfig) -> PathBuf {
+    state.join("instances").join(config.instance.to_string())
+}
+
+fn format_private_disk(
+    state: &Path,
+    config: &SupervisorConfig,
+    claims: &mut DiskClaims,
+    private: &Path,
+    disk: &Path,
+) -> Result<()> {
+    let size = u64::from(config.spec.resources.writable_mib) * 1024 * 1024;
+    let staging_id = DiskStagingId::new();
+    let staging = private.join(format!("private-{staging_id}.ext4.tmp"));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&staging)?;
+    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, size)?;
+    file.sync_all()?;
+    let owner = host::process_identity(process::id())?;
+    // Preserve the exact executable inode even during a developer rebuild.
+    let mut command = Invocation::new(
+        state,
+        Task::FormatPrivateDisk {
+            instance: config.instance,
+            attempt: config.attempt,
+            staging: staging_id,
+            owner,
+        },
+    )
+    .command("/proc/self/exe");
+    claims.format(state, &mut command)?;
+    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, size)?;
+    if file.metadata()?.blocks().saturating_mul(512) < size {
+        return Err(Error::internal(
+            "private backing did not retain its full physical allocation",
+        ));
+    }
+
+    if config.mode == RuntimeMode::Jailed {
+        host::chown_nobody(&staging)?;
+    }
+
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))?;
+    File::open(&staging)?.sync_all()?;
+    host::rename_durable(&staging, disk)?;
     Ok(())
 }
 
@@ -319,11 +425,9 @@ impl Attempt<'_> {
 
     fn prepare_vm(&self, claims: &mut DiskClaims) -> Result<()> {
         let launch = self.config.launch();
-        let root = firecracker::stage(self.state, &launch)?;
-        let private = self
-            .state
-            .join("instances")
-            .join(self.config.instance.to_string());
+        let files = boot_files(self.state, self.config)?;
+        let root = firecracker::stage(self.state, &launch, &files)?;
+        let private = instance_directory(self.state, self.config);
         host::private_directory(&private)?;
         if self.config.restore.is_some() {
             checkpoint::restore::prepare(self.state, self.config, &root)?;
@@ -331,7 +435,7 @@ impl Attempt<'_> {
 
         let disk = private.join("private.ext4");
         self.ensure_private_disk(claims, &private, &disk)?;
-        firecracker::configure(self.state, &launch, &root, &disk)
+        firecracker::configure(&launch, &files, &root, &disk)
     }
 
     fn ensure_private_disk(
@@ -362,7 +466,7 @@ impl Attempt<'_> {
             }
         }
 
-        firecracker::format_private_disk(self.state, &config.launch(), claims, private, disk)
+        format_private_disk(self.state, config, claims, private, disk)
     }
 
     fn preparation_failed(&mut self, disk: Option<&DiskClaims>, error: &Error) -> Result<()> {
@@ -513,7 +617,10 @@ impl Attempt<'_> {
 
     fn release_disks(&self, disk: Option<&mut DiskClaims>) -> Result<()> {
         if let RuntimeConfig::Firecracker(_) = &self.config.runtime {
-            firecracker::flush(self.state, &self.config.launch())?;
+            firecracker::flush(
+                &instance_directory(self.state, self.config).join("private.ext4"),
+                &volume_backings(self.state, self.config),
+            )?;
         }
         disk.map_or(Ok(()), DiskClaims::release)
     }

@@ -10,14 +10,16 @@ use cell::{
     cluster::connectivity::Connectivity,
     error::{Error, Result},
     netns::{DEFAULT_DNS_UPSTREAM, NetworkOptions},
-    preparation::BuilderConcurrency,
+    preparation::{self, BuilderConcurrency},
     pull,
-    runtime::{Docker, RuntimeMode},
+    runtime::Docker,
     worker::DriverPaths,
 };
-use cell_model::Isolation;
+use cell_model::{
+    Isolation, RuntimeMode,
+    cluster::{Endpoint, Labels},
+};
 use clap::Args;
-use cell_model::cluster::{Endpoint, Labels};
 
 use crate::{
     context,
@@ -124,10 +126,12 @@ impl RuntimeArgs {
                     .as_deref()
                     .ok_or_else(|| Error::invalid("--docker-socket needs a guest asset bundle"))?;
                 Ok::<_, Error>(Docker {
+                    socket,
+                    agent: preparation::guest_agent(assets)?,
                     gvisor: self.gvisor_runtime,
                     minimum_isolation: self.require_isolation,
                     gvisor_gpu: self.gvisor_gpu_runtime,
-                    ..Docker::create(socket, assets)?
+                    gpus: Vec::new(),
                 })
             })
             .transpose()?;

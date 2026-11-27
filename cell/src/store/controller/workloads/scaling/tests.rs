@@ -1,11 +1,14 @@
-use cell_model::{DesiredState, NamedCreation, ObservedState, OperationKind, time::UnixMillis, Name};
+use cell_model::{
+    DesiredState, Name, NamedCreation, ObservedState, OperationKind,
+    time::UnixMillis,
+    workload::{Spec, UpdatePhase},
+};
 
 use super::*;
 use crate::{
     host::StateLayout,
     store::{ControllerStore, NewInstance},
     testing::Result,
-    workload::{Spec, UpdatePhase},
 };
 
 fn spec(count: u16) -> Result<Spec> {
@@ -81,7 +84,7 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
         }
     )));
     for replica in &zero.replicas {
-        assert!(!crate::store::workloads::launch_allowed(
+        assert!(!crate::store::controller::workloads::launch_allowed(
             &store.connection,
             replica.run_request
         )?);
@@ -195,7 +198,7 @@ fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_templ
     assert_eq!(scaled.template_generation, updated.template_generation);
     assert_eq!(
         scaled.replicas[0].rollout.as_ref(),
-        Some(&crate::workload::Rollout {
+        Some(&cell_model::workload::Rollout {
             phase: UpdatePhase::Failed {
                 reason: "readiness".into()
             },

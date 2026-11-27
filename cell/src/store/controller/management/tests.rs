@@ -8,8 +8,8 @@ use crate::{
     execution::{Command, Delivery},
     host::StateLayout,
     node::{Capability, Capacity, Scheduling},
-    placement::{self, Candidate},
-    store::{NewInstance, WorkerJournal, worker::execution},
+    placement::Candidate,
+    store::{NewInstance, WorkerJournal, controller::placement, worker::execution},
     testing::Result,
     worker::{CleanupState, WorkerRecord},
 };
@@ -33,7 +33,7 @@ impl Fixture {
         let agent = worker.begin_agent()?.tag;
         worker.accept_controller_epoch(NonZeroU64::MIN)?;
         let spec = serde_json::from_value(
-            serde_json::json!({"name":"managed","image":"a".repeat(64),"argv":["/bin/application"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+            serde_json::json!({"name":"managed","image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/application"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
         )?;
         let parent = source
             .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
@@ -123,7 +123,7 @@ impl Fixture {
                 path: "/data/result".into(),
                 identity: cell_protocol::ContentDigest::of(b"b"),
             },
-            runtime_image: Some("d".repeat(64)),
+            runtime_image: Some(crate::testing::image_id('d')),
             temporary_bytes: cell_files::MAX_BYTES,
             now_ms: UnixMillis::from_ms(1000),
         }
@@ -766,7 +766,10 @@ fn test_placement_charges_management_memory_until_termination_and_scratch_until_
 
 #[test]
 fn test_management_channel_requires_a_live_grant_and_never_authorizes_application_exec() -> Result {
-    use crate::cluster::attachments::{Access, Target, check};
+    use crate::{
+        attachment::{Access, Target},
+        cluster::attachments::check,
+    };
     let mut f = Fixture::create()?;
     let mut request = f.request();
     request.now_ms = UnixMillis::now();

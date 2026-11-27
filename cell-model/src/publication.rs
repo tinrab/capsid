@@ -1,0 +1,135 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    AttemptId, InstanceId, ProcessIdentity, RevisionId,
+    error::{Error, Result},
+    time::BootTime,
+};
+
+// How old a publisher's connection sample may be before observers ignore it.
+pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Http {
+    pub max_connections: u32,
+
+    pub max_waiting: u32,
+
+    pub max_active: u32,
+
+    pub header_bytes: u32,
+
+    pub body_bytes: u32,
+
+    pub buffer_bytes: u32,
+
+    pub header_timeout_ms: u64,
+
+    pub body_timeout_ms: u64,
+
+    pub activation_timeout_ms: u64,
+
+    pub upstream_timeout_ms: u64,
+
+    pub response_timeout_ms: u64,
+}
+
+impl Default for Http {
+    fn default() -> Self {
+        Self {
+            max_connections: 64,
+            max_waiting: 32,
+            max_active: 16,
+            header_bytes: 16 * 1024,
+            body_bytes: 1024 * 1024,
+            buffer_bytes: 8 * 1024 * 1024,
+            header_timeout_ms: 10_000,
+            body_timeout_ms: 30_000,
+            activation_timeout_ms: 60_000,
+            upstream_timeout_ms: 30_000,
+            response_timeout_ms: 300_000,
+        }
+    }
+}
+
+impl Http {
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=128).contains(&self.max_connections)
+            || !(1..=128).contains(&self.max_waiting)
+            || !(1..=64).contains(&self.max_active)
+            || !(8192..=65536).contains(&self.header_bytes)
+            || !(1..=8 * 1024 * 1024).contains(&self.body_bytes)
+            || !(self.body_bytes..=16 * 1024 * 1024).contains(&self.buffer_bytes)
+            || [
+                self.header_timeout_ms,
+                self.body_timeout_ms,
+                self.activation_timeout_ms,
+                self.upstream_timeout_ms,
+                self.response_timeout_ms,
+            ]
+            .iter()
+            .any(|value| !(1..=3_600_000).contains(value))
+        {
+            return Err(Error::invalid(
+                "invalid HTTP admission limits, body budget, or deadlines",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn memory_mib(&self) -> u64 {
+        // Body collection may temporarily retain both the parser frame and its copy.
+        (2 * u64::from(self.buffer_bytes)
+            + u64::from(self.max_connections) * (u64::from(self.header_bytes) + 128 * 1024))
+            .div_ceil(1024 * 1024)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpInspection {
+    pub limits: Http,
+
+    pub policy_generation: u64,
+
+    pub accepting: bool,
+
+    pub waiting: u32,
+
+    pub active: BTreeMap<AttemptId, u32>,
+
+    pub failures: BTreeMap<String, u64>,
+
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicationTarget {
+    pub revision: RevisionId,
+
+    pub instance: InstanceId,
+
+    pub attempt: AttemptId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Publication {
+    pub sampled_at: Option<BootTime>,
+
+    pub http: Option<HttpInspection>,
+
+    pub generation: Option<u64>,
+
+    pub targets: Vec<PublicationTarget>,
+
+    pub bound: bool,
+
+    pub process: Option<ProcessIdentity>,
+
+    pub connections: BTreeMap<AttemptId, u32>,
+
+    pub error: Option<String>,
+}

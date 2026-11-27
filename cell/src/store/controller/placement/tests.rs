@@ -1,22 +1,22 @@
 use std::{collections::BTreeMap, fs, num::NonZeroU64, path::Path, slice};
 
 use cell_model::{
-    DesiredState, EgressPolicy, NamedCreation, NetworkId, OperationKind, PreparationId, RunSpec,
-    Runtime, SecretReference, VolumeId, private_network::Attachment,
+    DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
+    RunSpec, Runtime, SecretReference, VolumeId, cluster::Labels, private_network::Attachment,
     time::UnixMillis,
 };
-use cell_model::job::Outcome;
+use cell_model::{job::Outcome, workload::Placement};
 
 use super::*;
 use crate::{
     drain::DrainRequest,
     host::StateLayout,
-    node::{Capability, Capacity, Ingress, Scheduling},
+    node::{Capability, Capacity, Ingress, Report, Scheduling},
+    placement::labels_match,
     runs::RunSource,
     store::{ControllerStore, NewInstance, Resource},
     testing::{Result, valid_name},
     versions,
-    workload::Placement,
 };
 
 #[test]
@@ -145,7 +145,7 @@ fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> R
 
 #[test]
 fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> Result {
-    use crate::store::job_groups::Observation;
+    use crate::store::controller::job_groups::Observation;
 
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
@@ -191,7 +191,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
         workload.id,
         replica.id,
         &replica.state,
-        crate::workload::State::Bound {
+        cell_model::workload::State::Bound {
             instance: creation.instance.id,
         },
     )?;
@@ -913,7 +913,7 @@ fn test_spreading_accounts_for_already_reserved_manual_instances() -> Result {
 fn test_replica_spreading_precedes_lower_total_cpu_usage() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let candidates = [candidate(4), candidate(4)];
-    let declaration: crate::workload::Spec = serde_json::from_value(serde_json::json!({
+    let declaration: cell_model::workload::Spec = serde_json::from_value(serde_json::json!({
         "name":"distributed", "kind":"service", "image":"test", "replicas":2,
         "egress":"none", "placement":{"mode":"cluster"}
     }))?;
@@ -952,14 +952,14 @@ fn test_omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publication
 -> Result {
     let legacy =
         serde_json::json!({"name":"legacy", "kind":"service", "image":"test", "egress":"none"});
-    let spec: crate::workload::Spec = serde_json::from_value(legacy.clone())?;
+    let spec: cell_model::workload::Spec = serde_json::from_value(legacy.clone())?;
     assert_eq!(spec.template.placement, Placement::Local);
     assert!(serde_json::to_value(&spec)?.get("placement").is_none());
     let mut value = legacy;
     value["placement"] = serde_json::json!({"mode":"cluster"});
     value["published_ports"] = serde_json::json!(["127.0.0.1:8080:80"]);
-    serde_json::from_value::<crate::workload::Spec>(value.clone())?.validate()?;
+    serde_json::from_value::<cell_model::workload::Spec>(value.clone())?.validate()?;
     value["restart"] = serde_json::json!("on_failure");
-    serde_json::from_value::<crate::workload::Spec>(value)?.validate()?;
+    serde_json::from_value::<cell_model::workload::Spec>(value)?.validate()?;
     Ok(())
 }

@@ -600,20 +600,16 @@ use crate::{error::find, testing::Result};
 fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathBuf)> {
     let (root, worker, instance, _) = uncreated_attempt(EgressPolicy::None)?;
     let mut spec = instance.spec;
-    spec.image = "a".repeat(64);
+    spec.image = crate::testing::image_id('a');
     spec.process.readiness = Some(serde_json::from_value(serde_json::json!({
         "kind":"http", "port":8080, "path":"/ready", "interval_ms":100,
         "timeout_ms":100, "success_threshold":1, "failure_threshold":1
     }))?);
-    let path = worker
-        .root
-        .join("images")
-        .join(&spec.image)
-        .join("prepared.json");
+    let path = image::manifest_path(&worker.root, &spec.image);
     fs::create_dir_all(path.parent().ok_or("missing manifest directory")?)?;
     fs::write(
         &path,
-        image::test_manifest("unopened.ext4", &"0".repeat(64), 1, "/app"),
+        image::test_manifest("unopened.ext4", &crate::testing::image_id('0'), 1, "/app"),
     )?;
     Ok((root, worker, spec, path))
 }
@@ -663,7 +659,7 @@ fn uncreated_attempt(
                 egress,
                 published_ports: Vec::new(),
                 name: valid_name("pre-spawn"),
-                image: "unused".into(),
+                image: crate::testing::image_id('0'),
                 argv: vec!["/app".into()],
                 environment: Default::default(),
                 process: Default::default(),
@@ -1039,7 +1035,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
                 egress: Default::default(),
                 published_ports: Vec::new(),
                 name: valid_name("cleanup"),
-                image: "unused".to_owned(),
+                image: crate::testing::image_id('0'),
                 argv: vec!["/app/hello".to_owned()],
                 environment: Default::default(),
                 process: Default::default(),
@@ -1099,7 +1095,7 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
     let mut worker = crate::testing::worker(&root)?;
     let mut store = ControllerStore::open(&root.controller_db())?;
     let spec: InstanceSpec = serde_json::from_value(
-        serde_json::json!({"name":"completed","image":"a".repeat(64),"argv":["/app"],"environment":{},"resources":Resources::default()}),
+        serde_json::json!({"name":"completed","image":format!("sha256:{}", "a".repeat(64)),"argv":["/app"],"environment":{},"resources":Resources::default()}),
     )?;
     let first = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?

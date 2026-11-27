@@ -196,7 +196,7 @@ def main():
             shutil.rmtree(runtime)
             manifest[key].update(
                 path="runtime.ext4",
-                sha256=digest(args.output / "runtime.ext4"),
+                digest=f"sha256:{digest(args.output / 'runtime.ext4')}",
                 size_bytes=(args.output / "runtime.ext4").stat().st_size,
             )
             continue
@@ -207,16 +207,16 @@ def main():
         )
         if key == "kernel" and args.kernel:
             manifest[key].update(
-                sha256=digest(source), size_bytes=source.stat().st_size
+                digest=f"sha256:{digest(source)}", size_bytes=source.stat().st_size
             )
         else:
-            assert digest(source) == manifest[key]["sha256"]
+            assert f"sha256:{digest(source)}" == manifest[key]["digest"]
         name = "vmlinux" if key == "kernel" else "runtime.ext4"
         shutil.copyfile(source, args.output / name)
         manifest[key]["path"] = name
     manifest["application"].update(
         path="application.ext4",
-        sha256=digest(args.output / "application.ext4"),
+        digest=f"sha256:{digest(args.output / 'application.ext4')}",
         size_bytes=(args.output / "application.ext4").stat().st_size,
     )
     (args.output / "prepared.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -226,7 +226,7 @@ def main():
         source = (args.builder_assets.parent / builder["path"]).resolve(strict=True)
         assert (
             source.stat().st_size == builder["size_bytes"]
-            and digest(source) == builder["sha256"]
+            and f"sha256:{digest(source)}" == builder["digest"]
         )
         shutil.copyfile(source, args.output / "builder.ext4")
         bundle["artifacts"] = {"builder.ext4": {**builder, "path": "builder.ext4"}}

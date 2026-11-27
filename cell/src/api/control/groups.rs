@@ -1,10 +1,10 @@
-use cell_model::{IdempotentRequest, RequestId};
+use cell_model::{IdempotentRequest, RequestId, workload::Placement};
 
 use super::{Owners, Request};
 use crate::{
     error::Result,
     job::group::{self, Inspection, SubmitRequest},
-    workload::{self, Placement, controller, sources},
+    workload::{self, controller, sources},
 };
 
 pub(crate) struct Create {

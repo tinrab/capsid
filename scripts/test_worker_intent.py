@@ -243,12 +243,12 @@ def main():
         agent, before = start_agent("agent")
         # Image transport is a separate milestone. Preserve and verify the exact
         # prepared manifest and regular artifact bytes for this runtime fixture.
-        image_source = state / "images" / selected
-        image_target = worker / "images" / selected
+        image_source = state / "images" / selected.removeprefix("sha256:")
+        image_target = worker / "images" / selected.removeprefix("sha256:")
         shutil.copytree(image_source, image_target)
         for path in image_source.iterdir():
             assert path.is_file() and digest(path) == digest(image_target / path.name)
-        assert digest(image_target / "prepared.json") == selected
+        assert f"sha256:{digest(image_target / 'prepared.json')}" == selected
         spec = {
             "name": "accepted",
             "image": selected,

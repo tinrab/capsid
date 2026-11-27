@@ -3,9 +3,12 @@ use std::{process::ExitCode, time::Duration};
 use cell::{
     client::Client,
     error::{Error, Result},
-    workload::{Inspection, Lifecycle, State, UpdatePhase, Workload},
+    workload::Inspection,
 };
-use cell_model::{JobRunId, ObservedState, WorkloadId};
+use cell_model::{
+    JobRunId, ObservedState, WorkloadId,
+    workload::{Lifecycle, State, UpdatePhase, Workload},
+};
 use cell_model::api::route;
 use cell_model::job::{Outcome, Run, State as JobState};
 

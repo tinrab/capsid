@@ -7,6 +7,9 @@ mod scaling;
 use cell_model::{
     Instance, InstanceId, JobRunId, Operation, OperationKind, RequestId, RevisionId, VolumeId,
     WorkloadId,
+    autoscale::Action,
+    publication::Http,
+    workload::{DesiredSelection, Lifecycle, Revision, Spec, State, Workload},
 };
 pub(crate) use deploy::deploy_with_source;
 pub(crate) use rollout::{retire_selected, scale_in_transaction};
@@ -18,13 +21,7 @@ use super::{
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::{
-    autoscale::Action,
-    restart::Origin,
-    workload::{
-        AcquisitionState, DesiredSelection, Http, Lifecycle, Revision, Spec, State, Workload,
-    },
-};
+use crate::{restart::Origin, workload::AcquisitionState};
 
 const OWNER: &str = "
     SELECT w.record FROM workloads w
@@ -82,8 +79,8 @@ pub(crate) enum Request {
     Queue {
         target: String,
         workload: WorkloadId,
-        operation: Box<crate::autoscale::queue::Operation>,
-        result: Box<crate::autoscale::queue::State>,
+        operation: Box<cell_model::autoscale::queue::Operation>,
+        result: Box<cell_model::autoscale::queue::State>,
     },
     Deploy {
         spec: Box<Spec>,
@@ -313,8 +310,15 @@ impl ControllerStore {
         records::list(&self.connection, INSTANCES, [id])
     }
 
-    pub(crate) fn list_workload_images(&self) -> Result<Vec<String>, StoreError> {
-        let mut images: Vec<String> = records::values(&self.connection, IMAGES, [])?;
+    pub(crate) fn list_workload_images(
+        &self,
+    ) -> Result<Vec<cell_protocol::ContentDigest>, StoreError> {
+        let stored: Vec<String> = records::values(&self.connection, IMAGES, [])?;
+        let mut images = stored
+            .into_iter()
+            .map(|image| image.parse())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| StoreError::Corrupt("instance image identity"))?;
         for source in self.list_revision_sources()? {
             if let AcquisitionState::Ready { resolved, .. } = source.state {
                 images.push(resolved.image);

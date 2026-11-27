@@ -1,9 +1,12 @@
 use std::{fs, io, path::Path};
 
-use cell_model::ObservedState;
+use cell_model::{
+    ObservedState,
+    checkpoint::{Checkpoint, Manifest, State},
+};
 use cell_protocol::ErrorReport;
 
-use super::{CaptureFailure, CaptureIntent, Checkpoint, Manifest, State, directory};
+use super::{CaptureFailure, CaptureIntent, directory, verify_manifest};
 use crate::{
     controller::Context,
     error::{Error, Result},
@@ -144,7 +147,7 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
                 ));
             }
 
-            manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
+            verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
             Ok(manifest)
         })();
         match result {

@@ -1,8 +1,7 @@
-use cell_model::{RequestId, time::BootTime};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::workload::PublicationTarget;
+use crate::{RequestId, publication::PublicationTarget, time::BootTime};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

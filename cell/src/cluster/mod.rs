@@ -38,7 +38,7 @@ use cell_model::{
 };
 use cell_protocol::{ContentDigest, read_bounded};
 pub(crate) use control_addresses::protected_addresses;
-pub use controllers::{ControllerStatus, join_controller};
+pub use controllers::join_controller;
 pub use credential_recovery::{
     PendingRequest, RecoveryCertificate, RecoveryRequest, recover, recovery_request,
 };

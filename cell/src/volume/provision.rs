@@ -14,13 +14,13 @@ use cell_model::{
     volume::{Filesystem, Volume, VolumeSpec},
 };
 use serde::{Deserialize, Serialize};
+use cell_model::RuntimeMode;
 
 use super::{check_backend, directory, mkfs_options};
 use crate::{
     disk::{Disk, DiskClaims},
     error::{Error, Result},
     fault, host, reason,
-    runtime::RuntimeMode,
 };
 
 // A provisioning worker and its formatter can coexist. Bound both processes

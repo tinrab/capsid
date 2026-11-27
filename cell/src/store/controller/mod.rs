@@ -11,6 +11,7 @@ pub(crate) mod job_groups;
 mod jobs;
 mod ledgers;
 mod management;
+pub(crate) mod placement;
 mod pools;
 mod private_network;
 mod publications;
@@ -45,8 +46,11 @@ pub(crate) use runs::{Placement, has_local_instances};
 pub(crate) use workspaces::GrantReport;
 use cell_model::volume::Volume;
 
-use super::{AuthorityEpoch, Leadership, Resource, Selector, StoreError, authority, receipts, records};
-use crate::{cluster::controllers::ControllerStatus, ledger::Commits};
+use super::{
+    AuthorityEpoch, ControllerStatus, Resource, Selector, StoreError, authority,
+    receipts, records,
+};
+use crate::ledger::Commits;
 
 pub struct ControllerStore {
     pub(crate) connection: authority::ReplicatedConnection,
@@ -79,10 +83,6 @@ impl ControllerStore {
 
     pub fn is_leader(&self) -> bool {
         self.connection.leader()
-    }
-
-    pub(crate) fn leadership(&self) -> Leadership {
-        self.connection.leadership()
     }
 
     pub fn leader_address(&self) -> Option<String> {

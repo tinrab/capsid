@@ -1,12 +1,10 @@
 use std::num::NonZeroU16;
 
-use cell_model::{AttemptId, InstanceId, JobGroupId, NodeId, RequestId, WorkloadId, Name};
+use cell_model::{AttemptId, InstanceId, JobGroupId, Name, NodeId, RequestId, WorkloadId};
 use serde::{Deserialize, Serialize};
 use cell_model::job::Run;
 
-use crate::{
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 pub const MAX_GROUPS: usize = 128;
 
@@ -52,7 +50,7 @@ pub struct CreateRequest {
 pub struct SubmitRequest {
     pub request_id: RequestId,
 
-    pub spec: crate::workload::Spec,
+    pub spec: cell_model::workload::Spec,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

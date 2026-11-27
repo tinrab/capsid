@@ -2,7 +2,10 @@ mod catalogue;
 mod claims;
 mod members;
 
-use cell_model::{PoolId, RequestId, TemplateId};
+use cell_model::{
+    PoolId, RequestId, TemplateId,
+    pool::{self, Pool, State},
+};
 pub(crate) use claims::{PoolAccess, access};
 pub(crate) use members::launch_source;
 use rusqlite::{Connection, params};
@@ -15,7 +18,6 @@ use super::{
     records::{self, Named},
     templates,
 };
-use crate::pool::{self, Pool, State};
 
 const TEMPLATE_CONSUMERS: &str = "
     SELECT id FROM sandbox_pools WHERE template = ?1 AND name IS NOT NULL ORDER BY id";

@@ -1,4 +1,6 @@
 pub mod api;
+pub mod autoscale;
+pub mod checkpoint;
 pub mod cluster;
 mod egress;
 mod error;
@@ -9,16 +11,20 @@ pub mod ledger;
 mod mounts;
 mod name;
 mod operation;
+pub mod pool;
 mod ports;
 pub mod private_network;
+pub mod publication;
 pub mod restart;
 mod runtime;
 mod secrets;
 mod spec;
+pub mod template;
 #[cfg(test)]
 mod testing;
 pub mod time;
 pub mod volume;
+pub mod workload;
 pub mod workspace;
 
 pub use egress::{EgressPolicy, PolicyReference};
@@ -42,7 +48,7 @@ pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use runtime::{
     Isolation, MAX_MEMORY_MIB, MAX_VCPUS, MAX_WRITABLE_MIB, MIN_MEMORY_MIB, MIN_WRITABLE_MIB,
-    Resources, Runtime,
+    Resources, Runtime, RuntimeMode,
 };
 pub use secrets::{SecretBindings, SecretReference, validate_secret_bindings};
 use serde::{Deserialize, Serialize};

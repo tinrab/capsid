@@ -1,7 +1,12 @@
 use std::cmp::Reverse;
 
 use cell_model::{
-    DesiredState, ObservedState, OperationKind, ReplicaId, RequestId, restart::Phase,
+    DesiredState, ObservedState, OperationKind, ReplicaId, RequestId,
+    restart::Phase,
+    workload::{
+        DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_REPLICAS, Placement, Replica,
+        RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
+    },
 };
 use rusqlite::{Connection, Transaction};
 
@@ -12,10 +17,7 @@ use super::{
 use crate::{
     runs::RunState,
     store::controller::{failure, find_instance, find_intent, put_instance, save_intent},
-    workload::{
-        DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_OWNED_REPLICAS, MAX_REPLICAS,
-        Placement, Replica, RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
-    },
+    workload::MAX_OWNED_REPLICAS,
 };
 
 pub(crate) fn desired(workload: &Workload) -> DesiredSelection {

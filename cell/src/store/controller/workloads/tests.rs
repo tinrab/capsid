@@ -1,8 +1,8 @@
 use cell_model::{
-    DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState, OperationKind,
-    PreparationId, ReplicaId, Source,
+    DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
+    OperationKind, PreparationId, ReplicaId, Source,
     time::UnixMillis,
-    Name,
+    workload::{MAX_WORKLOADS, Placement, Selection, UpdatePhase},
 };
 use serde_json::{Value, json};
 
@@ -13,7 +13,7 @@ use crate::{
     runs::{RunSource, RunStage, RunState},
     store::{NewInstance, controller::ledgers::record_event},
     testing::{Result, valid_name},
-    workload::{AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase},
+    workload::AcquisitionState,
 };
 
 #[test]

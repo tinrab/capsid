@@ -6,9 +6,10 @@ use std::{
 };
 
 use cell_model::{AttemptId, DesiredState, InstanceId, TransferId, time::UnixMillis};
-use cell_protocol::ErrorReport;
+use cell_protocol::{ContentDigest, ErrorReport};
 use tokio::task::JoinSet;
 use cell_model::cluster::WorkerSession;
+use cell_model::private_network::Network;
 
 use super::{
     dispatch::{Asset, CHUNK_BYTES, Image, Polled, WorkerPoll},
@@ -21,7 +22,6 @@ use crate::{
     error::{Error, Result},
     host::{self, StateLayout},
     management::remote::Desired,
-    private_network::Network,
     reason,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::WorkerJournal,
@@ -248,11 +248,8 @@ async fn poll(
     Ok(reply.image)
 }
 
-fn prepared(root: &Path, image: &str) -> bool {
-    root.join("images")
-        .join(image)
-        .join("prepared.json")
-        .is_file()
+fn prepared(root: &Path, image: &ContentDigest) -> bool {
+    crate::image::manifest_path(root, image).is_file()
 }
 
 fn missing_application_image(root: &Path, journal: &WorkerJournal) -> Result<Option<InstanceId>> {
@@ -290,7 +287,7 @@ fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
     } else {
         Some(journal.find_execution_instance(image.instance)?.spec.image)
     };
-    if expected.as_deref() != Some(image.id.as_str())
+    if expected.as_ref() != Some(&image.id)
         || !wanted(journal, image.instance, image.management)?
     {
         return Err(Error::denied(
@@ -313,7 +310,7 @@ async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<(
             transfer,
             objects.clone(),
             Some(ManifestSpec {
-                digest: format!("sha256:{id}").parse()?,
+                digest: id.clone(),
                 bytes: manifest.len() as u64,
             }),
             WriterKind::Transfer,
@@ -340,7 +337,7 @@ async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<(
                 session,
                 instance: image.instance,
                 image: id.clone(),
-                digest: object.digest.hex().to_owned(),
+                digest: object.digest.clone(),
                 offset,
             };
             let bytes = transport::request_bytes(
@@ -414,15 +411,19 @@ mod tests {
             std::fs::create_dir_all(root.path().join("images"))?;
             let temporary = tempfile::NamedTempFile::new_in(root.path())?;
             temporary.as_file().set_len(16 * 1024 * 1024)?;
-            let digest = crate::image::file_digest(temporary.path())?.hex().to_owned();
-            let artifact = root.path().join("artifacts").join(&digest);
+            let digest = crate::image::file_digest(temporary.path())?;
+            let artifact = root.path().join("artifacts").join(digest.hex());
             std::fs::rename(temporary.path(), &artifact)?;
-            let manifest =
-                crate::image::test_manifest(&digest, &digest, 16 * 1024 * 1024, "/bin/true");
-            let id = crate::image::content_id(&manifest);
-            let directory = root.path().join("images").join(&id);
+            let manifest = crate::image::test_manifest(
+                digest.hex(),
+                &digest,
+                16 * 1024 * 1024,
+                "/bin/true",
+            );
+            let id = ContentDigest::of(&manifest);
+            let directory = crate::image::directory(root.path(), &id);
             std::fs::create_dir(&directory)?;
-            std::fs::hard_link(artifact, directory.join(&digest))?;
+            std::fs::hard_link(artifact, directory.join(digest.hex()))?;
             std::fs::write(directory.join("prepared.json"), &manifest)?;
             Ok(Image {
                 management: None,

@@ -1,18 +1,17 @@
 use std::path::Path;
 
 use cell_model::TransferId;
-use cell_protocol::ErrorReport;
+use cell_protocol::{ContentDigest, ErrorReport};
 
 use crate::{
     diagnostic,
     error::{Error, Result},
-    image,
-    runtime::ManagementRuntime,
+    image::{self, ManagementRuntime, PreparedImage},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
 };
 
 pub(crate) struct Prepared {
-    pub image: Option<String>,
+    pub image: Option<ContentDigest>,
     pub temporary_bytes: u64,
     pin: Option<(ArtifactCache, TransferId)>,
 }
@@ -35,7 +34,7 @@ impl Drop for Prepared {
 
 pub(crate) fn prepare(
     root: &Path,
-    original: &str,
+    original: &ContentDigest,
     runtime: Option<ManagementRuntime>,
 ) -> Result<Prepared> {
     let Some(runtime) = runtime else {
@@ -45,11 +44,9 @@ pub(crate) fn prepare(
             pin: None,
         });
     };
-    let image =
-        image::PreparedImage::load(&root.join("images").join(original).join("prepared.json"))?
-            .with_management_runtime(&runtime);
+    let image = PreparedImage::open(root, original)?.with_management_runtime(&runtime);
     let manifest = image.transfer_manifest()?;
-    let id = image::content_id(&manifest);
+    let id = ContentDigest::of(&manifest);
     let objects = image::transfer_objects(&id, &manifest)?;
     let transfer = TransferId::new();
     let cache = ArtifactCache::open(root);
@@ -57,7 +54,7 @@ pub(crate) fn prepare(
         transfer,
         objects.clone(),
         Some(ManifestSpec {
-            digest: format!("sha256:{id}").parse()?,
+            digest: id.clone(),
             bytes: manifest.len() as u64,
         }),
         WriterKind::Transfer,
@@ -73,9 +70,9 @@ pub(crate) fn prepare(
 
         let source = [&image.kernel, &image.runtime, &image.application]
             .into_iter()
-            .find(|artifact| artifact.sha256() == object.digest.hex())
+            .find(|artifact| artifact.digest == object.digest)
             .ok_or_else(|| Error::internal("management variant lost a declared artifact"))?;
-        writer.publish(object, source.path())?;
+        writer.publish(object, &source.path)?;
     }
 
     image::import_manifest(root, &id, &manifest, &writer)?;

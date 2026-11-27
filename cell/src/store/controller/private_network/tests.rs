@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cell_model::{InstanceSpec, NamedCreation, OperationKind, Runtime, StartupStage, Name};
+use cell_model::{InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage};
 
 use super::*;
 use crate::{
@@ -11,7 +11,9 @@ use crate::{
 
 #[test]
 fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Result {
-    use crate::workload::{AcquisitionState, Spec, State, UpdatePhase};
+    use cell_model::workload::{Spec, State, UpdatePhase};
+
+    use crate::workload::AcquisitionState;
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
     let definition: Spec = serde_json::from_value(serde_json::json!({
@@ -26,7 +28,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         let mut run = revision.spec.run(revision.id);
         run.name = Name::workload_run(request.as_uuid());
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":run.name,"image":"a".repeat(64),"argv":["application"],"environment":{},
+            "name":run.name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["application"],"environment":{},
             "resources":cell_model::Resources::default(),"private_network":revision.spec.launch.private_network
         }))?;
         let source = store.request_revision_source(revision.id)?;
@@ -129,7 +131,7 @@ fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt
                 allow: Vec<&str>|
      -> Result<InstanceSpec, serde_json::Error> {
         serde_json::from_value(
-            serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["app"],"environment":{},
+            serde_json::json!({"name":name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["app"],"environment":{},
             "resources":cell_model::Resources::default(),"private_network":{"network":network.id,"provide":provide,"allow":allow}}),
         )
     };
@@ -353,7 +355,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
 fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_references() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
-    let mut workload: crate::workload::Spec = serde_json::from_value(serde_json::json!({
+    let mut workload: cell_model::workload::Spec = serde_json::from_value(serde_json::json!({
         "name":"api", "kind":"service", "image":"hello", "egress":"none",
         "private_network":{"network":NetworkId::new(),"allow":["db:5432"]}
     }))?;
@@ -453,7 +455,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         egress: Default::default(),
         published_ports: vec![],
         name: valid_name("db"),
-        image: format!("sha256:{}", "a".repeat(64)),
+        image: crate::testing::image_id('a'),
         argv: vec!["postgres".into()],
         environment: Default::default(),
         process: Default::default(),

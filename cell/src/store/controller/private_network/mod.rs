@@ -3,7 +3,11 @@ use std::{collections::BTreeMap, net::Ipv4Addr};
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, RequestId,
     ServiceId,
-    private_network::{Attachment, ServicePort},
+    private_network::{
+        Attachment, ConnectionStatus, Denial, Inspection, Member, Network, NetworkSpec, Service,
+        ServicePort,
+    },
+    workload::{Lifecycle, State, Workload},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -12,12 +16,7 @@ use super::{
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::{
-    private_network::{
-        ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network, NetworkSpec, Service,
-    },
-    workload::{Lifecycle, State, Workload},
-};
+use crate::private_network::ConnectRequest;
 
 const WORKLOAD_OWNER: &str = "
     SELECT w.record, i.creation_request FROM instances i
@@ -133,8 +132,8 @@ impl ControllerStore {
                     rollout.selection.run_request == request
                         && matches!(
                             rollout.phase,
-                            crate::workload::UpdatePhase::Preparing { .. }
-                                | crate::workload::UpdatePhase::Starting { .. }
+                            cell_model::workload::UpdatePhase::Preparing { .. }
+                                | cell_model::workload::UpdatePhase::Starting { .. }
                         )
                 });
             if initial || candidate {

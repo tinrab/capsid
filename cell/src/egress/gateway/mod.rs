@@ -10,14 +10,11 @@ use cell_protocol::network::PROXY_ADDRESS;
 pub use credit::Metered;
 pub use server::{Listeners, serve, serve_public};
 use tokio::time::Instant;
-use cell_model::api::route;
 
-use super::grants::{Action, Handle, Reply, Response};
+use super::grants::{Action, Handle, Response};
 use crate::{
-    client::Client,
     error::{Error, Result},
     secrets::Value,
-    versions,
 };
 
 pub const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -114,63 +111,6 @@ pub trait Authority: Send + Sync + 'static {
                 "broker credential authority unavailable",
             ))
         }
-    }
-}
-
-pub struct LocalAuthority {
-    client: Client,
-    handle: Handle,
-}
-
-impl LocalAuthority {
-    pub fn new(socket: PathBuf, handle: Handle) -> Self {
-        Self {
-            client: Client::new(socket),
-            handle,
-        }
-    }
-}
-
-impl Authority for LocalAuthority {
-    async fn credential(&self, operation: RequestId) -> Result<Value> {
-        self.client
-            .egress_credential(&super::grants::CredentialRequest {
-                version: versions::CLUSTER_PROTOCOL,
-                handle: self.handle.clone(),
-                operation,
-            })
-            .await
-            .map_err(authority_error)
-    }
-
-    async fn request(&self, action: Action) -> Result<Authorized> {
-        let sent_at = Instant::now();
-        let response: Response = tokio::time::timeout(
-            AUTHORITY_TIMEOUT,
-            self.client.post(
-                route::EGRESS_LOCAL,
-                &super::grants::Request {
-                    handle: self.handle.clone(),
-                    action,
-                },
-            ),
-        )
-        .await
-        .map_err(|_| Error::timed_out("gateway accounting authority unavailable"))?
-        .map_err(authority_error)?;
-        let valid = match &response.reply {
-            Reply::Grant(grant) => {
-                grant.id == self.handle.grant && grant.scope == self.handle.scope
-            }
-            Reply::Snapshot(snapshot) => {
-                snapshot.grant.id == self.handle.grant && snapshot.grant.scope == self.handle.scope
-            }
-            Reply::Reservation(reservation) => reservation.grant == self.handle.grant,
-        };
-        if !valid || response.now_ms < 0 {
-            return Err(Error::denied("gateway authority binding mismatch"));
-        }
-        Ok(Authorized { sent_at, response })
     }
 }
 

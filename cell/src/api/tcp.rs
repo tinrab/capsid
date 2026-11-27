@@ -13,7 +13,7 @@ use super::{
     switching_protocols,
 };
 use crate::{
-    cluster::attachments::Operation,
+    attachment::Operation,
     error::{Error, Result},
     net::{self, hop},
 };

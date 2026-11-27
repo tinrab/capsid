@@ -1,18 +1,12 @@
 use std::collections::BTreeSet;
 
 use cell_model::{
-    Instance, InstanceId, InstanceSpec, Isolation, NodeId, ObservedState, RequestId, Runtime,
-    WorkloadId, cluster::Labels,
+    Instance, InstanceId, InstanceSpec, Isolation, NodeId, Runtime, WorkloadId, cluster::Labels,
 };
-use rusqlite::Connection;
-use cell_model::volume::VolumeState;
 
 use crate::{
-    cluster::{egress_authority, ingress, private_services},
     execution::ACTIVE_CAPACITY,
-    image::ARCHITECTURE,
     node::{Capability, Ingress, Report, Scheduling},
-    store::{self, StoreError, drain, failure, job_groups, workloads},
     worker::admission::{Footprint, Reservations},
 };
 
@@ -21,159 +15,35 @@ pub(crate) struct Candidate {
     pub report: Report,
 }
 
-pub(crate) fn select<'a>(
-    connection: &Connection,
-    request: RequestId,
-    spec: &InstanceSpec,
-    candidates: impl IntoIterator<Item = &'a Candidate>,
-) -> Result<NodeId, StoreError> {
-    select_for(
-        connection,
-        workloads::publisher(connection, request)?,
-        spec,
-        candidates,
-        None,
-    )
+pub(crate) struct Request<'a> {
+    pub(crate) spec: &'a InstanceSpec,
+    pub(crate) workload: Option<WorkloadId>,
+    pub(crate) restarting: Option<InstanceId>,
 }
 
-pub(crate) fn admit_restart(
-    connection: &Connection,
-    instance: &Instance,
-    candidates: &[Candidate],
-) -> Result<(), StoreError> {
-    let candidates = candidates
-        .iter()
-        .filter(|candidate| Some(candidate.node) == instance.worker);
-    select_for(
-        connection,
-        instance.publisher,
-        &instance.spec,
-        candidates,
-        Some(instance.id),
-    )?;
-    Ok(())
+pub(crate) struct Node<'a> {
+    pub(crate) candidate: &'a Candidate,
+    pub(crate) unavailable: bool,
+    pub(crate) reserved: Reservations,
 }
 
-fn select_for<'a>(
-    connection: &Connection,
-    workload: Option<WorkloadId>,
-    spec: &InstanceSpec,
-    candidates: impl IntoIterator<Item = &'a Candidate>,
-    restarting: Option<InstanceId>,
-) -> Result<NodeId, StoreError> {
-    let inputs = Inputs::gather(connection, spec, candidates, restarting)?;
-    let request = Request {
-        spec,
-        workload,
-        restarting,
-    };
-    score(&inputs, &request).map_err(|rejected| StoreError::Busy(Rejection::explain(&rejected)))
-}
-
-struct Request<'a> {
-    spec: &'a InstanceSpec,
-    workload: Option<WorkloadId>,
-    restarting: Option<InstanceId>,
-}
-
-struct Node<'a> {
-    candidate: &'a Candidate,
-    unavailable: bool,
-    reserved: Reservations,
-}
-
-struct Resident {
-    instance: Instance,
-    dormant: bool,
+pub(crate) struct Resident {
+    pub(crate) instance: Instance,
+    pub(crate) dormant: bool,
 }
 
 // Everything placement reads from the store, gathered before any scoring.
-struct Inputs<'a> {
-    storage_node: Option<NodeId>,
-    nodes: Vec<Node<'a>>,
-    residents: Vec<Resident>,
+pub(crate) struct Inputs<'a> {
+    pub(crate) storage_node: Option<NodeId>,
+    pub(crate) nodes: Vec<Node<'a>>,
+    pub(crate) residents: Vec<Resident>,
 }
 
-impl<'a> Inputs<'a> {
-    fn gather(
-        connection: &Connection,
-        spec: &InstanceSpec,
-        candidates: impl IntoIterator<Item = &'a Candidate>,
-        restarting: Option<InstanceId>,
-    ) -> Result<Self, StoreError> {
-        let storage_node = storage_node(connection, spec)?;
-        let nodes = candidates
-            .into_iter()
-            .map(|candidate| {
-                let unavailable = failure::unavailable(connection, candidate.node)?.is_some()
-                    || drain::draining(connection, candidate.node)?.is_some();
-                let management =
-                    store::management_reservations(connection, candidate.node, &candidate.report)?;
-                let volumes = store::volumes::reservations(connection, candidate.node)?;
-                Ok(Node {
-                    candidate,
-                    unavailable,
-                    reserved: management + volumes,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreError>>()?;
-        let mut statement = connection.prepare("SELECT record FROM instances")?;
-        let residents = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|record| Ok(serde_json::from_str::<Instance>(&record?)?))
-            .collect::<Result<Vec<_>, StoreError>>()?
-            .into_iter()
-            .filter(|instance| {
-                instance.observed != ObservedState::Removed
-                    && nodes
-                        .iter()
-                        .any(|node| instance.worker == Some(node.candidate.node))
-            })
-            .map(|instance| {
-                let dormant =
-                    Some(instance.id) != restarting && job_groups::dormant(connection, &instance)?;
-                Ok(Resident { instance, dormant })
-            })
-            .collect::<Result<Vec<_>, StoreError>>()?;
-        Ok(Self {
-            storage_node,
-            nodes,
-            residents,
-        })
-    }
-}
-
-fn storage_node(
-    connection: &Connection,
-    spec: &InstanceSpec,
-) -> Result<Option<NodeId>, StoreError> {
-    let mut storage_node = None;
-    for mount in &spec.mounts {
-        let volume = store::find_volume(connection, &mount.volume.to_string())?;
-        if volume.state != VolumeState::Ready {
-            return Err(StoreError::Conflict(
-                "placement requires ready volume storage".into(),
-            ));
-        }
-
-        let owner = volume.worker.ok_or_else(|| {
-            StoreError::Conflict(
-                "controller-local volumes cannot be placed on enrolled workers".into(),
-            )
-        })?;
-        if storage_node.is_some_and(|node| node != owner) {
-            return Err(StoreError::Conflict(
-                "all mounted local volumes must belong to the same worker".into(),
-            ));
-        }
-
-        storage_node = Some(owner);
-    }
-    Ok(storage_node)
-}
+#[derive(Debug)]
+pub(crate) struct Rejected(BTreeSet<Rejection>);
 
 // Queued work explains whether it waits for capacity or for a capable worker.
-fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, BTreeSet<Rejection>> {
+pub(crate) fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, Rejected> {
     let mut choices = Vec::new();
     let mut rejected = BTreeSet::new();
     for node in &inputs.nodes {
@@ -186,7 +56,10 @@ fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<NodeId, BTreeSet<
     }
 
     choices.sort_unstable();
-    choices.first().map(|(_, _, node)| *node).ok_or(rejected)
+    choices
+        .first()
+        .map(|(_, _, node)| *node)
+        .ok_or(Rejected(rejected))
 }
 
 fn evaluate(
@@ -232,10 +105,7 @@ fn missing_capability(
     spec: &InstanceSpec,
 ) -> Option<Rejection> {
     let gvisor = spec.isolation == Isolation::Gvisor;
-    if !report.has(Capability::Execution)
-        || report.architecture != ARCHITECTURE
-        || report.operating_system != "linux"
-    {
+    if !report.has(Capability::Execution) || !report.native_platform() {
         Some(Rejection::Execution)
     } else if !report.runtimes.contains(&spec.runtime) {
         Some(Rejection::Runtime)
@@ -248,7 +118,7 @@ fn missing_capability(
         Some(Rejection::Gpus)
     } else if !spec.workspaces.is_empty() && !report.has(Capability::WorkspaceData) {
         Some(Rejection::Workspaces)
-    } else if spec.private_network.is_some() && !private_services::capable(report) {
+    } else if spec.private_network.is_some() && !report.serves_private_networks() {
         Some(Rejection::PrivateNetwork)
     } else if spec.egress.policy().is_some() && !report.has(Capability::RestrictedEgress) {
         Some(Rejection::RestrictedEgress)
@@ -256,7 +126,7 @@ fn missing_capability(
         Some(Rejection::PublicEgress)
     } else if !spec.secret_environment.is_empty() && !report.has(Capability::SecretEnvironment) {
         Some(Rejection::SecretEnvironment)
-    } else if !spec.published_ports.is_empty() && !ingress::capable(report) {
+    } else if !spec.published_ports.is_empty() && !report.serves_ingress() {
         Some(Rejection::Ingress)
     } else {
         None
@@ -279,11 +149,7 @@ fn load(
         Footprint::from(instance)
             .memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib)
     };
-    let authority_memory = if report.has(Capability::RestrictedEgress) {
-        egress_authority::MEMORY_MIB
-    } else {
-        0
-    };
+    let authority_memory = report.egress_authority_memory_mib();
     let mut cpu = u64::from(spec.resources.vcpus);
     let mut gpus = usize::from(spec.resources.gpus);
     let mut ram = memory(spec)
@@ -354,39 +220,39 @@ enum Rejection {
     Unavailable,
 }
 
-impl Rejection {
-    fn explain(rejected: &BTreeSet<Self>) -> &'static str {
-        match rejected.first() {
+impl Rejected {
+    pub(crate) fn explain(&self) -> &'static str {
+        match self.0.first() {
             None => "placement blocked: no online enrolled worker is available",
-            Some(Self::Capacity) => {
+            Some(Rejection::Capacity) => {
                 "placement blocked: compatible workers lack unreserved CPU, memory, or disk; waiting for capacity"
             }
-            Some(Self::RestrictedEgress) => {
+            Some(Rejection::RestrictedEgress) => {
                 "placement blocked: no online worker supports restricted egress through an authenticated network authority"
             }
-            Some(Self::PublicEgress) => "placement blocked: no online worker permits public egress",
-            Some(Self::PrivateNetwork) => {
+            Some(Rejection::PublicEgress) => "placement blocked: no online worker permits public egress",
+            Some(Rejection::PrivateNetwork) => {
                 "placement blocked: no online worker supports private networks"
             }
-            Some(Self::SecretEnvironment) => {
+            Some(Rejection::SecretEnvironment) => {
                 "placement blocked: no online worker supports managed secret environment delivery"
             }
-            Some(Self::Ingress) => "placement blocked: no online worker supports published ports",
-            Some(Self::Workspaces) => "placement blocked: no online worker supports workspace data",
-            Some(Self::Storage) => {
+            Some(Rejection::Ingress) => "placement blocked: no online worker supports published ports",
+            Some(Rejection::Workspaces) => "placement blocked: no online worker supports workspace data",
+            Some(Rejection::Storage) => {
                 "placement blocked: the worker owning the mounted volumes is not available for storage placement"
             }
-            Some(Self::Execution) => {
+            Some(Rejection::Execution) => {
                 "placement blocked: no online worker advertises a compatible execution platform"
             }
-            Some(Self::Runtime) => {
+            Some(Rejection::Runtime) => {
                 "placement blocked: no online worker supports the instance's runtime"
             }
-            Some(Self::Isolation) => {
+            Some(Rejection::Isolation) => {
                 "placement blocked: no online worker provides the instance's isolation"
             }
-            Some(Self::Gpus) => "placement blocked: no online worker has enough GPUs",
-            Some(Self::Unavailable) => {
+            Some(Rejection::Gpus) => "placement blocked: no online worker has enough GPUs",
+            Some(Rejection::Unavailable) => {
                 "placement blocked: every matching worker is draining or unavailable"
             }
         }
@@ -399,6 +265,3 @@ pub(crate) fn labels_match(required: &Labels, report: &Report) -> bool {
         .as_ref()
         .is_some_and(|capabilities| capabilities.labels.contains(required))
 }
-
-#[cfg(test)]
-mod tests;

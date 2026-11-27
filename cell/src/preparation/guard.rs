@@ -13,6 +13,7 @@ use cell_model::{AttemptId, ProcessIdentity, time::BootId};
 use cell_protocol::image::{FailureCategory, ImageFailure};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use serde::{Deserialize, Serialize};
+use cell_model::RuntimeMode;
 
 use super::{
     PreparationId,
@@ -25,7 +26,6 @@ use crate::{
         internal::{Invocation, Task},
     },
     recovery,
-    runtime::RuntimeMode,
     supervisor::ProcessState,
     versions,
 };

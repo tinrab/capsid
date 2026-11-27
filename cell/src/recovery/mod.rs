@@ -30,8 +30,9 @@ use crate::{
     host::{self, IgnoreNotFound, StateLayout},
     management,
     preparation::Preparation,
-    publication, versions, volume,
+    versions, volume,
     worker::{CleanupState, WorkerRecord},
+    workload::publishers,
 };
 
 pub(crate) fn check(root: &Path) -> Result<()> {
@@ -320,7 +321,7 @@ fn publisher_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
             .and_then(|name| name.to_str())
             .ok_or_else(|| Error::internal("invalid publisher directory"))?
             .parse::<WorkloadId>()?;
-        if !publication::stopped(root, workload)? {
+        if !publishers::stopped(root, workload)? {
             blockers.push(Blocker::Publisher { workload });
         }
     }

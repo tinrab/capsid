@@ -6,7 +6,10 @@ use axum::{
     routing::{get, post},
 };
 use cell_model::{RequestId, api::ClaimRelease};
-use cell_model::api::route;
+use cell_model::{
+    api::route,
+    pool::{ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, End, Pool},
+};
 
 use super::{
     ApiState, Error,
@@ -14,7 +17,7 @@ use super::{
 };
 use crate::{
     error::Result,
-    pool::{ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, End, Inspection, Pool},
+    pool::Inspection,
     store::{ControllerStore, StoreError},
 };
 

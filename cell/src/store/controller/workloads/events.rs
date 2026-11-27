@@ -1,12 +1,13 @@
-use cell_model::{InstanceId, RevisionId, time::UnixMillis};
+use cell_model::{
+    InstanceId, RevisionId,
+    time::UnixMillis,
+    workload::{Replica, State, Workload},
+};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
 use super::StoreError;
-use crate::{
-    store::controller::ledgers::{events_name, record_event},
-    workload::{Replica, State, Workload},
-};
+use crate::store::controller::ledgers::{events_name, record_event};
 
 const EVENTS_ENABLED: &str =
     "SELECT json_extract(record, '$.spec.events') FROM workload_revisions WHERE id = ?1";

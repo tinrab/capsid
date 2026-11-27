@@ -1,14 +1,14 @@
-use std::{io, path::Path};
+use std::path::Path;
 
-use cell_model::{Category, RequestId, WorkloadId};
+use cell_model::{
+    Category, DesiredState, Instance, ObservedState, RequestId, WorkloadId,
+    autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
+    workload::{Lifecycle, Replica, RetirementPhase, Revision, State, Workload},
+};
 use cell_protocol::ErrorReport;
 
-use super::{
-    Inspection, Lifecycle, Replica, ReplicaInspection, RetirementPhase, Revision, State, Workload,
-    infrastructure,
-};
+use super::{Inspection, ReplicaInspection, infrastructure, publishers};
 use crate::{
-    autoscale::{self, Control, ExecutionLifecycle, Source},
     cluster,
     controller::Context,
     error::{Error, Result},
@@ -39,7 +39,7 @@ pub(crate) fn inspect(
         && !revision.spec.launch.published_ports.is_empty()
         && workload.state != Lifecycle::Removed
     {
-        Some(crate::publication::inspect(root, workload.id)?)
+        Some(publishers::inspect(root, workload.id)?)
     } else {
         None
     };
@@ -122,7 +122,7 @@ fn inspect_autoscale(
     let lifecycle = queue
         .as_ref()
         .map(|queue| {
-            Ok::<_, StoreError>(ExecutionLifecycle::observe(
+            Ok::<_, StoreError>(queue_lifecycle(
                 &control,
                 queue,
                 workload,
@@ -131,7 +131,7 @@ fn inspect_autoscale(
         })
         .transpose()?;
     let http_lifecycle = if matches!(control.policy.source, Source::Http { .. }) {
-        Some(ExecutionLifecycle::execution(
+        Some(execution_lifecycle(
             &control,
             workload,
             &store.list_workload_instances(workload.id)?,
@@ -144,11 +144,104 @@ fn inspect_autoscale(
     Ok(inspection)
 }
 
+pub(crate) fn queue_lifecycle(
+    control: &Control,
+    queue: &queue::State,
+    workload: &Workload,
+    instances: &[Instance],
+) -> ExecutionLifecycle {
+    match workload.state {
+        Lifecycle::Removed => return ExecutionLifecycle::Removed,
+        Lifecycle::Deleting => return ExecutionLifecycle::Removing,
+        Lifecycle::Active => {}
+    }
+
+    if matches!(control.mode, Mode::Paused { .. }) {
+        return ExecutionLifecycle::Paused;
+    }
+
+    if let Some(operation) = &queue.retirement {
+        match operation.phase {
+            queue::Phase::Quiescing { .. } | queue::Phase::Idle => {
+                return ExecutionLifecycle::Quiescing;
+            }
+            queue::Phase::Cancelling { .. } => return ExecutionLifecycle::Cancelling,
+            queue::Phase::Retiring { .. } => return ExecutionLifecycle::Retiring,
+            queue::Phase::Cancelled | queue::Phase::Completed => {}
+        }
+    }
+    execution_lifecycle(control, workload, instances)
+}
+
+fn execution_lifecycle(
+    control: &Control,
+    workload: &Workload,
+    instances: &[Instance],
+) -> ExecutionLifecycle {
+    match workload.state {
+        Lifecycle::Removed => return ExecutionLifecycle::Removed,
+        Lifecycle::Deleting => return ExecutionLifecycle::Removing,
+        Lifecycle::Active => {}
+    }
+
+    if matches!(control.mode, Mode::Paused { .. }) {
+        return ExecutionLifecycle::Paused;
+    }
+
+    if workload
+        .replicas
+        .iter()
+        .any(|replica| matches!(replica.state, State::Retiring { .. }))
+    {
+        return ExecutionLifecycle::Draining;
+    }
+
+    if workload.desired_replicas == 0 {
+        return if instances.is_empty()
+            && workload
+                .replicas
+                .iter()
+                .all(|replica| replica.state == State::Removed)
+        {
+            ExecutionLifecycle::Asleep
+        } else {
+            ExecutionLifecycle::Retiring
+        };
+    }
+
+    if workload.replicas.iter().any(|replica| {
+        replica.revision == workload.revision
+            && instances.iter().any(|instance| {
+                replica.state
+                    == (State::Bound {
+                        instance: instance.id,
+                    })
+                    && instance.desired == DesiredState::Running
+                    && matches!(instance.observed,
+                        ObservedState::Running { application_ready, .. }
+                        if application_ready || instance.spec.process.readiness.is_none())
+            })
+    }) {
+        return ExecutionLifecycle::Running;
+    }
+
+    let blocked = workload
+        .replicas
+        .iter()
+        .find_map(|replica| replica.blocked.clone())
+        .or_else(|| match &control.progress {
+            Progress::Blocked { reason } => Some(reason.clone()),
+            _ => None,
+        });
+    ExecutionLifecycle::Waking { blocked }
+}
+
 pub(crate) fn poll(context: &mut Context<'_>, management: &management::Controller) -> Result<()> {
     if let Some((epoch, nodes)) = cluster::worker_inventory(context.root)? {
+        let workers: Vec<_> = nodes.iter().filter_map(cluster::Node::worker_presence).collect();
         context
             .store
-            .observe_worker_availability(epoch, &context.boot, &nodes)?;
+            .observe_worker_availability(epoch, &context.boot, &workers)?;
     }
 
     for workload in context.store.dispatch_workloads()? {
@@ -268,7 +361,7 @@ fn launch_blocker(
 
     if workload.managed_publications()
         && !revision.spec.launch.published_ports.is_empty()
-        && !crate::publication::inspect(context.root, workload.id)?.bound
+        && !publishers::inspect(context.root, workload.id)?.bound
     {
         return Ok(Some(
             "waiting for a bound publisher with the required routing capabilities",
@@ -362,7 +455,7 @@ fn retire(
                 .iter()
                 .map(|instance| instance.id)
                 .collect::<Vec<_>>();
-            let Some(publication) = crate::publication::withdrawn(context.root, workload.id, &ids)?
+            let Some(publication) = publishers::withdrawn(context.root, workload.id, &ids)?
             else {
                 return Ok(());
             };
@@ -410,9 +503,9 @@ fn retire(
     Ok(())
 }
 
-fn publisher_stopped(root: &Path, workload: &Workload, revision: &Revision) -> io::Result<bool> {
+fn publisher_stopped(root: &Path, workload: &Workload, revision: &Revision) -> Result<bool> {
     if workload.managed_publications() && !revision.spec.launch.published_ports.is_empty() {
-        Ok(crate::publication::stopped(root, workload.id)?)
+        publishers::stopped(root, workload.id)
     } else {
         Ok(true)
     }

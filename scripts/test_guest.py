@@ -61,7 +61,9 @@ class Guest:
             ("application", "application.ext4"),
         ):
             source = manifest_path.parent / manifest[key]["path"]
-            assert digest(source) == manifest[key]["sha256"], f"{key} checksum mismatch"
+            assert f"sha256:{digest(source)}" == manifest[key]["digest"], (
+                f"{key} checksum mismatch"
+            )
             shutil.copyfile(source, self.root / name)
             (self.root / name).chmod(0o444)
         make_disk(self.root / "private.ext4", size_mib=64)

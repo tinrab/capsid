@@ -1,7 +1,8 @@
 use std::{
     collections::BTreeSet,
+    fmt,
     net::{IpAddr, Ipv4Addr, SocketAddrV4},
-    path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -14,10 +15,7 @@ use ipnet::Ipv4Net;
 use tokio::{net::TcpStream, sync::Semaphore};
 
 use super::access::Destination;
-use crate::{
-    error::{Error, Result},
-    netns::{self, NetworkOptions, protection},
-};
+use crate::error::{Error, Result};
 
 const MAX_LOOKUPS: usize = 8;
 const MAX_ADDRESSES: usize = 16;
@@ -28,14 +26,33 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 const CACHE_SIZE: u64 = 64;
 const MAX_POSITIVE_TTL: Duration = Duration::from_secs(30);
 const MAX_NEGATIVE_TTL: Duration = Duration::from_secs(5);
-const MAX_NODE_ADDRESSES: usize = 1024;
-const DNS_PORT: u16 = 53;
+
+// Addresses protected now, read again before every screen and connection because they change
+// while the gateway runs.
+#[derive(Clone)]
+pub struct LiveProtection(Arc<dyn Fn() -> Result<BTreeSet<Ipv4Addr>> + Send + Sync>);
+
+impl LiveProtection {
+    pub fn new(read: impl Fn() -> Result<BTreeSet<Ipv4Addr>> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(read))
+    }
+
+    fn current(&self) -> Result<BTreeSet<Ipv4Addr>> {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for LiveProtection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("LiveProtection")
+    }
+}
 
 #[derive(Debug)]
 pub struct Resolved {
     destination: Destination,
     addresses: Vec<SocketAddrV4>,
-    protection_root: Option<PathBuf>,
+    protection: Option<LiveProtection>,
 }
 
 impl Resolved {
@@ -44,8 +61,8 @@ impl Resolved {
     }
 
     fn check_current_protection(&self) -> Result<()> {
-        if let Some(root) = &self.protection_root {
-            let protected = protection::read(root)?;
+        if let Some(protection) = &self.protection {
+            let protected = protection.current()?;
             if self
                 .addresses
                 .iter()
@@ -85,32 +102,15 @@ pub struct Resolver {
     slots: Semaphore,
     blocked: Vec<Ipv4Net>,
     protected: BTreeSet<Ipv4Addr>,
-    protection_root: Option<PathBuf>,
+    protection: Option<LiveProtection>,
 }
 
 impl Resolver {
-    pub fn create(options: &NetworkOptions, node_addresses: &[Ipv4Addr]) -> Result<Self> {
-        options.validate()?;
-        if node_addresses.len() > MAX_NODE_ADDRESSES {
-            return Err(Error::invalid("too many protected node addresses"));
-        }
-
-        let protected = options
-            .protected_addresses
-            .iter()
-            .chain(node_addresses)
-            .copied()
-            .collect();
-        Self::build(SocketAddrV4::new(options.dns_upstream, DNS_PORT), protected)
-    }
-
-    pub(crate) fn with_node_protection(mut self, root: &Path) -> Result<Self> {
-        protection::read(root)?;
-        self.protection_root = Some(root.to_owned());
-        Ok(self)
-    }
-
-    pub(crate) fn build(upstream: SocketAddrV4, protected: BTreeSet<Ipv4Addr>) -> Result<Self> {
+    pub fn create(
+        upstream: SocketAddrV4,
+        blocked: Vec<Ipv4Net>,
+        protected: BTreeSet<Ipv4Addr>,
+    ) -> Result<Self> {
         let mut server = NameServerConfig::udp_and_tcp(IpAddr::V4(*upstream.ip()));
         for connection in &mut server.connections {
             connection.port = upstream.port();
@@ -135,10 +135,16 @@ impl Resolver {
                 Error::internal("restricted DNS resolver configuration failed").with_source(error)
             })?,
             slots: Semaphore::new(MAX_LOOKUPS),
-            blocked: netns::blocked_networks()?,
+            blocked,
             protected,
-            protection_root: None,
+            protection: None,
         })
+    }
+
+    pub fn with_live_protection(mut self, protection: LiveProtection) -> Result<Self> {
+        protection.current()?;
+        self.protection = Some(protection);
+        Ok(self)
     }
 
     fn screen(
@@ -147,9 +153,9 @@ impl Resolver {
         addresses: impl IntoIterator<Item = IpAddr>,
     ) -> Result<Resolved> {
         let current = self
-            .protection_root
+            .protection
             .as_ref()
-            .map(|root| protection::read(root))
+            .map(LiveProtection::current)
             .transpose()?
             .unwrap_or_default();
         let mut checked = BTreeSet::new();
@@ -181,7 +187,7 @@ impl Resolver {
         Ok(Resolved {
             destination: destination.clone(),
             addresses: checked.into_iter().collect(),
-            protection_root: self.protection_root.clone(),
+            protection: self.protection.clone(),
         })
     }
 

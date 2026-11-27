@@ -21,7 +21,7 @@ pub struct Request {
 
     pub action: cell_protocol::copy::Action,
 
-    pub runtime_image: Option<String>,
+    pub runtime_image: Option<ContentDigest>,
 
     pub temporary_bytes: u64,
 
@@ -54,7 +54,7 @@ pub struct Intent {
     pub expires_ms: u64,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime_image: Option<String>,
+    pub runtime_image: Option<ContentDigest>,
 
     pub temporary_bytes: u64,
 
@@ -155,7 +155,6 @@ impl Intent {
             || self.request.is_internal()
             || self.temporary_bytes < cell_files::MAX_BYTES
             || !digest(&self.action_digest)
-            || self.runtime_image.as_ref().is_some_and(|id| !digest(id))
             || self
                 .expires_ms
                 .checked_sub(self.created_ms)

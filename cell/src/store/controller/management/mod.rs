@@ -457,7 +457,9 @@ impl ControllerStore {
         Ok(None)
     }
 
-    pub fn list_management_images(&self) -> Result<Vec<String>, StoreError> {
+    pub fn list_management_images(
+        &self,
+    ) -> Result<Vec<cell_protocol::ContentDigest>, StoreError> {
         Ok(leases(&self.connection, None)?
             .into_iter()
             .filter_map(|lease| lease.intent.runtime_image)

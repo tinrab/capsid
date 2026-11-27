@@ -3,7 +3,11 @@ use std::{
     path::Path,
 };
 
-use cell_model::{AttemptId, ProcessIdentity, WorkloadId, time::{BootId, BootTime}};
+use cell_model::{
+    AttemptId, ProcessIdentity, WorkloadId,
+    publication::{HttpInspection, PublicationTarget},
+    time::{BootId, BootTime},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,7 +15,6 @@ use crate::{
     host,
     publication::routing::MAX_ROUTED_ATTEMPTS,
     versions,
-    workload::{HttpInspection, PublicationTarget},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

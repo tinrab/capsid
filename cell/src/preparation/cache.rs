@@ -14,7 +14,7 @@ use super::PreparedRecord;
 use crate::{
     error::{Error, Result},
     host,
-    image::PreparedImage,
+    image::{self, PreparedImage},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,7 +26,7 @@ impl ConversionKey {
         let recipe = serde_json::json!({
             "manifest":manifest,"assets":assets,"platform":"linux/amd64",
             "preparer":PREPARER,"builder_protocol":BUILDER_VERSION,
-            "guest_protocol":cell_protocol::VERSION,"prepared_schema":2,
+            "guest_protocol":cell_protocol::VERSION,"prepared_schema":3,
             "block_size":BLOCK_SIZE,"min_output_mib":MIN_OUTPUT_MIB,"max_output_mib":MAX_OUTPUT_MIB
         });
         Ok(Self(ContentDigest::read(
@@ -72,13 +72,14 @@ impl Conversion {
         };
         if record.conversion.as_ref() != Some(key)
             || &ConversionKey::create(&record.manifest, &record.assets)? != key
-            || !crate::image::valid_content_id(&record.id)
         {
             return Err(Error::internal("cached conversion identity is corrupt"));
         }
 
-        let manifest = root.join("images").join(&record.id).join("prepared.json");
-        if ContentDigest::read(File::open(&manifest)?.take(64 * 1024 + 1))?.hex() != record.id {
+        let manifest = image::manifest_path(root, &record.id);
+        if ContentDigest::read(File::open(&manifest)?.take(image::MAX_MANIFEST_BYTES + 1))?
+            != record.id
+        {
             return Err(Error::internal(
                 "cached prepared manifest checksum mismatch",
             ));
@@ -143,8 +144,8 @@ mod tests {
             root.path().join("artifacts").join(disk.hex()),
             b"test artifact",
         )?;
-        let bytes = crate::image::test_manifest(disk.hex(), disk.hex(), 13, "/echo");
-        let id = crate::image::content_id(&bytes);
+        let bytes = crate::image::test_manifest(disk.hex(), &disk, 13, "/echo");
+        let id = ContentDigest::of(&bytes);
         let cache = crate::storage::ArtifactCache::configure(root.path(), None)?;
         let (objects, metadata) = crate::image::manifest_requirements(&id, &bytes)?;
         let publication = cache.reserve(
@@ -173,7 +174,7 @@ mod tests {
             },
         })?;
         assert!(conversion.load(root.path(), &key)?.is_some());
-        let path = root.path().join("images").join(id).join("prepared.json");
+        let path = crate::image::manifest_path(root.path(), &id);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         let mut changed = bytes;
         changed.push(b'\n');

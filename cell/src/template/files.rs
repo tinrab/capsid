@@ -6,12 +6,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{InstanceSpec, RunSpec, TemplateId};
+use cell_model::{
+    InstanceSpec, RunSpec, TemplateId,
+    checkpoint::Artifact,
+    template::{Manifest, State, Template},
+};
 use cell_protocol::{ContentDigest, Hasher};
 
-use super::{DISK_HEADROOM, Manifest, Template};
+use super::DISK_HEADROOM;
 use crate::{
-    checkpoint::{Artifact, open_file},
+    checkpoint::{open_file, verify_artifact},
     disk::{Disk, DiskLease},
     error::{Error, Result},
     fault,
@@ -30,12 +34,12 @@ pub(crate) fn select(
     record: &Template,
     run: &RunSpec,
 ) -> Result<(cell_protocol::ContentDigest, InstanceSpec)> {
-    if record.state != super::State::Ready {
+    if record.state != State::Ready {
         return Err(Error::conflict("template is not ready or is being deleted"));
     }
 
-    let image = image(root, &record.image)?;
-    let spec = record.resolve(run, &image)?;
+    let image = PreparedImage::open(root, &record.image)?;
+    let spec = super::resolve(record, run, &image)?;
     let manifest = cell_protocol::ContentDigest::read(open_file(
         &directory(root, record.id).join("manifest.json"),
     )?)?;
@@ -89,28 +93,19 @@ impl Drop for Lock {
     }
 }
 
-pub(crate) fn image(root: &Path, id: &str) -> Result<PreparedImage> {
-    if !crate::image::valid_content_id(id) {
-        return Err(Error::internal("invalid template image content identity"));
-    }
-    Ok(PreparedImage::load(
-        &root.join("images").join(id).join("prepared.json"),
-    )?)
-}
-
-fn artifact(path: &Path, sha256: &str) -> Result<Artifact> {
+fn artifact(image: &crate::image::Artifact) -> Result<Artifact> {
     Ok(Artifact {
-        size_bytes: open_file(path)?.metadata()?.len(),
-        digest: ContentDigest::from_hex(sha256)?,
+        size_bytes: open_file(&image.path)?.metadata()?.len(),
+        digest: image.digest.clone(),
     })
 }
 
 pub(crate) fn reservation(root: &Path, spec: &InstanceSpec) -> Result<u64> {
-    let image = image(root, &spec.image)?;
+    let image = PreparedImage::open(root, &spec.image)?;
     Ok(2 * u64::from(spec.resources.writable_mib) * 1024 * 1024
-        + open_file(image.kernel.path())?.metadata()?.len()
-        + open_file(image.runtime.path())?.metadata()?.len()
-        + open_file(image.application.path())?.metadata()?.len())
+        + open_file(&image.kernel.path)?.metadata()?.len()
+        + open_file(&image.runtime.path)?.metadata()?.len()
+        + open_file(&image.application.path)?.metadata()?.len())
 }
 
 pub(crate) fn headroom(root: &Path, bytes: u64) -> Result<()> {
@@ -131,8 +126,8 @@ pub(crate) fn headroom(root: &Path, bytes: u64) -> Result<()> {
 pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> Result<Reservations> {
     let mut disk_bytes = 0_u64;
     for record in store.list_template_operations()? {
-        if record.state != super::State::Creating
-            && !(record.state == super::State::Deleting && record.manifest.is_none())
+        if record.state != State::Creating
+            && !(record.state == State::Deleting && record.manifest.is_none())
         {
             continue;
         }
@@ -165,7 +160,7 @@ pub(crate) fn capture(root: &Path, record: &Template) -> Result<Manifest> {
     let mut source =
         DiskLease::acquire(root, Disk::Instance(record.instance), record.source_attempt)?;
     let result = (|| {
-        let image = image(root, &record.image)?;
+        let image = PreparedImage::open(root, &record.image)?;
         let destination = directory(root, record.id);
         host::private_directory(&root.join("templates"))?;
         host::private_directory(&destination)?;
@@ -212,9 +207,9 @@ pub(crate) fn capture(root: &Path, record: &Template) -> Result<Manifest> {
             id: record.id,
             image: record.image.clone(),
             private_disk,
-            kernel: artifact(image.kernel.path(), image.kernel.sha256())?,
-            runtime: artifact(image.runtime.path(), image.runtime.sha256())?,
-            application: artifact(image.application.path(), image.application.sha256())?,
+            kernel: artifact(&image.kernel)?,
+            runtime: artifact(&image.runtime)?,
+            application: artifact(&image.application)?,
         };
         host::atomic_json(&published, &manifest)?;
         host::sync_directory(root.join("templates"))?;
@@ -233,13 +228,14 @@ pub(crate) fn verify(root: &Path, id: TemplateId, manifest: &Manifest) -> Result
         ));
     }
 
-    let image = image(root, &manifest.image)?;
-    manifest.kernel.verify(image.kernel.path())?;
-    manifest.runtime.verify(image.runtime.path())?;
-    manifest.application.verify(image.application.path())?;
-    manifest
-        .private_disk
-        .verify(&directory(root, id).join("private.ext4"))
+    let image = PreparedImage::open(root, &manifest.image)?;
+    verify_artifact(&manifest.kernel, &image.kernel.path)?;
+    verify_artifact(&manifest.runtime, &image.runtime.path)?;
+    verify_artifact(&manifest.application, &image.application.path)?;
+    verify_artifact(
+        &manifest.private_disk,
+        &directory(root, id).join("private.ext4"),
+    )
 }
 
 pub(crate) fn instantiate(

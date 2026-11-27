@@ -1,4 +1,12 @@
-use cell_model::{DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, WorkloadId, time::UnixMillis};
+use cell_model::{
+    DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, WorkloadId,
+    publication::PublicationTarget,
+    time::UnixMillis,
+    workload::{
+        Lifecycle, Migration, Placement, Rollout, Selection, State, UpdatePhase, UpdateSettings,
+        Workload,
+    },
+};
 use rusqlite::{Connection, Transaction, params};
 
 use super::{
@@ -6,14 +14,10 @@ use super::{
     scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
 };
 use crate::{
-    drain::{Migration, Mode},
+    drain::Mode,
     reason,
     runs::RunState,
     store::controller::{drain, find_instance, find_intent, save_intent},
-    workload::{
-        Lifecycle, Placement, PublicationTarget, Rollout, Selection, State, UpdatePhase,
-        UpdateSettings, Workload,
-    },
 };
 
 pub(crate) fn insert_launch(

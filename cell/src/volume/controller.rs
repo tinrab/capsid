@@ -11,6 +11,7 @@ use cell_model::{
     Category, ObservedState, Runtime, VolumeId,
     volume::{Volume, VolumeState},
 };
+use cell_model::RuntimeMode;
 
 use super::{
     check_backend, directory,
@@ -23,7 +24,7 @@ use crate::{
     fault, host,
     host::internal::{Invocation, Task},
     reason,
-    runtime::{Docker, RuntimeMode, docker::Engine},
+    runtime::{Docker, docker::Engine},
     store::{ControllerStore, WorkerJournal},
     worker::admission::Reservations,
 };

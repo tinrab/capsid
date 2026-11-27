@@ -11,13 +11,13 @@ use cell::{
     client::Client,
     error::{Error, Result},
     preparation,
-    runtime::RuntimeMode,
     versions,
 };
 use cell_protocol::ErrorReport;
 use clap::Args;
 use serde::Deserialize;
 use cell_model::api::route;
+use cell_model::RuntimeMode;
 
 use crate::{
     context,

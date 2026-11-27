@@ -13,12 +13,8 @@ use std::{
     time::Duration,
 };
 
-use cell_raft::{
-    BasicNode, Command, NodeId, Outcome, Raft, Request, Response, ServerState, Timing, Transport,
-};
+use cell_raft::{BasicNode, Command, NodeId, Outcome, Raft, ServerState, Timing, Transport};
 use tokio::sync::watch;
-
-use crate::cluster::controllers::ControllerConnections;
 
 use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, lock_path};
 
@@ -27,20 +23,6 @@ const TIMING: Timing = Timing {
     election: Duration::from_millis(150),
     snapshot_entries: SNAPSHOT_ENTRIES,
 };
-
-#[derive(Clone)]
-struct Peers(Arc<ControllerConnections>);
-
-impl Transport for Peers {
-    async fn call(
-        &self,
-        _target: NodeId,
-        node: &BasicNode,
-        request: Request,
-    ) -> std::io::Result<Response> {
-        Ok(self.0.raft(&node.addr, request).await?)
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -58,7 +40,6 @@ pub(crate) struct Group {
     confirmed: Arc<AtomicU64>,
 
     leading: watch::Receiver<bool>,
-    peers: Peers,
     // One member per log: a second owner would be a second writer.
     _lock: fs::File,
 }
@@ -90,7 +71,7 @@ impl Group {
         log: &Path,
         mode: Mode,
         member: NodeId,
-        root: &Path,
+        transport: impl Transport,
     ) -> Result<Self, StoreError> {
         let lock = fs::OpenOptions::new()
             .create(true)
@@ -103,8 +84,7 @@ impl Group {
             )
         })?;
         let runtime = runtime()?;
-        let peers = Peers(Arc::new(ControllerConnections::new(root)));
-        let (databases, log_path, transport) = (databases.to_vec(), log.to_owned(), peers.clone());
+        let (databases, log_path) = (databases.to_vec(), log.to_owned());
         let raft = wait(&runtime, async move {
             let named: Vec<(&str, &Path)> = databases
                 .iter()
@@ -155,13 +135,8 @@ impl Group {
             raft,
             confirmed,
             leading,
-            peers,
             _lock: lock,
         })
-    }
-
-    pub(crate) fn connections(&self) -> Arc<ControllerConnections> {
-        Arc::clone(&self.peers.0)
     }
 
     pub(crate) fn leading(&self) -> watch::Receiver<bool> {

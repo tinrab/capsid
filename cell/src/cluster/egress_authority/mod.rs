@@ -21,7 +21,7 @@ pub(crate) const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 
 mod worker;
 
-pub(crate) use worker::{Authority, MEMORY_MIB, Source};
+pub(crate) use worker::{Authority, Source};
 
 pub(crate) fn require(root: &Path, node: NodeId, policy: EgressPolicy) -> Result<()> {
     if policy.policy().is_none() {

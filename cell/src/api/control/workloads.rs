@@ -1,18 +1,19 @@
 use std::path::Path;
 
 use cell_model::{IdempotentRequest, JobRunId, RequestId};
-use cell_model::job::{RetryRequest, Run};
+use cell_model::{
+    autoscale::{self, queue},
+    job::{RetryRequest, Run},
+    publication::Http,
+    workload::{DeployRequest, Placement, RollbackRequest, ScaleRequest, Workload},
+};
 
 use super::{Owners, Request};
 use crate::{
-    autoscale::{self, queue},
     error::Result,
     host,
     store::{ControllerStore, Resource, StoreError},
-    workload::{
-        DeployRequest, Http, Inspection, Placement, RevisionInspection, RollbackRequest,
-        ScaleRequest, Workload, controller, sources,
-    },
+    workload::{Inspection, RevisionInspection, controller, sources},
 };
 
 // The inspection a mutation answers with, carrying what its request selected.

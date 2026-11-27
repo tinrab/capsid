@@ -10,6 +10,7 @@ use axum::{
 use cell_model::{
     AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources,
     ledger::{Access, Binding},
+    workload::Spec,
 };
 use cell_protocol::{
     ErrorReport,
@@ -30,7 +31,6 @@ use crate::{
         MAX_READ_ENTRIES, MAX_READ_WAIT, MAX_SNAPSHOT_BYTES, Query as LedgerQuery, SnapshotRequest,
     },
     logs::LogStream,
-    workload::Spec,
 };
 
 const DEFAULT_LEASE_TTL_MS: u64 = 30_000;

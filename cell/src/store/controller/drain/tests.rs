@@ -2,7 +2,10 @@ use std::fs;
 
 use cell_model::{DesiredState, Instance, NamedCreation, OperationKind, RunSpec, time::UnixMillis};
 use cell_model::volume::{VolumeSpec, VolumeState};
-use cell_model::job::{Outcome, RetryRequest};
+use cell_model::{
+    job::{Outcome, RetryRequest},
+    workload::{Spec, State, UpdatePhase, Workload},
+};
 
 use super::*;
 use crate::{
@@ -10,7 +13,6 @@ use crate::{
     runs::RunSource,
     store::NewInstance,
     testing::{Result, small_spec, valid_name},
-    workload::{Spec, State, UpdatePhase, Workload},
 };
 
 #[test]

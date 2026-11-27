@@ -34,7 +34,7 @@ use crate::{
     error::{Error, Result},
     host::{self, IgnoreNotFound},
     image::ContainerImage,
-    runtime::{self, Exit, LaunchSpec},
+    runtime::{self, DiskSource, Exit, LaunchSpec},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -71,19 +71,6 @@ pub struct Docker {
     pub gpus: Vec<String>,
 }
 
-impl Docker {
-    pub fn create(socket: PathBuf, guest_assets: &Path) -> Result<Self> {
-        Ok(Self {
-            socket,
-            agent: crate::preparation::guest_agent(guest_assets)?,
-            gvisor: None,
-            minimum_isolation: Isolation::default(),
-            gvisor_gpu: None,
-            gpus: Vec::new(),
-        })
-    }
-}
-
 pub(crate) fn channel_directory(state: &Path, instance: InstanceId) -> PathBuf {
     state
         .join("instances")
@@ -93,10 +80,6 @@ pub(crate) fn channel_directory(state: &Path, instance: InstanceId) -> PathBuf {
 
 fn container_name(instance: InstanceId) -> String {
     format!("cell-{instance}")
-}
-
-pub(crate) fn image_reference(manifest: &ContentDigest) -> String {
-    format!("sha256:{}", manifest.hex())
 }
 
 #[derive(Clone)]
@@ -145,12 +128,13 @@ impl Engine {
             &channel.join(BOOT_FILE),
             &runtime::boot_config(launch, Platform::Container)?,
         )?;
-        let reference = image_reference(&image.manifest);
+        let reference = image.manifest.to_string();
         let name = container_name(launch.instance);
         let archive = image.archive.clone();
         let manifest = image.manifest.clone();
         let mut body = spec(state, launch, docker, &reference, &channel)?;
-        let require_existing = launch.require_existing_disk;
+        let require_existing =
+            matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
         let gpus = usize::from(launch.spec.resources.gpus);
         let available = docker.gpus.clone();
         let lock = state.join("docker-gpus.lock");
@@ -429,7 +413,7 @@ impl Engine {
 }
 
 async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest) -> Result<()> {
-    let reference = image_reference(manifest);
+    let reference = manifest.to_string();
     let file = tokio::fs::File::open(archive).await?;
     let mut progress =
         client.import_image_stream(ImportImageOptions::default(), ReaderStream::new(file), None);
@@ -531,7 +515,7 @@ impl Engine {
                 .try_exists()?;
             let removed = prepared || {
                 let manifest: ContentDigest = fs::read_to_string(entry.path())?.parse()?;
-                let reference = image_reference(&manifest);
+                let reference = manifest.to_string();
                 self.call(move |client| async move {
                     match client
                         .remove_image(&reference, None::<RemoveImageOptions>, None)
@@ -622,10 +606,14 @@ fn forgotten_images(state: &Path) -> PathBuf {
     state.join("docker-images")
 }
 
-pub(crate) fn forget_image(state: &Path, id: &str, manifest: &ContentDigest) -> Result<()> {
+pub(crate) fn forget_image(
+    state: &Path,
+    id: &ContentDigest,
+    manifest: &ContentDigest,
+) -> Result<()> {
     let directory = forgotten_images(state);
     host::private_directory(&directory)?;
-    Ok(fs::write(directory.join(id), manifest.to_string())?)
+    Ok(fs::write(directory.join(id.hex()), manifest.to_string())?)
 }
 
 fn volume_name(id: VolumeId) -> String {

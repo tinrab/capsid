@@ -1,4 +1,7 @@
-use cell_model::{DesiredState, OperationKind, RequestId, WorkloadId};
+use cell_model::{
+    DesiredState, OperationKind, RequestId, WorkloadId,
+    workload::{Lifecycle, State, Workload},
+};
 
 use super::{
     ControllerStore, Request, StoreError, cleanup_request, created, find, find_by_id, receipts,
@@ -10,7 +13,6 @@ use crate::{
         controller::{autoscale, find_intent, job_groups, jobs, save_intent},
         receipts::RequestKind,
     },
-    workload::{Lifecycle, State, Workload},
 };
 
 impl ControllerStore {

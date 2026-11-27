@@ -1,12 +1,13 @@
 use std::{collections::BTreeMap, path::Path};
 
 use cell_model::{
-    Category, NamedCreation, PreparationId, PullPolicy, RequestId, RevisionId, VolumeMountRequest,
-    Name,
+    Category, Name, NamedCreation, PreparationId, PullPolicy, RequestId, RevisionId, Source,
+    VolumeMountRequest,
+    api::Creation,
+    workload::{Lifecycle, Placement, Revision, Spec},
 };
-use cell_model::api::Creation;
 
-use super::{Acquisition, AcquisitionState, Lifecycle, Revision, infrastructure};
+use super::{Acquisition, AcquisitionState, infrastructure};
 use crate::{
     cluster,
     controller::Context,
@@ -15,11 +16,10 @@ use crate::{
     host::IgnoreNotFound,
     image,
     preparation::{Availability, Images, PreparationState, PreparedRecord},
-    pruning::Roots,
     pull::{self, PullOperation, PullRequest, PullState},
     reason,
     runs::{RunSource, RunStage},
-    storage::ArtifactCache,
+    storage::{ArtifactCache, Roots},
     store::{ControllerStore, NewInstance},
     template::files,
     worker::{Worker, admission::Footprint},
@@ -29,10 +29,10 @@ pub(crate) fn select_template(
     root: &Path,
     worker: &Worker,
     store: &ControllerStore,
-    definition: &super::Spec,
+    definition: &Spec,
 ) -> Result<Option<RunSource>> {
     definition.validate()?;
-    let super::Source::Template(target) = &definition.template.launch.source else {
+    let Source::Template(target) = &definition.template.launch.source else {
         return Ok(None);
     };
     let _cache = ArtifactCache::open(root).try_lock()?;
@@ -214,7 +214,7 @@ fn select(
     source: &Acquisition,
 ) -> Result<()> {
     let _guard = ArtifactCache::open(root).try_lock()?;
-    let super::Source::Image(image) = &revision.spec.launch.source else {
+    let Source::Image(image) = &revision.spec.launch.source else {
         return Err(Error::internal(
             "template workload was accepted without its pinned source",
         ));
@@ -323,7 +323,7 @@ pub(crate) fn launch(
     spec.name.clone_from(&run.name);
     spec.environment.extend(identity.clone());
     match &revision.spec.placement {
-        super::Placement::Local => {
+        Placement::Local => {
             worker.validate(&spec)?;
             if replacement || template.is_some() {
                 fault::service_capacity(root, request)?;
@@ -336,7 +336,7 @@ pub(crate) fn launch(
             worker.reserve_attempt(&creation.instance)?;
             Ok(Some(creation))
         }
-        super::Placement::Cluster { labels } => {
+        Placement::Cluster { labels } => {
             worker.validate_image(&spec)?;
             let candidates = cluster::placement_candidates(root, labels)?;
             Ok(Some(

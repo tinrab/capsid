@@ -150,7 +150,7 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> io::Result<()> {
     let root = node()?;
     let mut controller = store::ControllerStore::open(&root.path().controller_db())?;
     let spec: cell_model::InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"example","image":"image","argv":["/app"],"environment":{},
+        "name":"example","image":crate::testing::image_id('0'),"argv":["/app"],"environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))
     .map_err(io::Error::other)?;

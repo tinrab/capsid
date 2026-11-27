@@ -66,7 +66,8 @@ async fn exchange(proxy: SocketAddr, request: &str) -> io::Result<String> {
 async fn test_public_egress_refuses_protected_destinations_ip_literals_and_broker_paths() -> Result
 {
     let (upstream, dns) = dns(Ipv4Addr::new(169, 254, 169, 254)).await?;
-    let resolver = Resolver::build(upstream, BTreeSet::new())?;
+    // The link-local network is one of the networks the worker blocks in production.
+    let resolver = Resolver::create(upstream, vec!["169.254.0.0/16".parse()?], BTreeSet::new())?;
     let tcp = TcpListener::bind("127.0.0.1:0").await?;
     let proxy = tcp.local_addr()?;
     let stop = CancellationToken::new();

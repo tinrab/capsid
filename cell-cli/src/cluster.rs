@@ -9,13 +9,14 @@ use std::{
 use cell::{
     client::Client,
     cluster::{
-        Availability, ControlTransport, ControllerStatus, Grant, Info, InitRequest, Node,
+        Availability, ControlTransport, Grant, Info, InitRequest, Node,
         RecoveryCertificate, RecoveryRequest, TokenRequest,
         peers::{BindRequest, Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     error::{Error, Result},
+    store::ControllerStatus,
 };
 use cell_model::{IdempotentRequest, NodeId, RequestId};
 use clap::Subcommand;

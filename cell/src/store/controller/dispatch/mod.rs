@@ -5,13 +5,13 @@ use std::{
 };
 
 use cell_model::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState};
+use cell_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, StoreError, authority::Transaction, find_instance, records};
 use crate::{
     execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
-    image::valid_content_id,
     logs::LogStream,
     management::remote::Intent,
     versions,
@@ -89,7 +89,7 @@ fn fingerprint(
 ) -> io::Result<String> {
     let mut ids = attempts.iter().map(|a| a.id).collect::<Vec<_>>();
     ids.sort_unstable();
-    let base = crate::image::content_id(&serde_json::to_vec(&(
+    let base = ContentDigest::of(&serde_json::to_vec(&(
         instance.id,
         instance.attempt,
         instance.previous_attempt,
@@ -100,13 +100,15 @@ fn fingerprint(
         instance.publisher,
         ids,
         collect,
-    ))?);
+    ))?)
+    .hex()
+    .to_owned();
     if management.is_empty() {
         Ok(base)
     } else {
-        Ok(crate::image::content_id(&serde_json::to_vec(&(
-            base, management,
-        ))?))
+        Ok(ContentDigest::of(&serde_json::to_vec(&(base, management))?)
+            .hex()
+            .to_owned())
     }
 }
 
@@ -126,12 +128,14 @@ fn channel(connection: &Connection, node: NodeId) -> Result<Option<Channel>, Sto
     )
 }
 
-pub(crate) fn referenced_images(connection: &Connection) -> Result<BTreeSet<String>, StoreError> {
+pub(crate) fn referenced_images(
+    connection: &Connection,
+) -> Result<BTreeSet<ContentDigest>, StoreError> {
     let images: Vec<Option<String>> = records::values(connection, REFERENCED_IMAGES, [])?;
     Ok(images
         .into_iter()
         .flatten()
-        .filter(|image| valid_content_id(image))
+        .filter_map(|image| image.parse().ok())
         .collect())
 }
 
@@ -279,7 +283,9 @@ impl ControllerStore {
         let mut assigned = assignment(&self.connection, id)?.ok_or_else(|| {
             StoreError::Conflict("worker observation has no accepted assignment".into())
         })?;
-        let digest = crate::image::content_id(&serde_json::to_vec(observation)?);
+        let digest = ContentDigest::of(&serde_json::to_vec(observation)?)
+            .hex()
+            .to_owned();
         if replayed(&assigned, observation, &digest)? {
             return Ok(());
         }

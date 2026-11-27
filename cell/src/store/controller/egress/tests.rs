@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use cell_model::{NamedCreation, PreparationId, SecretReference};
+use cell_model::{NamedCreation, PreparationId, SecretReference, workload::Spec};
 
 use super::*;
 use crate::{
@@ -8,7 +8,7 @@ use crate::{
     host::StateLayout,
     store::NewInstance,
     testing::Result,
-    workload::{AcquisitionState, Spec},
+    workload::AcquisitionState,
 };
 
 fn policy(host: &str) -> std::io::Result<Definition> {

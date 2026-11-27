@@ -5,11 +5,13 @@ use std::{
 };
 
 use cell::{
-    checkpoint::{Checkpoint, CreateRequest, RestoreReply, State},
     client::Client,
     error::{Error, Result},
 };
-use cell_model::{Category, IdempotentRequest, OperationState, RequestId};
+use cell_model::{
+    Category, IdempotentRequest, OperationState, RequestId,
+    checkpoint::{Checkpoint, CreateRequest, RestoreReply, State},
+};
 use clap::{Args, Subcommand};
 use cell_model::api::route;
 

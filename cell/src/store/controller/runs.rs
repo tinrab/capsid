@@ -9,12 +9,12 @@ use cell_model::api::Creation;
 use super::{
     ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST,
     Resource, StoreError, drain, egress, failure, find_creation, find_intent, insert_instance,
-    insert_operation, job_groups, ledgers, pools, private_network, put_instance, records,
+    insert_operation, job_groups, ledgers, placement, pools, private_network, put_instance, records,
     resolve_mounts, save_intent, templates, validate_placed_mounts, workloads, workspaces,
 };
 use crate::{
     execution::ACTIVE_CAPACITY,
-    placement::{self, Candidate},
+    placement::Candidate,
     runs::{RunIntent, RunSource, RunStage, RunState},
 };
 

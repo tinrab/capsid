@@ -1,9 +1,10 @@
+use cell_model::workload::Kind;
+
 use super::*;
 use crate::{
     host::StateLayout,
     store::NewInstance,
     testing::{Result, valid_name},
-    workload::Kind,
 };
 
 fn spec(name: &str) -> Result<group::Spec> {
@@ -186,7 +187,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
             workload.id,
             replica.id,
             &replica.state,
-            crate::workload::State::Removed,
+            cell_model::workload::State::Removed,
         )?;
         store.finish_workload_removal(workload.id)?;
     }
@@ -294,7 +295,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
             workload.id,
             replica.id,
             &replica.state,
-            crate::workload::State::Removed,
+            cell_model::workload::State::Removed,
         )?;
         store.finish_workload_removal(workload.id)?;
     }
@@ -338,7 +339,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
         deleting.id,
         replica.id,
         &replica.state,
-        crate::workload::State::Removed,
+        cell_model::workload::State::Removed,
     )?;
     store.finish_workload_removal(deleting.id)?;
     store.remove_job_group("batch", RequestId::new())?;

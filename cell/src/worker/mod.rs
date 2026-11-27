@@ -23,7 +23,7 @@ use std::{
 use admission::{Reservations, SUPERVISOR_MEMORY_MIB, UploadBudget};
 use cell_model::{
     AttemptId, Category, Instance, InstanceId, Isolation, NetworkId, PendingReason,
-    Runtime as InstanceRuntime,
+    Runtime as InstanceRuntime, RuntimeMode, private_network::Network,
     time::BootId,
 };
 use cell_protocol::ErrorReport;
@@ -38,8 +38,8 @@ use crate::{
     host::{self, StateLayout},
     netns::{self, Budget, NetworkOptions, protection},
     node::{Capability, Capacity, Report, Scheduling},
-    private_network::{GatewayKind, Network},
-    runtime::{Docker, Firecracker, RuntimeConfig, RuntimeMode, docker::Engine},
+    private_network::GatewayKind,
+    runtime::{Docker, Firecracker, RuntimeConfig, docker::Engine},
     secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
 };

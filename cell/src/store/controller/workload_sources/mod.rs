@@ -1,10 +1,13 @@
-use cell_model::{RequestId, RevisionId, Source};
+use cell_model::{
+    RequestId, RevisionId, Source,
+    workload::{Lifecycle, Placement, Revision},
+};
 use rusqlite::{Connection, params};
 
 use super::{ControllerStore, Resource, StoreError, records, workloads};
 use crate::{
     runs::RunSource,
-    workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision},
+    workload::{Acquisition, AcquisitionState},
 };
 
 const MAX_PENDING_ACQUISITIONS: u64 = 128;

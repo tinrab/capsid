@@ -1,14 +1,11 @@
 mod cleanup;
 mod command;
 mod daemons;
-mod dns;
 mod lease;
 mod options;
 mod policy;
 mod preflight;
-mod private_gateway;
 pub(crate) mod protection;
-mod proxy;
 mod slots;
 mod uplink;
 
@@ -16,13 +13,12 @@ use std::path::Path;
 
 use cell_model::AttemptId;
 pub use cleanup::cleanup;
-pub use dns::run_dns;
+pub(crate) use daemons::{limit_resources, owned_lease};
+pub(crate) use lease::PROXY_STOP;
 pub use lease::{NetworkLease, NetworkPlan, Uplink};
 pub use options::{DEFAULT_DNS_UPSTREAM, NetworkOptions};
 pub(crate) use policy::{Budget, blocked_networks};
 pub use preflight::{preflight, preflight_private};
-pub use private_gateway::run_gateway;
-pub use proxy::run_proxy;
 
 use crate::{error::Result, fault};
 

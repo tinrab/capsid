@@ -20,10 +20,10 @@ use rusqlite::{
 };
 
 use super::{
-    AuthorityEpoch, CONTROLLER, HISTORY_TABLE, Leadership, REGISTRY, Shared, StoreError, shared,
+    AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY, Shared,
+    StoreError, shared,
 };
 use crate::{
-    cluster::controllers::ControllerStatus,
     ledger::Commits,
     store::{authority::group::Proposal, schema},
 };
@@ -65,7 +65,7 @@ impl ReplicatedConnection {
         let membership = metrics.membership_config.membership();
         ControllerStatus {
             member: metrics.id,
-            role: format!("{:?}", metrics.state).to_lowercase(),
+            role: metrics.state.into(),
             term: metrics.current_term,
             leader: metrics.current_leader,
             voters: membership.voter_ids().collect(),

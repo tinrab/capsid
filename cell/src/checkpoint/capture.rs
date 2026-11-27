@@ -10,20 +10,19 @@ use cell_protocol::{
     CheckpointId, GuestAction, GuestResult,
     checkpoint::{Action, Phase},
 };
+use cell_model::{
+    RuntimeMode,
+    checkpoint::{Artifact, Compatibility, Manifest},
+};
 
 use super::{
-    Artifact, CaptureIntent, Compatibility, Manifest, TIMEOUT, compatibility, directory, open_file,
-    quota, validate,
+    CaptureIntent, TIMEOUT, compatibility, directory, inspect_artifact, open_file, quota, validate,
 };
 use crate::{
     error::{Error, Result},
     host,
     image::PreparedImage,
-    runtime::{
-        Channel, RuntimeMode,
-        firecracker::{self, VmState},
-        label,
-    },
+    runtime::{Channel, firecracker::{self, VmState}, label},
     supervisor::SupervisorConfig,
     versions,
 };
@@ -80,9 +79,9 @@ pub(crate) fn capture(
         source_attempt: config.attempt,
         spec: config.spec.clone(),
         compatibility: sources.compatibility,
-        memory: Artifact::inspect(&destination.join("memory"))?,
-        machine_state: Artifact::inspect(&destination.join("machine"))?,
-        private_disk: Artifact::inspect(&destination.join("private.ext4"))?,
+        memory: inspect_artifact(&destination.join("memory"))?,
+        machine_state: inspect_artifact(&destination.join("machine"))?,
+        private_disk: inspect_artifact(&destination.join("private.ext4"))?,
         kernel: sources.kernel,
         runtime: sources.runtime,
         application: sources.application,
@@ -110,17 +109,12 @@ fn reserve(
 }
 
 fn inspect_sources(root: &Path, config: &SupervisorConfig) -> Result<Sources> {
-    let image = PreparedImage::load(
-        &root
-            .join("images")
-            .join(&config.spec.image)
-            .join("prepared.json"),
-    )?;
+    let image = PreparedImage::open(root, &config.spec.image)?;
     Ok(Sources {
         compatibility: compatibility(&config.runtime.firecracker()?.firecracker)?,
-        kernel: Artifact::inspect(image.kernel.path())?,
-        runtime: Artifact::inspect(image.runtime.path())?,
-        application: Artifact::inspect(image.application.path())?,
+        kernel: inspect_artifact(&image.kernel.path)?,
+        runtime: inspect_artifact(&image.runtime.path)?,
+        application: inspect_artifact(&image.application.path)?,
     })
 }
 

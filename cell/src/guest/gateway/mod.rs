@@ -24,6 +24,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use cell_model::cluster::WorkerSession;
 use cell_model::api::route;
+use cell_model::RuntimeMode;
 
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
 use crate::{
@@ -33,7 +34,6 @@ use crate::{
     error::{Error, Result},
     host,
     ledger::MAX_ENTRY_BYTES,
-    runtime::RuntimeMode,
     workspace::storage,
 };
 

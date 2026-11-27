@@ -19,9 +19,8 @@ use zeroize::Zeroizing;
 use crate::{
     error::{Error, Result},
     preparation::{Images, PreparationState},
-    pruning::Roots,
     secrets::HostKey,
-    storage::ObjectSpec,
+    storage::{ObjectSpec, Roots},
     store::ControllerStore,
     worker::admission::Reservations,
 };
@@ -175,17 +174,17 @@ pub(crate) fn cache_roots(root: &Path, images: &Images, roots: &mut Roots) -> Re
         .filter(PullOperation::pending)
     {
         if let Some(selection) = job.selection {
-            roots.objects.insert(selection.plan.digest.hex().to_owned());
+            roots.objects.insert(selection.plan.digest);
             roots.objects.extend(
                 selection
                     .objects
                     .into_iter()
-                    .map(|object| object.digest.hex().to_owned()),
+                    .map(|object| object.digest),
             );
         }
 
         if let Some(archive) = job.archive {
-            roots.objects.insert(archive.digest.hex().to_owned());
+            roots.objects.insert(archive.digest);
         }
         if let Some(preparation) = job.preparation
             && let PreparationState::Ready { image, .. } = images.get(preparation)?.state

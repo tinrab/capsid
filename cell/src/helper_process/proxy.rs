@@ -1,4 +1,10 @@
-use std::{fs, io, path::Path, sync::Arc, time::Duration};
+use std::{
+    fs, io,
+    net::{Ipv4Addr, SocketAddrV4},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use cell_model::{AttemptId, RequestId};
 use cell_protocol::network;
@@ -6,24 +12,25 @@ use rustix::process::Resource;
 use tokio::net::{TcpListener, UnixListener};
 use tokio_util::sync::CancellationToken;
 
-use super::daemons;
+use super::LocalAuthority;
 use crate::{
     egress::{
-        gateway::{self, Authority as _, Listeners, LocalAuthority},
+        gateway::{self, Authority as _, Listeners},
         grants::Action,
-        resolver::Resolver,
+        resolver::{LiveProtection, Resolver},
     },
     error::{Error, Result},
     host::{AttemptDir, IgnoreNotFound, StateLayout},
+    netns::{self, NetworkOptions, PROXY_STOP, protection},
 };
-
-pub(crate) const PROXY_STOP: &str = "proxy-stop.json";
 
 const MAX_DESCRIPTORS: u64 = 512;
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const MAX_NODE_ADDRESSES: usize = 1024;
+const DNS_PORT: u16 = 53;
 
 pub fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
-    let lease = daemons::owned_lease(root, attempt)?;
+    let lease = netns::owned_lease(root, attempt)?;
     if !lease.proxied() {
         return Err(Error::conflict("proxy has no restricted context"));
     }
@@ -36,7 +43,7 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
         return Err(Error::conflict("invalid restricted proxy owner"));
     }
 
-    daemons::limit_resources(&[
+    netns::limit_resources(&[
         (Resource::As, gateway::MEMORY_MIB * 1024 * 1024),
         (Resource::Nofile, MAX_DESCRIPTORS),
         (Resource::Core, 0),
@@ -62,8 +69,7 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
                 }
                 None => None,
             };
-            let resolver = Resolver::create(&lease.options, &lease.node_addresses)?
-                .with_node_protection(root)?;
+            let resolver = resolver(root, &lease.options, &lease.node_addresses)?;
             let tcp = TcpListener::bind(network::PROXY_ADDRESS).await?;
             let unix = match &lease.proxy_socket {
                 Some(path) => {
@@ -102,6 +108,28 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
                 }
             }
         })
+}
+
+// The node's protected addresses are re-read while the proxy runs, since they change.
+fn resolver(root: &Path, options: &NetworkOptions, node_addresses: &[Ipv4Addr]) -> Result<Resolver> {
+    options.validate()?;
+    if node_addresses.len() > MAX_NODE_ADDRESSES {
+        return Err(Error::invalid("too many protected node addresses"));
+    }
+
+    let protected = options
+        .protected_addresses
+        .iter()
+        .chain(node_addresses)
+        .copied()
+        .collect();
+    let root: PathBuf = root.to_owned();
+    Resolver::create(
+        SocketAddrV4::new(options.dns_upstream, DNS_PORT),
+        netns::blocked_networks()?,
+        protected,
+    )?
+    .with_live_protection(LiveProtection::new(move || protection::read(&root)))
 }
 
 async fn stop_requested(directory: &AttemptDir) -> io::Result<()> {

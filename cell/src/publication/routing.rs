@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard},
 };
 
-use cell_model::{AttemptId, PublishedPort};
+use cell_model::{AttemptId, PublishedPort, workload::MAX_REPLICAS};
 
 use crate::{
     cluster::ingress::Remote,
@@ -12,7 +12,6 @@ use crate::{
     host::lock,
     net::Attachment,
     runtime::Channel,
-    workload::MAX_REPLICAS,
 };
 
 pub(crate) const MAX_ROUTED_ATTEMPTS: usize = MAX_REPLICAS as usize;

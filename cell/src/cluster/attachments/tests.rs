@@ -1,12 +1,15 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
-use cell_model::Category;
+use cell_model::{
+    AttemptId, Category, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
+};
 
 use super::*;
 use crate::{
     cluster::{BODY_LIMIT, testing::reporting},
     error,
     host::StateLayout,
+    logs::LogStream,
     store::NewInstance,
     testing::Result,
 };

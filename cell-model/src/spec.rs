@@ -339,7 +339,7 @@ impl RunSpec {
 pub struct InstanceSpec {
     pub name: Name,
 
-    pub image: String,
+    pub image: cell_protocol::ContentDigest,
 
     pub argv: Vec<String>,
 

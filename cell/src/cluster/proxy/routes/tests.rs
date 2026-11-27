@@ -240,7 +240,7 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
     fixture
         .store
         .remove_workload(&fixture.workload.to_string(), RequestId::new())?;
-    assert!(!crate::publication::stopped(
+    assert!(!crate::workload::publishers::stopped(
         fixture.root.path(),
         fixture.workload
     )?);
@@ -260,7 +260,7 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
     let mut never_started = fixture.poll();
     never_started.agent.generation = NonZeroU64::new(2).ok_or("generation")?;
     fixture.close(&never_started)?;
-    assert!(crate::publication::stopped(
+    assert!(crate::workload::publishers::stopped(
         fixture.root.path(),
         fixture.workload
     )?);

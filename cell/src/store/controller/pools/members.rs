@@ -1,11 +1,12 @@
-use cell_model::{PoolId, RequestId, RunSpec, Source, time::BootTime, Name};
+use cell_model::{
+    Name, PoolId, RequestId, RunSpec, Source,
+    pool::{self, Member, MemberState, State},
+    time::BootTime,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{ControllerStore, Resource, StoreError, find_pool, records};
-use crate::{
-    pool::{self, Member, MemberState, State},
-    runs::RunSource,
-};
+use crate::runs::RunSource;
 
 pub(crate) fn members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>, StoreError> {
     records::list(

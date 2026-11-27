@@ -1,13 +1,11 @@
-use cell_model::{AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, RequestId, Name};
-
-use super::*;
-use crate::{
+use cell_model::{
+    AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, RequestId,
     autoscale::{Action, Demand, queue::Activity},
-    host::StateLayout,
-    store::NewInstance,
-    testing::Result,
     workload::{Spec, State as ReplicaState},
 };
+
+use super::*;
+use crate::{host::StateLayout, store::NewInstance, testing::Result};
 
 fn time(millis: u64) -> BootTime {
     BootTime {
@@ -254,7 +252,7 @@ fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result 
     );
     store.put_autoscale(
         "workers",
-        &crate::autoscale::Mutation {
+        &cell_model::autoscale::Mutation {
             request_id: RequestId::new(),
             action: Action::Pause,
         },

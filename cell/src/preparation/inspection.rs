@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 
-use cell_protocol::ErrorReport;
+use cell_protocol::{ContentDigest, ErrorReport};
 use serde::{Deserialize, Serialize};
 
 use super::{CatalogEntry, PreparationState};
@@ -133,14 +133,8 @@ pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
     }
 }
 
-fn prepared(root: &Path, id: &str, files: &mut Files) -> CachedPreparation {
-    if !image::valid_content_id(id) {
-        return CachedPreparation::Unavailable {
-            reason: "invalid prepared image identity".to_owned(),
-        };
-    }
-
-    let directory = root.join("images").join(id);
+fn prepared(root: &Path, id: &ContentDigest, files: &mut Files) -> CachedPreparation {
+    let directory = image::directory(root, id);
     match fs::symlink_metadata(&directory) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return CachedPreparation::Missing,
         Err(error) => {

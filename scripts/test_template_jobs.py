@@ -542,7 +542,9 @@ def main():
             assert replay["workload"]["id"] == value["workload"]["id"]
             assert replay["source"]["state"]["template"] == template_id
         check("submission replay returns original removed jobs without new execution")
-        prepared = root / "images" / template["image"] / "prepared.json"
+        prepared = (
+            root / "images" / template["image"].removeprefix("sha256:") / "prepared.json"
+        )
         session.command(
             "run",
             "-d",

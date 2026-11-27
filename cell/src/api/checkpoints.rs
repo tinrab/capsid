@@ -3,14 +3,14 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use cell_model::IdempotentRequest;
-use cell_model::api::route;
+use cell_model::{
+    IdempotentRequest,
+    api::route,
+    checkpoint::{Checkpoint, CreateRequest, RestoreReply},
+};
 
 use super::{ApiState, Error, control::checkpoints as control};
-use crate::{
-    checkpoint::{Checkpoint, CreateRequest, RestoreReply},
-    error::Result,
-};
+use crate::error::Result;
 
 pub(crate) async fn create(
     State(state): State<ApiState>,

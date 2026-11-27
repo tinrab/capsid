@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use cell_model::{
     DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Source, WorkloadId,
     ledger::Access,
+    workload::{Lifecycle, Placement, Spec, Template, Workload},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -12,7 +13,6 @@ use super::{
     records,
     workloads::{self, deploy_with_source, find, owner, revision},
 };
-use crate::workload::{Lifecycle, Placement, Spec, Template, Workload};
 
 const CHILDREN: &str = "
     SELECT c.name, w.record FROM guest_children c

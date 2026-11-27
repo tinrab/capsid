@@ -11,6 +11,13 @@ const PUT_LOSS: &str = "
     INSERT INTO worker_losses (node, record) VALUES (?1, ?2)
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WorkerPresence {
+    pub(crate) node: NodeId,
+    pub(crate) online: bool,
+    pub(crate) reported: bool,
+}
+
 pub(crate) fn loss(connection: &Connection, node: NodeId) -> Result<Option<Loss>, StoreError> {
     records::get(
         connection,
@@ -60,25 +67,22 @@ impl ControllerStore {
         &mut self,
         epoch: u64,
         now: &BootTime,
-        nodes: &[crate::cluster::Node],
+        workers: &[WorkerPresence],
     ) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         let mut changed = false;
-        for node in nodes
-            .iter()
-            .filter(|n| n.role == cell_model::cluster::Role::Worker)
-        {
-            let current = loss(&tx, node.id)?;
-            if node.availability == crate::cluster::Availability::Online {
+        for worker in workers {
+            let current = loss(&tx, worker.node)?;
+            if worker.online {
                 if current.is_some() {
-                    tx.execute("DELETE FROM worker_losses WHERE node = ?1", [node.id])?;
+                    tx.execute("DELETE FROM worker_losses WHERE node = ?1", [worker.node])?;
                     changed = true;
                 }
 
                 continue;
             }
 
-            if node.report.is_none() {
+            if !worker.reported {
                 continue;
             }
 
@@ -91,7 +95,7 @@ impl ControllerStore {
                     value.clone()
                 }
                 _ => Loss {
-                    node: node.id,
+                    node: worker.node,
                     incident: RequestId::new(),
                     controller_epoch: epoch,
                     deadline: now.after(failure::GRACE_MS),
@@ -102,7 +106,7 @@ impl ControllerStore {
                 next.phase = Phase::Unavailable;
             }
             if current.as_ref() != Some(&next) {
-                tx.execute(PUT_LOSS, params![node.id, records::encode(&next)?])?;
+                tx.execute(PUT_LOSS, params![worker.node, records::encode(&next)?])?;
                 changed = true;
             }
         }

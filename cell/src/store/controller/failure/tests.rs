@@ -1,24 +1,25 @@
 use std::{fs, slice};
 
 use cell_model::{
-    DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind,
+    DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind,
     time::UnixMillis,
-    Name,
+    workload::{FailoverPolicy, Spec, State, Workload},
 };
 
 use super::*;
 use crate::{
-    cluster::{Availability, Node},
     host::StateLayout,
     store::NewInstance,
     testing::{Result, valid_name},
-    workload::{FailoverPolicy, MAX_OWNED_REPLICAS, Spec, State, Workload},
+    workload::MAX_OWNED_REPLICAS,
 };
 
-fn node(id: NodeId, availability: Availability) -> std::result::Result<Node, serde_json::Error> {
-    serde_json::from_value(
-        serde_json::json!({"id":id,"role":"worker","availability":availability,"agent":null,"controller_epoch":1,"last_sequence":1,"observation_age_ms":0,"report":{"id":id,"boot_id":"worker-boot","architecture":"x86_64","operating_system":"linux","runtimes":["firecracker"],"diagnostic_unjailed":true,"capacity":{"logical_cpus":8,"memory_total_mib":8192,"memory_available_mib":8192,"storage_total_bytes":10000000000u64,"storage_available_bytes":10000000000u64}}}),
-    )
+fn worker(node: NodeId, online: bool) -> WorkerPresence {
+    WorkerPresence {
+        node,
+        online,
+        reported: true,
+    }
 }
 
 fn time(boot: &str, millis: u64) -> BootTime {
@@ -33,7 +34,7 @@ fn test_loss_requires_continuous_grace_and_a_new_controller_or_boot_restarts_sus
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let id = NodeId::new();
-    let offline = node(id, Availability::Offline)?;
+    let offline = worker(id, false);
     store.observe_worker_availability(1, &time("a", 1000), slice::from_ref(&offline))?;
     let original = store.list_worker_losses()?.remove(0);
     store.observe_worker_availability(1, &time("a", 30_999), slice::from_ref(&offline))?;
@@ -48,7 +49,7 @@ fn test_loss_requires_continuous_grace_and_a_new_controller_or_boot_restarts_sus
     let unavailable = store.worker_unavailable(id)?.ok_or("loss did not mature")?;
     store.observe_worker_availability(3, &time("c", 0), slice::from_ref(&offline))?;
     assert_eq!(store.worker_unavailable(id)?, Some(unavailable));
-    store.observe_worker_availability(3, &time("c", 1), &[node(id, Availability::Online)?])?;
+    store.observe_worker_availability(3, &time("c", 1), &[worker(id, true)])?;
     assert!(store.list_worker_losses()?.is_empty());
     Ok(())
 }
@@ -64,7 +65,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, node: NodeId) -> Resul
         let mut run = revision.spec.run(revision.id);
         run.name = Name::workload_run(replica.run_request.as_uuid());
         let mut spec: InstanceSpec = serde_json::from_value(
-            serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":run.launch.resources}),
+            serde_json::json!({"name":run.name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["/bin/true"],"environment":{},"resources":run.launch.resources}),
         )?;
         spec.mounts = revision.mounts.clone();
         let created = store
@@ -111,7 +112,7 @@ fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cl
         let id = NodeId::new();
         let current = store.find_workload("service")?;
         bind(&mut store, &current, id)?;
-        let offline = node(id, Availability::Offline)?;
+        let offline = worker(id, false);
         let begin = incident * 60_000;
         store.observe_worker_availability(1, &time("a", begin), slice::from_ref(&offline))?;
         store.observe_worker_availability(
@@ -149,7 +150,7 @@ fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_owner
     )?;
     let workload = store.deploy_workload(RequestId::new(), spec)?;
     let old = bind(&mut store, &workload, id)?;
-    let offline = node(id, Availability::Offline)?;
+    let offline = worker(id, false);
     store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     assert_eq!(store.find_workload("service")?.replicas.len(), 2);
@@ -245,7 +246,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
         }
         owners.push((workload, instances));
     }
-    let offline = node(id, Availability::Offline)?;
+    let offline = worker(id, false);
     store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
     store.observe_worker_availability(1, &time("a", 30_000), slice::from_ref(&offline))?;
     for (workload, instances) in owners {
@@ -277,7 +278,7 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
     let workload = store.deploy_workload(RequestId::new(), spec)?;
     let instances = bind(&mut store, &workload, id)?;
     let before = store.find_workload("retained")?;
-    let offline = node(id, Availability::Offline)?;
+    let offline = worker(id, false);
     store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
     store.observe_worker_availability(1, &time("a", 90_000), &[offline])?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
@@ -304,7 +305,7 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
     let mut store = ControllerStore::open(&path)?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     assert_eq!(store.find_workload("retained")?, retained);
-    store.observe_worker_availability(2, &time("b", 0), &[node(id, Availability::Online)?])?;
+    store.observe_worker_availability(2, &time("b", 0), &[worker(id, true)])?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;
     let reconnected = store.find_workload("retained")?;
     assert_eq!(reconnected.replicas[0].state, before.replicas[0].state);
@@ -353,7 +354,7 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
     let workload = store.deploy_workload(request, original.clone())?;
     bind(&mut store, &workload, id)?;
     let before = store.find_workload("retained")?;
-    let offline = node(id, Availability::Offline)?;
+    let offline = worker(id, false);
     store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
     store.observe_worker_availability(1, &time("a", 30_000), &[offline])?;
     store.reconcile_workload(workload.id, UnixMillis::now())?;

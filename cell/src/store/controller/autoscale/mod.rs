@@ -1,14 +1,15 @@
-use cell_model::{RequestId, WorkloadId, time::BootTime};
+use cell_model::{
+    RequestId, WorkloadId,
+    autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress, Source},
+    time::BootTime,
+    workload::{DesiredSelection, Lifecycle, Workload},
+};
 use rusqlite::{Connection, params};
 
 use super::{
     ControllerStore, StoreError,
     receipts::{self, RequestKind},
     records, workloads,
-};
-use crate::{
-    autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress, Source},
-    workload::{DesiredSelection, Lifecycle, Workload},
 };
 
 const PUT: &str = "
@@ -182,7 +183,7 @@ impl ControllerStore {
             Action::Pause => pause(&tx, workload.id, "operator pause")?,
             Action::Resume => {
                 let revision = workloads::revision(&tx, workload.revision)?;
-                control.policy.validate(&revision.spec)?;
+                revision.spec.validate_autoscale(&control.policy)?;
                 if workload.desired_replicas < control.policy.min_replicas
                     || workload.desired_replicas > control.policy.max_replicas
                 {

@@ -13,7 +13,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use cell_model::workspace::{Attachment, DetachMode, Grant, Intent, MountState};
 
 use crate::{
-    cluster::attachments::{self, Broker, Operation, Target},
+    attachment::{Operation, Target},
+    cluster::attachments::{self, Broker},
     error::Error,
     net::{Attachment, hop},
     node::Capability,
@@ -26,20 +27,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const PROTOCOL: &str = "cell-workspace-v1";
 pub(crate) const GLOBAL_LIMIT: usize = 128;
 pub(crate) const NODE_LIMIT: usize = 64;
-
-pub(crate) fn require_worker(root: &Path, node: NodeId) -> io::Result<()> {
-    attachments::require_capability(root, node)?;
-    if crate::cluster::placement_candidates(root, &Default::default())?
-        .iter()
-        .any(|candidate| candidate.node == node && candidate.report.has(Capability::WorkspaceData))
-    {
-        return Ok(());
-    }
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "worker does not advertise authenticated workspace data routes",
-    ))
-}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,7 +107,7 @@ pub(crate) fn select(
 ) -> io::Result<Plan> {
     let (attachment, storage) = authorize(store, source, node, true)?;
     let destination = if let Some(node) = storage.worker {
-        require_worker(root, node)?;
+        attachments::require_worker(root, node, &[Capability::WorkspaceData])?;
         let target = Target {
             node,
             instance: storage.id,

@@ -3,13 +3,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{Category, InstanceSpec, ObservedState, Runtime, TransferId};
-use cell_protocol::ContentDigest;
+use cell_model::{Category, InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId};
 
 use super::*;
 use crate::{
     host::StateLayout,
-    runtime::{Firecracker, Purpose, RuntimeConfig, RuntimeMode},
+    runtime::{Firecracker, Purpose, RuntimeConfig},
     storage::{ObjectSpec, WriterKind},
     store::NewInstance,
     testing::{Result, valid_name},
@@ -24,14 +23,13 @@ fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {
     Ok((root, cache))
 }
 
-fn image(root: &Path, cache: &ArtifactCache) -> Result<(String, ObjectSpec)> {
+fn image(root: &Path, cache: &ArtifactCache) -> Result<(ContentDigest, ObjectSpec)> {
     let object = ObjectSpec {
         digest: ContentDigest::read(b"fake disk bytes".as_slice())?,
         bytes: 15,
     };
-    let digest = object.digest.hex();
-    let bytes = image::test_manifest(digest, digest, object.bytes, "/app");
-    let id = image::content_id(&bytes);
+    let bytes = image::test_manifest(object.digest.hex(), &object.digest, object.bytes, "/app");
+    let id = ContentDigest::of(&bytes);
     let (objects, metadata) = image::manifest_requirements(&id, &bytes)?;
     let writer = cache.reserve(
         TransferId::new(),
@@ -116,7 +114,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             reclaimed_bytes: 0
         }
     ));
-    assert!(root.path().join("images").join(&id).exists());
+    assert!(image::directory(root.path(), &id).exists());
     assert!(
         root.path()
             .join("artifacts")
@@ -244,7 +242,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     delete(root.path(), prepared)?;
     assert!(!directory.join("ready.json").exists());
     assert_eq!(fs::metadata(directory.join("owner.lock"))?.ino(), inode);
-    assert!(!root.path().join("images").join(id).exists());
+    assert!(!image::directory(root.path(), &id).exists());
     assert!(
         root.path()
             .join("artifacts")
@@ -299,7 +297,7 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> 
         },
         Some(&prepared.plan),
     )?;
-    fs::remove_dir_all(root.path().join("images").join(id))?;
+    fs::remove_dir_all(image::directory(root.path(), &id))?;
     drop(prepared);
     drop(pruner);
     // An independent writer acquired a new reference after the daemon died.

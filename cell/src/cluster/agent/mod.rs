@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{AgentTag, Category, ClusterId, NodeId, ProcessIdentity, time::BootId};
+use cell_model::{AgentTag, Category, ClusterId, NodeId, ProcessIdentity, RuntimeMode, time::BootId};
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
@@ -22,6 +22,7 @@ use super::{
     present, private_read, private_services, secret_environment,
     sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
     transport::{self, Route},
+    workspaces,
 };
 use crate::{
     cluster::PeerDigest,
@@ -33,7 +34,6 @@ use crate::{
     node::{Capability, Ingress, Report},
     private_network::GatewayKind,
     reason, recovery,
-    runtime::RuntimeMode,
     store::WorkerJournal,
     versions,
     worker::{Authority, DriverPaths, PrivateGateway, Runtime, Worker, WorkerConfig},
@@ -562,7 +562,7 @@ impl Services {
         let workspace_gateway = workspace::gateway::Service::start(
             root.to_owned(),
             mode,
-            workspace::gateway::Endpoint::Worker,
+            workspace::gateway::Endpoint::Worker(workspaces::connector(root.to_owned())),
         );
         let guest_gateway =
             guest::gateway::Service::start(root.to_owned(), mode, guest::gateway::Endpoint::Worker);

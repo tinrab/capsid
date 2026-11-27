@@ -17,10 +17,8 @@ pub(crate) use session::attach_session;
 
 use super::{ApiState, Message, PeerSocket, proxy_session, switching_protocols};
 use crate::{
-    cluster::{
-        attachments::{self as transport, Operation, Target},
-        proxy::relay::Plan,
-    },
+    attachment::{Access, Operation, Target},
+    cluster::{attachments as transport, proxy::relay::Plan},
     error::{Error, Result},
     host::{self, StateLayout},
     logs::LogStream,
@@ -116,7 +114,7 @@ fn select_logs(
     }
 
     if let Some(node) = instance.worker {
-        transport::require_capability(root, node)?;
+        transport::require_worker(root, node, &[])?;
         return Ok(Selection::Remote {
             target: Target {
                 node,
@@ -156,8 +154,8 @@ fn select_command(
             instance: instance.id,
             attempt: instance.attempt,
         };
-        transport::check(store, &target, transport::Access::Application)?;
-        transport::require_capability(root, node)?;
+        transport::check(store, &target, Access::Application)?;
+        transport::require_worker(root, node, &[])?;
         return Ok(Selection::Remote { target });
     }
 

@@ -1,21 +1,23 @@
-use cell_model::{InstanceSpec, ObservedState, OperationKind};
+use cell_model::{
+    InstanceSpec, ObservedState, OperationKind, RuntimeMode,
+    checkpoint::Artifact,
+    template::{CreateRequest, Manifest, State},
+};
+use cell_protocol::ContentDigest;
 
 use super::*;
 use crate::{
     host::StateLayout,
-    runtime::RuntimeMode,
-    template::{CreateRequest, Manifest, State},
     testing::{Result, valid_name},
     versions,
     worker::admission::Reservations,
 };
 
-fn prepared_metadata(root: &Path, image: &str) -> std::io::Result<()> {
-    let directory = root.join("images").join(image);
-    std::fs::create_dir_all(&directory)?;
+fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {
+    std::fs::create_dir_all(image::directory(root, id))?;
     std::fs::write(
-        directory.join("prepared.json"),
-        image::test_manifest("unopened.ext4", &"0".repeat(64), 1, "/app"),
+        image::manifest_path(root, id),
+        image::test_manifest("unopened.ext4", &crate::testing::image_id('0'), 1, "/app"),
     )?;
     Ok(())
 }
@@ -43,7 +45,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
         let mut pulls = pull::Controller::open(root, Default::default())?;
         let mut store = ControllerStore::open(&root.controller_db())?;
         ArtifactCache::configure(root, None)?;
-        let image = "a".repeat(64);
+        let image = crate::testing::image_id('a');
         prepared_metadata(root, &image)?;
         let id = PreparationId::new();
         let prepared = serde_json::json!({
@@ -194,7 +196,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
     let path = root.as_path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"source", "image":"a".repeat(64), "argv":["/bin/sh"], "environment":{},
+        "name":"source", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/sh"], "environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     prepared_metadata(root.as_path(), &spec.image)?;
@@ -217,9 +219,9 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
     )?;
     let mut ready = captured.clone();
     ready.state = State::Ready;
-    let artifact = crate::checkpoint::Artifact {
+    let artifact = Artifact {
         size_bytes: 1,
-        sha256: "b".repeat(64),
+        digest: crate::testing::image_id('b'),
     };
     ready.manifest = Some(Manifest {
         version: versions::STATE_RECORD,

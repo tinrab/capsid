@@ -9,7 +9,7 @@ use std::{
 
 use cell_model::{
     AttemptId, Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
-    Runtime,
+    Runtime, RuntimeMode, private_network::Network,
 };
 
 use super::Worker;
@@ -23,8 +23,8 @@ use crate::{
         systemd,
     },
     image, netns,
-    private_network::{GatewayKind, Network},
-    runtime::{Channel, Purpose, RuntimeMode},
+    private_network::GatewayKind,
+    runtime::{Channel, Purpose},
     secrets::{self, LaunchEnvironment},
     supervisor::{self, SupervisorConfig},
     volume,
@@ -121,10 +121,6 @@ impl Worker {
             return Err(Error::unsupported(
                 "managed secret environments currently require the diagnostic direct supervisor",
             ));
-        }
-
-        if !image::valid_content_id(&spec.image) {
-            return Err(Error::internal("invalid imported image identity"));
         }
 
         spec.process.validate()?;

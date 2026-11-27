@@ -1,4 +1,8 @@
-use std::{num::NonZeroU64, path::Path, sync::Arc};
+use std::{
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use cell_model::NodeId;
 use serde::{Deserialize, Serialize};
@@ -17,7 +21,10 @@ use crate::{
     net::Attachment,
     node::Capability,
     store::ControllerStore,
-    workspace::data::{self, Source},
+    workspace::{
+        data::{self, Source},
+        gateway::Connector,
+    },
 };
 
 #[derive(Serialize, Deserialize)]
@@ -51,7 +58,14 @@ pub(crate) fn execute(
     ))
 }
 
-pub(crate) async fn connect(root: &Path, session: WorkerSession, source: Source) -> Result<Attachment> {
+pub(crate) fn connector(root: PathBuf) -> Connector {
+    Arc::new(move |session, source| {
+        let root = root.clone();
+        Box::pin(async move { Ok(connect(&root, session, source).await?) })
+    })
+}
+
+async fn connect(root: &Path, session: WorkerSession, source: Source) -> Result<Attachment> {
     let member = load_membership(root)?;
     let config = Arc::new(pki::client(&member.cluster, Some(member.credentials()))?);
     // Only the leader serves workspace data; try each controller in turn.

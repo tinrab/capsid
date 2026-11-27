@@ -6,10 +6,11 @@ use std::{
     sync::atomic::{AtomicU16, Ordering},
 };
 
-use cell_model::{InstanceSpec, Name, Resources, Runtime};
+use cell_model::{InstanceSpec, Name, Resources, Runtime, RuntimeMode};
+use cell_protocol::ContentDigest;
 
 use crate::{
-    runtime::{Firecracker, RuntimeMode},
+    runtime::Firecracker,
     worker::{DriverPaths, Worker, WorkerConfig},
 };
 
@@ -65,6 +66,12 @@ pub(crate) fn valid_name(value: impl Into<String>) -> Name {
     Name::create(value.clone()).unwrap_or_else(|error| panic!("invalid test name {value}: {error}"))
 }
 
+// A well-formed prepared image identity made of one repeated hex digit.
+pub(crate) fn image_id(digit: char) -> ContentDigest {
+    ContentDigest::from_hex(&digit.to_string().repeat(64))
+        .unwrap_or_else(|error| panic!("invalid test image digit {digit}: {error}"))
+}
+
 pub(crate) fn spec(name: impl Into<String>) -> InstanceSpec {
     InstanceSpec {
         isolation: Default::default(),
@@ -80,7 +87,7 @@ pub(crate) fn spec(name: impl Into<String>) -> InstanceSpec {
         egress: Default::default(),
         published_ports: Vec::new(),
         name: valid_name(name),
-        image: "image".to_owned(),
+        image: image_id('0'),
         argv: vec!["/app/hello".to_owned()],
         environment: Default::default(),
         process: Default::default(),
@@ -88,10 +95,9 @@ pub(crate) fn spec(name: impl Into<String>) -> InstanceSpec {
     }
 }
 
-// A small instance whose image is a well-formed content identity.
 pub(crate) fn small_spec(name: impl Into<String>) -> InstanceSpec {
     InstanceSpec {
-        image: "a".repeat(64),
+        image: image_id('a'),
         argv: vec!["/bin/true".to_owned()],
         resources: Resources {
             vcpus: 1,

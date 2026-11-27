@@ -2,9 +2,10 @@ use std::io;
 
 use cell_model::{
     Category, DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
+    workload::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
 };
 
-use super::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload, infrastructure};
+use super::{infrastructure, publishers};
 use crate::{
     controller::Context,
     error::{Error, Result},
@@ -364,7 +365,7 @@ fn traffic_moved(
         return Ok(true);
     }
 
-    let Some(publication) = crate::publication::acknowledged(context.root, update.workload.id)?
+    let Some(publication) = publishers::acknowledged(context.root, update.workload.id)?
     else {
         return Ok(false);
     };

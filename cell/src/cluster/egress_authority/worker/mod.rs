@@ -47,8 +47,6 @@ use crate::{
     worker::{CleanupState, WorkerRecord},
 };
 
-pub(crate) const MEMORY_MIB: u64 = 64;
-
 const SOCKET: &str = "egress.sock";
 
 const MAX_JOBS: usize = 16;

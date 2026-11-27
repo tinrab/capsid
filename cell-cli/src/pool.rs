@@ -3,12 +3,12 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 use cell::{
     client::Client,
     error::{Error, Result},
-    pool::{
-        Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Inspection, Pool,
-        Spec,
-    },
+    pool::{Inspection, read_definition},
 };
-use cell_model::{AttemptId, RequestId};
+use cell_model::{
+    AttemptId, RequestId,
+    pool::{Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Pool},
+};
 use clap::Subcommand;
 use cell_model::api::{ClaimRelease, route};
 
@@ -176,7 +176,7 @@ async fn release(client: &Client, lease: RequestId, expected_attempt: Option<Att
 
 async fn create(client: &Client, file: PathBuf, request: RequestArgs, json: bool) -> Result<()> {
     let request = CreateRequest {
-        spec: Spec::read(&file)?,
+        spec: read_definition(&file)?,
         request_id: request.announce("pool", json),
     };
     let result: Inspection = client.post(route::POOLS, &request).await?;

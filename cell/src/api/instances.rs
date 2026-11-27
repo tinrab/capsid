@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     api::attachments::{Client, Purpose, Selection},
-    cluster::attachments::Operation as AttachmentOperation,
+    attachment::Operation as AttachmentOperation,
     error::{Error, Result},
     host,
     logs::LogStream,

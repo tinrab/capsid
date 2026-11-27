@@ -148,7 +148,9 @@ impl Worker {
 mod tests {
     use std::process::Command;
 
-    use cell_model::{InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId};
+    use cell_model::{
+        InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,
+    };
 
     use super::*;
     use crate::{
@@ -156,7 +158,7 @@ mod tests {
         store::NewInstance,
         supervisor,
         testing::Result,
-        worker::{DriverPaths, RuntimeMode, WorkerConfig},
+        worker::{DriverPaths, WorkerConfig},
     };
 
     #[test]
@@ -180,7 +182,7 @@ mod tests {
             },
         ))?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
+            "name":"history", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/false"], "environment":{},
             "resources":cell_model::Resources::default()
         }))?;
         let first = store

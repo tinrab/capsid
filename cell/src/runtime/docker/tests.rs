@@ -1,11 +1,14 @@
 use std::path::Path;
 
 use bollard::models::MountType;
-use cell_model::{AttemptId, Category, InstanceId, InstanceSpec, Isolation, Resources, Runtime};
+use cell_model::{
+    AttemptId, Category, InstanceId, InstanceSpec, Isolation, Resources, Runtime, RuntimeMode,
+};
+use cell_protocol::boot::Network;
 
 use super::{Docker, INSTANCE_LABEL, ROOT_LABEL, driver_version, spec};
 use crate::{
-    runtime::{LaunchSpec, Purpose, RuntimeConfig, RuntimeMode},
+    runtime::{DiskSource, LaunchSpec, Purpose, RuntimeConfig},
     testing::{Result, valid_name},
 };
 
@@ -24,7 +27,7 @@ fn instance_spec() -> InstanceSpec {
         egress: Default::default(),
         published_ports: Vec::new(),
         name: valid_name("web"),
-        image: "unused".to_owned(),
+        image: crate::testing::image_id('0'),
         argv: vec!["/bin/server".to_owned(), "/host/secret".to_owned()],
         environment: [("HOST_PATH".to_owned(), "/etc/shadow".to_owned())].into(),
         process: Default::default(),
@@ -49,10 +52,8 @@ fn launch<'a>(
         spec,
         runtime,
         purpose,
-        private_context: None,
-        fresh_template: false,
-        require_existing_disk: false,
-        restoring: false,
+        network: Network::Isolated,
+        disk: DiskSource::Empty,
     }
 }
 

@@ -10,7 +10,7 @@ use std::{
 };
 
 use cell_model::{
-    Category, ProcessIdentity, TransferId,
+    AttemptId, Category, PreparationId, ProcessIdentity, TransferId,
     time::{BootId, UnixMillis},
 };
 use cell_protocol::{ContentDigest, builder::MAX_OUTPUT_BYTES};
@@ -20,9 +20,7 @@ use uuid::Uuid;
 
 use crate::{
     error::{Error, Result},
-    host, image,
-    pruning::Roots,
-    versions,
+    host, versions,
 };
 
 const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
@@ -40,6 +38,17 @@ struct Reservation {
 
 fn charged(bytes: u64) -> u64 {
     bytes.div_ceil(4096).saturating_mul(4096)
+}
+
+// What a cache prune must keep: prepared images, artifact objects, and the
+// preparations whose snapshots may still name an image.
+#[derive(Default)]
+pub(crate) struct Roots {
+    pub images: HashSet<ContentDigest>,
+
+    pub objects: HashSet<ContentDigest>,
+
+    pub preparations: Vec<(PreparationId, AttemptId)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -344,11 +353,11 @@ impl CacheLock {
     pub(crate) fn protect(&mut self, roots: &mut Roots) -> Result<()> {
         self.reap()?;
         for (_, lease) in self.leases()? {
-            for object in lease.objects {
-                roots.objects.insert(object.digest.hex().to_owned());
-            }
+            roots
+                .objects
+                .extend(lease.objects.into_iter().map(|object| object.digest));
             if let Some(manifest) = lease.manifest {
-                roots.images.insert(manifest.digest.hex().to_owned());
+                roots.images.insert(manifest.digest);
             }
         }
         Ok(())
@@ -436,7 +445,7 @@ impl CacheLock {
                 if !entry
                     .file_name()
                     .to_str()
-                    .is_some_and(image::valid_content_id)
+                    .is_some_and(|name| ContentDigest::from_hex(name).is_ok())
                 {
                     continue;
                 }
@@ -504,7 +513,7 @@ pub struct Writer {
 }
 
 impl Writer {
-    pub(crate) fn publish_manifest(&self, id: &str, staging: &Path) -> Result<()> {
+    pub(crate) fn publish_manifest(&self, id: &ContentDigest, staging: &Path) -> Result<()> {
         let directory = self
             .active
             .as_ref()
@@ -513,7 +522,7 @@ impl Writer {
         let lease: CacheLease = host::read_json(&directory.join("record.json"))?;
         if !lease.live(&host::boot_id()?, UnixMillis::now())?
             || !lease.manifest.as_ref().is_some_and(|manifest| {
-                manifest.digest.hex() == id
+                manifest.digest == *id
                     && fs::metadata(staging.join("prepared.json"))
                         .is_ok_and(|metadata| metadata.len() == manifest.bytes)
             })
@@ -524,12 +533,11 @@ impl Writer {
             ));
         }
 
-        let target = self.cache.root.join("images").join(id);
+        let target = self.cache.root.join("images").join(id.hex());
         if target.exists() {
             use std::io::Read;
             if ContentDigest::read(File::open(target.join("prepared.json"))?.take(64 * 1024 + 1))?
-                .hex()
-                != id
+                != *id
             {
                 return Err(Error::internal(
                     "cached prepared manifest checksum mismatch",

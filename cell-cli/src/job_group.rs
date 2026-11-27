@@ -10,7 +10,7 @@ use cell::{
     client::Client,
     error::Result,
     job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
-    workload::{Inspection as WorkloadInspection, Spec as WorkloadSpec},
+    workload::{Inspection as WorkloadInspection, read_definition},
 };
 use cell_model::{IdempotentRequest, RequestId};
 use clap::Subcommand;
@@ -134,7 +134,7 @@ async fn list(client: &Client, json: bool) -> Result<()> {
 
 async fn submit(client: &Client, target: String, file: PathBuf, request: RequestArgs, json: bool) -> Result<()> {
     let request = SubmitRequest {
-        spec: WorkloadSpec::read(&file)?,
+        spec: read_definition(&file)?,
         request_id: request.announce("job group submission", json),
     };
     let path = route::job_group_submit(route::selector(&target)?);

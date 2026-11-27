@@ -46,7 +46,7 @@ fn parent_on(
         egress: Default::default(),
         published_ports: Vec::new(),
         name: valid_name("coordinator"),
-        image: "image".to_owned(),
+        image: crate::testing::image_id('0'),
         argv: vec!["/app/run".to_owned()],
         environment: Default::default(),
         process: Default::default(),
@@ -244,7 +244,7 @@ fn bind(
     let mut run = revision.spec.run(revision.id);
     run.name = Name::workload_run(request.as_uuid());
     let mut resolved: InstanceSpec = serde_json::from_value(json!({
-        "name": run.name, "image": "a".repeat(64), "argv": ["/bin/true"], "environment": {},
+        "name": run.name, "image": format!("sha256:{}", "a".repeat(64)), "argv": ["/bin/true"], "environment": {},
         "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
     }))?;
     resolved.children = children;

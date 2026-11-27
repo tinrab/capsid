@@ -1,8 +1,10 @@
 use std::{io, path::Path};
 
-use cell_model::{DesiredState, Instance, ObservedState};
+use cell_model::{
+    DesiredState, Instance, ObservedState,
+    pool::{Claim, ClaimState, Deadline, End, Member, MemberState, Pool, Selection, State},
+};
 
-use super::{Claim, ClaimState, Deadline, End, Member, MemberState, Pool, State};
 use crate::{
     controller::Context,
     error::{Error, Result},
@@ -38,7 +40,7 @@ pub(crate) fn ready(root: &Path, instance: &Instance) -> Result<bool> {
             if application_ready || instance.spec.process.readiness.is_none()))
 }
 
-fn arm(root: &Path, claim: &Claim, selection: &super::Selection) -> Result<()> {
+fn arm(root: &Path, claim: &Claim, selection: &Selection) -> Result<()> {
     let directory = root.attempt(selection.attempt);
     let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
     if config.attempt != selection.attempt || config.instance != selection.instance {

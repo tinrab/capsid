@@ -39,7 +39,7 @@ fn spec(run: &RunSpec) -> InstanceSpec {
         egress: Default::default(),
         published_ports: Vec::new(),
         name: run.name.clone(),
-        image: "a".repeat(64),
+        image: crate::testing::image_id('a'),
         argv: vec!["/app".to_owned()],
         environment: Default::default(),
         process: Default::default(),

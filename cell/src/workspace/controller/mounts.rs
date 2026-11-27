@@ -10,13 +10,15 @@ use cell_model::workspace::{Attachment, DetachMode, Grant, Intent, MountState};
 
 use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
 use crate::{
-    cluster::attachments::{self, Broker, Operation, Target},
+    attachment::{Access, Operation, Target},
+    cluster::attachments::{self, Broker},
     controller::Context,
     error::{Error, Result},
     fault,
+    node::Capability,
     runtime::Channel,
     store::ControllerStore,
-    workspace::{client_ready, data, storage},
+    workspace::{client_ready, storage},
 };
 
 const MAX_PENDING: usize = 4;
@@ -253,8 +255,8 @@ fn route(context: &Context<'_>, instance: &Instance) -> Result<Route> {
         instance: instance.id,
         attempt: instance.attempt,
     };
-    attachments::check(context.store, &target, attachments::Access::WorkspaceClient)?;
-    data::require_worker(context.root, node)?;
+    attachments::check(context.store, &target, Access::WorkspaceClient)?;
+    attachments::require_worker(context.root, node, &[Capability::WorkspaceData])?;
     Ok(Route::Remote(target))
 }
 

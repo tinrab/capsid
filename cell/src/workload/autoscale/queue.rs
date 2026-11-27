@@ -1,13 +1,15 @@
 use std::cmp::Ordering;
 
-use cell_model::time::BootTime;
+use cell_model::{
+    autoscale::queue::{Observation, Phase, Retirement},
+    time::BootTime,
+    workload::Workload,
+};
 
 use super::{Control, Demand, Direction, Progress, Source, ready_targets, step};
 use crate::{
-    autoscale::queue::{Observation, Phase, Retirement},
     error::{Error, Result},
     store::ControllerStore,
-    workload::Workload,
 };
 
 pub(crate) fn observe(

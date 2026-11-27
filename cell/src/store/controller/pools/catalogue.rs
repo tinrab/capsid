@@ -1,4 +1,7 @@
-use cell_model::{InstanceSpec, ObservedState, PoolId, TemplateId};
+use cell_model::{
+    InstanceSpec, ObservedState, PoolId, TemplateId,
+    pool::{self, Change, ClaimState, MemberState, Pool, State},
+};
 use rusqlite::params;
 
 use super::{
@@ -6,7 +9,7 @@ use super::{
     claims, find_intent, find_pool, members, previous, receipts, records, save, templates,
 };
 use crate::{
-    pool::{self, Change, ClaimState, MemberState, Pool, State},
+    pool::{Inspection, MemberInspection},
     runs::{RunSource, RunStage, RunState},
 };
 
@@ -155,14 +158,14 @@ impl ControllerStore {
         Ok(record)
     }
 
-    pub fn inspect_pool(&self, target: impl Selector) -> Result<pool::Inspection, StoreError> {
+    pub fn inspect_pool(&self, target: impl Selector) -> Result<Inspection, StoreError> {
         let tx = self.connection.snapshot()?;
         let record: Pool = records::find_named(&tx, &target.selector())?;
         let members = members::members(&tx, record.id)?
             .into_iter()
             .filter(|member| member.state != MemberState::Removed)
             .map(|member| {
-                Ok(pool::MemberInspection {
+                Ok(MemberInspection {
                     instance: records::get(&tx, INSTANCE_BY_CREATION, [member.run_request])?,
                     run: find_intent(&tx, member.run_request)?,
                     member,
@@ -204,7 +207,7 @@ impl ControllerStore {
                 .count(),
         )
         .map_err(|_| StoreError::Conflict("pool waiter count exceeds supported bounds".into()))?;
-        Ok(pool::Inspection {
+        Ok(Inspection {
             over_limit: counts.total > u32::from(record.spec.max_total),
             counts,
             pool: record,

@@ -9,6 +9,7 @@ use axum::{
 };
 use cell_image::MAX_SOURCE_BYTES;
 use cell_model::{PreparationId, RequestId, TransferId};
+use cell_protocol::ContentDigest;
 use serde::Serialize;
 use tokio::sync::OwnedSemaphorePermit;
 use cell_model::api::route;
@@ -31,7 +32,7 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) async fn upload(
     State(state): State<ApiState>,
-    Path(id): Path<String>,
+    Path(id): Path<ContentDigest>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<ArtifactReceipt>, Error> {
@@ -42,7 +43,7 @@ pub(crate) async fn upload(
 
 #[derive(Serialize)]
 pub(crate) struct ArtifactReceipt {
-    artifact: String,
+    artifact: ContentDigest,
 
     transfer: TransferId,
 
@@ -51,14 +52,10 @@ pub(crate) struct ArtifactReceipt {
 
 async fn receive_artifact(
     state: ApiState,
-    id: String,
+    id: ContentDigest,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<ArtifactReceipt>, Error> {
-    if !image::valid_content_id(&id) {
-        return Err(Error::invalid("invalid artifact content ID"));
-    }
-
     let length: u64 = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -73,7 +70,7 @@ async fn receive_artifact(
         .map_err(|_| Error::busy("artifact upload limit reached"))?;
     let transfer = transfer(&headers)?.unwrap_or_else(TransferId::new);
     let object = ObjectSpec {
-        digest: format!("sha256:{id}").parse()?,
+        digest: id.clone(),
         bytes: length,
     };
     let cache = state.cache.clone();
@@ -187,14 +184,14 @@ pub(crate) async fn preparation(
 
 #[derive(Serialize)]
 pub(crate) struct ImportReceipt {
-    image: String,
+    image: ContentDigest,
 
     transfer: TransferId,
 }
 
 pub(crate) async fn import(
     State(state): State<ApiState>,
-    Path(target): Path<String>,
+    Path(target): Path<ContentDigest>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<ImportReceipt>, Error> {

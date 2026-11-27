@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{AttemptId, Instance, NodeId, WorkspaceId};
+use cell_model::{AttemptId, Instance, WorkspaceId};
 use cell_protocol::{
     ErrorReport, VERSION,
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
@@ -14,7 +14,8 @@ use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 use cell_model::workspace::{State, Workspace};
 
 use crate::{
-    cluster::attachments::{self, Access, Broker, Operation, Target},
+    attachment::{Access, Operation, Target},
+    cluster::attachments::{self, Broker},
     controller::Context,
     error::{Error, Result},
     fault,
@@ -204,21 +205,6 @@ impl Drop for Controller {
     }
 }
 
-fn require_worker(root: &Path, node: NodeId) -> Result<()> {
-    attachments::require_capability(root, node)?;
-    if crate::cluster::placement_candidates(root, &Default::default())?
-        .iter()
-        .any(|candidate| {
-            candidate.node == node && candidate.report.has(Capability::WorkspaceStorage)
-        })
-    {
-        return Ok(());
-    }
-    Err(Error::busy(
-        "worker does not advertise the current workspace storage capability",
-    ))
-}
-
 fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> Result<Route> {
     super::storage::check_instance(instance)?;
     if let Some(node) = instance.worker {
@@ -228,7 +214,7 @@ fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> Re
             attempt: instance.attempt,
         };
         attachments::check(store, &target, Access::WorkspaceStorage)?;
-        require_worker(root, node)?;
+        attachments::require_worker(root, node, &[Capability::WorkspaceStorage])?;
         Ok(Route::Remote(target))
     } else {
         Ok(Route::Local(super::storage::endpoint(root, instance)?))

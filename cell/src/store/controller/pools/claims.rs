@@ -1,5 +1,6 @@
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, LeaseId, ObservedState, PoolId, RequestId,
+    pool::{self, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Pool, Selection, State},
     time::{BootTime, UnixMillis},
 };
 use rusqlite::{Connection, params};
@@ -9,9 +10,6 @@ use super::{
     find_pool,
     members::{member, members, save_member},
     receipts, records,
-};
-use crate::pool::{
-    self, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Pool, Selection, State,
 };
 
 const OWNING_MEMBER: &str = "
