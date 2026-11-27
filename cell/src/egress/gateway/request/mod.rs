@@ -159,6 +159,33 @@ pub(crate) fn prepare_broker(
         return Err(ambiguous());
     }
 
+    let (alias, route, path) = broker_route(method, uri, routes)?;
+    let headers = broker_headers(headers, route)?;
+    let origin = if let Some(query) = uri.query() {
+        format!("{path}?{query}")
+    } else {
+        path.clone()
+    };
+    Ok(Prepared {
+        target: Target::Broker {
+            route: alias.into(),
+            method: method.as_str().into(),
+            path,
+        },
+        destination: route.upstream.clone(),
+        headers,
+        origin: origin.parse().map_err(|_| ambiguous())?,
+        tunnel: false,
+        broker: Some(route.clone()),
+    })
+}
+
+// The route named by `/broker/<alias>/<path>`, if it allows the method and path.
+fn broker_route<'a, 'u>(
+    method: &Method,
+    uri: &'u Uri,
+    routes: &'a BTreeMap<String, BrokerRoute>,
+) -> Result<(&'u str, &'a BrokerRoute, String)> {
     let (alias, path) = uri
         .path()
         .strip_prefix("/broker/")
@@ -177,26 +204,29 @@ pub(crate) fn prepare_broker(
     {
         return Err(Error::denied("broker method or path denied"));
     }
+    Ok((alias, route, path))
+}
 
+// A deliberately small request capability. Unknown caller fields cannot
+// override authentication, routing, account selection, or upstream identity.
+fn broker_headers(headers: &HeaderMap, route: &BrokerRoute) -> Result<HeaderMap> {
     let mut filtered = headers.clone();
     strip_hop(&mut filtered)?;
-    // A deliberately small request capability. Unknown caller fields cannot
-    // override authentication, routing, account selection, or upstream identity.
-    let mut headers = HeaderMap::new();
+    let mut allowed = HeaderMap::new();
     for name in [header::ACCEPT, header::CONTENT_TYPE, header::CONTENT_LENGTH] {
         for value in filtered.get_all(&name) {
-            headers.append(name.clone(), value.clone());
+            allowed.append(name.clone(), value.clone());
         }
     }
 
     for name in &route.request_headers {
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| ambiguous())?;
         for value in filtered.get_all(&name) {
-            headers.append(name.clone(), value.clone());
+            allowed.append(name.clone(), value.clone());
         }
     }
 
-    headers.insert(
+    allowed.insert(
         header::HOST,
         HeaderValue::from_str(&format!(
             "{}:{}",
@@ -205,24 +235,8 @@ pub(crate) fn prepare_broker(
         ))
         .map_err(|_| ambiguous())?,
     );
-    headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
-    let origin = if let Some(query) = uri.query() {
-        format!("{path}?{query}")
-    } else {
-        path.clone()
-    };
-    Ok(Prepared {
-        target: Target::Broker {
-            route: alias.into(),
-            method: method.as_str().into(),
-            path,
-        },
-        destination: route.upstream.clone(),
-        headers,
-        origin: origin.parse().map_err(|_| ambiguous())?,
-        tunnel: false,
-        broker: Some(route.clone()),
-    })
+    allowed.insert(header::CONNECTION, HeaderValue::from_static("close"));
+    Ok(allowed)
 }
 
 #[cfg(test)]

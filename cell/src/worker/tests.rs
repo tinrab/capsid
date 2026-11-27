@@ -30,7 +30,7 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
-    worker.reserve_auxiliary(None);
+    worker.admission_mut().auxiliary = None;
     for _ in 0..3 {
         let current = store.find_instance(instance.id)?;
         worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
@@ -61,7 +61,7 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
         store.find_instance(instance.id)?.observed,
         ObservedState::Removed
     );
-    worker.reserve_auxiliary(Some(Reservations::default()));
+    worker.admission_mut().auxiliary = Some(Reservations::default());
     let current = store.find_instance(instance.id)?;
     worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
     assert_eq!(
@@ -88,7 +88,7 @@ fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Resu
             (cell_protocol::VERSION + 1).into(),
         );
     fs::write(path, serde_json::to_vec(&manifest)?)?;
-    worker.reserve_auxiliary(None);
+    worker.admission_mut().auxiliary = None;
     worker.reconcile_one(&instance, slice::from_ref(&instance), &mut store)?;
     assert!(matches!(
         store.find_instance(instance.id)?.observed,
@@ -125,7 +125,7 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
             reason: Some(PendingReason::AuthorityUnavailable),
         },
     )?;
-    worker.reserve_auxiliary(None);
+    worker.admission_mut().auxiliary = None;
     let current = store.find_instance(instance.id)?;
     worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
     assert_eq!(
@@ -146,7 +146,7 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
             reason: Some(PendingReason::ReservationsUnavailable),
         }
     );
-    worker.reserve_auxiliary(Some(Reservations::default()));
+    worker.admission_mut().auxiliary = Some(Reservations::default());
     worker.reconcile_one(&retained, slice::from_ref(&retained), &mut store)?;
     assert_eq!(
         store.find_instance(instance.id)?.observed,
@@ -216,15 +216,15 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
         .instance;
     let queued = [first.clone(), second.clone()];
     assert_eq!(worker.reservations(&queued, None)?, Reservations::default());
-    worker.reserve_auxiliary(Some(Reservations {
+    worker.admission_mut().auxiliary = Some(Reservations {
         memory_mib: admission::host_memory()?.total_mib,
         disk_bytes: 0,
-    }));
+    });
     for instance in &queued {
         worker.reconcile_one(instance, &queued, &mut store)?;
         assert!(worker.journal.get(instance.attempt)?.is_none());
     }
-    worker.reserve_auxiliary(Some(Reservations::default()));
+    worker.admission_mut().auxiliary = Some(Reservations::default());
     worker.reconcile_one(&first, &queued, &mut store)?;
     let retained = store.find_instance(first.id)?;
     assert_eq!(retained.attempt, first.attempt);
@@ -352,7 +352,7 @@ fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Resul
 #[test]
 fn test_worker_capacity_refusals_are_retryable() -> Result {
     let (_root, mut worker, mut spec, _) = admission_fixture()?;
-    worker.reserve_auxiliary(None);
+    worker.admission_mut().auxiliary = None;
     let error = worker
         .admit_capacity(0, Reservations::default(), 0)
         .err()
@@ -368,7 +368,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
             .map(|e| e.category()),
         Some(Category::Busy)
     );
-    worker.reserve_auxiliary(Some(Reservations::default()));
+    worker.admission_mut().auxiliary = Some(Reservations::default());
     let full = Reservations {
         memory_mib: admission::host_memory()?.total_mib + 1,
         disk_bytes: 0,
@@ -465,16 +465,16 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
             .map(|error| error.category()),
         Some(Category::Busy)
     );
-    assert_eq!(worker.peer_network, None);
-    assert!(!worker.root.join("peer").exists());
+    assert_eq!(worker.admission.peer_network, None);
+    assert!(!worker.root.peer_directory().exists());
     worker.configure_peer_profile(&config, &all)?;
     let expected = cluster::normalize_peer_profile(&config)?.memory_reservation()?;
-    let retained = fs::read(worker.root.join("peer/config.json"))?;
+    let retained = fs::read(worker.root.peer_config())?;
     worker.configure_peer_profile(&config, &all)?;
     config.limits.connections += 1;
     assert!(worker.configure_peer_profile(&config, &all).is_err());
-    assert_eq!(worker.peer_network, Some(expected));
-    assert_eq!(fs::read(worker.root.join("peer/config.json"))?, retained);
+    assert_eq!(worker.admission.peer_network, Some(expected));
+    assert_eq!(fs::read(worker.root.peer_config())?, retained);
     let root = worker.root.clone();
     drop(worker);
     let reopened = crate::testing::worker(&root)?;
@@ -584,9 +584,9 @@ fn test_stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key() -
     // The stub records that cleanup process creation was reached. Resolving
     // this unconfigured secret first would fail before any child was spawned.
     use std::os::unix::fs::PermissionsExt;
-    worker.paths.cell = root.path().join("cleanup-probe");
-    fs::write(&worker.paths.cell, "#!/bin/sh\nexit 0\n")?;
-    fs::set_permissions(&worker.paths.cell, fs::Permissions::from_mode(0o700))?;
+    worker.drivers.executable = root.path().join("cleanup-probe");
+    fs::write(&worker.drivers.executable, "#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&worker.drivers.executable, fs::Permissions::from_mode(0o700))?;
     worker.retry_bootstrap(&instance, &store)?;
     assert_eq!(worker.children.len(), 1);
     assert!(worker.children[0].wait()?.success());
@@ -605,7 +605,7 @@ fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathB
         "kind":"http", "port":8080, "path":"/ready", "interval_ms":100,
         "timeout_ms":100, "success_threshold":1, "failure_threshold":1
     }))?);
-    let path = image::manifest_path(&worker.root, &spec.image);
+    let path = &worker.root.image(&spec.image).manifest();
     fs::create_dir_all(path.parent().ok_or("missing manifest directory")?)?;
     fs::write(
         &path,

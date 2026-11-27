@@ -38,8 +38,8 @@ fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> io::Result
 #[test]
 fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> io::Result<()> {
     let temporary = tempfile::tempdir()?;
-    fs::create_dir(temporary.path().join("artifacts"))?;
-    fs::create_dir(temporary.path().join("images"))?;
+    fs::create_dir(temporary.path().artifacts())?;
+    fs::create_dir(temporary.path().images())?;
     let cache = ArtifactCache::configure(temporary.path(), Some(2 * 1024 * 1024))?;
     let objects = (0..386)
         .map(|index| {
@@ -191,7 +191,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
     let source = root.path().join("source");
     fs::write(&source, b"one")?;
     first.publish(&object, &source)?;
-    let target = root.path().join("artifacts").join(object.digest.hex());
+    let target = root.path().artifact(&object.digest);
     let inode = target.metadata()?.ino();
     first.finish()?;
     assert_eq!(cache.lock()?.usage()?.used_bytes, 4096);
@@ -205,7 +205,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
     second.publish(&object, &source)?;
     assert_eq!(target.metadata()?.ino(), inode);
     second.finish()?;
-    let linked = root.path().join("images").join("a".repeat(64));
+    let linked = root.path().images().join("a".repeat(64));
     host::private_directory(&linked)?;
     fs::hard_link(target, linked.join(object.digest.hex()))?;
     assert_eq!(cache.lock()?.usage()?.used_bytes, 4096);

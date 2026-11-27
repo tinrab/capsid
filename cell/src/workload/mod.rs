@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::Error,
     runs::{RunSource, RunStage},
-    store::StoreError,
 };
 
 pub(crate) const MAX_OWNED_REPLICAS: usize = 64;
@@ -116,13 +115,5 @@ pub struct ReplicaInspection {
 
 // Store infrastructure failures are retried by the next poll instead of failing a replica.
 fn infrastructure(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::Store(
-            StoreError::Sqlite(_)
-                | StoreError::Json(_)
-                | StoreError::Io(_)
-                | StoreError::Authority(_)
-        )
-    )
+    matches!(error, Error::Store(error) if error.is_infrastructure())
 }

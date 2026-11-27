@@ -15,7 +15,7 @@ use cell_model::api::route;
 
 use crate::{
     cli::{Scope, StateDirArgs},
-    membership::{self, Member},
+    membership,
     output, peer, session,
 };
 
@@ -170,7 +170,7 @@ async fn host(command: HostCommand) -> Result<ExitCode> {
             writeln!(output::stdout(), "joined as controller member {member}")?;
         }
         HostCommand::Membership(command) => {
-            return membership::run(Member::Worker, command).await;
+            return membership::run(Role::Worker, command).await;
         }
     }
     Ok(ExitCode::SUCCESS)

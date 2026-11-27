@@ -39,8 +39,8 @@ fn template_mounts(
                 find_volume(connection, &mount.volume.to_string())?
                     .worker
                     .ok_or_else(|| {
-                        StoreError::Conflict(
-                            "cluster mounts require a volume on an enrolled worker".into(),
+                        StoreError::conflict(
+                            "cluster mounts require a volume on an enrolled worker",
                         )
                     })?,
             ),
@@ -78,17 +78,16 @@ fn replayed_deployment(
     id: RequestId,
     spec: &Spec,
 ) -> Result<Option<Workload>, StoreError> {
-    match receipts::get::<Request>(connection, RequestKind::Workload, id)? {
-        Some(Request::Deploy {
+    receipts::replay(connection, RequestKind::Workload, id, |old: Request| match old {
+        Request::Deploy {
             spec: original,
             workload,
             ..
-        }) if original.as_ref() == spec => find_by_id(connection, workload).map(Some),
-        Some(_) => Err(StoreError::Conflict(
-            "workload request ID was already used with different input".into(),
-        )),
-        None => Ok(None),
-    }
+        } if original.as_ref() == spec => Some(workload),
+        _ => None,
+    })?
+    .map(|workload| find_by_id(connection, workload))
+    .transpose()
 }
 
 fn replayed_scale(
@@ -97,20 +96,19 @@ fn replayed_scale(
     id: RequestId,
     replicas: u16,
 ) -> Result<Option<Workload>, StoreError> {
-    match receipts::get::<Request>(connection, RequestKind::Workload, id)? {
-        Some(Request::Scale {
+    receipts::replay(connection, RequestKind::Workload, id, |old: Request| match old {
+        Request::Scale {
             target: original,
             workload,
             replicas: accepted,
             ..
-        }) if accepted == replicas && (target == original || target == workload.to_string()) => {
-            find_by_id(connection, workload).map(Some)
+        } if accepted == replicas && (target == original || target == workload.to_string()) => {
+            Some(workload)
         }
-        Some(_) => Err(StoreError::Conflict(
-            "workload request ID already used with different input".into(),
-        )),
-        None => Ok(None),
-    }
+        _ => None,
+    })?
+    .map(|workload| find_by_id(connection, workload))
+    .transpose()
 }
 
 fn replayed_rollback(
@@ -119,20 +117,19 @@ fn replayed_rollback(
     id: RequestId,
     selected: RevisionId,
 ) -> Result<Option<Workload>, StoreError> {
-    match receipts::get::<Request>(connection, RequestKind::Workload, id)? {
-        Some(Request::Rollback {
+    receipts::replay(connection, RequestKind::Workload, id, |old: Request| match old {
+        Request::Rollback {
             target: original,
             workload,
             revision,
             ..
-        }) if revision == selected && (target == original || target == workload.to_string()) => {
-            find_by_id(connection, workload).map(Some)
+        } if revision == selected && (target == original || target == workload.to_string()) => {
+            Some(workload)
         }
-        Some(_) => Err(StoreError::Conflict(
-            "workload request ID already used with different input".into(),
-        )),
-        None => Ok(None),
-    }
+        _ => None,
+    })?
+    .map(|workload| find_by_id(connection, workload))
+    .transpose()
 }
 
 fn admit_deployment(
@@ -146,8 +143,8 @@ fn admit_deployment(
     }
 
     if matches!(spec.template.launch.source, Source::Template(_)) && source.is_none() {
-        return Err(StoreError::Conflict(
-            "template workloads require source resolution before acceptance".into(),
+        return Err(StoreError::conflict(
+            "template workloads require source resolution before acceptance",
         ));
     }
 
@@ -160,15 +157,15 @@ fn redeclare(
     spec: &Spec,
 ) -> Result<Workload, StoreError> {
     if job_groups::membership(tx, workload.id)?.is_some() {
-        return Err(StoreError::Conflict(
+        return Err(StoreError::conflict(
             "group members are immutable; replay their accepted submission or use workload retry"
-                .into(),
+                ,
         ));
     }
 
     if workload.state != Lifecycle::Active {
-        return Err(StoreError::Conflict(
-            "workload removal is in progress".into(),
+        return Err(StoreError::conflict(
+            "workload removal is in progress",
         ));
     }
 
@@ -179,8 +176,8 @@ fn redeclare(
         && !workload.managed_publications()
         && !current.spec.launch.published_ports.is_empty()
     {
-        return Err(StoreError::Conflict(
-            "job publications are owned by each run; remove and redeploy to scale".into(),
+        return Err(StoreError::conflict(
+            "job publications are owned by each run; remove and redeploy to scale",
         ));
     }
 
@@ -208,7 +205,7 @@ fn declare(tx: &Transaction<'_>, spec: &Spec) -> Result<Workload, StoreError> {
         DECLARED_WORKLOADS,
         [],
         MAX_WORKLOADS as u64,
-        StoreError::Busy("local workload capacity is full"),
+        StoreError::busy("local workload capacity is full"),
     )?;
     let workload = Workload {
         failover: spec.failover,
@@ -292,8 +289,8 @@ fn rollback_template(
     prior: &Revision,
 ) -> Result<Template, StoreError> {
     if prior.workload != workload.id {
-        return Err(StoreError::Conflict(
-            "rollback revision belongs to another workload".into(),
+        return Err(StoreError::conflict(
+            "rollback revision belongs to another workload",
         ));
     }
 
@@ -301,8 +298,8 @@ fn rollback_template(
         workload_sources::find(tx, prior.id)?.state,
         AcquisitionState::Ready { .. }
     ) {
-        return Err(StoreError::Conflict(
-            "revision has no pinned image; acquisition never completed".into(),
+        return Err(StoreError::conflict(
+            "revision has no pinned image; acquisition never completed",
         ));
     }
 
@@ -352,7 +349,7 @@ impl ControllerStore {
         replayed_scale(&self.connection, target, id, replicas)
     }
 
-    pub fn scale_workload(
+    pub(crate) fn scale_workload(
         &mut self,
         target: &str,
         id: RequestId,
@@ -381,7 +378,7 @@ impl ControllerStore {
         Ok(workload)
     }
 
-    pub fn rollback_workload(
+    pub(crate) fn rollback_workload(
         &mut self,
         target: &str,
         id: RequestId,

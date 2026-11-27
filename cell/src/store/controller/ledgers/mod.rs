@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
-    ControllerStore, Resource, StoreError, find_instance,
+    ControllerStore, Resource, StoreError, Target, find_instance,
     receipts::{self, RequestKind},
     records::{self, Named},
 };
@@ -66,7 +66,7 @@ fn ensure_ledger_capacity(connection: &Connection) -> Result<(), StoreError> {
         LIVE_LEDGERS,
         [],
         MAX_LEDGERS as u64,
-        StoreError::Busy("ledger catalogue is full"),
+        StoreError::busy("ledger catalogue is full"),
     )
 }
 
@@ -170,7 +170,7 @@ pub(crate) fn record_event(
         params![
             ledger.id,
             i64::try_from(entry.index)
-                .map_err(|_| StoreError::Busy("ledger index limit reached"))?,
+                .map_err(|_| StoreError::busy("ledger index limit reached"))?,
             size as i64,
             records::encode(&entry)?
         ],
@@ -205,10 +205,6 @@ enum Receipt {
     },
 }
 
-fn reused() -> StoreError {
-    StoreError::Conflict("ledger request ID was already used with different input".into())
-}
-
 fn load(connection: &Connection, id: LedgerId) -> Result<Ledger, StoreError> {
     records::find(
         connection,
@@ -235,14 +231,14 @@ fn input_digest(request: &AppendRequest, data: &[u8]) -> String {
 }
 
 impl ControllerStore {
-    pub fn create_ledger(&mut self, request: RequestId, spec: Spec) -> Result<Ledger, StoreError> {
+    pub(crate) fn create_ledger(&mut self, request: RequestId, spec: Spec) -> Result<Ledger, StoreError> {
         spec.validate()?;
         let tx = self.connection.write()?;
-        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Ledger, request)? {
-            return match old {
-                Receipt::Create { spec: old, ledger } if old == spec => Ok(ledger),
-                _ => Err(reused()),
-            };
+        if let Some(ledger) = receipts::replay(&tx, RequestKind::Ledger, request, |old: Receipt| match old {
+            Receipt::Create { spec: old, ledger } if old == spec => Some(ledger),
+            _ => None,
+        })? {
+            return Ok(ledger);
         }
 
         if records::exists(
@@ -250,7 +246,7 @@ impl ControllerStore {
             "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1)",
             [spec.name.as_str()],
         )? {
-            return Err(StoreError::Conflict("ledger name is already in use".into()));
+            return Err(StoreError::conflict("ledger name is already in use"));
         }
 
         ensure_ledger_capacity(&tx)?;
@@ -279,7 +275,7 @@ impl ControllerStore {
         Ok(ledger)
     }
 
-    pub fn list_ledgers(&self) -> Result<Vec<Ledger>, StoreError> {
+    pub(crate) fn list_ledgers(&self) -> Result<Vec<Ledger>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM ledgers WHERE name IS NOT NULL ORDER BY name",
@@ -287,30 +283,30 @@ impl ControllerStore {
         )
     }
 
-    pub fn find_ledger(&self, target: &str) -> Result<Ledger, StoreError> {
+    pub(crate) fn find_ledger(&self, target: impl Into<Target<LedgerId>>) -> Result<Ledger, StoreError> {
         records::find_named(&self.connection, target)
     }
 
-    pub fn remove_ledger(
+    pub(crate) fn remove_ledger(
         &mut self,
         target: &str,
         request: RequestId,
     ) -> Result<Ledger, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Ledger, request)? {
-            return match old {
-                Receipt::Remove {
-                    target: old,
-                    ledger,
-                } if old == target => Ok(ledger),
-                _ => Err(reused()),
-            };
+        if let Some(ledger) = receipts::replay(&tx, RequestKind::Ledger, request, |old: Receipt| match old {
+            Receipt::Remove {
+                target: old,
+                ledger,
+            } if old == target => Some(ledger),
+            _ => None,
+        })? {
+            return Ok(ledger);
         }
 
         let mut ledger: Ledger = records::find_named(&tx, target)?;
         if bound(&tx, &ledger)? {
-            return Err(StoreError::Conflict(
-                "ledger is still bound by a retained sandbox, pending run, or workload".into(),
+            return Err(StoreError::conflict(
+                "ledger is still bound by a retained sandbox, pending run, or workload",
             ));
         }
 
@@ -340,7 +336,7 @@ impl ControllerStore {
         Ok(ledger)
     }
 
-    pub fn append_ledger(
+    pub(crate) fn append_ledger(
         &mut self,
         ledger: LedgerId,
         writer: Writer,
@@ -350,18 +346,19 @@ impl ControllerStore {
         let data = request.encoded()?;
         let input = input_digest(request, &data);
         let tx = self.connection.write()?;
-        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Ledger, request.request_id)? {
-            return match old {
+        let replayed = receipts::replay(&tx, RequestKind::Ledger, request.request_id, |old: Receipt| {
+            match old {
                 Receipt::Append {
                     ledger: old,
                     writer: old_writer,
                     input: old_input,
                     index,
-                } if old == ledger && old_writer == writer && old_input == input => {
-                    Ok(Appended { ledger, index })
-                }
-                _ => Err(reused()),
-            };
+                } if old == ledger && old_writer == writer && old_input == input => Some(index),
+                _ => None,
+            }
+        })?;
+        if let Some(index) = replayed {
+            return Ok(Appended { ledger, index });
         }
 
         let mut current = load(&tx, ledger)?;
@@ -373,7 +370,7 @@ impl ControllerStore {
         if let Some(expected) = request.expected_next
             && expected != current.next
         {
-            return Err(StoreError::Conflict(format!(
+            return Err(StoreError::conflict(format!(
                 "ledger next index is {}, not {expected}",
                 current.next
             )));
@@ -383,7 +380,7 @@ impl ControllerStore {
         if current.entries() >= current.limits.entries
             || current.bytes + size > current.limits.bytes
         {
-            return Err(StoreError::QuotaExceeded(
+            return Err(StoreError::quota_exceeded(
                 "ledger is full; snapshot and truncate it",
             ));
         }
@@ -400,7 +397,7 @@ impl ControllerStore {
             params![
                 ledger,
                 i64::try_from(entry.index)
-                    .map_err(|_| StoreError::Busy("ledger index limit reached"))?,
+                    .map_err(|_| StoreError::busy("ledger index limit reached"))?,
                 data.len() as i64,
                 records::encode(&entry)?
             ],
@@ -438,7 +435,7 @@ impl ControllerStore {
             .ledgers
             .iter()
             .find(|binding| binding.ledger == Some(ledger))
-            .ok_or_else(|| StoreError::Denied("sandbox does not bind this ledger".into()))?;
+            .ok_or_else(|| StoreError::denied("sandbox does not bind this ledger"))?;
         let writer = Writer::Attempt {
             instance: instance.id,
             attempt: instance.attempt,
@@ -446,7 +443,7 @@ impl ControllerStore {
         match operation {
             LedgerOperation::Append(append) => {
                 if binding.access != Access::Append {
-                    return Err(StoreError::Denied("ledger binding is read-only".into()));
+                    return Err(StoreError::denied("ledger binding is read-only"));
                 }
                 self.append_ledger(ledger, writer, append, now)
                     .map(LedgerReply::Appended)
@@ -456,14 +453,14 @@ impl ControllerStore {
             }
             LedgerOperation::Snapshot(snapshot) => {
                 if binding.access != Access::Append {
-                    return Err(StoreError::Denied("ledger binding is read-only".into()));
+                    return Err(StoreError::denied("ledger binding is read-only"));
                 }
                 self.snapshot_ledger(ledger, writer, snapshot, now)
                     .map(LedgerReply::Snapshot)
             }
             LedgerOperation::Lease(lease) => {
                 if binding.access != Access::Append {
-                    return Err(StoreError::Denied("ledger binding is read-only".into()));
+                    return Err(StoreError::denied("ledger binding is read-only"));
                 }
                 self.lease_ledger(ledger, writer, *lease, now)
                     .map(LedgerReply::Lease)
@@ -471,7 +468,7 @@ impl ControllerStore {
         }
     }
 
-    pub fn snapshot_ledger(
+    pub(crate) fn snapshot_ledger(
         &mut self,
         ledger: LedgerId,
         writer: Writer,
@@ -484,16 +481,19 @@ impl ControllerStore {
         hasher.update(&data);
         let input = format!("{:x}", hasher.finalize());
         let tx = self.connection.write()?;
-        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Ledger, request.request_id)? {
-            return match old {
+        let replayed = receipts::replay(&tx, RequestKind::Ledger, request.request_id, |old: Receipt| {
+            match old {
                 Receipt::Snapshot {
                     ledger: old,
                     writer: old_writer,
                     input: old_input,
                     snapshot,
-                } if old == ledger && old_writer == writer && old_input == input => Ok(snapshot),
-                _ => Err(reused()),
-            };
+                } if old == ledger && old_writer == writer && old_input == input => Some(snapshot),
+                _ => None,
+            }
+        })?;
+        if let Some(snapshot) = replayed {
+            return Ok(snapshot);
         }
 
         let mut current = load(&tx, ledger)?;
@@ -503,15 +503,15 @@ impl ControllerStore {
 
         check_lease(&current, request.lease, now)?;
         if request.index == 0 || request.index >= current.next {
-            return Err(StoreError::Conflict(format!(
+            return Err(StoreError::invalid(format!(
                 "snapshot index must name a committed entry below {}",
                 current.next
             )));
         }
 
         if snapshot(&tx, ledger)?.is_some_and(|old| request.index < old.index) {
-            return Err(StoreError::Conflict(
-                "snapshot index is older than the current snapshot".into(),
+            return Err(StoreError::conflict(
+                "snapshot index is older than the current snapshot",
             ));
         }
 
@@ -551,7 +551,7 @@ impl ControllerStore {
         Ok(snapshot)
     }
 
-    pub fn lease_ledger(
+    pub(crate) fn lease_ledger(
         &mut self,
         ledger: LedgerId,
         holder: Writer,
@@ -559,8 +559,8 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Option<Lease>, StoreError> {
         if !request.release && !(1..=MAX_LEASE_MS).contains(&request.ttl_ms) {
-            return Err(StoreError::Conflict(
-                "lease lifetime must be between 1 ms and 10 minutes".into(),
+            return Err(StoreError::invalid(
+                "lease lifetime must be between 1 ms and 10 minutes",
             ));
         }
 
@@ -576,8 +576,8 @@ impl ControllerStore {
         };
         let next = match (held, request.release) {
             (Some(lease), _) if lease.holder != holder => {
-                return Err(StoreError::Conflict(
-                    "ledger lease is held by another writer".into(),
+                return Err(StoreError::conflict(
+                    "ledger lease is held by another writer",
                 ));
             }
             (_, true) => None,
@@ -593,7 +593,7 @@ impl ControllerStore {
         Ok(next)
     }
 
-    pub fn read_ledger(&self, ledger: LedgerId, query: Query) -> Result<Page, StoreError> {
+    pub(crate) fn read_ledger(&self, ledger: LedgerId, query: Query) -> Result<Page, StoreError> {
         let current = load(&self.connection, ledger)?;
         if current.state != State::Active {
             return Err(StoreError::not_found(Resource::Ledger, ledger.to_string()));
@@ -603,7 +603,7 @@ impl ControllerStore {
         let mut covered = None;
         if from < current.first {
             covered = Some(snapshot(&self.connection, ledger)?.ok_or_else(|| {
-                StoreError::Conflict(format!(
+                StoreError::conflict(format!(
                     "ledger entries before {} were truncated",
                     current.first
                 ))
@@ -658,10 +658,10 @@ fn check_lease(ledger: &Ledger, token: Option<LeaseToken>, now: UnixMillis) -> R
     let held = ledger.lease.filter(|lease| !now.reached(lease.expires_ms));
     match (held, token) {
         (Some(lease), Some(token)) if lease.token == token => Ok(()),
-        (Some(_), _) => Err(StoreError::Conflict(
-            "ledger lease is held by another writer".into(),
+        (Some(_), _) => Err(StoreError::conflict(
+            "ledger lease is held by another writer",
         )),
-        (None, Some(_)) => Err(StoreError::Conflict("ledger lease expired".into())),
+        (None, Some(_)) => Err(StoreError::conflict("ledger lease expired")),
         (None, None) => Ok(()),
     }
 }
@@ -681,7 +681,7 @@ pub(crate) fn pin(connection: &Connection, bindings: &mut [Binding]) -> Result<(
     for binding in bindings {
         let ledger: Ledger = records::find_named(connection, binding.name.as_str())?;
         if binding.ledger.is_some_and(|pinned| pinned != ledger.id) {
-            return Err(StoreError::Conflict(format!(
+            return Err(StoreError::conflict(format!(
                 "ledger {} no longer names its pinned ledger",
                 binding.name
             )));

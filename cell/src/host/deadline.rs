@@ -50,7 +50,7 @@ where
     }
 }
 
-pub(crate) async fn with_deadline<T>(
+pub async fn with_deadline<T>(
     timeout: Duration,
     what: &str,
     future: impl Future<Output = T>,

@@ -19,7 +19,7 @@ pub(crate) async fn put(
     Path(name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<SecretMetadata>, Error> {
+) -> Result<Json<SecretMetadata>> {
     cell_model::SECRET_NAME.validate(&name)?;
     if !state.secret_key_configured {
         return Err(Error::busy(
@@ -57,7 +57,7 @@ pub(crate) async fn put(
         .map(Json)
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a str>, Error> {
+fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a str>> {
     let mut values = headers.get_all(name).iter();
     let value = values.next();
     if values.next().is_some() {
@@ -71,14 +71,14 @@ fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a s
         .transpose()
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<SecretMetadata>>, Error> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<SecretMetadata>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
-) -> Result<Json<SecretMetadata>, Error> {
+) -> Result<Json<SecretMetadata>> {
     cell_model::SECRET_NAME.validate(&name)?;
     state.call(control::Get { name }).await.map(Json)
 }

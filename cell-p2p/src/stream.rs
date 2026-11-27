@@ -16,7 +16,7 @@ use tokio_util::{
     sync::CancellationToken,
 };
 
-use crate::{Limits, admission::Permits, traffic::Traffic};
+use crate::{Error, Limits, admission::Permits, traffic::Traffic};
 
 pub struct Stream {
     inner: Compat<libp2p::Stream>,
@@ -50,10 +50,7 @@ impl Stream {
 
     pub async fn write_frame(&mut self, bytes: &[u8]) -> io::Result<()> {
         if bytes.is_empty() || bytes.len() > self.frame_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "frame is empty or exceeds the configured limit",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, Error::FrameSize));
         }
 
         self.write_u32(bytes.len() as u32).await?;
@@ -64,10 +61,7 @@ impl Stream {
     pub async fn read_frame(&mut self) -> io::Result<Vec<u8>> {
         let length = self.read_u32().await? as usize;
         if length == 0 || length > self.frame_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "frame is empty or exceeds the configured limit",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, Error::FrameSize));
         }
 
         let mut bytes = vec![0; length];
@@ -84,10 +78,7 @@ impl Stream {
 }
 
 fn exhausted() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::QuotaExceeded,
-        "peer stream byte budget exhausted",
-    )
+    io::Error::new(io::ErrorKind::QuotaExceeded, Error::StreamBudget)
 }
 
 // Split readers and writers may belong to different tasks. Keep their timer
@@ -109,17 +100,11 @@ impl Guard {
 
     fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
         if self.cancelled.as_mut().poll(cx).is_ready() {
-            return Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "peer runtime cancelled stream",
-            ));
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, Error::StreamCancelled));
         }
 
         if self.deadline.as_mut().poll(cx).is_ready() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "peer stream deadline expired",
-            ));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, Error::Timeout));
         }
         Ok(())
     }

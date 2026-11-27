@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    image,
+    host, image,
     preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation},
     pruning::{PruneOperation, PruneRequest},
     pull::{PullOperation, PullRequest},
@@ -35,10 +35,13 @@ pub(crate) async fn upload(
     Path(id): Path<ContentDigest>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Json<ArtifactReceipt>, Error> {
-    tokio::time::timeout(UPLOAD_TIMEOUT, receive_artifact(state, id, headers, body))
-        .await
-        .map_err(|_| Error::timed_out("artifact upload deadline expired"))?
+) -> Result<Json<ArtifactReceipt>> {
+    host::with_deadline(
+        UPLOAD_TIMEOUT,
+        "artifact upload",
+        receive_artifact(state, id, headers, body),
+    )
+    .await?
 }
 
 #[derive(Serialize)]
@@ -55,7 +58,7 @@ async fn receive_artifact(
     id: ContentDigest,
     headers: HeaderMap,
     body: Body,
-) -> Result<Json<ArtifactReceipt>, Error> {
+) -> Result<Json<ArtifactReceipt>> {
     let length: u64 = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -117,14 +120,14 @@ async fn stage(
 pub(crate) async fn pull_image(
     State(state): State<ApiState>,
     Json(request): Json<PullRequest>,
-) -> Result<Json<PullOperation>, Error> {
+) -> Result<Json<PullOperation>> {
     state.call(control::Pull { request }).await.map(Json)
 }
 
 pub(crate) async fn pull_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
-) -> Result<Json<PullOperation>, Error> {
+) -> Result<Json<PullOperation>> {
     state
         .call(control::PullStatus { request_id: id })
         .await
@@ -135,7 +138,7 @@ pub(crate) async fn import_image(
     State(state): State<ApiState>,
     headers: HeaderMap,
     Json(request): Json<ImportRequest>,
-) -> Result<Json<Preparation>, Error> {
+) -> Result<Json<Preparation>> {
     state
         .call(control::Import {
             request,
@@ -148,14 +151,14 @@ pub(crate) async fn import_image(
 pub(crate) async fn prune(
     State(state): State<ApiState>,
     Json(request): Json<PruneRequest>,
-) -> Result<Json<PruneOperation>, Error> {
+) -> Result<Json<PruneOperation>> {
     state.call(control::Prune { request }).await.map(Json)
 }
 
 pub(crate) async fn prune_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
-) -> Result<Json<PruneOperation>, Error> {
+) -> Result<Json<PruneOperation>> {
     state
         .call(control::PruneStatus { request_id: id })
         .await
@@ -164,21 +167,21 @@ pub(crate) async fn prune_status(
 
 pub(crate) async fn image_list(
     State(state): State<ApiState>,
-) -> Result<Json<Vec<CatalogEntry>>, Error> {
+) -> Result<Json<Vec<CatalogEntry>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn image_inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
-) -> Result<Json<ImageInspection>, Error> {
+) -> Result<Json<ImageInspection>> {
     state.call(control::Get { name }).await.map(Json)
 }
 
 pub(crate) async fn preparation(
     State(state): State<ApiState>,
     Path(id): Path<PreparationId>,
-) -> Result<Json<Preparation>, Error> {
+) -> Result<Json<Preparation>> {
     state.call(control::GetPreparation { id }).await.map(Json)
 }
 
@@ -194,7 +197,7 @@ pub(crate) async fn import(
     Path(target): Path<ContentDigest>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<ImportReceipt>, Error> {
+) -> Result<Json<ImportReceipt>> {
     let transfer = transfer(&headers)?.unwrap_or_else(TransferId::new);
     let response_id = target.clone();
     let root = Arc::clone(&state.root);

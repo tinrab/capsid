@@ -180,8 +180,8 @@ impl ControllerStore {
     ) -> Result<Instance, StoreError> {
         let instance = self.accepted_execution_instance(node, id, attempt, command)?;
         if instance.spec.secret_environment.is_empty() {
-            return Err(StoreError::Conflict(
-                "execution has no managed secret environment".into(),
+            return Err(StoreError::conflict(
+                "execution has no managed secret environment",
             ));
         }
         Ok(instance)
@@ -199,13 +199,13 @@ impl ControllerStore {
             || instance.attempt != attempt
             || instance.desired != DesiredState::Running
         {
-            return Err(StoreError::Conflict(
-                "delivery does not belong to the current running worker attempt".into(),
+            return Err(StoreError::conflict(
+                "delivery does not belong to the current running worker attempt",
             ));
         }
 
         let assignment = assignment(&self.connection, id)?
-            .ok_or_else(|| StoreError::Conflict("secret delivery has no assignment".into()))?;
+            .ok_or_else(|| StoreError::conflict("secret delivery has no assignment"))?;
         let channel = channel(&self.connection, node)?.unwrap_or_default();
         if assignment.command != command
             || channel
@@ -213,7 +213,7 @@ impl ControllerStore {
                 .as_ref()
                 .is_none_or(|accepted| accepted.sequence < command)
         {
-            return Err(StoreError::Busy(
+            return Err(StoreError::busy(
                 "secret delivery is waiting for the current command acknowledgement",
             ));
         }
@@ -233,10 +233,10 @@ impl ControllerStore {
                 channel.accepted = Some(receipt);
                 channel.pending = None;
             } else if received != channel.accepted.as_ref() {
-                return Err(StoreError::Conflict("worker execution receipt differs from accepted controller history; reconcile before dispatch".into()));
+                return Err(StoreError::conflict("worker execution receipt differs from accepted controller history; reconcile before dispatch"));
             }
         } else if received != channel.accepted.as_ref() {
-            return Err(StoreError::Conflict("worker execution receipt differs from accepted controller history; reconcile before dispatch".into()));
+            return Err(StoreError::conflict("worker execution receipt differs from accepted controller history; reconcile before dispatch"));
         }
 
         if channel.pending.is_none() {
@@ -268,20 +268,20 @@ impl ControllerStore {
             .as_ref()
             .is_none_or(|r| observation.command_sequence > r.sequence)
         {
-            return Err(StoreError::Conflict(
-                "worker observation precedes durable command acceptance".into(),
+            return Err(StoreError::conflict(
+                "worker observation precedes durable command acceptance",
             ));
         }
 
         let current = find_instance(&self.connection, id)?;
         if current.worker != Some(node) {
-            return Err(StoreError::Conflict(
-                "worker observation belongs to another node".into(),
+            return Err(StoreError::conflict(
+                "worker observation belongs to another node",
             ));
         }
 
         let mut assigned = assignment(&self.connection, id)?.ok_or_else(|| {
-            StoreError::Conflict("worker observation has no accepted assignment".into())
+            StoreError::conflict("worker observation has no accepted assignment")
         })?;
         let digest = ContentDigest::of(&serde_json::to_vec(observation)?)
             .hex()
@@ -291,8 +291,8 @@ impl ControllerStore {
         }
 
         if observation.command_sequence > assigned.command {
-            return Err(StoreError::Conflict(
-                "worker observation refers to an unknown command".into(),
+            return Err(StoreError::conflict(
+                "worker observation refers to an unknown command",
             ));
         }
 
@@ -369,8 +369,8 @@ impl ControllerStore {
                 .as_ref()
                 .is_some_and(|r| r.cleanup == CleanupState::ResourcesRemoved)
         {
-            return Err(StoreError::Conflict(
-                "worker removal has no resource cleanup proof".into(),
+            return Err(StoreError::conflict(
+                "worker removal has no resource cleanup proof",
             ));
         }
 
@@ -481,7 +481,7 @@ fn next_command(
         .checked_add(1)
         .filter(|v| *v <= i64::MAX as u64)
         .and_then(NonZeroU64::new)
-        .ok_or_else(|| StoreError::Conflict("worker command sequence exhausted".into()))?;
+        .ok_or_else(|| StoreError::conflict("worker command sequence exhausted"))?;
     let collection = old
         .as_ref()
         .and_then(|a| a.collection.as_ref())
@@ -510,8 +510,8 @@ fn next_command(
         attempts,
     };
     if serde_json::to_vec(&command)?.len() > MAX_COMMAND_BYTES {
-        return Err(StoreError::Conflict(
-            "worker command exceeds its supported size".into(),
+        return Err(StoreError::conflict(
+            "worker command exceeds its supported size",
         ));
     }
     Ok(Some(command))
@@ -521,8 +521,8 @@ fn check_sequences(observation: &Observation) -> Result<(), StoreError> {
     if observation.sequence.get() > i64::MAX as u64
         || observation.command_sequence.get() > i64::MAX as u64
     {
-        return Err(StoreError::Conflict(
-            "worker observation sequence exceeds its supported range".into(),
+        return Err(StoreError::conflict(
+            "worker observation sequence exceeds its supported range",
         ));
     }
     Ok(())
@@ -542,8 +542,8 @@ fn replayed(
 
     if observation.sequence == previous.sequence {
         if previous.digest != digest {
-            return Err(StoreError::Conflict(
-                "conflicting worker observation retry".into(),
+            return Err(StoreError::conflict(
+                "conflicting worker observation retry",
             ));
         }
         return Ok(true);
@@ -559,13 +559,13 @@ fn check_ownership(observation: &Observation, current: &Instance) -> Result<bool
     if let Some(owner) = &observation.ownership
         && (owner.instance != id || owner.attempt != observation.instance.attempt)
     {
-        return Err(StoreError::Conflict(
-            "worker observation ownership mismatch".into(),
+        return Err(StoreError::conflict(
+            "worker observation ownership mismatch",
         ));
     }
 
     if observation.collected.len() > COLLECTION_BATCH {
-        return Err(StoreError::Conflict("too many collection receipts".into()));
+        return Err(StoreError::conflict("too many collection receipts"));
     }
     Ok(proof)
 }
@@ -586,8 +586,8 @@ fn collected_attempts(
             || current.previous_attempt == Some(proof.attempt)
             || !seen.insert(proof.attempt)
         {
-            return Err(StoreError::Conflict(
-                "invalid historical cleanup receipt".into(),
+            return Err(StoreError::conflict(
+                "invalid historical cleanup receipt",
             ));
         }
 
@@ -613,8 +613,8 @@ fn collected_attempts(
                 || current.attempt == proof.attempt
                 || current.previous_attempt == Some(proof.attempt)
             {
-                return Err(StoreError::Conflict(
-                    "historical cleanup was not granted".into(),
+                return Err(StoreError::conflict(
+                    "historical cleanup was not granted",
                 ));
             }
 

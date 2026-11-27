@@ -1,6 +1,8 @@
+pub(crate) mod delegated;
 pub(crate) mod worker;
 
 use std::{
+    fmt::Display,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -11,11 +13,13 @@ use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
 use cell_model::cluster::WorkerSession;
 
-use super::{Access, Broker, Entry, Operation, Target, Ticket};
 use crate::{
+    attachment::{
+        self, Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket,
+    },
     cluster::{
         self, Info, PeerDigest,
-        pki::{self, Credentials},
+        pki::{self, Credentials, ScopedGrant},
         proxy::relay::Plan,
         transport::REQUEST_TIMEOUT,
     },
@@ -29,7 +33,10 @@ use crate::{
 pub(crate) const ALPN: &[u8] = b"cell-attachment-v3";
 pub(crate) const HEADER: &str = "x-cell-attachment-route";
 const CERT_TTL: i64 = 60;
-const SCOPE: &str = "attachment";
+
+// Seconds a grant certificate's validity may lead or trail this host's clock.
+const CLOCK_SKEW: i64 = 30;
+
 const DRAIN: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const CLAIM_TTL: Duration = Duration::from_secs(10);
@@ -74,31 +81,40 @@ impl DirectGrant {
             proxy,
         })
     }
+}
 
-    fn uri(&self) -> String {
-        pki::grant_uri(
-            self.cluster,
-            SCOPE,
-            &[
-                &self.node,
-                &self.instance,
-                &self.attempt,
-                &self.ticket,
-                &self.operation,
-                &self.proxy,
-            ],
-        )
+impl ScopedGrant for DirectGrant {
+    const SCOPE: &'static str = "attachment";
+
+    fn cluster(&self) -> ClusterId {
+        self.cluster
     }
 
-    pub(crate) fn parse(der: &[u8]) -> Result<(Self, i64)> {
-        let certificate = pki::CertificateGrant::read(der)?;
-        let (cluster, fields) = certificate.fields(SCOPE)?;
-        let [node, instance, attempt, ticket, operation, proxy] = fields.as_slice() else {
+    fn fields(&self) -> Vec<&dyn Display> {
+        vec![
+            &self.node,
+            &self.instance,
+            &self.attempt,
+            &self.ticket,
+            &self.operation,
+            &self.proxy,
+        ]
+    }
+
+    fn from_fields(cluster: ClusterId, fields: &[&str]) -> Result<Self> {
+        let [node, instance, attempt, ticket, operation, proxy] = fields else {
             return Err(Error::denied(
                 "certificate does not authorize an attachment",
             ));
         };
-        let grant = Self {
+        if operation.len() != 64
+            || !operation
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(Error::denied("noncanonical attachment grant"));
+        }
+        Ok(Self {
             cluster,
             node: pki::field(node)?,
             instance: pki::field(instance)?,
@@ -106,17 +122,7 @@ impl DirectGrant {
             ticket: pki::field(ticket)?,
             operation: (*operation).to_owned(),
             proxy: pki::field(proxy)?,
-        };
-        if grant.uri() != certificate.uri
-            || grant.operation.len() != 64
-            || !grant
-                .operation
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(Error::denied("noncanonical attachment grant"));
-        }
-        Ok((grant, certificate.expires_at))
+        })
     }
 }
 
@@ -133,11 +139,11 @@ impl Delegation {
         let leaf = certificates
             .first()
             .ok_or_else(|| Error::internal("attachment certificate is empty"))?;
-        let (grant, expires) = DirectGrant::parse(leaf.as_ref())?;
+        let (grant, expires) = DirectGrant::read(leaf.as_ref())?;
         if self.version != versions::CLUSTER_PROTOCOL
             || grant != DirectGrant::create(self.cluster.id, &self.ticket, self.proxy)?
             || expires <= cluster::now()?
-            || expires > cluster::now()? + CERT_TTL + 30
+            || expires > cluster::now()? + CERT_TTL + CLOCK_SKEW
             || self.destination.validate().is_err()
         {
             return Err(Error::denied(
@@ -148,19 +154,11 @@ impl Delegation {
     }
 }
 
-pub(crate) struct EntryState {
+// What the broker keeps for a delegated ticket in `Delegated::grant`.
+struct Grant {
     plan: Plan,
     fingerprint: PeerDigest,
-    pub(crate) claim: ClaimState,
-    limit: Instant,
     _scope: Box<dyn Send>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClaimState {
-    Pending,
-    Serving,
-    Draining,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -192,14 +190,22 @@ pub(crate) struct Handshake {
     pub failure: Option<super::Failure>,
 }
 
-fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a EntryState> {
+fn grant(state: &Delegated) -> Result<&Grant> {
+    state
+        .grant
+        .downcast_ref()
+        .ok_or_else(|| Error::internal("delegated attachment holds another grant"))
+}
+
+fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Grant> {
     let state = entry
         .direct
         .as_ref()
         .ok_or_else(|| Error::denied("ticket does not authorize direct attachment"))?;
+    let grant = grant(state)?;
     if entry.deadline <= Instant::now()
         || entry.ticket.target.node != request.session.node
-        || state.fingerprint != request.certificate_sha256
+        || grant.fingerprint != request.certificate_sha256
         || entry
             .session
             .is_some_and(|session| session != request.session)
@@ -208,7 +214,7 @@ fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Entr
             "attachment grant differs from its worker, session, certificate, or deadline",
         ));
     }
-    Ok(state)
+    Ok(grant)
 }
 
 impl Broker {
@@ -221,7 +227,7 @@ impl Broker {
         scope: Box<dyn Send>,
     ) -> Result<Delegation> {
         let operation_bytes = serde_json::to_vec(&operation)?;
-        if operation_bytes.len() > cluster::BODY_LIMIT || target.node != plan.worker {
+        if operation_bytes.len() > attachment::MAX_TICKET_BYTES || target.node != plan.worker {
             return Err(Error::invalid(
                 "invalid attachment operation size or worker",
             ));
@@ -236,7 +242,7 @@ impl Broker {
         let issued = pki::issue_grant(
             identity,
             DirectGrant::create(identity.info.id, &ticket, plan.proxy)?.uri(),
-            current - 30,
+            current - CLOCK_SKEW,
             current + CERT_TTL,
         )?;
         let fingerprint = issued.fingerprint()?;
@@ -252,7 +258,7 @@ impl Broker {
         let id = delegation.ticket.id;
         let mut entries = host::lock(&self.entries);
         if self.stop.is_cancelled()
-            || super::at_capacity(&entries, plan.worker, delegation.ticket.operation.is_data())
+            || attachment::at_capacity(&entries, plan.worker, delegation.ticket.operation.is_data())
         {
             return Err(Error::busy("remote attachment capacity is unavailable"));
         }
@@ -282,12 +288,14 @@ impl Broker {
                 claimed: false,
                 response: None,
                 cancel: self.stop.child_token(),
-                direct: Some(EntryState {
-                    plan,
-                    fingerprint,
+                direct: Some(Delegated {
                     claim: ClaimState::Pending,
                     limit,
-                    _scope: scope,
+                    grant: Box::new(Grant {
+                        plan,
+                        fingerprint,
+                        _scope: scope,
+                    }),
                 }),
             },
         );
@@ -332,11 +340,11 @@ impl Broker {
         let entry = entries
             .get(&request.ticket)
             .ok_or_else(|| Error::denied("unknown or expired attachment grant"))?;
-        let state = entry_state(entry, request)?;
+        let grant = entry_state(entry, request)?;
         Ok((
             entry.ticket.target.clone(),
             entry.ticket.operation.access(),
-            state.plan.clone(),
+            grant.plan.clone(),
         ))
     }
 

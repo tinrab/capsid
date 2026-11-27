@@ -15,9 +15,10 @@ use cell_model::cluster::Endpoint;
 
 use super::{CREDENTIAL_VERSION, HttpError, LEADER_HEADER, REQUEST_TIMEOUT, Route, connect};
 use crate::{
+    attachment::Claim,
     cluster::{
         ControlTransport, Info,
-        attachments::{Claim, PROTOCOL},
+        attachments::PROTOCOL,
         pki::{self, Credentials},
     },
     error::{self, Error, Result},

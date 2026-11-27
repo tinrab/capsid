@@ -661,6 +661,8 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
 
 #[test]
 fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> Result {
+    use cell_model::time::UnixMillis;
+
     use crate::{
         egress::access::BrokerRoute,
         guest::{GuestCall, GuestOperation, GuestReply, execute},
@@ -743,14 +745,16 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         path: "/v1/messages".into(),
     };
     store.reserve_egress_operation(RequestId::new(), &handle, target, 1000)?;
-    let GuestReply::Value(routes) = execute(root.path(), &mut store, None, &call, 1000)? else {
+    let GuestReply::Brokers(routes) =
+        execute(root.path(), &mut store, None, &call, UnixMillis::from_ms(1000))?
+    else {
         unreachable!()
     };
-    assert_eq!(routes[0]["name"], "model");
-    assert_eq!(routes[0]["url"], "http://172.30.0.1:3128/broker/model");
-    assert_eq!(routes[0]["paths"], serde_json::json!(["/v1/messages"]));
-    assert_eq!(routes[0]["usage"]["requests"], 1);
-    assert_eq!(routes[0]["remaining"]["requests"], 2);
-    assert!(!routes.to_string().contains("fixture-key"));
+    assert_eq!(routes[0].name, "model");
+    assert_eq!(routes[0].url, "http://172.30.0.1:3128/broker/model");
+    assert_eq!(routes[0].paths, vec!["/v1/messages".to_owned()]);
+    assert_eq!(routes[0].usage.requests, 1);
+    assert_eq!(routes[0].remaining.requests, 2);
+    assert!(!serde_json::to_string(&routes)?.contains("fixture-key"));
     Ok(())
 }

@@ -31,12 +31,14 @@ use cell_model::api::{CopyRequest, FILES_PROTOCOL};
 
 use super::{Client, exchange};
 use crate::{
+    cluster::attachments::direct::delegated,
     error::{Error, Result},
     host,
     net::Attachment,
 };
 
 const COPY_SETUP_TIMEOUT: Duration = Duration::from_secs(45);
+const UPLOAD_STACK_BYTES: usize = 256 * 1024;
 
 enum Connection {
     Stream {
@@ -78,68 +80,7 @@ impl Client {
         let connection = self.copy_connection(resource, &request).await?;
         let receipt = match connection {
             Connection::Complete(receipt) => receipt,
-            Connection::Stream { stream, drain } => {
-                let (reader, writer) = tokio::io::split(stream);
-                let cancel = CancellationToken::new();
-                let writer = CopyStream {
-                    inner: writer,
-                    cancelled: Box::pin(cancel.clone().cancelled_owned()),
-                };
-                let reader = CopyStream {
-                    inner: reader,
-                    cancelled: Box::pin(cancel.clone().cancelled_owned()),
-                };
-                let write_handle = tokio::runtime::Handle::current();
-                let read_handle = write_handle.clone();
-                tokio::task::spawn_blocking(move || -> Result<Receipt> {
-                    thread::scope(|scope| -> Result<Receipt> {
-                        let sender_stop = cancel.clone();
-                        let sending = Builder::new()
-                            .name("copy-upload".into())
-                            .stack_size(256 * 1024)
-                            .spawn_scoped(scope, move || {
-                                let mut failure = SenderFailure {
-                                    stop: sender_stop,
-                                    complete: false,
-                                };
-                                let mut wire = SyncIoBridge::new_with_handle(writer, write_handle);
-                                let sent = snapshot.send(&mut wire);
-                                failure.complete = sent.is_ok();
-                                if sent.is_err() {
-                                    let _ = wire.shutdown();
-                                }
-                                (sent, wire)
-                            })?;
-                        let mut reader = SyncIoBridge::new_with_handle(reader, read_handle);
-                        let received = read_frame::<Response>(&mut reader);
-                        if !matches!(&received, Ok(Response::Complete { .. })) {
-                            cancel.cancel();
-                        }
-
-                        let (sent, mut writer) = sending
-                            .join()
-                            .map_err(|_| Error::internal("copy sender stopped unexpectedly"))?;
-                        let receipt = match received {
-                            Ok(reply) => response(reply)?,
-                            Err(error) => {
-                                sent?;
-                                return Err(error.into());
-                            }
-                        };
-                        write_frame(
-                            &mut writer,
-                            &Ack {
-                                request_id: receipt.request_id,
-                            },
-                        )?;
-                        if drain {
-                            expect_eof(&mut reader)?;
-                        }
-                        Ok(receipt)
-                    })
-                })
-                .await??
-            }
+            Connection::Stream { stream, drain } => upload(stream, drain, snapshot).await?,
         };
         if receipt.request_id != request_id
             || receipt.identity != identity
@@ -213,15 +154,15 @@ impl Client {
             CopyResponse::Proxy(bytes) => match host::with_deadline(
                 COPY_SETUP_TIMEOUT,
                 "delegated copy setup",
-                super::direct::copy(self, &bytes, request),
+                delegated::copy(self, &bytes, request),
             )
             .await??
             {
-                super::direct::Copy::Stream(stream) => Ok(Connection::Stream {
+                delegated::Copy::Stream(stream) => Ok(Connection::Stream {
                     stream,
                     drain: true,
                 }),
-                super::direct::Copy::Complete(receipt) => Ok(Connection::Complete(receipt)),
+                delegated::Copy::Complete(receipt) => Ok(Connection::Complete(receipt)),
             },
         }
     }
@@ -350,6 +291,69 @@ fn response(response: Response) -> Result<Receipt> {
         ))),
         Response::Ready => Err(Error::internal("unexpected copy completion response")),
     }
+}
+
+async fn upload(stream: Attachment, drain: bool, snapshot: Snapshot) -> Result<Receipt> {
+    let (reader, writer) = tokio::io::split(stream);
+    let cancel = CancellationToken::new();
+    let writer = CopyStream {
+        inner: writer,
+        cancelled: Box::pin(cancel.clone().cancelled_owned()),
+    };
+    let reader = CopyStream {
+        inner: reader,
+        cancelled: Box::pin(cancel.clone().cancelled_owned()),
+    };
+    let write_handle = tokio::runtime::Handle::current();
+    let read_handle = write_handle.clone();
+    tokio::task::spawn_blocking(move || -> Result<Receipt> {
+        thread::scope(|scope| -> Result<Receipt> {
+            let sender_stop = cancel.clone();
+            let sending = Builder::new()
+                .name("copy-upload".into())
+                .stack_size(UPLOAD_STACK_BYTES)
+                .spawn_scoped(scope, move || {
+                    let mut failure = SenderFailure {
+                        stop: sender_stop,
+                        complete: false,
+                    };
+                    let mut wire = SyncIoBridge::new_with_handle(writer, write_handle);
+                    let sent = snapshot.send(&mut wire);
+                    failure.complete = sent.is_ok();
+                    if sent.is_err() {
+                        let _ = wire.shutdown();
+                    }
+                    (sent, wire)
+                })?;
+            let mut reader = SyncIoBridge::new_with_handle(reader, read_handle);
+            let received = read_frame::<Response>(&mut reader);
+            if !matches!(&received, Ok(Response::Complete { .. })) {
+                cancel.cancel();
+            }
+
+            let (sent, mut writer) = sending
+                .join()
+                .map_err(|_| Error::internal("copy sender stopped unexpectedly"))?;
+            let receipt = match received {
+                Ok(reply) => response(reply)?,
+                Err(error) => {
+                    sent?;
+                    return Err(error.into());
+                }
+            };
+            write_frame(
+                &mut writer,
+                &Ack {
+                    request_id: receipt.request_id,
+                },
+            )?;
+            if drain {
+                expect_eof(&mut reader)?;
+            }
+            Ok(receipt)
+        })
+    })
+    .await?
 }
 
 fn local_path(path: &Path) -> io::Result<PathBuf> {

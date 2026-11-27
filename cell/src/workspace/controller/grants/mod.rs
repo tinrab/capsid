@@ -5,20 +5,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId};
-use cell_protocol::{
-    ErrorReport,
-    workspace::{GrantSpec, StorageAction, StorageGrantState, StorageResult},
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId,
+    workspace::{Attachment, DetachMode, Grant, Intent, MountState},
 };
+use cell_protocol::workspace::{GrantSpec, StorageAction, StorageGrantState, StorageResult};
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
-use cell_model::workspace::{Attachment, DetachMode, Grant, Intent, MountState};
 
 use super::{Broker, CAPACITY, RESPONSE_TIMEOUT, RETRY_DELAY, Route, exchange, select_route};
 use crate::{
     controller::Context,
     error::{Error, Result},
-    fault,
+    fault, reason,
     store::{ControllerStore, GrantReport},
+    workspace::client_ready,
 };
 
 const OBSERVE_INTERVAL: Duration = Duration::from_secs(2);
@@ -55,7 +55,7 @@ pub(crate) struct Controller {
 }
 
 fn running(instance: &Instance) -> bool {
-    instance.desired == DesiredState::Running && crate::workspace::client_ready(instance)
+    instance.desired == DesiredState::Running && client_ready(instance)
 }
 
 fn issued(grant: Grant) -> Option<AttemptId> {
@@ -142,7 +142,7 @@ impl Controller {
                     id,
                     job.work.attachment.execution.id,
                     job.work.attachment.execution.grant,
-                    error.report().to_string(),
+                    reason::of(&error),
                 )?;
             }
 
@@ -165,7 +165,7 @@ impl Controller {
     ) -> Result<(Attachment, Instance)> {
         let store = &mut *context.store;
         let mut value = store.find_workspace_attachment(id)?;
-        let workspace = store.find_workspace(&value.workspace.to_string())?;
+        let workspace = store.find_workspace(value.workspace)?;
         let client = store.find_instance(value.instance)?;
         let storage = store.find_instance(workspace.storage)?;
         if revoke_required(&value, &client, &storage)
@@ -231,7 +231,7 @@ impl Controller {
                     value.id,
                     value.execution.id,
                     value.execution.grant,
-                    error.report().to_string(),
+                    reason::of(&error),
                 )?;
                 self.next.insert(value.id, context.now + RETRY_DELAY);
                 return Ok(());
@@ -330,7 +330,7 @@ fn revoke_required(value: &Attachment, client: &Instance, storage: &Instance) ->
 fn observe_terminations(context: &mut Context<'_>) -> Result<()> {
     let mut checked = BTreeSet::new();
     for value in context.store.list_reconciling_workspace_attachments()? {
-        let workspace = context.store.find_workspace(&value.workspace.to_string())?;
+        let workspace = context.store.find_workspace(value.workspace)?;
         let mut endpoints = Vec::new();
         if value.execution.mount != MountState::Detached {
             endpoints.push((value.instance, value.execution.attempt));

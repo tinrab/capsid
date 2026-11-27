@@ -4,9 +4,9 @@ pub(crate) mod remote;
 
 use std::path::{Path, PathBuf};
 
-use cell_model::{VolumeId, volume::Filesystem};
+use cell_model::VolumeId;
 pub(crate) use controller::Controller;
-pub use provision::provision;
+pub(crate) use provision::{PROVISIONER_MEMORY_MIB, run as run_provisioner};
 
 use crate::error::{Error, Result};
 
@@ -28,10 +28,3 @@ pub(crate) fn check_backend(path: &Path) -> Result<()> {
 }
 
 pub(crate) const MAX_PROVISIONING_JOBS: usize = 2;
-
-pub(crate) fn mkfs_options(filesystem: Filesystem) -> &'static [&'static str] {
-    match filesystem {
-        Filesystem::Ext4 => &[],
-        Filesystem::Ext4Quota => &["-O", "quota", "-m", "10", "-i", "16384"],
-    }
-}

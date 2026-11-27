@@ -16,7 +16,7 @@ use crate::{
     diagnostic,
     error::{Error, Result},
     host::StateLayout,
-    image::{self, file_digest, import_manifest, transfer_objects},
+    image::{file_digest, import_manifest, transfer_objects},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::{ReplicatedConnection, referenced_images},
 };
@@ -35,8 +35,8 @@ pub(crate) struct Fetch {
 pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
     let fetch: Fetch =
         serde_json::from_slice(body).map_err(|_| Error::invalid("invalid artifact request"))?;
-    let directory = image::directory(root, &fetch.image);
-    let manifest = std::fs::read(directory.join("prepared.json"))?;
+    let directory = root.image(&fetch.image);
+    let manifest = std::fs::read(directory.manifest())?;
     let Some(object) = fetch.object else {
         return Ok(manifest);
     };
@@ -88,7 +88,7 @@ async fn replicate(root: &Path, connections: &ControllerConnections) -> Result<(
             let controller = ReplicatedConnection::open_controller(&root.controller_db())?;
             let missing: Vec<_> = referenced_images(&controller)?
                 .into_iter()
-                .filter(|id| !image::manifest_path(&root, id).exists())
+                .filter(|id| !root.image(id).manifest().exists())
                 .collect();
             Ok((missing, controller.peer_addresses()))
         })
@@ -98,7 +98,7 @@ async fn replicate(root: &Path, connections: &ControllerConnections) -> Result<(
         return Ok(());
     }
 
-    let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
+    let identity = Identity::load(root)?;
     let mut failure = None;
     for image in missing {
         let mut fetched = false;
@@ -164,7 +164,7 @@ async fn fetch(
         )
     })?;
     for object in &objects {
-        let existing = root.join("artifacts").join(object.digest.hex());
+        let existing = root.artifact(&object.digest);
         let cached = tokio::task::block_in_place(|| -> Result<bool> {
             Ok(existing.is_file()
                 && existing.metadata()?.len() == object.bytes

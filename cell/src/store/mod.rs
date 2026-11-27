@@ -1,12 +1,17 @@
 mod authority;
 pub(crate) mod controller;
+mod images;
+mod prunes;
+mod pulls;
 mod receipts;
 mod records;
+mod recovery;
 mod schema;
 mod sql;
+mod target;
 pub(crate) mod worker;
 
-use std::{borrow::Cow, fmt, fs, io::ErrorKind, path::Path, str::FromStr};
+use std::{borrow::Cow, fmt, path::Path, str::FromStr};
 
 pub(crate) use authority::{
     Authority, FIRST_MEMBER, Leadership, NOT_LEADER, ReplicatedConnection, check_recovery_projection,
@@ -19,16 +24,20 @@ pub(crate) use controller::{
     recovery_ownership, referenced_images,
 };
 pub use controller::{ControllerStore, ManagementLease, NewInstance};
+pub(crate) use images::{ImageCatalog, ImageTransaction};
+pub(crate) use prunes::PruneJournal;
+pub(crate) use pulls::PullJournal;
+pub(crate) use recovery::OfflineDatabase;
 use rusqlite::Connection;
-pub(crate) use schema::{Database, open};
-pub use sql::Selector;
+use schema::Database;
 pub(crate) use sql::Transactions;
+pub(crate) use target::Target;
 pub use worker::WorkerJournal;
 pub(crate) use worker::{check_enrollment_state, check_worker_cluster, cluster_worker};
 
 use crate::{
     error::{Error, io_category},
-    host::StateLayout,
+    host::{FileKind, StateLayout, file_kind},
     versions,
 };
 
@@ -41,7 +50,7 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
 
     #[error("controller recovery authority: {0}")]
-    Authority(String),
+    Authority(Cow<'static, str>),
 
     #[error("state database")]
     Sqlite(#[from] rusqlite::Error),
@@ -53,19 +62,25 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
 
     #[error("{0}")]
-    Busy(&'static str),
+    Busy(Cow<'static, str>),
 
     #[error("{0}")]
-    QuotaExceeded(&'static str),
+    QuotaExceeded(Cow<'static, str>),
 
     #[error("{0}")]
-    Conflict(String),
+    Conflict(Cow<'static, str>),
 
     #[error("{0}")]
-    Denied(String),
+    Denied(Cow<'static, str>),
+
+    #[error("{0}")]
+    Invalid(Cow<'static, str>),
+
+    #[error(transparent)]
+    Model(#[from] cell_model::Error),
 
     #[error("corrupt state record: {0}")]
-    Corrupt(&'static str),
+    Corrupt(Cow<'static, str>),
 
     #[error("{NOT_LEADER}")]
     NotLeader,
@@ -80,12 +95,6 @@ impl From<Error> for StoreError {
             Error::Store(error) => error,
             error => Self::Rejected(Box::new(error)),
         }
-    }
-}
-
-impl From<cell_model::Error> for StoreError {
-    fn from(error: cell_model::Error) -> Self {
-        Self::Rejected(Box::new(error.into()))
     }
 }
 
@@ -104,7 +113,38 @@ impl StoreError {
     }
 
     pub(crate) fn invalid(message: impl Into<Cow<'static, str>>) -> Self {
-        Error::invalid(message).into()
+        Self::Invalid(message.into())
+    }
+
+    pub(crate) fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Conflict(message.into())
+    }
+
+    pub(crate) fn busy(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Busy(message.into())
+    }
+
+    pub(crate) fn quota_exceeded(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::QuotaExceeded(message.into())
+    }
+
+    pub(crate) fn denied(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Denied(message.into())
+    }
+
+    pub(crate) fn corrupt(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Corrupt(message.into())
+    }
+
+    pub(crate) fn authority(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Authority(message.into())
+    }
+
+    pub(crate) fn is_infrastructure(&self) -> bool {
+        matches!(
+            self,
+            Self::Io(_) | Self::Sqlite(_) | Self::Json(_) | Self::Authority(_)
+        )
     }
 
     pub(crate) fn category(&self) -> Category {
@@ -121,6 +161,8 @@ impl StoreError {
                 Category::StorageFull
             }
             Self::Raft(cell_raft::Error::NotLeader { .. }) => Category::Busy,
+            Self::Invalid(_) => Category::InvalidInput,
+            Self::Model(error) => error.category(),
             Self::Rejected(error) => error.category(),
             Self::Authority(_)
             | Self::Corrupt(_)
@@ -213,21 +255,20 @@ impl AuthorityEpoch {
     fn from_record(value: &str) -> Result<Self, StoreError> {
         uuid::Uuid::parse_str(value)
             .map(Self)
-            .map_err(|_| StoreError::Authority("invalid controller authority epoch".to_owned()))
+            .map_err(|_| StoreError::authority("invalid controller authority epoch"))
     }
 }
 
 pub(crate) fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
     let path = root.worker_db();
-    match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-        Ok(metadata) if !metadata.file_type().is_file() => {
-            return Err(StoreError::Authority(
-                "worker journal is not a regular file".to_owned(),
+    match file_kind(&path)? {
+        FileKind::Missing => return Ok(()),
+        FileKind::Regular => {}
+        FileKind::Other => {
+            return Err(StoreError::authority(
+                "worker journal is not a regular file",
             ));
         }
-        Ok(_) => {}
     }
 
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -238,18 +279,12 @@ pub(crate) fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
     }
 
     if version != versions::STORE_SCHEMA {
-        return Err(StoreError::Conflict(format!(
+        return Err(StoreError::conflict(format!(
             "unsupported worker database schema {version}"
         )));
     }
 
-    worker::node::read_identity(&connection)?;
-    worker::node::read_cluster(&connection)?;
-    worker::node::read_role(&connection)?;
-    worker::agent::read(&connection)?;
-    worker::execution::read(&connection)?;
-    worker::management::check_worker_tables(&connection)?;
-    if let Some(epoch) = worker::authority(&connection)? {
+    if let Some(epoch) = worker::validate(&connection)? {
         authority::check_bound_epoch(&root.controller_db(), &epoch)?;
     }
     Ok(())

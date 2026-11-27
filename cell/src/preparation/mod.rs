@@ -22,31 +22,34 @@ use cell_protocol::{
     ContentDigest,
     image::{FailureCategory, ImageDefaults, ImageFailure},
 };
-pub use executor::prepare;
+pub(crate) use executor::run as run_executor;
 use executor::{Config, ExecutionState, Snapshot};
 pub(crate) use guard::recovery_blockers;
-pub use guard::supervise;
+pub(crate) use guard::run as run_guard;
 pub use inspection::{
     CacheFootprint, CachedPreparation, CachedSource, ImageCacheInspection, ImageInspection,
 };
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use cell_model::RuntimeMode;
 
 use crate::{
     error::{Error, Result},
     host::{
-        self,
+        self, PreparationDir, StateLayout,
         internal::{Invocation, Task},
         systemd,
     },
-    pull,
     image::ManagementRuntime,
+    pull,
+    runtime::Drivers,
     storage::Roots,
-    store::{self, Database},
+    store::{ImageCatalog, ImageTransaction},
     supervisor::{self, ProcessState},
     versions,
-    worker::{CleanupState, DriverPaths, admission::Reservations},
+    worker::{
+        CleanupState,
+        admission::{self, HostMemory, Reservations},
+    },
 };
 
 const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -119,7 +122,7 @@ pub struct PreparedRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PreparationState {
+pub enum State {
     Queued,
 
     Preparing {
@@ -159,7 +162,7 @@ pub struct Preparation {
 
     pub request: ImportRequest,
 
-    pub state: PreparationState,
+    pub state: State,
 
     pub cleanup: CleanupState,
 
@@ -186,11 +189,11 @@ pub struct CatalogEntry {
     pub preparation: Preparation,
 }
 
-pub struct Images {
+pub struct Controller {
     root: PathBuf,
-    connection: Connection,
+    catalog: ImageCatalog,
     assets: Option<Assets>,
-    paths: DriverPaths,
+    drivers: Drivers,
     mode: RuntimeMode,
     boot: BootId,
     children: Vec<Child>,
@@ -198,7 +201,7 @@ pub struct Images {
     concurrency: BuilderConcurrency,
 }
 
-impl Images {
+impl Controller {
     pub(crate) fn management_runtime(&self) -> Option<ManagementRuntime> {
         self.assets.as_ref().map(|assets| ManagementRuntime {
             kernel: assets.kernel.clone(),
@@ -210,17 +213,17 @@ impl Images {
         root: PathBuf,
         assets: Option<&Path>,
         mode: RuntimeMode,
-        paths: DriverPaths,
+        drivers: Drivers,
         concurrency: BuilderConcurrency,
     ) -> Result<Self> {
-        host::private_directory(&root.join("preparations"))?;
-        host::private_directory(&root.join("conversions"))?;
-        let connection = store::open(&root.join("images.db"), Database::Images)?;
+        host::private_directory(&root.preparations())?;
+        host::private_directory(&root.conversions())?;
+        let catalog = ImageCatalog::open(&root)?;
         Ok(Self {
             root,
-            connection,
+            catalog,
             assets: assets.map(Assets::load).transpose()?,
-            paths,
+            drivers,
             mode,
             boot: host::boot_id()?,
             children: Vec::new(),
@@ -266,7 +269,7 @@ impl Images {
                 "image import needs a guest asset bundle; configure the daemon with --guest-assets",
             )
         })?;
-        check_source(&self.root.join("artifacts").join(request.archive.hex()))?;
+        check_source(&self.root.artifact(&request.archive))?;
         // This transport key avoids repeated conversion of identical uploads.
         // The resulting OCI manifest digest remains the semantic image identity.
         let cache_key = ContentDigest::of(
@@ -286,56 +289,38 @@ impl Images {
             id: PreparationId::new(),
             attempt: AttemptId::new(),
             request: request.clone(),
-            state: PreparationState::Queued,
+            state: State::Queued,
             cleanup: CleanupState::Pending,
             resolution: None,
             availability: Availability::Available,
         });
-        let transaction = self.connection.transaction()?;
+        let transaction = self.catalog.transaction()?;
         if local_alias {
             check_name_owner(&transaction, &request, job.id)?;
         }
 
         if created {
-            let directory = executor::directory(&self.root, job.id);
+            let directory = self.root.preparation(job.id);
             host::private_directory(&directory)?;
             host::atomic_json(
-                &directory.join("config.json"),
+                &directory.config(),
                 &Config {
                     id: job.id,
                     attempt: job.attempt,
                     request: request.clone(),
                     assets,
                     mode: self.mode,
-                    paths: self.paths.clone(),
+                    firecracker: self.drivers.firecracker.clone(),
                     host_boot_id: self.boot.clone(),
                     storage_version: versions::PREPARATION_STORAGE,
                 },
             )?;
-            transaction.execute(
-                "INSERT INTO preparations(id,cache_key,record) VALUES(?1,?2,?3)",
-                params![job.id.to_string(), cache_key, serde_json::to_string(&job)?],
-            )?;
+            transaction.insert_preparation(job.id, &cache_key, &job)?;
         }
 
-        transaction.execute(
-            "INSERT INTO imports(request,spec,preparation) VALUES(?1,?2,?3)",
-            params![
-                request.request_id.to_string(),
-                serde_json::to_string(&request)?,
-                job.id.to_string()
-            ],
-        )?;
+        transaction.insert_import(request.request_id, &request, job.id)?;
         if local_alias {
-            transaction.execute(
-                "INSERT INTO image_names(name,runtime,preparation) VALUES(?1,?2,?3) ON
-                CONFLICT(name,runtime) DO UPDATE SET preparation=excluded.preparation",
-                params![
-                    request.name,
-                    request.runtime.to_string(),
-                    job.id.to_string()
-                ],
-            )?;
+            transaction.put_name(&request.name, request.runtime, job.id)?;
         }
 
         transaction.commit()?;
@@ -343,40 +328,19 @@ impl Images {
     }
 
     fn replay(&self, request: &ImportRequest) -> Result<Option<Preparation>> {
-        let existing: Option<(String, String)> = self
-            .connection
-            .query_row(
-                "SELECT spec,preparation FROM imports WHERE request=?1",
-                [request.request_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let Some((spec, id)) = existing else {
+        let Some((spec, id)) = self.catalog.import::<ImportRequest>(request.request_id)? else {
             return Ok(None);
         };
-        if serde_json::from_str::<ImportRequest>(&spec)? != *request {
+        if spec != *request {
             return Err(Error::conflict(
                 "image import request ID was already used with different input",
             ));
         }
-        self.get(id.parse()?).map(Some)
+        self.get(id).map(Some)
     }
 
     fn reusable(&self, cache_key: &str) -> Result<Option<Preparation>> {
-        let old: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT record FROM preparations WHERE cache_key=?1 AND
-            json_extract(record,'$.state.kind')!='failed' AND
-            COALESCE(json_extract(record,'$.availability'),'available')='available'
-            ORDER BY rowid LIMIT 1",
-                [cache_key],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(old
-            .map(|record| serde_json::from_str(&record))
-            .transpose()?)
+        Ok(self.catalog.reusable(cache_key)?)
     }
 
     pub(crate) fn publish_registry_name(
@@ -385,62 +349,32 @@ impl Images {
         runtime: Runtime,
         id: PreparationId,
     ) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO image_names(name,runtime,preparation) VALUES(?1,?2,?3) ON
-            CONFLICT(name,runtime) DO UPDATE SET preparation=excluded.preparation",
-            params![name, runtime.to_string(), id.to_string()],
-        )?;
-        Ok(())
+        Ok(self.catalog.put_name(name, runtime, id)?)
     }
 
     pub fn get(&self, id: PreparationId) -> Result<Preparation> {
-        let record: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT record FROM preparations WHERE id=?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let record = record.ok_or_else(|| Error::not_found("image preparation not found"))?;
-        Ok(serde_json::from_str(&record)?)
+        self.catalog
+            .preparation(id)?
+            .ok_or_else(|| Error::not_found("image preparation not found"))
     }
 
     pub fn list(&self) -> Result<Vec<CatalogEntry>> {
-        let mut statement = self.connection.prepare(
-            "SELECT image_names.name,preparations.record FROM image_names JOIN
-            preparations ON preparations.id=image_names.preparation ORDER BY
-            image_names.name, image_names.runtime",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.map(|row| {
-            let (name, record) = row?;
-            Ok(CatalogEntry {
-                name,
-                preparation: serde_json::from_str(&record)?,
-            })
-        })
-        .collect()
+        Ok(self
+            .catalog
+            .catalog()?
+            .into_iter()
+            .map(|(name, preparation)| CatalogEntry { name, preparation })
+            .collect())
     }
 
     pub fn inspect(&self, name: &str, runtime: Option<Runtime>) -> Result<CatalogEntry> {
-        let record: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT preparations.record FROM image_names JOIN preparations ON
-                preparations.id=image_names.preparation WHERE image_names.name=?1 AND
-                (?2 IS NULL OR image_names.runtime=?2) ORDER BY
-                image_names.runtime!='firecracker' LIMIT 1",
-                params![name, runtime.map(|runtime| runtime.to_string())],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let record = record.ok_or_else(|| Error::not_found("image is not imported"))?;
+        let preparation = self
+            .catalog
+            .resolve(name, runtime)?
+            .ok_or_else(|| Error::not_found("image is not imported"))?;
         Ok(CatalogEntry {
             name: name.to_owned(),
-            preparation: serde_json::from_str(&record)?,
+            preparation,
         })
     }
 
@@ -477,12 +411,12 @@ impl Images {
             .filter(|job| {
                 matches!(
                     job.state,
-                    PreparationState::Preparing { .. } | PreparationState::Unknown { .. }
+                    State::Preparing { .. } | State::Unknown { .. }
                 )
             })
             .try_fold(Reservations::default(), |reserved, job| {
                 let config: Config =
-                    host::read_json(&executor::directory(&self.root, job.id).join("config.json"))?;
+                    host::read_json(&self.root.preparation(job.id).config())?;
                 Ok(reserved
                     + Reservations {
                         memory_mib: BUILDER_MEMORY_MIB,
@@ -495,7 +429,7 @@ impl Images {
         let mut roots = Roots::default();
         if !all {
             for entry in self.list()? {
-                if let PreparationState::Ready { image, .. } = entry.preparation.state {
+                if let State::Ready { image, .. } = entry.preparation.state {
                     roots.images.insert(image.id);
                 }
             }
@@ -507,7 +441,7 @@ impl Images {
             }
 
             roots.objects.insert(job.request.archive.clone());
-            if let PreparationState::Ready { image, .. } = &job.state {
+            if let State::Ready { image, .. } = &job.state {
                 roots.images.insert(image.id.clone());
             }
 
@@ -523,7 +457,7 @@ impl Images {
         images: &[ContentDigest],
     ) -> Result<Vec<PreparationId>> {
         Ok(self.jobs()?.into_iter().filter_map(|job| {
-            matches!(&job.state, PreparationState::Ready { image, .. } if images.contains(&image.id)).then_some(job.id)
+            matches!(&job.state, State::Ready { image, .. } if images.contains(&image.id)).then_some(job.id)
         }).collect())
     }
 
@@ -535,7 +469,7 @@ impl Images {
             .jobs()?
             .into_iter()
             .filter_map(|job| match job.state {
-                PreparationState::Ready { image, .. }
+                State::Ready { image, .. }
                     if job.availability == Availability::Available
                         && !evicted.contains(&job.id) =>
                 {
@@ -548,18 +482,12 @@ impl Images {
 
     pub(crate) fn evict(&mut self, ids: &[PreparationId]) -> Result<()> {
         let mut jobs = self.jobs()?;
-        let transaction = self.connection.transaction()?;
+        let transaction = self.catalog.transaction()?;
         for job in &mut jobs {
             if ids.contains(&job.id) {
                 job.availability = Availability::Evicted;
-                transaction.execute(
-                    "UPDATE preparations SET record=?1 WHERE id=?2",
-                    params![serde_json::to_string(job)?, job.id.to_string()],
-                )?;
-                transaction.execute(
-                    "DELETE FROM image_names WHERE preparation=?1",
-                    [job.id.to_string()],
-                )?;
+                transaction.put_preparation(job.id, job)?;
+                transaction.remove_names(job.id)?;
             }
         }
         Ok(transaction.commit()?)
@@ -571,20 +499,20 @@ impl Images {
         let jobs = self.jobs()?;
         self.launches.retain(|id, _| {
             jobs.iter()
-                .any(|job| job.id == *id && matches!(job.state, PreparationState::Preparing { .. }))
+                .any(|job| job.id == *id && matches!(job.state, State::Preparing { .. }))
         });
         for mut job in jobs {
             if job.cleanup == CleanupState::ResourcesRemoved {
                 continue;
             }
 
-            let directory = executor::directory(&self.root, job.id);
+            let directory = self.root.preparation(job.id);
             if let Some(observation) = guard::observe(&self.root, job.id, job.attempt, &self.boot)?
             {
                 observe_guard(&mut job, observation);
                 self.save(&job)?;
             } else if let Some(snapshot) =
-                host::read_json_optional::<Snapshot>(&directory.join("status.json"))?
+                host::read_json_optional::<Snapshot>(&directory.status())?
             {
                 let settled = self.observe_unguarded(&mut job, &directory, snapshot)?;
                 self.save(&job)?;
@@ -595,12 +523,12 @@ impl Images {
 
             if job.cleanup == CleanupState::TerminationConfirmed {
                 self.remove_resources(&mut job, &directory)?;
-            } else if !directory.join("status.json").exists()
-                && !directory.join("guard.json").exists()
-                && matches!(job.state, PreparationState::Preparing { .. })
+            } else if !directory.status().exists()
+                && !directory.guard().exists()
+                && matches!(job.state, State::Preparing { .. })
             {
                 self.launch(&job)?;
-            } else if matches!(job.state, PreparationState::Queued) {
+            } else if matches!(job.state, State::Queued) {
                 self.start(&mut job, &directory, shared)?;
             }
         }
@@ -612,7 +540,7 @@ impl Images {
     fn observe_unguarded(
         &self,
         job: &mut Preparation,
-        directory: &Path,
+        directory: &PreparationDir,
         mut snapshot: Snapshot,
     ) -> Result<bool> {
         if snapshot.id != job.id || snapshot.attempt != job.attempt {
@@ -622,7 +550,7 @@ impl Images {
         let current = snapshot.host_boot_id == self.boot;
         let supervisor_live = current && host::process_is_live(&snapshot.supervisor)?;
         if current && !supervisor_live {
-            let final_snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
+            let final_snapshot: Snapshot = host::read_json(&directory.status())?;
             if final_snapshot.id != job.id
                 || final_snapshot.attempt != job.attempt
                 || final_snapshot.supervisor != snapshot.supervisor
@@ -634,7 +562,7 @@ impl Images {
             snapshot = final_snapshot;
             job.resolution = snapshot.resolution.clone();
             if let Some(reason) = formatter_unconfirmed(&snapshot.formatter)? {
-                job.state = PreparationState::Unknown {
+                job.state = State::Unknown {
                     reason: reason.to_owned(),
                 };
                 return Ok(false);
@@ -642,12 +570,12 @@ impl Images {
         }
 
         job.resolution = snapshot.resolution.clone();
-        let interrupted = |reason: &str| PreparationState::Failed {
+        let interrupted = |reason: &str| State::Failed {
             category: FailureCategory::Interrupted,
             reason: reason.to_owned(),
         };
         if supervisor_live {
-            job.state = PreparationState::Preparing {
+            job.state = State::Preparing {
                 stage: match &snapshot.state {
                     ExecutionState::Preparing { stage } => stage.clone(),
                     _ => "publishing".to_owned(),
@@ -672,7 +600,7 @@ impl Images {
             );
             job.cleanup = CleanupState::TerminationConfirmed;
         } else {
-            job.state = PreparationState::Unknown {
+            job.state = State::Unknown {
                 reason: "builder supervisor disappeared without an authoritative VMM spawn result"
                     .to_owned(),
             };
@@ -680,8 +608,8 @@ impl Images {
         Ok(true)
     }
 
-    fn remove_resources(&mut self, job: &mut Preparation, directory: &Path) -> Result<()> {
-        let config: Config = host::read_json(&directory.join("config.json"))?;
+    fn remove_resources(&mut self, job: &mut Preparation, directory: &PreparationDir) -> Result<()> {
+        let config: Config = host::read_json(&directory.config())?;
         if config.mode == RuntimeMode::Jailed && systemd::cgroup_directory(config.attempt).exists()
         {
             return Ok(());
@@ -694,7 +622,7 @@ impl Images {
         } else {
             executor::runtime_dir(&self.root, &config)
         };
-        for path in [vm, directory.join("input")] {
+        for path in [vm, directory.input()] {
             if path.exists() {
                 fs::remove_dir_all(path)?;
             }
@@ -708,7 +636,7 @@ impl Images {
     fn start(
         &mut self,
         job: &mut Preparation,
-        directory: &Path,
+        directory: &PreparationDir,
         shared: Reservations,
     ) -> Result<()> {
         let builders = self.reservations()?;
@@ -717,13 +645,13 @@ impl Images {
                 &self.root,
                 shared,
                 builders,
-                &host::read_json::<Config>(&directory.join("config.json"))?,
+                &host::read_json::<Config>(&directory.config())?,
             )?
         {
             return Ok(());
         }
 
-        job.state = PreparationState::Preparing {
+        job.state = State::Preparing {
             stage: "starting".to_owned(),
         };
         self.save(job)?;
@@ -731,21 +659,11 @@ impl Images {
     }
 
     fn jobs(&self) -> Result<Vec<Preparation>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT record FROM preparations ORDER BY rowid")?;
-        statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|row| Ok(serde_json::from_str(&row?)?))
-            .collect()
+        Ok(self.catalog.preparations()?)
     }
 
     fn save(&self, job: &Preparation) -> Result<()> {
-        self.connection.execute(
-            "UPDATE preparations SET record=?1 WHERE id=?2",
-            params![serde_json::to_string(job)?, job.id.to_string()],
-        )?;
-        Ok(())
+        Ok(self.catalog.put_preparation(job.id, job)?)
     }
 
     fn launch(&mut self, job: &Preparation) -> Result<()> {
@@ -759,12 +677,12 @@ impl Images {
         }
 
         self.launches.insert(job.id, now);
-        let directory = executor::directory(&self.root, job.id);
-        if !directory.join("launch.intent").exists() {
+        let directory = self.root.preparation(job.id);
+        if !directory.launch_intent().exists() {
             let mut file = File::options()
                 .write(true)
                 .create_new(true)
-                .open(directory.join("launch.intent"))?;
+                .open(directory.launch_intent())?;
             file.write_all(
                 b"Supervisor must durably claim this image preparation before creating a VMM.\n",
             )?;
@@ -787,10 +705,10 @@ impl Images {
                 .arg(format!("--property=CPUQuota={}%", BUILDER_VCPUS * 100))
                 .arg(format!("--unit={}", systemd::unit_name(job.attempt)))
                 .args(supervisor::unit_environment())
-                .arg(&self.paths.cell);
+                .arg(&self.drivers.executable);
             command
         } else {
-            Command::new(&self.paths.cell)
+            Command::new(&self.drivers.executable)
         };
         command
             .args(Invocation::new(&self.root, Task::PrepareImage { id: job.id }).args())
@@ -810,17 +728,17 @@ impl Images {
     }
 }
 
-fn terminal_state(snapshot: Option<&Snapshot>) -> PreparationState {
+fn terminal_state(snapshot: Option<&Snapshot>) -> State {
     match snapshot.map(|snapshot| &snapshot.state) {
-        Some(ExecutionState::Ready { image, cache_hit }) => PreparationState::Ready {
+        Some(ExecutionState::Ready { image, cache_hit }) => State::Ready {
             image: image.clone(),
             cache_hit: *cache_hit,
         },
-        Some(ExecutionState::Failed { reason, category }) => PreparationState::Failed {
+        Some(ExecutionState::Failed { reason, category }) => State::Failed {
             reason: reason.clone(),
             category: *category,
         },
-        _ => PreparationState::Failed {
+        _ => State::Failed {
             category: FailureCategory::Interrupted,
             reason: "builder exited without a result".to_owned(),
         },
@@ -833,18 +751,15 @@ pub(crate) fn snapshot_images(
 ) -> Result<Vec<ContentDigest>> {
     let mut images = Vec::new();
     for (id, attempt) in jobs {
-        let path = executor::directory(root, *id).join("status.json");
-        match host::read_json::<Snapshot>(&path) {
-            Ok(snapshot) => {
-                if snapshot.id != *id || snapshot.attempt != *attempt {
-                    return Err(Error::internal("builder snapshot identity does not match"));
-                }
-                if let ExecutionState::Ready { image, .. } = snapshot.state {
-                    images.push(image.id);
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        let path = root.preparation(*id).status();
+        let Some(snapshot) = host::read_json_optional::<Snapshot>(&path)? else {
+            continue;
+        };
+        if snapshot.id != *id || snapshot.attempt != *attempt {
+            return Err(Error::internal("builder snapshot identity does not match"));
+        }
+        if let ExecutionState::Ready { image, .. } = snapshot.state {
+            images.push(image.id);
         }
     }
     Ok(images)
@@ -856,10 +771,10 @@ fn admitted(
     builders: Reservations,
     config: &Config,
 ) -> Result<bool> {
-    let crate::worker::admission::HostMemory {
+    let HostMemory {
         total_mib: total_memory,
         available_mib: available_memory,
-    } = crate::worker::admission::host_memory()?;
+    } = admission::host_memory()?;
     let disk = rustix::fs::statvfs(root)?;
     Ok(
         (shared + builders).fits_memory(total_memory, BUILDER_MEMORY_MIB)
@@ -873,8 +788,7 @@ fn admitted(
 
 fn disk_reservation(root: &Path, config: &Config) -> Result<u64> {
     let archive = root
-        .join("artifacts")
-        .join(config.request.archive.hex())
+        .artifact(&config.request.archive)
         .metadata()?
         .len();
     let input_disk = (archive.div_ceil(1024 * 1024) + 16).max(32) * 1024 * 1024;
@@ -895,12 +809,12 @@ fn observe_guard(job: &mut Preparation, observation: guard::Observation) {
                 Some(ExecutionState::Failed { .. }) => "stopping".to_owned(),
                 None => "starting".to_owned(),
             };
-            (snapshot, PreparationState::Preparing { stage }, false)
+            (snapshot, State::Preparing { stage }, false)
         }
         guard::Observation::Terminated { snapshot, outcome } => {
             let state = match outcome {
                 guard::Outcome::WorkerFinished { .. } => terminal_state(snapshot.as_ref()),
-                guard::Outcome::Failed { failure } => PreparationState::Failed {
+                guard::Outcome::Failed { failure } => State::Failed {
                     reason: failure.reason,
                     category: failure.category,
                 },
@@ -908,7 +822,7 @@ fn observe_guard(job: &mut Preparation, observation: guard::Observation) {
             (snapshot, state, true)
         }
         guard::Observation::Unknown { snapshot, reason } => {
-            (snapshot, PreparationState::Unknown { reason }, false)
+            (snapshot, State::Unknown { reason }, false)
         }
     };
     if let Some(snapshot) = snapshot {
@@ -976,27 +890,15 @@ fn check_source(source: &Path) -> Result<()> {
 }
 
 fn check_name_owner(
-    transaction: &rusqlite::Transaction<'_>,
+    transaction: &ImageTransaction<'_>,
     request: &ImportRequest,
     id: PreparationId,
 ) -> Result<()> {
-    let owner: Option<String> = transaction
-        .query_row(
-            "SELECT preparation FROM image_names WHERE name=?1 AND runtime=?2",
-            [request.name.clone(), request.runtime.to_string()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(owner) = owner.filter(|owner| *owner != id.to_string()) else {
+    let owner = transaction.name_owner::<Preparation>(&request.name, request.runtime)?;
+    let Some((_, current)) = owner.filter(|(owner, _)| *owner != id) else {
         return Ok(());
     };
-    let record: String = transaction.query_row(
-        "SELECT record FROM preparations WHERE id=?1",
-        [&owner],
-        |row| row.get(0),
-    )?;
-    let current: Preparation = serde_json::from_str(&record)?;
-    if matches!(current.state, PreparationState::Failed { .. }) {
+    if matches!(current.state, State::Failed { .. }) {
         return Ok(());
     }
     Err(Error::conflict(
@@ -1014,7 +916,7 @@ mod tests {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path().join("owned");
         host::private_directory(&root)?;
-        host::private_directory(&root.join("artifacts"))?;
+        host::private_directory(&root.artifacts())?;
         let assets = root.join("bundle");
         host::private_directory(&assets)?;
         let mut artifacts = serde_json::Map::new();
@@ -1032,15 +934,15 @@ mod tests {
         )?;
         let archive = ContentDigest::read(&b"opaque archive"[..])?;
         fs::write(
-            root.join("artifacts").join(archive.hex()),
+            root.artifact(&archive),
             b"opaque archive",
         )?;
-        let paths = || crate::testing::driver_paths();
-        let mut store = Images::open(
+        let drivers = crate::testing::drivers;
+        let mut store = Controller::open(
             root.clone(),
             Some(&path),
             RuntimeMode::DiagnosticUnjailed,
-            paths(),
+            drivers(),
             BuilderConcurrency::default(),
         )?;
         let request = ImportRequest {
@@ -1060,18 +962,18 @@ mod tests {
         assert_eq!(first.attempt, alias.attempt);
         assert_eq!(store.list()?.len(), 2);
         drop(store);
-        let mut reopened = Images::open(
+        let mut reopened = Controller::open(
             root,
             Some(&path),
             RuntimeMode::DiagnosticUnjailed,
-            paths(),
+            drivers(),
             BuilderConcurrency::default(),
         )?;
         let retry = reopened.import(request.clone())?;
         assert_eq!(retry.id, first.id);
         assert_eq!(retry.attempt, first.attempt);
         let mut completed = retry.clone();
-        completed.state = PreparationState::Ready {
+        completed.state = State::Ready {
             image: Box::new(PreparedRecord {
                 id: ContentDigest::of(b"prepared"),
                 manifest: ContentDigest::read(b"manifest".as_slice())?,
@@ -1095,7 +997,7 @@ mod tests {
         let historical = reopened.import(request.clone())?;
         assert_eq!(historical.id, first.id);
         assert_eq!(historical.availability, Availability::Evicted);
-        assert!(matches!(historical.state, PreparationState::Ready { .. }));
+        assert!(matches!(historical.state, State::Ready { .. }));
         let replacement = reopened.import(ImportRequest {
             request_id: RequestId::new(),
             ..request.clone()

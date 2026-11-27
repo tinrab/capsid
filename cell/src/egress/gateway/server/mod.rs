@@ -4,12 +4,10 @@ use std::{
     collections::BTreeMap,
     convert::Infallible,
     future, io, mem,
-    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    task::{Context, Poll},
     time::Duration,
 };
 
@@ -27,7 +25,7 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 pub use public::serve_public;
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt as _},
     net::{TcpListener, TcpStream, UnixListener},
     sync::watch,
     task::JoinSet,
@@ -44,7 +42,7 @@ use crate::{
     },
     error::{Error, Result, retained_category},
     host::{self, lock},
-    net::Attachment,
+    net::{self, Activity, Attachment, Tracked},
     secrets::Value,
 };
 
@@ -89,6 +87,14 @@ impl Listeners {
             accepted = self.tcp.accept() => Ok(Box::new(accepted?.0)),
             accepted = unix => Ok(Box::new(accepted?)),
         }
+    }
+}
+
+impl net::Accept for Listeners {
+    type Stream = Attachment;
+
+    async fn accept(&mut self) -> io::Result<Attachment> {
+        Listeners::accept(self).await
     }
 }
 
@@ -365,7 +371,7 @@ struct Owner<A> {
     drivers: Mutex<JoinSet<()>>,
     tunnel: Mutex<Option<Tunnel<A>>>,
     bound: watch::Sender<Option<Bound>>,
-    activity: watch::Sender<Instant>,
+    activity: Activity,
     complete: Arc<AtomicBool>,
 }
 
@@ -658,7 +664,8 @@ async fn connection<A: Authority, S: AsyncRead + AsyncWrite + Unpin + Send + 'st
     pending: Arc<Mutex<Vec<Pending>>>,
 ) -> Result<()> {
     let (bound, bound_rx) = watch::channel(None);
-    let (activity, activity_rx) = watch::channel(Instant::now());
+    let activity = Activity::new();
+    let activity_rx = activity.subscribe();
     let owner = Arc::new(Owner {
         authority,
         upstreams,
@@ -683,10 +690,7 @@ async fn connection<A: Authority, S: AsyncRead + AsyncWrite + Unpin + Send + 'st
     let serving = async {
         server()
             .serve_connection(
-                TokioIo::new(Observed {
-                    inner: stream,
-                    activity,
-                }),
+                TokioIo::new(Tracked::new(stream, activity)),
                 service,
             )
             .with_upgrades()
@@ -747,50 +751,6 @@ async fn relay<S: AsyncRead + AsyncWrite + Unpin, T: AsyncRead + AsyncWrite + Un
             result?;
             host::with_deadline(TUNNEL_DRAIN, "tunnel drain", &mut outbound).await?
         }
-    }
-}
-
-struct Observed<S> {
-    inner: S,
-    activity: watch::Sender<Instant>,
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for Observed<S> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bytes: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        let before = bytes.filled().len();
-        let result = Pin::new(&mut this.inner).poll_read(cx, bytes);
-        if bytes.filled().len() > before {
-            this.activity.send_replace(Instant::now());
-        }
-        result
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for Observed<S> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let this = self.get_mut();
-        let result = Pin::new(&mut this.inner).poll_write(cx, bytes);
-        if matches!(result, Poll::Ready(Ok(length)) if length > 0) {
-            this.activity.send_replace(Instant::now());
-        }
-        result
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
     }
 }
 

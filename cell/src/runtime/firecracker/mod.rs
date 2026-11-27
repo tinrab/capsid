@@ -9,7 +9,7 @@ use std::{
 };
 
 pub(crate) use api::{VmState, create_snapshot, load_snapshot, set_state, state};
-use cell_model::RuntimeMode;
+use cell_model::{AttemptId, RuntimeMode};
 use cell_protocol::boot::{Network, Platform};
 pub(crate) use config::{Drive, VmConfig};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::{Error, Result},
     host::{self, StateLayout, systemd},
-    runtime::{self, BootFiles, DiskSource, LaunchSpec},
+    runtime::{self, BootFiles, LaunchSpec},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,44 +143,62 @@ fn vm_config(launch: &LaunchSpec<'_>, files: &BootFiles, root: &Path) -> Result<
     Ok(vm)
 }
 
-pub(crate) fn command(
-    state: &Path,
-    launch: &LaunchSpec<'_>,
-    firecracker: &Firecracker,
-    root: &Path,
-) -> Command {
-    match launch.mode {
-        RuntimeMode::DiagnosticUnjailed => {
-            let mut command = Command::new(&firecracker.firecracker);
-            command.args(["--api-sock"]).arg(root.join("api.sock"));
-            if launch.disk != DiskSource::Checkpoint {
-                command.arg("--config-file").arg(root.join("config.json"));
-            }
+// The VMM files a command names: jailed VMMs see them at the chroot root.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct VmmFiles {
+    pub api_socket: bool,
 
-            command.current_dir(root);
-            command
-        }
-        RuntimeMode::Jailed => {
-            let mut command = Command::new(&firecracker.jailer);
-            command
-                .arg("--id")
-                .arg(launch.attempt.to_string())
-                .arg("--exec-file")
-                .arg(&firecracker.firecracker)
-                .arg("--uid")
-                .arg(host::NOBODY.to_string())
-                .arg("--gid")
-                .arg(host::NOBODY.to_string())
-                .args(["--cgroup-version", "2", "--parent-cgroup"])
-                .arg(systemd::slice_cgroup(launch.attempt))
-                .arg("--chroot-base-dir")
-                .arg(state.join("jails"))
-                .args(["--", "--api-sock", "/api.sock"]);
-            if launch.disk != DiskSource::Checkpoint {
-                command.args(["--config-file", "/config.json"]);
+    pub config_file: bool,
+}
+
+impl Firecracker {
+    pub(crate) fn command(
+        &self,
+        state: &Path,
+        mode: RuntimeMode,
+        attempt: AttemptId,
+        root: &Path,
+        files: VmmFiles,
+    ) -> Command {
+        let file = |name: &str| match mode {
+            RuntimeMode::Jailed => PathBuf::from("/").join(name),
+            RuntimeMode::DiagnosticUnjailed => root.join(name),
+        };
+        let mut command = match mode {
+            RuntimeMode::DiagnosticUnjailed => Command::new(&self.firecracker),
+            RuntimeMode::Jailed => {
+                let mut command = Command::new(&self.jailer);
+                command
+                    .arg("--id")
+                    .arg(attempt.to_string())
+                    .arg("--exec-file")
+                    .arg(&self.firecracker)
+                    .arg("--uid")
+                    .arg(host::NOBODY.to_string())
+                    .arg("--gid")
+                    .arg(host::NOBODY.to_string())
+                    .args(["--cgroup-version", "2", "--parent-cgroup"])
+                    .arg(systemd::slice_cgroup(attempt))
+                    .arg("--chroot-base-dir")
+                    .arg(state.join("jails"))
+                    .arg("--");
+                command
             }
-            command
+        };
+        if files.api_socket {
+            command.arg("--api-sock").arg(file("api.sock"));
+        } else {
+            command.arg("--no-api");
         }
+
+        if files.config_file {
+            command.arg("--config-file").arg(file("config.json"));
+        }
+
+        if mode == RuntimeMode::DiagnosticUnjailed {
+            command.current_dir(root);
+        }
+        command
     }
 }
 

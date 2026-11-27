@@ -11,22 +11,64 @@ use cell_protocol::{
     image::{FailureCategory, ImageFailure},
 };
 use cell_registry::{Credentials, RegistryClient, RegistryOptions};
-use rusqlite::{Connection, params};
 
 use super::{
     ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED, PullOperation,
-    PullRequest, PullState, Selection, acquire::acquire, get, pending_jobs, registry_login,
+    PullRequest, State, Selection, acquire::acquire, get, registry_login,
 };
 use crate::{
     controller::Context,
+    diagnostic,
     error::{self, Error, Result},
     fault,
-    preparation::{Availability, Images, ImportRequest, PreparationState},
+    preparation::{self, Availability, ImportRequest},
     secrets::HostKey,
     storage::{ArtifactCache, CacheLock, ObjectSpec, Writer},
-    store::{self, Database},
-    worker::admission::Reservations,
+    store::{ControllerStore, PullJournal},
+    worker::{Worker, admission::Reservations},
 };
+
+pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+    let instances = context.store.list_instances();
+    if let Err(error) = &instances {
+        diagnostic::error!("registry admission: {}", error.report());
+    }
+
+    let Context {
+        store,
+        worker,
+        images,
+        pulls,
+        secret_key,
+        ..
+    } = context;
+    let launch = Launch {
+        store,
+        worker,
+        instances: instances.as_deref().ok(),
+        key: *secret_key,
+    };
+    pulls.poll(images, launch)
+}
+
+// What launching an acquisition needs from the controller context besides the image catalog.
+struct Launch<'a> {
+    store: &'a mut ControllerStore,
+    worker: &'a mut Worker,
+    instances: Option<&'a [Instance]>,
+    key: Option<&'a HostKey>,
+}
+
+impl Launch<'_> {
+    fn reborrow(&mut self) -> Launch<'_> {
+        Launch {
+            store: &mut *self.store,
+            worker: &mut *self.worker,
+            instances: self.instances,
+            key: self.key,
+        }
+    }
+}
 
 pub(crate) enum Event {
     Resolved(Selection, SyncSender<()>),
@@ -43,17 +85,16 @@ struct Work {
 
 pub(crate) struct Controller {
     root: PathBuf,
-    connection: Connection,
+    journal: PullJournal,
     client: RegistryClient,
     work: HashMap<RequestId, Work>,
 }
 
 impl Controller {
     pub fn open(root: &Path, options: RegistryOptions) -> Result<Self> {
-        let connection = store::open(&root.join("pulls.db"), Database::Pulls)?;
         Ok(Self {
             root: root.to_owned(),
-            connection,
+            journal: PullJournal::open(root)?,
             client: RegistryClient::create(options)?,
             work: HashMap::new(),
         })
@@ -85,21 +126,14 @@ impl Controller {
     }
 
     pub fn get(&self, id: RequestId) -> Result<PullOperation> {
-        get(&self.connection, id)
+        get(&self.journal, id)
     }
 
     fn save(&self, operation: &PullOperation) -> Result<()> {
-        self.connection.execute(
-            "UPDATE pulls SET record=?1 WHERE request=?2",
-            params![
-                serde_json::to_string(operation)?,
-                operation.request.request_id.to_string()
-            ],
-        )?;
-        Ok(())
+        Ok(self.journal.put(operation.request.request_id, operation)?)
     }
 
-    pub fn start(&mut self, request: PullRequest, images: &Images) -> Result<PullOperation> {
+    pub fn start(&mut self, request: PullRequest, images: &preparation::Controller) -> Result<PullOperation> {
         match self.get(request.request_id) {
             Ok(old) if old.request == request => return Ok(old),
             Ok(_) => {
@@ -112,7 +146,9 @@ impl Controller {
         }
 
         images.require_assets()?;
-        if pending_jobs(&self.connection)?
+        if self
+            .journal
+            .pending::<PullOperation>()?
             .iter()
             .filter(|job| job.pending())
             .count()
@@ -124,40 +160,25 @@ impl Controller {
         let _guard = ArtifactCache::open(&self.root).try_lock()?;
         let operation = PullOperation {
             request,
-            state: PullState::Queued { reason: None },
+            state: State::Queued { reason: None },
             selection: None,
             archive: None,
             preparation: None,
         };
-        let tx = self.connection.transaction()?;
-        tx.execute(
-            "INSERT INTO pulls(request,record) VALUES(?1,?2)",
-            params![
-                operation.request.request_id.to_string(),
-                serde_json::to_string(&operation)?
-            ],
+        self.journal.insert(
+            operation.request.request_id,
+            &operation.request.reference.to_string(),
+            &operation,
         )?;
-        // Acceptance order fences mutable-name publication, including across crashes.
-        tx.execute(
-            "INSERT INTO registry_names(name,request) VALUES(?1,?2) ON CONFLICT(name)
-            DO UPDATE SET request=excluded.request",
-            params![
-                operation.request.reference.to_string(),
-                operation.request.request_id.to_string()
-            ],
-        )?;
-        tx.commit()?;
         Ok(operation)
     }
 
-    pub fn poll(
+    fn poll(
         &mut self,
-        context: &mut Context<'_>,
-        images: &mut Images,
-        instances: Option<&[Instance]>,
-        key: Option<&HostKey>,
+        images: &mut preparation::Controller,
+        mut launch: Launch<'_>,
     ) -> Result<()> {
-        for job in pending_jobs(&self.connection)? {
+        for job in self.journal.pending::<PullOperation>()? {
             if !job.pending() {
                 continue;
             }
@@ -170,7 +191,7 @@ impl Controller {
             } else if let Some(archive) = job.archive.clone() {
                 self.import(images, job, &archive)?;
             } else if self.work.len() < MAX_ACQUISITIONS {
-                self.launch(context, job, instances, key)?;
+                self.launch(launch.reborrow(), job)?;
             }
         }
         Ok(())
@@ -185,7 +206,7 @@ impl Controller {
     }
 
     fn fail(&self, mut job: PullOperation, failure: ImageFailure) -> Result<()> {
-        job.state = PullState::Failed {
+        job.state = State::Failed {
             reason: failure.reason,
             category: failure.category,
         };
@@ -194,13 +215,13 @@ impl Controller {
 
     fn observe_preparation(
         &self,
-        images: &mut Images,
+        images: &mut preparation::Controller,
         mut job: PullOperation,
         preparation: PreparationId,
     ) -> Result<()> {
         let prepared = images.get(preparation)?;
         match prepared.state {
-            PreparationState::Ready { image, .. } => {
+            preparation::State::Ready { image, .. } => {
                 let Some(_guard) = self.try_lock_cache()? else {
                     return Ok(());
                 };
@@ -225,13 +246,13 @@ impl Controller {
                 }
 
                 self.publish(images, &job, preparation)?;
-                job.state = PullState::Ready;
+                job.state = State::Ready;
                 Ok(self.save(&job)?)
             }
-            PreparationState::Failed { reason, category } => {
+            preparation::State::Failed { reason, category } => {
                 self.fail(job, ImageFailure { category, reason })
             }
-            PreparationState::Unknown { reason } => self.fail(
+            preparation::State::Unknown { reason } => self.fail(
                 job,
                 ImageFailure {
                     category: FailureCategory::UnknownOutcome,
@@ -244,20 +265,13 @@ impl Controller {
 
     fn publish(
         &self,
-        images: &mut Images,
+        images: &mut preparation::Controller,
         job: &PullOperation,
         preparation: PreparationId,
     ) -> Result<()> {
         let reference = &job.request.reference;
-        let owner: String = self
-            .connection
-            .query_row(
-                "SELECT request FROM registry_names WHERE name=?1",
-                [reference.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(store::StoreError::from)?;
-        if owner == job.request.request_id.to_string() {
+        let owner = self.journal.name_owner(&reference.to_string())?;
+        if owner == Some(job.request.request_id) {
             images.publish_registry_name(
                 &reference.to_string(),
                 job.request.runtime,
@@ -300,7 +314,7 @@ impl Controller {
         }
     }
 
-    fn receive(&mut self, images: &mut Images, mut job: PullOperation) -> Result<()> {
+    fn receive(&mut self, images: &mut preparation::Controller, mut job: PullOperation) -> Result<()> {
         let id = job.request.request_id;
         let Some(event) = self.next_event(id) else {
             return Ok(());
@@ -314,7 +328,7 @@ impl Controller {
         match event {
             Event::Resolved(selection, accepted) => {
                 job.selection = Some(selection);
-                job.state = PullState::Transferring;
+                job.state = State::Transferring;
                 self.save(&job)?;
                 let _ = accepted.send(());
                 Ok(())
@@ -340,7 +354,7 @@ impl Controller {
                 match images.import_registry(import_request(&job, &archive)) {
                     Ok(prepared) => {
                         job.preparation = Some(prepared.id);
-                        job.state = PullState::Preparing;
+                        job.state = State::Preparing;
                         self.save(&job)?;
                     }
                     Err(error) => {
@@ -362,7 +376,7 @@ impl Controller {
     // A lost handoff retries the same immutable import request.
     fn import(
         &self,
-        images: &mut Images,
+        images: &mut preparation::Controller,
         mut job: PullOperation,
         archive: &ObjectSpec,
     ) -> Result<()> {
@@ -371,26 +385,26 @@ impl Controller {
         };
         let prepared = images.import_registry(import_request(&job, archive))?;
         job.preparation = Some(prepared.id);
-        job.state = PullState::Preparing;
+        job.state = State::Preparing;
         self.save(&job)
     }
 
-    fn launch(
-        &mut self,
-        context: &mut Context<'_>,
-        mut job: PullOperation,
-        instances: Option<&[Instance]>,
-        key: Option<&HostKey>,
-    ) -> Result<()> {
-        context.worker.reserve_acquisitions(self.reservations());
+    fn launch(&mut self, launch: Launch<'_>, mut job: PullOperation) -> Result<()> {
+        let Launch {
+            store,
+            worker,
+            instances,
+            key,
+        } = launch;
+        worker.admission_mut().acquisitions = self.reservations();
         let waiting = match instances {
-            Some(all) => context.worker.acquisition_wait(all)?,
+            Some(all) => worker.acquisition_wait(all)?,
             None => Some(PendingReason::ReservationsUnavailable),
         };
         if let Some(reason) = waiting {
-            if !matches!(&job.state, PullState::Queued { reason: Some(current) } if *current == reason)
+            if !matches!(&job.state, State::Queued { reason: Some(current) } if *current == reason)
             {
-                job.state = PullState::Queued {
+                job.state = State::Queued {
                     reason: Some(reason),
                 };
                 self.save(&job)?;
@@ -399,12 +413,12 @@ impl Controller {
         }
 
         job.state = if job.selection.is_some() {
-            PullState::Transferring
+            State::Transferring
         } else {
-            PullState::Resolving
+            State::Resolving
         };
         self.save(&job)?;
-        let credentials = registry_login(context.store, key, &job.request.reference)?;
+        let credentials = registry_login(store, key, &job.request.reference)?;
         let id = job.request.request_id;
         let (sender, events) = mpsc::sync_channel(MAX_PENDING_EVENTS);
         let (cancel, cancelled) = tokio::sync::oneshot::channel();

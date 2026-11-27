@@ -1,15 +1,14 @@
 use std::{
-    fs, io,
+    fs,
     time::{Duration, Instant},
 };
 
 use cell_model::{
     AttemptId, Category, DesiredState, Instance, ObservedState, PendingReason, Runtime,
-    StartupStage,
+    RuntimeMode, StartupStage,
     time::UnixMillis,
 };
 use cell_protocol::ErrorReport;
-use cell_model::RuntimeMode;
 
 use super::Worker;
 use crate::{
@@ -18,10 +17,10 @@ use crate::{
     disk::{self, Disk, DiskLease},
     egress::grants::Scope,
     error::{Error, Result, find, retained_category},
-    fault, host,
-    host::{AttemptDir, StateLayout, systemd},
+    fault,
+    host::{self, AttemptDir, IgnoreNotFound, StateLayout, systemd},
     logs::{LogStream, RetainedLog},
-    netns,
+    netns, reason,
     supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
     versions,
     worker::{CleanupState, IntentStore, WorkerRecord},
@@ -72,9 +71,10 @@ impl Worker {
     }
 
     fn collect_containers(&mut self, instances: &[Instance]) -> Result<()> {
-        let Some(engine) = &self.docker else {
+        let Some(docker) = &self.drivers.docker else {
             return Ok(());
         };
+        let engine = &docker.engine;
         if self
             .containers_collected
             .is_some_and(|collected| collected.elapsed() < CONTAINER_COLLECTION)
@@ -158,20 +158,19 @@ impl Worker {
         instance: &Instance,
         directory: &AttemptDir,
     ) -> Result<Option<Snapshot>> {
-        let snapshot = match host::read_json::<Snapshot>(&directory.status()) {
-            Ok(value)
+        let snapshot = match host::read_json_optional::<Snapshot>(&directory.status())? {
+            Some(value)
                 if value.attempt == instance.attempt
                     && value.schema_version == versions::STATE_RECORD =>
             {
                 Some(value)
             }
-            Ok(_) => {
+            Some(_) => {
                 return Err(Error::internal(
                     "supervisor snapshot identity does not match",
                 ));
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
+            None => None,
         };
         Ok(
             if let Some(observed) = &snapshot
@@ -258,7 +257,7 @@ impl Worker {
 
         fault::point(&self.root, "worker_deleted_attempt", instance.attempt)?;
         if instance.spec.runtime == Runtime::Docker {
-            self.engine()?.remove(instance.id)?;
+            self.drivers.engine()?.remove(instance.id)?;
         }
 
         let private = self.root.join("instances").join(instance.id.to_string());
@@ -467,10 +466,9 @@ impl Worker {
         }
 
         if instance.worker.is_some() {
-            match fs::symlink_metadata(crate::image::manifest_path(&self.root, &instance.spec.image)) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(error.into()),
-                Ok(_) => {}
+            let manifest = self.root.image(&instance.spec.image).manifest();
+            if fs::symlink_metadata(&manifest).ignore_not_found()?.is_none() {
+                return Ok(());
             }
         }
 
@@ -525,7 +523,7 @@ impl Worker {
             ObservedState::Failed {
                 code: retained_category(error),
                 stage: StartupStage::Admission,
-                reason: error.report().to_string(),
+                reason: reason::of(&error),
             },
         )?;
         Ok(())
@@ -558,13 +556,13 @@ impl Worker {
         // No launch is replayed after an uncertain external process-creation response.
         let observed = if directory.launch_intent().exists() {
             ObservedState::Unknown {
-                reason: format!("launch did not complete: {}", error.report()),
+                reason: reason::truncate(&format!("launch did not complete: {}", error.report())),
             }
         } else {
             ObservedState::Failed {
                 code: retained_category(error),
                 stage: StartupStage::Preparation,
-                reason: error.report().to_string(),
+                reason: reason::of(&error),
             }
         };
         store.observe(instance.id, instance.attempt, observed)?;
@@ -607,10 +605,10 @@ impl Worker {
         }
 
         if let ProcessState::Running { process } = &snapshot.runtime {
-            let membership = match fs::read_to_string(format!("/proc/{}/cgroup", process.pid)) {
-                Ok(value) => value,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-                Err(error) => return Err(error.into()),
+            let Some(membership) =
+                fs::read_to_string(format!("/proc/{}/cgroup", process.pid)).ignore_not_found()?
+            else {
+                return Ok(false);
             };
             if !host::process_is_live(process)?
                 || !membership.lines().any(|line| {
@@ -698,17 +696,18 @@ impl Worker {
 
         netns::cleanup(&self.root.attempt(instance.attempt), instance.attempt)?;
         let config_path = self.root.attempt(instance.attempt).supervisor();
-        match host::read_json::<SupervisorConfig>(&config_path) {
-            Ok(config) if config.instance == instance.id && config.attempt == instance.attempt => {
+        match host::read_json_optional::<SupervisorConfig>(&config_path)? {
+            Some(config)
+                if config.instance == instance.id && config.attempt == instance.attempt =>
+            {
                 restore::release_inputs(&self.root, &config)?;
             }
-            Ok(_) => {
+            Some(_) => {
                 return Err(Error::internal(
                     "checkpoint cleanup changed its attempt owner",
                 ));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+            None => {}
         }
 
         let mut record = self
@@ -745,7 +744,7 @@ impl Worker {
                 && !host::process_is_live(&snapshot.supervisor)?
                 && matches!(snapshot.runtime, ProcessState::Running { .. })
             {
-                self.engine()?.kill(instance.id)?;
+                self.drivers.engine()?.kill(instance.id)?;
             }
             return Ok(());
         }

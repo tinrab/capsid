@@ -14,11 +14,10 @@ use crate::{
     error::{Error, Result},
     image::ARCHITECTURE,
     versions,
+    worker::admission::EGRESS_AUTHORITY_MEMORY_MIB,
 };
 
 pub(crate) const OPERATING_SYSTEM: &str = "linux";
-
-pub(crate) const EGRESS_AUTHORITY_MEMORY_MIB: u64 = 64;
 
 const MIN_SCHEDULING_OVERHEAD_MIB: u64 = 128;
 

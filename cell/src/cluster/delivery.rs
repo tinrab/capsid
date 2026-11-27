@@ -8,7 +8,7 @@ use std::{
 use cell_model::{AttemptId, DesiredState, InstanceId, TransferId, time::UnixMillis};
 use cell_protocol::{ContentDigest, ErrorReport};
 use tokio::task::JoinSet;
-use cell_model::cluster::WorkerSession;
+use cell_model::cluster::{Role, WorkerSession};
 use cell_model::private_network::Network;
 
 use super::{
@@ -193,7 +193,7 @@ async fn poll(
             application
         },
     };
-    let member = load_membership(root)?;
+    let member = load_membership(root, Role::Worker)?;
     let reply: Polled = transport::request(
         &member.cluster,
         Some(member.credentials()),
@@ -249,7 +249,7 @@ async fn poll(
 }
 
 fn prepared(root: &Path, image: &ContentDigest) -> bool {
-    crate::image::manifest_path(root, image).is_file()
+    root.image(image).manifest().is_file()
 }
 
 fn missing_application_image(root: &Path, journal: &WorkerJournal) -> Result<Option<InstanceId>> {
@@ -317,7 +317,7 @@ async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<(
         )
     })?;
     for object in &objects {
-        let existing = root.join("artifacts").join(object.digest.hex());
+        let existing = root.artifact(&object.digest);
         let cached = tokio::task::block_in_place(|| -> Result<bool> {
             Ok(existing.is_file()
                 && existing.metadata()?.len() == object.bytes
@@ -331,7 +331,7 @@ async fn install(root: &Path, session: WorkerSession, image: &Image) -> Result<(
             tokio::task::block_in_place(|| tempfile::NamedTempFile::new_in(writer.staging()?))?;
         let mut offset = 0;
         while offset < object.bytes {
-            let member = load_membership(root)?;
+            let member = load_membership(root, Role::Worker)?;
             let request = Asset {
                 management: image.management,
                 session,
@@ -407,12 +407,12 @@ mod tests {
         let root = tempfile::tempdir()?;
         let image = tokio::task::block_in_place(|| -> Result<Image> {
             ArtifactCache::configure(root.path(), None)?;
-            std::fs::create_dir_all(root.path().join("artifacts"))?;
-            std::fs::create_dir_all(root.path().join("images"))?;
+            std::fs::create_dir_all(root.path().artifacts())?;
+            std::fs::create_dir_all(root.path().images())?;
             let temporary = tempfile::NamedTempFile::new_in(root.path())?;
             temporary.as_file().set_len(16 * 1024 * 1024)?;
             let digest = crate::image::file_digest(temporary.path())?;
-            let artifact = root.path().join("artifacts").join(digest.hex());
+            let artifact = root.path().artifact(&digest);
             std::fs::rename(temporary.path(), &artifact)?;
             let manifest = crate::image::test_manifest(
                 digest.hex(),
@@ -421,10 +421,10 @@ mod tests {
                 "/bin/true",
             );
             let id = ContentDigest::of(&manifest);
-            let directory = crate::image::directory(root.path(), &id);
+            let directory = root.path().image(&id);
             std::fs::create_dir(&directory)?;
             std::fs::hard_link(artifact, directory.join(digest.hex()))?;
-            std::fs::write(directory.join("prepared.json"), &manifest)?;
+            std::fs::write(directory.manifest(), &manifest)?;
             Ok(Image {
                 management: None,
                 instance: InstanceId::new(),

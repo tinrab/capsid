@@ -6,7 +6,7 @@ use cell_model::{
 use rusqlite::{Connection, params};
 
 use super::{
-    ControllerStore, Receipt, RequestKind, Resource, Selector, StoreError, budget, find_instance,
+    ControllerStore, Receipt, RequestKind, Resource, Target, StoreError, budget, find_instance,
     find_pool,
     members::{member, members, save_member},
     receipts, records,
@@ -28,19 +28,16 @@ pub(crate) fn list(connection: &Connection, pool: PoolId) -> Result<Vec<Claim>, 
     )
 }
 
-fn get_claim(connection: &Connection, target: &str) -> Result<Option<Claim>, StoreError> {
-    let Ok(id) = target.parse::<RequestId>() else {
-        return Ok(None);
+fn find_claim(connection: &Connection, target: Target<RequestId>) -> Result<Claim, StoreError> {
+    let claim = match &target {
+        Target::Id(id) => records::get(
+            connection,
+            "SELECT record FROM pool_claims WHERE request = ?1 OR id = ?1",
+            [id],
+        )?,
+        Target::Name(_) => None,
     };
-    records::get(
-        connection,
-        "SELECT record FROM pool_claims WHERE request = ?1 OR id = ?1",
-        [id],
-    )
-}
-
-fn find_claim(connection: &Connection, target: &str) -> Result<Claim, StoreError> {
-    get_claim(connection, target)?.ok_or_else(|| StoreError::not_found(Resource::Pool, target))
+    claim.ok_or_else(|| StoreError::not_found(Resource::Pool, target.to_string()))
 }
 
 fn save_claim(connection: &Connection, claim: &Claim) -> Result<(), StoreError> {
@@ -67,17 +64,17 @@ pub(crate) fn access(
         return Ok(());
     };
     let PoolAccess::Lease(now) = access else {
-        return Err(StoreError::Conflict(
-            "pool owns instance lifecycle; release its lease or remove the pool".into(),
+        return Err(StoreError::conflict(
+            "pool owns instance lifecycle; release its lease or remove the pool",
         ));
     };
 
     let MemberState::Assigned { claim: request } = owned.state else {
-        return Err(StoreError::Conflict(
-            "pool member has no active caller lease".into(),
+        return Err(StoreError::conflict(
+            "pool member has no active caller lease",
         ));
     };
-    let selected = find_claim(connection, &request.to_string())?;
+    let selected = find_claim(connection, request.into())?;
     if let ClaimState::Active { selection } = selected.state {
         let current = find_instance(connection, instance)?;
         if selection.instance == instance
@@ -86,13 +83,13 @@ pub(crate) fn access(
             && matches!(current.observed, ObservedState::Running { .. })
         {
             if now.boot_id != selection.deadline.boot_id || selection.deadline.reached_by(now) {
-                return Err(StoreError::Conflict("pool lease has expired".into()));
+                return Err(StoreError::conflict("pool lease has expired"));
             }
             return Ok(());
         }
     }
-    Err(StoreError::Conflict(
-        "pool member lease is not active for this attempt".into(),
+    Err(StoreError::conflict(
+        "pool member lease is not active for this attempt",
     ))
 }
 
@@ -167,15 +164,18 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn find_pool_claim(&self, target: impl Selector) -> Result<Claim, StoreError> {
-        find_claim(&self.connection, &target.selector())
+    pub(crate) fn find_pool_claim(
+        &self,
+        target: impl Into<Target<RequestId>>,
+    ) -> Result<Claim, StoreError> {
+        find_claim(&self.connection, target.into())
     }
 
     pub(crate) fn list_pool_claims(&self, pool: PoolId) -> Result<Vec<Claim>, StoreError> {
         list(&self.connection, pool)
     }
 
-    pub fn claim_pool(
+    pub(crate) fn claim_pool(
         &mut self,
         target: &str,
         request: ClaimRequest,
@@ -188,8 +188,8 @@ impl ControllerStore {
             if old.request != request
                 || (target != owner.spec.name && target != owner.id.to_string())
             {
-                return Err(StoreError::Conflict(
-                    "claim request ID already has different input or owner".into(),
+                return Err(StoreError::conflict(
+                    "claim request ID already has different input or owner",
                 ));
             }
             return Ok(old);
@@ -197,8 +197,8 @@ impl ControllerStore {
 
         budget(&tx)?;
         if receipts::get::<Receipt>(&tx, RequestKind::Pool, request.request_id)?.is_some() {
-            return Err(StoreError::Conflict(
-                "request ID belongs to another pool action".into(),
+            return Err(StoreError::conflict(
+                "request ID belongs to another pool action",
             ));
         }
 
@@ -214,8 +214,8 @@ impl ControllerStore {
         }
 
         if record.state != State::Active {
-            return Err(StoreError::Conflict(
-                "pool is paused or being removed".into(),
+            return Err(StoreError::conflict(
+                "pool is paused or being removed",
             ));
         }
 
@@ -230,7 +230,7 @@ impl ControllerStore {
         };
         if !assign(&tx, &mut value, now, wall)? {
             if value.request.wait_ms == 0 {
-                return Err(StoreError::Busy("pool has no ready member"));
+                return Err(StoreError::busy("pool has no ready member"));
             }
 
             records::ensure_capacity(
@@ -238,7 +238,7 @@ impl ControllerStore {
                 WAITING_CLAIMS,
                 [],
                 u64::from(pool::MAX_WAITERS),
-                StoreError::Busy("pool claim waiting queue is full"),
+                StoreError::busy("pool claim waiting queue is full"),
             )?;
         }
 
@@ -262,7 +262,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<Claim, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = find_claim(&tx, &request.to_string())?;
+        let mut value = find_claim(&tx, request.into())?;
         if let ClaimState::Waiting { ref deadline } = value.state {
             if deadline.boot_id != now.boot_id || deadline.reached_by(now) {
                 value.state = ClaimState::Ended {
@@ -282,21 +282,21 @@ impl ControllerStore {
 
     pub(crate) fn activate_pool_claim(&mut self, request: RequestId) -> Result<Claim, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = find_claim(&tx, &request.to_string())?;
+        let mut value = find_claim(&tx, request.into())?;
         if let ClaimState::Reserved { selection } = value.state.clone() {
             let owned = member(&tx, selection.member)?;
             if owned.state != (MemberState::Assigned { claim: request })
                 || find_pool(&tx, value.pool)?.state != State::Active
             {
-                return Err(StoreError::Conflict(
-                    "claim reservation is no longer active".into(),
+                return Err(StoreError::conflict(
+                    "claim reservation is no longer active",
                 ));
             }
 
             let current = find_instance(&tx, selection.instance)?;
             if current.attempt != selection.attempt || current.desired != DesiredState::Running {
-                return Err(StoreError::Conflict(
-                    "claim attempt changed during deadline handoff".into(),
+                return Err(StoreError::conflict(
+                    "claim attempt changed during deadline handoff",
                 ));
             }
 
@@ -326,8 +326,8 @@ impl ControllerStore {
         if let Some(expected) = expected
             && captured.is_none_or(|selection| selection.attempt != expected)
         {
-            return Err(StoreError::Conflict(
-                "lease release does not match its captured attempt".into(),
+            return Err(StoreError::conflict(
+                "lease release does not match its captured attempt",
             ));
         }
 
@@ -349,8 +349,8 @@ impl ControllerStore {
                         claim: value.request.request_id,
                     })
                 {
-                    return Err(StoreError::Conflict(
-                        "lease no longer owns selected member".into(),
+                    return Err(StoreError::conflict(
+                        "lease no longer owns selected member",
                     ));
                 }
 
@@ -371,7 +371,7 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
-        let mut value = find_claim(&tx, &request.to_string())?;
+        let mut value = find_claim(&tx, request.into())?;
         if let ClaimState::Retiring { selection, reason } = value.state.clone() {
             if member(&tx, selection.member)?.state != MemberState::Removed {
                 return Ok(());

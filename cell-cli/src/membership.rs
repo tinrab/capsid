@@ -1,19 +1,13 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use cell::{
-    cluster::{self, PendingRequest, RecoveryCertificate, proxy},
+    cluster::{self, PendingRequest, RecoveryCertificate},
     error::Result,
 };
+use cell_model::cluster::Role;
 use clap::Subcommand;
 
 use crate::{cli::StateDirArgs, output, peer};
-
-#[derive(Clone, Copy)]
-pub(crate) enum Member {
-    Worker,
-
-    Proxy,
-}
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -52,7 +46,7 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) async fn run(member: Member, command: Command) -> Result<ExitCode> {
+pub(crate) async fn run(role: Role, command: Command) -> Result<ExitCode> {
     let info = match command {
         Command::Join {
             state_dir,
@@ -63,21 +57,10 @@ pub(crate) async fn run(member: Member, command: Command) -> Result<ExitCode> {
                 Some(path) => Some(peer::profile(&path).await?),
                 None => None,
             };
-            match member {
-                Member::Worker => {
-                    cluster::join(&state_dir, &enrollment_file, config.as_ref()).await?
-                }
-                Member::Proxy => proxy::join(&state_dir, &enrollment_file, config.as_ref()).await?,
-            }
+            cluster::join(&state_dir, &enrollment_file, config.as_ref(), role).await?
         }
-        Command::Probe(args) => match member {
-            Member::Worker => cluster::probe(&args.state_dir).await?,
-            Member::Proxy => proxy::probe(&args.state_dir).await?,
-        },
-        Command::Renew(args) => match member {
-            Member::Worker => cluster::renew(&args.state_dir).await?,
-            Member::Proxy => proxy::renew(&args.state_dir).await?,
-        },
+        Command::Probe(args) => cluster::probe(&args.state_dir, role).await?,
+        Command::Renew(args) => cluster::renew(&args.state_dir, role).await?,
         Command::RecoveryRequest {
             state_dir,
             output,
@@ -89,10 +72,7 @@ pub(crate) async fn run(member: Member, command: Command) -> Result<ExitCode> {
             } else {
                 PendingRequest::Resume
             };
-            let request = match member {
-                Member::Worker => cluster::recovery_request(&state_dir, pending)?,
-                Member::Proxy => proxy::recovery_request(&state_dir, pending)?,
-            };
+            let request = cluster::recovery_request(&state_dir, pending, role)?;
             file.publish(&request)?;
             writeln!(
                 output::stdout(),
@@ -106,10 +86,7 @@ pub(crate) async fn run(member: Member, command: Command) -> Result<ExitCode> {
             certificate,
         } => {
             let certificate = RecoveryCertificate::read(&certificate)?;
-            match member {
-                Member::Worker => cluster::recover(&state_dir, certificate).await?,
-                Member::Proxy => proxy::recover(&state_dir, certificate).await?,
-            }
+            cluster::recover(&state_dir, certificate, role).await?
         }
     };
     output::print_json(&info)?;

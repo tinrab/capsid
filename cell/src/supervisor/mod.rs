@@ -4,7 +4,7 @@ mod startup;
 
 use std::{env, ffi::OsString, process};
 
-pub use boot::supervise_attempt;
+pub(crate) use boot::run as run_supervisor;
 use cell_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort,
     RuntimeMode, WorkloadId, checkpoint::RestoreSource, time::BootId,
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     egress::gateway,
     netns::NetworkOptions,
+    private_network,
     runtime::{self, DiskSource, LaunchSpec, Purpose, RuntimeConfig},
 };
 
@@ -41,7 +42,7 @@ pub struct SupervisorConfig {
     pub startup_workspaces: Vec<cell_protocol::workspace::RequiredMount>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_context: Option<crate::private_network::Context>,
+    pub private_context: Option<private_network::Context>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<WorkloadId>,

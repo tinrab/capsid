@@ -1,6 +1,19 @@
-use cell_model::{AttemptId, InstanceId, RevisionId};
+use std::{collections::BTreeMap, fs::OpenOptions, io, path::Path};
 
-use super::*;
+use cell_model::{
+    AttemptId, InstanceId, RevisionId, WorkloadId,
+    publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
+    time::BootTime,
+};
+
+use super::{
+    connection_sample, mirror, stopped,
+    wire::{ConnectionMetrics, Route, Snapshot},
+};
+use crate::{
+    host::{self, StateLayout},
+    versions,
+};
 
 fn target() -> PublicationTarget {
     PublicationTarget {
@@ -51,7 +64,7 @@ fn test_route_generations_reject_backwards_and_same_generation_target_changes() 
 }
 
 fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -> io::Result<()> {
-    let old = Route::read(&directory(root, id).join("route.json")).ok();
+    let old = Route::read(&root.publisher(id).route()).ok();
     if old.as_ref().is_some_and(|old| old.targets == targets) {
         return Ok(());
     }
@@ -67,16 +80,16 @@ fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -
 fn test_connection_samples_require_fresh_complete_current_route_accounting() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
-    host::private_directory(&directory(root.path(), id))?;
+    host::private_directory(&root.path().publisher(id))?;
     desired_route(root.path(), id, vec![target()])?;
-    let route = Route::read(&directory(root.path(), id).join("route.json"))?;
+    let route = Route::read(&root.path().publisher(id).route())?;
     let now = BootTime {
         boot_id: host::boot_id()?,
         ms: 1_000,
     };
     let mut snapshot = Snapshot {
         http: None,
-        metrics: Some(wire::ConnectionMetrics {
+        metrics: Some(ConnectionMetrics {
             version: versions::STATE_RECORD,
             collected_at: now.clone(),
         }),
@@ -90,7 +103,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
         connections: BTreeMap::new(),
         error: None,
     };
-    let path = directory(root.path(), id).join("status.json");
+    let path = root.path().publisher(id).status();
     host::atomic_json(&path, &snapshot)?;
     assert!(
         connection_sample(root.path(), id, &now, &now)?
@@ -101,7 +114,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     snapshot.metrics = None;
     host::atomic_json(&path, &snapshot)?;
     assert!(connection_sample(root.path(), id, &now, &now).is_err());
-    snapshot.metrics = Some(wire::ConnectionMetrics {
+    snapshot.metrics = Some(ConnectionMetrics {
         version: versions::STATE_RECORD,
         collected_at: now.clone(),
     });
@@ -115,8 +128,8 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
 fn test_unpublished_bootstrap_lock_prevents_premature_removal() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
-    host::private_directory(&directory(root.path(), id))?;
-    let path = directory(root.path(), id).join("serve.lock");
+    host::private_directory(&root.path().publisher(id))?;
+    let path = root.path().publisher(id).lock();
     let lock = OpenOptions::new()
         .read(true)
         .write(true)

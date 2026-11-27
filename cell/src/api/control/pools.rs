@@ -1,20 +1,15 @@
-use std::path::Path;
-
 use cell_model::{
     AttemptId, RequestId,
     pool::{
         ChangeRequest, Claim as PoolClaim, ClaimRequest, ClaimState, CreateRequest, End, Pool,
         State,
     },
-    time::UnixMillis,
 };
 
-use super::{Owners, Reply, Request};
 use crate::{
+    controller::{Context, Reply, Request},
     error::{Error, Result},
-    host,
     pool::{Inspection, controller},
-    store::ControllerStore,
     template::files,
 };
 
@@ -29,13 +24,13 @@ impl Request for Create {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
-        let Owners {
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let Context {
             root,
             worker,
             store,
             ..
-        } = owners;
+        } = context;
         let request = self.request;
         if let Some(record) = store.replay_create_pool(&request)? {
             return Ok(store.inspect_pool(record.id)?);
@@ -56,8 +51,8 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<Pool>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Pool>> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<Vec<Pool>> {
+        Ok(context
             .store
             .list_pools()?
             .into_iter()
@@ -73,8 +68,8 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Inspection;
 
-    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
-        Ok(owners.store.inspect_pool(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        Ok(context.store.inspect_pool(&self.target)?)
     }
 }
 
@@ -91,8 +86,8 @@ impl Request for Change {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Pool> {
-        Ok(owners.store.put_pool(&self.target, self.request)?)
+    fn run(self, context: Context<'_>) -> Result<Pool> {
+        Ok(context.store.put_pool(&self.target, self.request)?)
     }
 }
 
@@ -109,37 +104,31 @@ impl Request for Claim {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<PoolClaim> {
-        self.commit(root, store)
+    fn run(self, mut context: Context<'_>) -> Result<PoolClaim> {
+        self.commit(&mut context)
     }
 
     // A waiting or reserved claim answers once the pool controller settles it.
-    fn respond(self, owners: Owners<'_>, reply: Reply<PoolClaim>) {
-        let Owners {
-            root,
-            store,
-            pool_claims,
-            ..
-        } = owners;
+    fn respond(self, mut context: Context<'_>, reply: Reply<PoolClaim>) {
         if reply.is_closed() {
             // No claim was accepted before this connection disappeared.
             return;
         }
 
-        if pool_claims.full() {
+        if context.pool_claims.full() {
             let _ = reply.send(Err(Error::busy("pool reply queue is full")));
             return;
         }
 
         let request = self.request.request_id;
-        match self.commit(root, store) {
+        match self.commit(&mut context) {
             Ok(claim)
                 if matches!(
                     claim.state,
                     ClaimState::Waiting { .. } | ClaimState::Reserved { .. }
                 ) =>
             {
-                pool_claims.hold(request, reply);
+                context.pool_claims.hold(request, reply);
             }
             // Accepted mutations and committed claims remain replayable.
             result => {
@@ -150,14 +139,12 @@ impl Request for Claim {
 }
 
 impl Claim {
-    fn commit(self, root: &Path, store: &mut ControllerStore) -> Result<PoolClaim> {
-        let claim = store.claim_pool(
-            &self.target,
-            self.request,
-            &host::boot_time()?,
-            UnixMillis::now(),
-        )?;
-        controller::commit_claim(root, store, claim)
+    fn commit(self, context: &mut Context<'_>) -> Result<PoolClaim> {
+        let claim =
+            context
+                .store
+                .claim_pool(&self.target, self.request, &context.boot, context.wall)?;
+        controller::commit_claim(context.root, context.store, claim)
     }
 }
 
@@ -168,8 +155,8 @@ pub(crate) struct ClaimStatus {
 impl Request for ClaimStatus {
     type Reply = PoolClaim;
 
-    fn run(self, owners: Owners<'_>) -> Result<PoolClaim> {
-        Ok(owners.store.find_pool_claim(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<PoolClaim> {
+        Ok(context.store.find_pool_claim(&self.target)?)
     }
 }
 
@@ -180,8 +167,8 @@ pub(crate) struct ClaimCancel {
 impl Request for ClaimCancel {
     type Reply = PoolClaim;
 
-    fn run(self, owners: Owners<'_>) -> Result<PoolClaim> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<PoolClaim> {
+        Ok(context
             .store
             .end_pool_claim(&self.target, End::Cancelled, None)?)
     }
@@ -196,8 +183,8 @@ pub(crate) struct Release {
 impl Request for Release {
     type Reply = PoolClaim;
 
-    fn run(self, owners: Owners<'_>) -> Result<PoolClaim> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<PoolClaim> {
+        Ok(context
             .store
             .end_pool_claim(&self.target, End::Released, Some(self.attempt))?)
     }

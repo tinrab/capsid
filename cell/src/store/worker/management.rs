@@ -39,14 +39,14 @@ const ATTEMPT_COLLISION: &str = "
 
 pub(crate) fn check_worker_tables(connection: &Connection) -> Result<(), StoreError> {
     if !records::exists(connection, WORKER_TABLES, [])? {
-        return Err(StoreError::Conflict(
-            "worker management projection is missing".into(),
+        return Err(StoreError::conflict(
+            "worker management projection is missing",
         ));
     }
 
     if records::exists(connection, INVALID_LAUNCH_OWNERSHIP, [])? {
-        return Err(StoreError::Conflict(
-            "worker management launch ownership is missing or invalid".into(),
+        return Err(StoreError::conflict(
+            "worker management launch ownership is missing or invalid",
         ));
     }
     Ok(())
@@ -216,7 +216,7 @@ fn check_capacity(
         .saturating_add(added)
         > protocol::MAX_JOBS
     {
-        return Err(StoreError::Busy("worker management capacity is full"));
+        return Err(StoreError::busy("worker management capacity is full"));
     }
 
     let live = command
@@ -268,8 +268,8 @@ impl WorkerJournal {
         let tx = self.connection.write()?;
         let mut local = find_local(&tx, id)?;
         if local.state.terminated() {
-            return Err(StoreError::Conflict(
-                "terminated management identity cannot launch".into(),
+            return Err(StoreError::conflict(
+                "terminated management identity cannot launch",
             ));
         }
 
@@ -293,14 +293,14 @@ impl WorkerJournal {
         Ok(find_local(&self.connection, id)?.receipt)
     }
 
-    pub fn list_management_intents(&self) -> Result<Vec<Intent>, StoreError> {
+    pub(crate) fn list_management_intents(&self) -> Result<Vec<Intent>, StoreError> {
         Ok(locals(&self.connection, None)?
             .into_iter()
             .map(|local| local.intent)
             .collect())
     }
 
-    pub fn record_management_receipt(
+    pub(crate) fn record_management_receipt(
         &mut self,
         id: AttemptId,
         receipt: &cell_protocol::copy::Receipt,
@@ -335,7 +335,7 @@ impl WorkerJournal {
         Ok(tx.commit()?)
     }
 
-    pub fn observe_management(&mut self, observation: &Observation) -> Result<(), StoreError> {
+    pub(crate) fn observe_management(&mut self, observation: &Observation) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         let mut local = find_local(&tx, observation.id)?;
         observation.validate(&local.intent)?;
@@ -361,21 +361,21 @@ impl WorkerJournal {
         Ok(tx.commit()?)
     }
 
-    pub fn management_confirmed(&self, id: AttemptId) -> Result<bool, StoreError> {
+    pub(crate) fn management_confirmed(&self, id: AttemptId) -> Result<bool, StoreError> {
         Ok(locals(&self.connection, None)?
             .into_iter()
             .find(|local| local.intent.id == id)
             .is_some_and(|local| local.confirmed && local.state.terminated()))
     }
 
-    pub fn list_management_observations(
+    pub(crate) fn list_management_observations(
         &self,
         instance: InstanceId,
     ) -> Result<Vec<Observation>, StoreError> {
         worker_observations(&self.connection, instance)
     }
 
-    pub fn management_busy(&self, instance: InstanceId) -> Result<bool, StoreError> {
+    pub(crate) fn management_busy(&self, instance: InstanceId) -> Result<bool, StoreError> {
         Ok(locals(&self.connection, Some(instance))?
             .iter()
             .any(|value| !value.state.terminated()))

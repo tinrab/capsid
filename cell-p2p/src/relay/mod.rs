@@ -17,7 +17,7 @@ use futures_util::io::{AsyncRead, AsyncWrite};
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, Sleep};
 
-use crate::{PeerId, RelayLimits};
+use crate::{Error, PeerId, RelayLimits};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct RelayTraffic {
@@ -174,10 +174,7 @@ impl Policy {
         }
 
         if self.expired {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "relay substream idle deadline expired",
-            ));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, Error::RelayIdle));
         }
 
         // Each half has its own timer registration so split I/O tasks retain

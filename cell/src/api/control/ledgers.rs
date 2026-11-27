@@ -1,7 +1,7 @@
-use cell_model::{RequestId, time::UnixMillis};
+use cell_model::RequestId;
 
-use super::{Owners, Request};
 use crate::{
+    controller::{Context, Request},
     error::Result,
     guest::{self, GuestCall, GuestReply},
     ledger::{self, AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
@@ -18,8 +18,8 @@ impl Request for Create {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Ledger> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<Ledger> {
+        Ok(context
             .store
             .create_ledger(self.request.request_id, self.request.spec)?)
     }
@@ -30,8 +30,8 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<Ledger>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Ledger>> {
-        Ok(owners.store.list_ledgers()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Ledger>> {
+        Ok(context.store.list_ledgers()?)
     }
 }
 
@@ -42,8 +42,8 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Ledger;
 
-    fn run(self, owners: Owners<'_>) -> Result<Ledger> {
-        Ok(owners.store.find_ledger(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Ledger> {
+        Ok(context.store.find_ledger(&self.target)?)
     }
 }
 
@@ -60,8 +60,8 @@ impl Request for Remove {
         Some(self.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Ledger> {
-        Ok(owners.store.remove_ledger(&self.target, self.request_id)?)
+    fn run(self, context: Context<'_>) -> Result<Ledger> {
+        Ok(context.store.remove_ledger(&self.target, self.request_id)?)
     }
 }
 
@@ -78,10 +78,9 @@ impl Request for Append {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Appended> {
+    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<Appended> {
         let ledger = store.find_ledger(&self.target)?.id;
-        let now = UnixMillis::now();
-        Ok(store.append_ledger(ledger, Writer::Operator, &self.request, now)?)
+        Ok(store.append_ledger(ledger, Writer::Operator, &self.request, wall)?)
     }
 }
 
@@ -94,7 +93,7 @@ pub(crate) struct Read {
 impl Request for Read {
     type Reply = Page;
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Page> {
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Page> {
         let ledger = store.find_ledger(&self.target)?.id;
         Ok(store.read_ledger(ledger, self.query)?)
     }
@@ -113,10 +112,9 @@ impl Request for Snapshot {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<ledger::Snapshot> {
+    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<ledger::Snapshot> {
         let ledger = store.find_ledger(&self.target)?.id;
-        let now = UnixMillis::now();
-        Ok(store.snapshot_ledger(ledger, Writer::Operator, &self.request, now)?)
+        Ok(store.snapshot_ledger(ledger, Writer::Operator, &self.request, wall)?)
     }
 }
 
@@ -127,7 +125,7 @@ pub(crate) struct Guest {
 impl Request for Guest {
     type Reply = GuestReply;
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<GuestReply> {
-        guest::execute(root, store, None, &self.call, UnixMillis::now())
+    fn run(self, Context { root, store, wall, .. }: Context<'_>) -> Result<GuestReply> {
+        guest::execute(root, store, None, &self.call, wall)
     }
 }

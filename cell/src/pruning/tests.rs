@@ -47,12 +47,12 @@ fn image(root: &Path, cache: &ArtifactCache) -> Result<(ContentDigest, ObjectSpe
     Ok((id, object))
 }
 
-fn catalog(root: &Path) -> Result<Images> {
-    Ok(Images::open(
+fn catalog(root: &Path) -> Result<preparation::Controller> {
+    Ok(preparation::Controller::open(
         root.to_owned(),
         None,
         RuntimeMode::DiagnosticUnjailed,
-        crate::testing::driver_paths(),
+        crate::testing::drivers(),
         crate::preparation::BuilderConcurrency::default(),
     )?)
 }
@@ -100,7 +100,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     let deadline = Instant::now() + Duration::from_secs(5);
     while matches!(
         pruner.get(request.request_id)?.state,
-        PruneState::Running { .. }
+        State::Running { .. }
     ) {
         assert!(Instant::now() < deadline);
         pruner.poll(&mut images)?;
@@ -108,17 +108,16 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     }
     assert!(matches!(
         pruner.get(request.request_id)?.state,
-        PruneState::Complete {
+        State::Complete {
             images: 0,
             artifacts: 0,
             reclaimed_bytes: 0
         }
     ));
-    assert!(image::directory(root.path(), &id).exists());
+    assert!(root.path().image(&id).exists());
     assert!(
         root.path()
-            .join("artifacts")
-            .join(object.digest.hex())
+            .artifact(&object.digest)
             .exists()
     );
     assert!(
@@ -135,7 +134,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     );
     assert!(matches!(
         pruner.start(request, &store, &images)?.state,
-        PruneState::Complete { .. }
+        State::Complete { .. }
     ));
 
     // An independently owned attempt is also a root without a controller row.
@@ -183,7 +182,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
         &ContentDigest::read(b"manifest".as_slice())?,
         "assets",
     )?;
-    let directory = root.path().join("conversions").join(key.hex());
+    let directory = root.path().conversion(key.hex());
     host::private_directory(&directory)?;
     let lock = File::options()
         .read(true)
@@ -242,11 +241,10 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     delete(root.path(), prepared)?;
     assert!(!directory.join("ready.json").exists());
     assert_eq!(fs::metadata(directory.join("owner.lock"))?.ino(), inode);
-    assert!(!image::directory(root.path(), &id).exists());
+    assert!(!root.path().image(&id).exists());
     assert!(
         root.path()
-            .join("artifacts")
-            .join(object.digest.hex())
+            .artifact(&object.digest)
             .exists()
     );
     let receipt = writer.finish()?;
@@ -262,7 +260,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     )?;
     assert!(matches!(
         state,
-        PruneState::Complete {
+        State::Complete {
             artifacts: 1,
             reclaimed_bytes: 4096,
             ..
@@ -291,13 +289,13 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> 
     pruner.save(
         &PruneOperation {
             request: request.clone(),
-            state: PruneState::Running {
+            state: State::Running {
                 stage: "deleting".to_owned(),
             },
         },
         Some(&prepared.plan),
     )?;
-    fs::remove_dir_all(image::directory(root.path(), &id))?;
+    fs::remove_dir_all(root.path().image(&id))?;
     drop(prepared);
     drop(pruner);
     // An independent writer acquired a new reference after the daemon died.
@@ -311,13 +309,12 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> 
     reopened.recover(&store, &mut images)?;
     assert!(
         root.path()
-            .join("artifacts")
-            .join(object.digest.hex())
+            .artifact(&object.digest)
             .exists()
     );
     assert!(matches!(
         reopened.get(request.request_id)?.state,
-        PruneState::Complete { .. }
+        State::Complete { .. }
     ));
     writer.finish()?;
     Ok(())

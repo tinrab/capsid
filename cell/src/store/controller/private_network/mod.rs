@@ -12,11 +12,11 @@ use cell_model::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    ControllerStore, Resource, StoreError,
+    ControllerStore, Resource, StoreError, Target,
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::private_network::ConnectRequest;
+use crate::private_network::{self, ConnectRequest};
 
 const WORKLOAD_OWNER: &str = "
     SELECT w.record, i.creation_request FROM instances i
@@ -72,7 +72,7 @@ pub(crate) fn validate_attachment(
     attachment: Option<&Attachment>,
 ) -> Result<(), StoreError> {
     if let Some(attachment) = attachment {
-        records::find_named::<Network>(connection, &attachment.network.to_string())?
+        records::find_named::<Network>(connection, attachment.network)?
             .validate_attachment(attachment)?;
     }
     Ok(())
@@ -115,7 +115,7 @@ impl ControllerStore {
 
         let request: RequestId = request
             .parse()
-            .map_err(|_| StoreError::Corrupt("private workload launch"))?;
+            .map_err(|_| StoreError::corrupt("private workload launch"))?;
         for replica in &workload.replicas {
             if matches!(replica.state, State::Bound { instance: id } if id == instance.id) {
                 return Ok(PrivateRole {
@@ -146,7 +146,7 @@ impl ControllerStore {
         Ok(PrivateRole::default())
     }
 
-    pub fn inspect_private_network(&self, target: &str) -> Result<Inspection, StoreError> {
+    pub(crate) fn inspect_private_network(&self, target: &str) -> Result<Inspection, StoreError> {
         let network = self.find_private_network(target)?;
         let instances = self.list_instances()?;
         let roles = instances
@@ -165,11 +165,11 @@ impl ControllerStore {
                     name: instance.spec.name.to_string(),
                     attempt: instance.attempt,
                     worker: instance.worker,
-                    active: crate::private_network::active(instance)
+                    active: private_network::active(instance)
                         && roles[&instance.id].may_call,
                     ready: instance.serves_traffic() && roles[&instance.id].may_serve,
                     attachment: attachment.clone(),
-                    denial: if !crate::private_network::active(instance)
+                    denial: if !private_network::active(instance)
                         || !roles[&instance.id].may_call
                     {
                         Some(Denial::CallerInactive)
@@ -195,7 +195,7 @@ impl ControllerStore {
                                 })
                                 .map(|backend| backend.id)
                                 .collect();
-                            let denial = if !crate::private_network::active(instance)
+                            let denial = if !private_network::active(instance)
                                 || !roles[&instance.id].may_call
                             {
                                 Some(Denial::CallerInactive)
@@ -231,32 +231,32 @@ impl ControllerStore {
             && matches!(source.observed, ObservedState::Pending { .. });
         if source.attempt != request.attempt
             || source.worker != worker
-            || !(crate::private_network::active(&source) || pending_observation)
+            || !(private_network::active(&source) || pending_observation)
             || !self.private_role(&source)?.may_call
         {
-            return Err(StoreError::Conflict(
-                "private caller attempt is not active on this worker".into(),
+            return Err(StoreError::conflict(
+                "private caller attempt is not active on this worker",
             ));
         }
 
         let attachment = source.spec.private_network.as_ref().ok_or_else(|| {
-            StoreError::Conflict("caller has no private network attachment".into())
+            StoreError::conflict("caller has no private network attachment")
         })?;
-        let network = self.find_private_network(&attachment.network.to_string())?;
+        let network = self.find_private_network(attachment.network)?;
         let service = network
             .services
             .iter()
             .find(|s| s.address == request.address && s.ports.contains(&request.port))
             .ok_or_else(|| {
-                StoreError::Conflict("private destination is not a declared service port".into())
+                StoreError::conflict("private destination is not a declared service port")
             })?;
         let binding = ServicePort {
             service: service.name.clone(),
             port: request.port,
         };
         if !attachment.allow.contains(&binding) {
-            return Err(StoreError::Conflict(
-                "private service access denied for this caller".into(),
+            return Err(StoreError::conflict(
+                "private service access denied for this caller",
             ));
         }
         Ok(Source {
@@ -273,8 +273,8 @@ impl ControllerStore {
     ) -> Result<Backend, StoreError> {
         let Backends { service, instances } = self.private_destinations(request, worker)?;
         let instance = instances.into_iter().next().ok_or_else(|| {
-            StoreError::Conflict(
-                "private service has no ready backend on a reachable worker".into(),
+            StoreError::conflict(
+                "private service has no ready backend on a reachable worker",
             )
         })?;
         Ok(Backend { service, instance })
@@ -355,18 +355,21 @@ impl ControllerStore {
                 .as_ref()
                 .is_some_and(|a| a.network == network && a.provide.contains(&binding))
         {
-            return Err(StoreError::Conflict(
-                "private route no longer authorizes this ready backend".into(),
+            return Err(StoreError::conflict(
+                "private route no longer authorizes this ready backend",
             ));
         }
         Ok(instance)
     }
 
-    pub fn find_private_network(&self, target: &str) -> Result<Network, StoreError> {
+    pub(crate) fn find_private_network(
+        &self,
+        target: impl Into<Target<NetworkId>>,
+    ) -> Result<Network, StoreError> {
         records::find_named(&self.connection, target)
     }
 
-    pub fn list_private_networks(&self) -> Result<Vec<Network>, StoreError> {
+    pub(crate) fn list_private_networks(&self) -> Result<Vec<Network>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM private_networks WHERE name IS NOT NULL ORDER BY name",
@@ -381,20 +384,20 @@ impl ControllerStore {
         validate_attachment(&self.connection, attachment)
     }
 
-    pub fn create_private_network(
+    pub(crate) fn create_private_network(
         &mut self,
         request: RequestId,
         spec: NetworkSpec,
     ) -> Result<Network, StoreError> {
         spec.validate()?;
         let tx = self.connection.write()?;
-        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::PrivateNetwork, request)? {
-            return match old {
-                Receipt::Create { spec: old, network } if old == spec => Ok(network),
-                _ => Err(StoreError::Conflict(
-                    "private network request ID was already used with different input".into(),
-                )),
-            };
+        if let Some(network) =
+            receipts::replay(&tx, RequestKind::PrivateNetwork, request, |old: Receipt| match old {
+                Receipt::Create { spec: old, network } if old == spec => Some(network),
+                _ => None,
+            })?
+        {
+            return Ok(network);
         }
 
         if records::exists(
@@ -402,8 +405,8 @@ impl ControllerStore {
             "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1)",
             [spec.name.as_str()],
         )? {
-            return Err(StoreError::Conflict(
-                "private network name is already in use".into(),
+            return Err(StoreError::conflict(
+                "private network name is already in use",
             ));
         }
 
@@ -412,7 +415,7 @@ impl ControllerStore {
             "SELECT COUNT(*) FROM private_networks WHERE name IS NOT NULL",
             [],
             MAX_NETWORKS,
-            StoreError::Busy("private network catalogue is full"),
+            StoreError::busy("private network catalogue is full"),
         )?;
 
         let mut ports = BTreeMap::<_, Vec<_>>::new();
@@ -432,7 +435,7 @@ impl ControllerStore {
             )?;
             let number = tx.last_insert_rowid();
             if !(1..=65534).contains(&number) {
-                return Err(StoreError::Busy(
+                return Err(StoreError::busy(
                     "private service address space is exhausted",
                 ));
             }
@@ -464,22 +467,22 @@ impl ControllerStore {
         Ok(network)
     }
 
-    pub fn remove_private_network(
+    pub(crate) fn remove_private_network(
         &mut self,
         target: &str,
         request: RequestId,
     ) -> Result<Network, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::PrivateNetwork, request)? {
-            return match old {
+        if let Some(network) =
+            receipts::replay(&tx, RequestKind::PrivateNetwork, request, |old: Receipt| match old {
                 Receipt::Remove {
                     target: old,
                     network,
-                } if old == target => Ok(network),
-                _ => Err(StoreError::Conflict(
-                    "private network request ID was already used with different input".into(),
-                )),
-            };
+                } if old == target => Some(network),
+                _ => None,
+            })?
+        {
+            return Ok(network);
         }
 
         let network: Network = records::find_named(&tx, target)?;
@@ -487,8 +490,8 @@ impl ControllerStore {
         let pending = records::count(&tx, PENDING_RUNS, [network.id])?;
         let declarations = records::count(&tx, WORKLOAD_DECLARATIONS, [network.id])?;
         if attached + pending + declarations != 0 {
-            return Err(StoreError::Conflict(
-                "private network is still referenced by a retained instance, pending run, or workload".into(),
+            return Err(StoreError::conflict(
+                "private network is still referenced by a retained instance, pending run, or workload",
             ));
         }
 
@@ -507,7 +510,7 @@ impl ControllerStore {
 }
 
 fn broader_backend() -> StoreError {
-    StoreError::Conflict("private service backend has broader egress than its caller".into())
+    StoreError::conflict("private service backend has broader egress than its caller")
 }
 
 #[cfg(test)]

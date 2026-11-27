@@ -9,7 +9,6 @@ mod exit;
 mod image;
 mod installation;
 mod instance;
-mod internal;
 mod job_group;
 mod ledger;
 mod membership;
@@ -36,7 +35,7 @@ mod workspace;
 
 use std::{path::Path, process::ExitCode};
 
-use cell::{client::Client, error::Result};
+use cell::{client::Client, error::Result, host::internal};
 use cell_protocol::ErrorReport;
 use clap::Parser;
 use cli::{Cli, Commands};
@@ -68,7 +67,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Version => version::run(json),
         Commands::Doctor(args) => doctor::run(args, json),
         Commands::Recovery { command } => recovery::run(command),
-        Commands::Internal { args } => internal::run(&args),
+        Commands::Internal { args } => {
+            internal::run(args)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Context { command } => context::run(command, json),
         Commands::Ssh(args) => ssh::run(args, context),
         Commands::Transport(args) => block_on(ssh::transport(args, socket)),

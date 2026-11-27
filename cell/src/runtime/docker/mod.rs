@@ -1,3 +1,5 @@
+mod probe;
+
 use std::{
     collections::HashMap,
     fmt,
@@ -32,7 +34,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     error::{Error, Result},
-    host::{self, IgnoreNotFound},
+    host::{self, IMAGE_MANIFEST, IgnoreNotFound, StateLayout},
     image::ContainerImage,
     runtime::{self, DiskSource, Exit, LaunchSpec},
 };
@@ -509,9 +511,9 @@ impl Engine {
         for entry in entries {
             let entry = entry?;
             let prepared = state
-                .join("images")
+                .images()
                 .join(entry.file_name())
-                .join("prepared.json")
+                .join(IMAGE_MANIFEST)
                 .try_exists()?;
             let removed = prepared || {
                 let manifest: ContentDigest = fs::read_to_string(entry.path())?.parse()?;
@@ -748,8 +750,6 @@ fn block_on<T: Send + 'static>(
         .recv()
         .map_err(|_| Error::internal("docker client task stopped"))?
 }
-
-mod probe;
 
 #[cfg(test)]
 mod tests;

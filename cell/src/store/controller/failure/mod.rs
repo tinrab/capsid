@@ -40,7 +40,7 @@ pub(crate) fn unavailable(
 
 pub(crate) fn admit(connection: &Connection, node: NodeId) -> Result<(), StoreError> {
     if unavailable(connection, node)?.is_some() {
-        return Err(StoreError::Busy(
+        return Err(StoreError::busy(
             "worker is unavailable; wait for its fresh online report before assigning work",
         ));
     }

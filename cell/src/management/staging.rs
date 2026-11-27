@@ -6,6 +6,7 @@ use cell_protocol::{ContentDigest, ErrorReport};
 use crate::{
     diagnostic,
     error::{Error, Result},
+    host::StateLayout,
     image::{self, ManagementRuntime, PreparedImage},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
 };
@@ -60,7 +61,7 @@ pub(crate) fn prepare(
         WriterKind::Transfer,
     )?;
     for object in &objects {
-        let existing = root.join("artifacts").join(object.digest.hex());
+        let existing = root.artifact(&object.digest);
         if existing.is_file()
             && existing.metadata()?.len() == object.bytes
             && image::file_digest(&existing)? == object.digest

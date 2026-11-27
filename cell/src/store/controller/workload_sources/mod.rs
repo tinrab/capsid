@@ -39,20 +39,11 @@ pub(crate) fn find(
     )
 }
 
-fn state(source: &Acquisition) -> &'static str {
-    match source.state {
-        AcquisitionState::Deferred => "deferred",
-        AcquisitionState::Queued => "queued",
-        AcquisitionState::Acquiring { .. } => "acquiring",
-        AcquisitionState::Ready { .. } => "ready",
-        AcquisitionState::Failed { .. } => "failed",
-    }
-}
-
 fn save(connection: &Connection, source: &Acquisition) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE workload_sources SET state = ?1, record = ?2 WHERE revision = ?3",
-        params![state(source), records::encode(source)?, source.revision],
+        "UPDATE workload_sources SET state = json_extract(?1, '$.state.kind'), record = ?1
+        WHERE revision = ?2",
+        params![records::encode(source)?, source.revision],
     )?;
     Ok(())
 }
@@ -68,8 +59,8 @@ pub(crate) fn accept_template(
         spec,
     } = selection
     else {
-        return Err(StoreError::Conflict(
-            "workload requires a resolved filesystem-template selection".into(),
+        return Err(StoreError::conflict(
+            "workload requires a resolved filesystem-template selection",
         ));
     };
     super::templates::admit_source(connection, selection)?;
@@ -79,15 +70,15 @@ pub(crate) fn accept_template(
         || spec.mounts != revision.mounts
         || spec.workspaces != revision.workspaces
     {
-        return Err(StoreError::Conflict(
-            "template selection differs from the accepted workload configuration".into(),
+        return Err(StoreError::conflict(
+            "template selection differs from the accepted workload configuration",
         ));
     }
 
     let mut source = find(connection, revision.id)?;
     if source.state != AcquisitionState::Deferred {
-        return Err(StoreError::Conflict(
-            "revision source was already selected".into(),
+        return Err(StoreError::conflict(
+            "revision source was already selected",
         ));
     }
 
@@ -108,14 +99,15 @@ pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
         state: AcquisitionState::Deferred,
     };
     connection.execute(
-        "INSERT INTO workload_sources (revision, state, record) VALUES (?1, ?2, ?3)",
-        params![revision, state(&source), records::encode(&source)?],
+        "INSERT INTO workload_sources (revision, state, record)
+        VALUES (?1, json_extract(?2, '$.state.kind'), ?2)",
+        params![revision, records::encode(&source)?],
     )?;
     Ok(())
 }
 
 impl ControllerStore {
-    pub fn find_revision_source(&self, revision: RevisionId) -> Result<Acquisition, StoreError> {
+    pub(crate) fn find_revision_source(&self, revision: RevisionId) -> Result<Acquisition, StoreError> {
         find(&self.connection, revision)
     }
 
@@ -134,7 +126,7 @@ impl ControllerStore {
                     PENDING,
                     [],
                     MAX_PENDING_ACQUISITIONS,
-                    StoreError::Busy("revision acquisition queue is full"),
+                    StoreError::busy("revision acquisition queue is full"),
                 )?;
 
                 source.state = AcquisitionState::Queued;
@@ -157,8 +149,8 @@ impl ControllerStore {
         if let AcquisitionState::Ready { resolved, .. } = &state
             && resolved.egress != revision.spec.launch.egress
         {
-            return Err(StoreError::Conflict(
-                "resolved egress differs from its workload revision".into(),
+            return Err(StoreError::conflict(
+                "resolved egress differs from its workload revision",
             ));
         }
 

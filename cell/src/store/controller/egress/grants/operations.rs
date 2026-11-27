@@ -29,14 +29,14 @@ impl ControllerStore {
         current(&tx, &grant, handle, now_ms, Expiry::Enforced)?;
         if let Some(old) = operation(&tx, id)? {
             if old.grant != handle.grant || old.target != target {
-                return Err(StoreError::Conflict(
-                    "network operation ID was used with different input".into(),
+                return Err(StoreError::conflict(
+                    "network operation ID was used with different input",
                 ));
             }
 
             if now_ms >= old.deadline_ms {
-                return Err(StoreError::Conflict(
-                    "network operation deadline expired".into(),
+                return Err(StoreError::conflict(
+                    "network operation deadline expired",
                 ));
             }
             return Ok(old);
@@ -83,7 +83,7 @@ impl ControllerStore {
         self.reserve_bytes(id, handle, through_bytes, now_ms, Credit::Exact)
     }
 
-    pub fn reserve_available_egress_bytes(
+    pub(crate) fn reserve_available_egress_bytes(
         &mut self,
         id: RequestId,
         handle: &Handle,
@@ -109,7 +109,7 @@ impl ControllerStore {
         let mut additional = through_bytes
             .checked_sub(reservation.bytes)
             .ok_or_else(|| {
-                StoreError::Conflict("network byte credit cannot move backwards".into())
+                StoreError::conflict("network byte credit cannot move backwards")
             })?;
         let policy = policy(&tx, &grant)?;
         let route_limits = target_limits(&tx, &policy, &reservation.target)?;
@@ -132,7 +132,7 @@ impl ControllerStore {
         reservation.bytes = reservation
             .bytes
             .checked_add(additional)
-            .ok_or_else(|| StoreError::Conflict("network byte credit overflow".into()))?;
+            .ok_or_else(|| StoreError::conflict("network byte credit overflow"))?;
         save(&tx, &grant)?;
         save_operation(&tx, &reservation)?;
         tx.commit()?;
@@ -158,7 +158,7 @@ impl ControllerStore {
         Ok(reservation)
     }
 
-    pub fn close_egress_operation(
+    pub(crate) fn close_egress_operation(
         &mut self,
         id: RequestId,
         handle: &Handle,
@@ -168,8 +168,8 @@ impl ControllerStore {
         let mut grant = load(&tx, handle.grant)?;
         // Cleanup is allowed after expiry or VM stop, but never for another owner.
         if grant.scope != handle.scope {
-            return Err(StoreError::Conflict(
-                "network cleanup scope mismatch".into(),
+            return Err(StoreError::conflict(
+                "network cleanup scope mismatch",
             ));
         }
 
@@ -180,8 +180,8 @@ impl ControllerStore {
             OperationState::Dispatched
                 if matches!(outcome, Outcome::Completed | Outcome::Uncertain) => {}
             _ => {
-                return Err(StoreError::Conflict(
-                    "network cleanup contradicts retained dispatch evidence".into(),
+                return Err(StoreError::conflict(
+                    "network cleanup contradicts retained dispatch evidence",
                 ));
             }
         }
@@ -196,7 +196,7 @@ impl ControllerStore {
         Ok(reservation)
     }
 
-    pub fn cancel_egress_operation(
+    pub(crate) fn cancel_egress_operation(
         &mut self,
         id: RequestId,
         handle: &Handle,
@@ -207,8 +207,8 @@ impl ControllerStore {
         scope(&grant, handle)?;
         if let Some(reservation) = operation(&tx, id)? {
             if reservation.grant != handle.grant || reservation.target != target {
-                return Err(StoreError::Conflict(
-                    "network cancellation input mismatch".into(),
+                return Err(StoreError::conflict(
+                    "network cancellation input mismatch",
                 ));
             }
 
@@ -256,7 +256,7 @@ impl ControllerStore {
 }
 
 fn route_name<'a>(target: &'a Target, policy: &Policy) -> Result<&'a str, StoreError> {
-    broker(target, policy)?.ok_or_else(|| StoreError::Conflict("missing broker route".into()))
+    broker(target, policy)?.ok_or_else(|| StoreError::conflict("missing broker route"))
 }
 
 fn open_operation(
@@ -267,14 +267,14 @@ fn open_operation(
 ) -> Result<Reservation, StoreError> {
     let reservation = owned_operation(connection, id, handle)?;
     if now_ms >= reservation.deadline_ms {
-        return Err(StoreError::Conflict(
-            "network operation deadline expired".into(),
+        return Err(StoreError::conflict(
+            "network operation deadline expired",
         ));
     }
 
     if matches!(reservation.state, OperationState::Closed { .. }) {
-        return Err(StoreError::Conflict(
-            "network operation is already closed".into(),
+        return Err(StoreError::conflict(
+            "network operation is already closed",
         ));
     }
     Ok(reservation)

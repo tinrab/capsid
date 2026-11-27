@@ -12,7 +12,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ControllerStore, INSTANCE_BY_CREATION, Resource, Selector, StoreError, find_instance,
+    ControllerStore, INSTANCE_BY_CREATION, Resource, Target, StoreError, find_instance,
     find_intent,
     receipts::{self, RequestKind},
     records::{self, Named},
@@ -57,7 +57,7 @@ fn save(connection: &Connection, record: &Pool) -> Result<(), StoreError> {
 fn budget(connection: &Connection) -> Result<(), StoreError> {
     let claims = records::count(connection, "SELECT COUNT(*) FROM pool_claims", [])?;
     if receipts::count(connection, RequestKind::Pool)? + claims >= u64::from(pool::MAX_REQUESTS) {
-        return Err(StoreError::Busy("pool receipt catalogue is full"));
+        return Err(StoreError::busy("pool receipt catalogue is full"));
     }
     Ok(())
 }
@@ -67,13 +67,11 @@ fn previous(
     request: RequestId,
     input: &str,
 ) -> Result<Option<Pool>, StoreError> {
-    if let Some(receipt) = receipts::get::<Receipt>(connection, RequestKind::Pool, request)? {
-        if receipt.input != input {
-            return Err(StoreError::Conflict(
-                "pool request ID already has different input".into(),
-            ));
-        }
-        return find_pool(connection, receipt.pool).map(Some);
+    let replayed = receipts::replay(connection, RequestKind::Pool, request, |old: Receipt| {
+        (old.input == input).then_some(old.pool)
+    })?;
+    if let Some(pool) = replayed {
+        return find_pool(connection, pool).map(Some);
     }
 
     if records::exists(
@@ -81,8 +79,8 @@ fn previous(
         "SELECT EXISTS(SELECT 1 FROM pool_claims WHERE request = ?1)",
         [request],
     )? {
-        return Err(StoreError::Conflict(
-            "request ID already belongs to a pool claim".into(),
+        return Err(StoreError::conflict(
+            "request ID already belongs to a pool claim",
         ));
     }
     Ok(None)

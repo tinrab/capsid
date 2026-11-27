@@ -1,21 +1,24 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
-use cell_model::{DesiredState, Instance, WorkspaceAttachmentId};
+use cell_model::{
+    DesiredState, Instance, WorkspaceAttachmentId,
+    workspace::{Attachment, DetachMode, Grant, Intent, MountState},
+};
 use cell_protocol::{
-    ErrorReport, GuestAction, GuestResult,
+    GuestAction, GuestResult,
     workspace::{self, MountStatus},
 };
 use tokio::sync::oneshot;
-use cell_model::workspace::{Attachment, DetachMode, Grant, Intent, MountState};
 
 use super::{RESPONSE_TIMEOUT, RETRY_DELAY};
 use crate::{
-    attachment::{Access, Operation, Target},
-    cluster::attachments::{self, Broker},
+    attachment::{self, Access, Broker, Operation, Target},
+    cluster,
     controller::Context,
     error::{Error, Result},
     fault,
     node::Capability,
+    reason,
     runtime::Channel,
     store::ControllerStore,
     workspace::{client_ready, storage},
@@ -111,7 +114,7 @@ impl Controller {
                         value.id,
                         value.execution.id,
                         value.execution.grant,
-                        error.report().to_string(),
+                        reason::of(&error),
                     )?;
                     continue;
                 }
@@ -144,7 +147,7 @@ impl Controller {
                     id,
                     job.work.attachment.execution.id,
                     job.work.attachment.execution.grant,
-                    error.report().to_string(),
+                    reason::of(&error),
                 )?;
             }
 
@@ -255,8 +258,12 @@ fn route(context: &Context<'_>, instance: &Instance) -> Result<Route> {
         instance: instance.id,
         attempt: instance.attempt,
     };
-    attachments::check(context.store, &target, Access::WorkspaceClient)?;
-    attachments::require_worker(context.root, node, &[Capability::WorkspaceData])?;
+    attachment::check(context.store, &target, Access::WorkspaceClient)?;
+    cluster::require_online_worker(
+        context.root,
+        node,
+        &[Capability::Attachments, Capability::WorkspaceData],
+    )?;
     Ok(Route::Remote(target))
 }
 
@@ -299,7 +306,7 @@ async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> Resul
                     Operation::WorkspaceClient { request_id, action },
                 )
                 .await?;
-            Ok(attachments::result(&mut channel).await?)
+            Ok(attachment::result(&mut channel).await?)
         }
     }
 }

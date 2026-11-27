@@ -57,12 +57,12 @@ struct Receipt {
 
 fn revision(reference: PolicyReference) -> Result<i64, StoreError> {
     if reference.id.is_nil() {
-        return Err(StoreError::Conflict(
-            "invalid network catalogue identity".into(),
+        return Err(StoreError::conflict(
+            "invalid network catalogue identity",
         ));
     }
     i64::try_from(reference.revision.get())
-        .map_err(|_| StoreError::Conflict("invalid network catalogue revision".into()))
+        .map_err(|_| StoreError::conflict("invalid network catalogue revision"))
 }
 
 fn resolve(connection: &Connection, reference: PolicyReference) -> Result<Entry, StoreError> {
@@ -71,11 +71,11 @@ fn resolve(connection: &Connection, reference: PolicyReference) -> Result<Entry,
         "SELECT record FROM egress_revisions WHERE id = ?1 AND revision = ?2",
         params![reference.id.to_string(), revision(reference)?],
     )?
-    .ok_or_else(|| StoreError::Conflict("network catalogue revision unavailable".into()))?;
+    .ok_or_else(|| StoreError::conflict("network catalogue revision unavailable"))?;
     entry.definition.validate()?;
     if entry.reference != reference {
-        return Err(StoreError::Conflict(
-            "network catalogue revision identity mismatch".into(),
+        return Err(StoreError::conflict(
+            "network catalogue revision identity mismatch",
         ));
     }
     Ok(entry)
@@ -87,9 +87,9 @@ pub(crate) fn validate_selection(
 ) -> Result<(), StoreError> {
     if let Some(reference) = selection.policy() {
         let Definition::Policy(policy) = resolve(connection, reference)?.definition else {
-            return Err(StoreError::Conflict(
+            return Err(StoreError::conflict(
                 "restricted and brokered egress require a policy revision, not a broker route"
-                    .into(),
+                    ,
             ));
         };
         validate_brokers(connection, &policy)?;
@@ -103,8 +103,8 @@ fn validate_brokers(connection: &Connection, policy: &Policy) -> Result<(), Stor
             resolve(connection, *reference)?.definition,
             Definition::Broker(_)
         ) {
-            return Err(StoreError::Conflict(
-                "restricted broker selection must reference a broker route".into(),
+            return Err(StoreError::conflict(
+                "restricted broker selection must reference a broker route",
             ));
         }
     }
@@ -120,19 +120,13 @@ fn previous(
     request: RequestId,
     mutation: &Mutation,
 ) -> Result<Option<Entry>, StoreError> {
-    let Some(receipt) = receipts::get::<Receipt>(connection, RequestKind::Egress, request)? else {
-        return Ok(None);
-    };
-    if receipt.mutation != *mutation {
-        return Err(StoreError::Conflict(
-            "network request ID was used with different input".into(),
-        ));
-    }
-    Ok(Some(receipt.result))
+    receipts::replay(connection, RequestKind::Egress, request, |old: Receipt| {
+        (old.mutation == *mutation).then_some(old.result)
+    })
 }
 
 impl ControllerStore {
-    pub fn list_egress_entries(&self, after: Option<&str>) -> Result<Vec<Entry>, StoreError> {
+    pub(crate) fn list_egress_entries(&self, after: Option<&str>) -> Result<Vec<Entry>, StoreError> {
         records::list(&self.connection, ENTRIES, [after])
     }
 
@@ -161,14 +155,14 @@ impl ControllerStore {
 
         if let Definition::Broker(route) = &definition {
             let secret_revision = i64::try_from(route.secret.revision.get())
-                .map_err(|_| StoreError::Conflict("invalid broker secret revision".into()))?;
+                .map_err(|_| StoreError::conflict("invalid broker secret revision"))?;
             if !records::exists(
                 &tx,
                 SECRET_REVISION_EXISTS,
                 params![route.secret.id.to_string(), secret_revision],
             )? {
-                return Err(StoreError::Conflict(
-                    "broker secret revision unavailable".into(),
+                return Err(StoreError::conflict(
+                    "broker secret revision unavailable",
                 ));
             }
         }
@@ -180,23 +174,23 @@ impl ControllerStore {
             },
             (Some(entry), Some(expected)) if entry.reference == expected => {
                 if mem::discriminant(&entry.definition) != mem::discriminant(&definition) {
-                    return Err(StoreError::Conflict(
-                        "network catalogue kind cannot change across revisions".into(),
+                    return Err(StoreError::conflict(
+                        "network catalogue kind cannot change across revisions",
                     ));
                 }
 
                 let next = revision(expected)?
                     .checked_add(1)
-                    .ok_or_else(|| StoreError::Conflict("network revision limit reached".into()))?;
+                    .ok_or_else(|| StoreError::quota_exceeded("network revision limit reached"))?;
                 PolicyReference {
                     id: expected.id,
                     revision: NonZeroU64::new(next as u64)
-                        .ok_or_else(|| StoreError::Conflict("invalid network revision".into()))?,
+                        .ok_or_else(|| StoreError::conflict("invalid network revision"))?,
                 }
             }
             _ => {
-                return Err(StoreError::Conflict(
-                    "network revision precondition does not match".into(),
+                return Err(StoreError::conflict(
+                    "network revision precondition does not match",
                 ));
             }
         };
@@ -226,15 +220,15 @@ impl ControllerStore {
         Ok(entry)
     }
 
-    pub fn find_egress_revision(&self, reference: PolicyReference) -> Result<Entry, StoreError> {
+    pub(crate) fn find_egress_revision(&self, reference: PolicyReference) -> Result<Entry, StoreError> {
         resolve(&self.connection, reference)
     }
 
-    pub fn get_named_egress(&self, name: &str) -> Result<Option<Entry>, StoreError> {
+    pub(crate) fn get_named_egress(&self, name: &str) -> Result<Option<Entry>, StoreError> {
         current(&self.connection, name)
     }
 
-    pub fn remove_egress(
+    pub(crate) fn remove_egress(
         &mut self,
         request: RequestId,
         reference: PolicyReference,
@@ -251,8 +245,8 @@ impl ControllerStore {
             params![reference.id.to_string(), revision(reference)?],
         )?;
         if changed != 1 {
-            return Err(StoreError::Conflict(
-                "network revision is not current or name is already removed".into(),
+            return Err(StoreError::conflict(
+                "network revision is not current or name is already removed",
             ));
         }
 

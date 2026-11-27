@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io,
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -14,44 +14,44 @@ use std::{
 };
 
 use cell_model::{
-    Attempt, AttemptId, Instance, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId,
-    WorkloadId,
+    AttemptId, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
     time::BootId,
+    volume::{Ownership, State},
 };
-use cell_protocol::ErrorReport;
+use cell_protocol::{ErrorReport, read_bounded};
 pub use remote::{RemoteInstance, RemoteVolume};
-use rusqlite::{Connection, OpenFlags};
-use serde::{Serialize, de::DeserializeOwned};
-use cell_model::volume::{Ownership, Volume, VolumeState};
+use serde::Serialize;
 
 use crate::{
-    disk::RecoveryInventory,
+    disk::{self, Disk, RecoveryInventory},
     error::{Error, Result},
-    host::{self, IgnoreNotFound, StateLayout},
+    host::{self, FileKind, IgnoreNotFound, StateLayout, file_kind},
     management,
-    preparation::Preparation,
+    preparation::{self, Preparation},
+    store::OfflineDatabase,
     versions, volume,
-    worker::{CleanupState, WorkerRecord},
+    worker::CleanupState,
     workload::publishers,
 };
 
+const MAX_CMDLINE_BYTES: u64 = 8 * 1024 * 1024;
+
 pub(crate) fn check(root: &Path) -> Result<()> {
-    match fs::symlink_metadata(root.recovery_marker()) {
-        Ok(_) => Err(Error::internal(
+    if fs::symlink_metadata(root.recovery_marker())
+        .ignore_not_found()?
+        .is_some()
+    {
+        return Err(Error::internal(
             "state recovery is incomplete: verify restored content and worker ownership before removing recovery.json",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+        ));
     }
+    Ok(())
 }
 
 fn controller_attempts(root: &Path) -> Result<HashMap<AttemptId, InstanceId>> {
-    let history: Vec<Attempt> = records(
-        &root.controller_db(),
-        "SELECT id,record FROM attempt_history",
-    )?;
-    let instances: Vec<Instance> =
-        records(&root.controller_db(), "SELECT id,record FROM instances")?;
+    let controller = OfflineDatabase::open(&root.controller_db())?;
+    let history = controller.attempt_history()?;
+    let instances = controller.instances()?;
     let mut attempts: HashMap<_, _> = history
         .into_iter()
         .map(|attempt| (attempt.id, attempt.instance))
@@ -69,14 +69,15 @@ fn controller_attempts(root: &Path) -> Result<HashMap<AttemptId, InstanceId>> {
 }
 
 pub(crate) fn check_worker_history(root: &Path) -> Result<()> {
-    match fs::symlink_metadata(root.worker_db()) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-        Ok(_) => {}
+    if fs::symlink_metadata(root.worker_db())
+        .ignore_not_found()?
+        .is_none()
+    {
+        return Ok(());
     }
 
     let attempts = controller_attempts(root)?;
-    let workers: Vec<WorkerRecord> = records(&root.worker_db(), "SELECT id,record FROM attempts")?;
+    let workers = OfflineDatabase::open(&root.worker_db())?.worker_attempts()?;
     for worker in workers {
         if worker.cleanup != CleanupState::ResourcesRemoved
             && attempts.get(&worker.attempt) != Some(&worker.instance)
@@ -130,7 +131,7 @@ pub enum Blocker {
     },
 
     Disk {
-        disk: crate::disk::Disk,
+        disk: Disk,
 
         ownership: Ownership,
     },
@@ -248,7 +249,7 @@ fn lock_node(root: &Path) -> Result<File> {
 
 fn attempt_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
     let attempts = controller_attempts(root)?;
-    let workers: Vec<WorkerRecord> = records(&root.worker_db(), "SELECT id,record FROM attempts")?;
+    let workers = OfflineDatabase::open(&root.worker_db())?.worker_attempts()?;
     let boot = host::boot_id()?;
     for worker in workers {
         if worker.cleanup != CleanupState::ResourcesRemoved
@@ -279,7 +280,7 @@ fn disk_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<usize> {
     let RecoveryInventory {
         disks,
         unresolved_groups,
-    } = crate::disk::recovery_inventory(root)?;
+    } = disk::recovery_inventory(root)?;
     let count = disks.len();
     for (disk, ownership) in disks {
         if !matches!(ownership, Ownership::Available | Ownership::Removed) {
@@ -297,14 +298,12 @@ fn disk_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<usize> {
 
 fn preparation_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
     blockers.extend(
-        crate::preparation::recovery_blockers(root)?
+        preparation::recovery_blockers(root)?
             .into_iter()
             .map(|(id, reason)| Blocker::Preparation { id, reason }),
     );
-    let preparations: Vec<Preparation> = records(
-        &root.join("images.db"),
-        "SELECT id,record FROM preparations",
-    )?;
+    let preparations = OfflineDatabase::open(&root.images_db())?
+        .preparations(|preparation: &Preparation| preparation.id)?;
     blockers.extend(
         preparations
             .into_iter()
@@ -315,7 +314,7 @@ fn preparation_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> 
 }
 
 fn publisher_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
-    for directory in entries(&root.join("publishers"))? {
+    for directory in entries(&root.publishers())? {
         let workload = directory
             .file_name()
             .and_then(|name| name.to_str())
@@ -329,7 +328,7 @@ fn publisher_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
 }
 
 fn volume_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<RemoteVolume>> {
-    let volumes: Vec<Volume> = records(&root.controller_db(), "SELECT id,record FROM volumes")?;
+    let volumes = OfflineDatabase::open(&root.controller_db())?.volumes()?;
     let local: HashSet<_> = volumes
         .iter()
         .filter(|volume| volume.worker.is_none())
@@ -344,11 +343,11 @@ fn volume_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<Remot
 
             continue;
         };
-        if volume.state == VolumeState::Removed {
+        if volume.state == State::Removed {
             continue;
         }
 
-        if volume.state != VolumeState::Ready {
+        if volume.state != State::Ready {
             blockers.push(Blocker::RemoteVolume {
                 node,
                 volume: volume.id,
@@ -378,25 +377,25 @@ fn volume_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<Remot
 }
 
 pub(crate) fn regular(path: &Path) -> Result<()> {
-    if !fs::symlink_metadata(path)?.is_file() {
-        return Err(Error::internal(format!(
+    match file_kind(path)? {
+        FileKind::Regular => Ok(()),
+        FileKind::Missing => Err(io::Error::from(io::ErrorKind::NotFound).into()),
+        FileKind::Other => Err(Error::internal(format!(
             "recovery metadata is not a regular file: {}",
             path.display()
-        )));
+        ))),
     }
-    Ok(())
 }
 
 pub(crate) fn entries(path: &Path) -> Result<Vec<PathBuf>> {
-    match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-        Ok(metadata) if !metadata.is_dir() => {
+    match fs::symlink_metadata(path).ignore_not_found()? {
+        None => return Ok(Vec::new()),
+        Some(metadata) if !metadata.is_dir() => {
             return Err(Error::internal(
                 "recovery metadata directory is not a directory",
             ));
         }
-        Ok(_) => {}
+        Some(_) => {}
     }
 
     let mut paths = fs::read_dir(path)?
@@ -404,70 +403,6 @@ pub(crate) fn entries(path: &Path) -> Result<Vec<PathBuf>> {
         .collect::<io::Result<Vec<_>>>()?;
     paths.sort();
     Ok(paths)
-}
-
-trait RecordKey {
-    fn key(&self) -> String;
-}
-
-impl RecordKey for Instance {
-    fn key(&self) -> String {
-        self.id.to_string()
-    }
-}
-
-impl RecordKey for Attempt {
-    fn key(&self) -> String {
-        self.id.to_string()
-    }
-}
-
-impl RecordKey for WorkerRecord {
-    fn key(&self) -> String {
-        self.attempt.to_string()
-    }
-}
-
-impl RecordKey for Volume {
-    fn key(&self) -> String {
-        self.id.to_string()
-    }
-}
-
-impl RecordKey for Preparation {
-    fn key(&self) -> String {
-        self.id.to_string()
-    }
-}
-
-fn records<T: DeserializeOwned + RecordKey>(path: &Path, sql: &str) -> Result<Vec<T>> {
-    regular(path)?;
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version != versions::STORE_SCHEMA {
-        return Err(Error::internal(format!(
-            "unsupported recovery database schema {version}: {}",
-            path.display()
-        )));
-    }
-
-    let mut query = connection.prepare(sql)?;
-    let values = query.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    let mut records = Vec::new();
-    for value in values {
-        let (id, bytes) = value?;
-        let record: T = serde_json::from_str(&bytes)?;
-        if record.key() != id {
-            return Err(Error::internal(
-                "recovery row identity does not match its primary key",
-            ));
-        }
-
-        records.push(record);
-    }
-    Ok(records)
 }
 
 fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {
@@ -486,18 +421,13 @@ fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {
             continue;
         }
 
-        let Some(identity) = (match host::inspect_process(pid) {
-            Ok(identity) => identity,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        }) else {
+        let Some(identity) = host::inspect_process(pid).ignore_not_found()?.flatten() else {
             continue;
         };
-        let mut bytes = Vec::new();
-        match File::open(entry.path().join("cmdline"))
-            .and_then(|file| file.take(8 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+        let bytes = match File::open(entry.path().join("cmdline"))
+            .and_then(|file| read_bounded(file, MAX_CMDLINE_BYTES))
         {
-            Ok(_) => {}
+            Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error)
                 if error.kind() == io::ErrorKind::PermissionDenied
@@ -505,23 +435,19 @@ fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {
             {
                 continue;
             }
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
+                return Err(Error::internal(
+                    "process arguments exceed recovery inspection limit",
+                ));
+            }
             Err(error) => return Err(error.into()),
-        }
-
-        if bytes.len() > 8 * 1024 * 1024 {
-            return Err(Error::internal(
-                "process arguments exceed recovery inspection limit",
-            ));
-        }
+        };
         if bytes.split(|byte| *byte == 0).any(|arg| {
             let path = Path::new(OsStr::from_bytes(arg));
             path.is_absolute() && path.starts_with(root)
         }) {
-            match host::inspect_process(pid) {
-                Ok(Some(current)) if current == identity => processes.push(identity),
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+            if host::inspect_process(pid).ignore_not_found()?.flatten().as_ref() == Some(&identity) {
+                processes.push(identity);
             }
         }
     }

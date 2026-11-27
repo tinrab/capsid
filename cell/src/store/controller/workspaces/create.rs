@@ -1,12 +1,12 @@
 use cell_model::{DesiredState, Instance, WorkspaceId};
 use cell_protocol::workspace::{MIN_STORAGE_UID, is_storage_uid};
 use rusqlite::{Connection, params};
-use cell_model::volume::{Filesystem, Volume, VolumeState};
+use cell_model::volume::{Filesystem, Volume, self};
 use cell_model::workspace::{CreateRequest, Quota, State, Workspace};
 
 use super::{
-    ControllerStore, INSERT_WORKSPACE, Receipt, StoreError, VOLUME_RESERVATIONS, VOLUME_RETAINED,
-    conflict, find, find_volume, insert_receipt, receipt, records,
+    ControllerStore, INSERT_WORKSPACE, Receipt, RequestKind, StoreError, VOLUME_RESERVATIONS,
+    VOLUME_RETAINED, find, find_volume, insert_receipt, receipts, records,
 };
 use crate::{workspace};
 
@@ -17,20 +17,23 @@ const RESERVE_UIDS: &str = "
 const WORKSPACE_INODE_OVERHEAD: u64 = 16;
 
 impl ControllerStore {
-    pub fn create_workspace(
+    pub(crate) fn create_workspace(
         &mut self,
         input: CreateRequest,
     ) -> Result<Workspace, StoreError> {
         input.quota.validate()?;
         let tx = self.connection.write()?;
-        if let Some(old) = receipt(&tx, input.request_id)? {
-            return match old {
+        let replayed = receipts::replay(&tx, RequestKind::Workspace, input.request_id, |old: Receipt| {
+            match old {
                 Receipt::Create {
                     input: previous,
                     workspace,
-                } if previous == input => find(&tx, &workspace.to_string()),
-                _ => Err(conflict()),
-            };
+                } if previous == input => Some(workspace),
+                _ => None,
+            }
+        })?;
+        if let Some(workspace) = replayed {
+            return find(&tx, workspace);
         }
 
         check_catalogue(&tx, input.name.as_str())?;
@@ -78,15 +81,15 @@ fn check_catalogue(connection: &Connection, name: &str) -> Result<(), StoreError
         "SELECT COUNT(*) FROM workspaces",
         [],
         workspace::MAX_WORKSPACES as u64,
-        StoreError::Busy("workspace catalogue is full, including removal records"),
+        StoreError::busy("workspace catalogue is full, including removal records"),
     )?;
     if records::exists(
         connection,
         "SELECT EXISTS(SELECT 1 FROM workspaces WHERE name = ?1)",
         [name],
     )? {
-        return Err(StoreError::Conflict(
-            "workspace name is already in use".into(),
+        return Err(StoreError::conflict(
+            "workspace name is already in use",
         ));
     }
     Ok(())
@@ -94,8 +97,8 @@ fn check_catalogue(connection: &Connection, name: &str) -> Result<(), StoreError
 
 fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume, StoreError> {
     if storage.desired == DesiredState::Absent || storage.spec.auto_remove {
-        return Err(StoreError::Conflict(
-            "storage instance must retain its files and cannot be automatically removed".into(),
+        return Err(StoreError::conflict(
+            "storage instance must retain its files and cannot be automatically removed",
         ));
     }
 
@@ -105,17 +108,17 @@ fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume,
         .iter()
         .find(|mount| mount.target == workspace::STORAGE_TARGET && !mount.read_only)
         .ok_or_else(|| {
-            StoreError::Conflict(
-                "storage instance requires a writable quota volume mounted at /storage".into(),
+            StoreError::conflict(
+                "storage instance requires a writable quota volume mounted at /storage",
             )
         })?;
-    let volume = find_volume(connection, &mount.volume.to_string())?;
+    let volume = find_volume(connection, mount.volume)?;
     if volume.spec.filesystem != Filesystem::Ext4Quota
-        || volume.state != VolumeState::Ready
+        || volume.state != volume::State::Ready
         || volume.worker != storage.worker
     {
-        return Err(StoreError::Conflict(
-            "storage requires a ready quota volume on its owning worker".into(),
+        return Err(StoreError::conflict(
+            "storage requires a ready quota volume on its owning worker",
         ));
     }
     Ok(volume)
@@ -134,15 +137,15 @@ fn check_quota(
     // Leave room for the journal, per-workspace server roots, ext4 metadata,
     // and root-reserved blocks. Reserving quotas never overcommits data.
     let reserved =
-        u64::try_from(reserved).map_err(|_| StoreError::Corrupt("workspace reservations"))?;
+        u64::try_from(reserved).map_err(|_| StoreError::corrupt("workspace reservations"))?;
     let inodes =
-        u64::try_from(inodes).map_err(|_| StoreError::Corrupt("workspace reservations"))?;
+        u64::try_from(inodes).map_err(|_| StoreError::corrupt("workspace reservations"))?;
     let capacity = volume.spec.size_mib * 1024 * 1024 * 7 / 10;
     let inode_capacity = volume.spec.size_mib * 1024 * 1024 / 16384 * 7 / 10;
     if reserved.saturating_add(quota.bytes + workspace::METADATA_BYTES) > capacity
         || inodes.saturating_add(quota.inodes + WORKSPACE_INODE_OVERHEAD) > inode_capacity
     {
-        return Err(StoreError::Busy(
+        return Err(StoreError::busy(
             "workspace storage quota capacity is exhausted",
         ));
     }
@@ -165,8 +168,8 @@ fn allocate_uid(
     )?;
     if owner != storage.id.to_string() {
         if records::exists(connection, VOLUME_RETAINED, [volume.id])? {
-            return Err(StoreError::Conflict(
-                "backing volume belongs to another workspace storage instance".into(),
+            return Err(StoreError::conflict(
+                "backing volume belongs to another workspace storage instance",
             ));
         }
 
@@ -182,7 +185,7 @@ fn allocate_uid(
         |row| row.get(0),
     )?;
     if !is_storage_uid(uid) {
-        return Err(StoreError::Busy(
+        return Err(StoreError::busy(
             "workspace storage identities are exhausted",
         ));
     }

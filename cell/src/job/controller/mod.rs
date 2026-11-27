@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use cell_model::{
     AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage, time::BootTime,
 };
-use cell_protocol::ErrorReport;
 use cell_model::failure::{Retirement, Uncertainty};
 use cell_model::{
     job::{Outcome, RetryPlan, Run, Settings, State},
@@ -14,7 +13,9 @@ use crate::{
     cluster,
     controller::Context,
     error::{Error, Result},
-    fault, management, reason,
+    fault,
+    node::Capability,
+    reason,
     store::{ControllerStore, StoreError},
 };
 
@@ -123,12 +124,12 @@ fn owned(attempt: AttemptId, instance: &Instance, message: &'static str) -> Resu
     }
 }
 
-pub(crate) fn poll(context: &mut Context<'_>, management: &management::Controller) -> Result<()> {
+pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     for workload in context.store.dispatch_workloads()? {
         if workload.job.is_some()
             && !matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
         {
-            poll_workload(context, management, &workload)?;
+            poll_workload(context, &workload)?;
         }
     }
     Ok(())
@@ -136,7 +137,6 @@ pub(crate) fn poll(context: &mut Context<'_>, management: &management::Controlle
 
 fn poll_workload(
     context: &mut Context<'_>,
-    management: &management::Controller,
     workload: &Workload,
 ) -> Result<()> {
     let Some(id) = workload.job else {
@@ -190,7 +190,7 @@ fn poll_workload(
             stop,
             timed_out,
         } => stop_run(context, &step, *attempt, *stop, *timed_out),
-        State::Retrying { plan, .. } => retry(context, management, &step, workload, plan),
+        State::Retrying { plan, .. } => retry(context, &step, workload, plan),
         State::Finished { .. } => Ok(()),
     }
 }
@@ -419,7 +419,6 @@ fn stop_run(
 
 fn retry(
     context: &mut Context<'_>,
-    management: &management::Controller,
     step: &Step<'_>,
     workload: &Workload,
     plan: &RetryPlan,
@@ -466,7 +465,7 @@ fn retry(
         return step.block(context.store, plan, "previous execution is being stopped");
     }
 
-    if let Some(reason) = retry_blocker(context, management, step, workload, plan)? {
+    if let Some(reason) = retry_blocker(context, step, workload, plan)? {
         return step.block(context.store, plan, &reason);
     }
 
@@ -477,7 +476,7 @@ fn retry(
     let candidates = if instance.worker.is_some() {
         match cluster::placement_candidates(context.root, &BTreeMap::new()) {
             Ok(candidates) => candidates,
-            Err(error) => return step.block(context.store, plan, &error.report().to_string()),
+            Err(error) => return step.block(context.store, plan, &reason::of(&error)),
         }
     } else {
         Vec::new()
@@ -493,7 +492,7 @@ fn retry(
         }
         Ok(_) => Ok(()),
         Err(error @ StoreError::Busy(_)) => {
-            step.block(context.store, plan, &error.report().to_string())
+            step.block(context.store, plan, &reason::of(&error))
         }
         Err(error) => Err(error.into()),
     }
@@ -501,13 +500,12 @@ fn retry(
 
 fn retry_blocker(
     context: &mut Context<'_>,
-    management: &management::Controller,
     step: &Step<'_>,
     workload: &Workload,
     plan: &RetryPlan,
 ) -> Result<Option<String>> {
     let instance = step.instance;
-    if !terminated(context, instance)? || management.busy(instance.id) {
+    if !terminated(context, instance)? || context.management.busy(instance.id) {
         return Ok(Some(
             "previous VM or management work still owns storage".into(),
         ));
@@ -524,14 +522,14 @@ fn retry_blocker(
     }
 
     let restart = if let Some(node) = instance.worker {
-        cluster::require_worker(context.root, node).map(|()| true)
+        cluster::require_worker(context.root, node, &[Capability::Execution]).map(|_| true)
     } else {
         context.worker.restart_ready(instance)
     };
     match restart {
         Ok(true) => {}
         Ok(false) => return Ok(Some("retained storage is not ready".into())),
-        Err(error) => return Ok(Some(error.report().to_string())),
+        Err(error) => return Ok(Some(reason::of(&error))),
     }
 
     if fault::run_blocked(context.root, "job_capacity", plan.start)? {
@@ -541,7 +539,7 @@ fn retry_blocker(
     if instance.worker.is_none() {
         let instances = context.store.list_instances()?;
         if let Err(error) = context.worker.admit_restart(instance, &instances) {
-            return Ok(Some(error.report().to_string()));
+            return Ok(Some(reason::of(&error)));
         }
     }
     Ok(None)

@@ -42,6 +42,9 @@ enum ProbeError {
     },
 }
 
+const DOCKER_REMEDY: &str =
+    "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.";
+
 fn failed<E: Into<Box<dyn Error + Send + Sync>>>(
     operation: impl Into<String>,
 ) -> impl FnOnce(E) -> ProbeError {
@@ -130,31 +133,7 @@ pub fn inspect(options: &DoctorOptions) -> DoctorReport {
 
 fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
     if let Some(socket) = &options.docker_socket {
-        report.checks.push(Check::from_result(
-            "docker",
-            Engine::connect(socket)
-                .and_then(|engine| engine.describe())
-                .map_err(failed("Docker Engine")),
-            "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.",
-        ));
-        if let Some(runtime) = &options.gvisor_runtime {
-            report.checks.push(Check::from_result(
-                "gvisor",
-                Engine::connect(socket)
-                    .and_then(|engine| engine.gvisor_arguments(runtime, false))
-                    .map_err(failed(format!("gVisor runtime {runtime}"))),
-                "Register the runtime in the Docker daemon configuration with --host-uds=all and --overlay2=none among its runtimeArgs.",
-            ));
-        }
-        if let Some(runtime) = &options.gvisor_gpu_runtime {
-            report.checks.push(Check::from_result(
-                "gvisor_gpu",
-                Engine::connect(socket)
-                    .and_then(|engine| engine.gvisor_arguments(runtime, true))
-                    .map_err(failed(format!("gVisor GPU runtime {runtime}"))),
-                "Register the runtime with --nvproxy, --host-uds=all, and --overlay2=none, and pin --nvproxy-driver-version to the host's NVIDIA driver or leave it out to detect it.",
-            ));
-        }
+        inspect_docker(options, socket, report);
     }
 
     report.checks.push(Check::from_result(
@@ -198,6 +177,45 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         storage(options),
         "Select an existing writable storage directory with sufficient free space using --storage-path.",
     ));
+}
+
+// The gVisor checks run only against an engine the client could reach.
+fn inspect_docker(options: &DoctorOptions, socket: &Path, report: &mut DoctorReport) {
+    let engine = match Engine::connect(socket) {
+        Ok(engine) => engine,
+        Err(error) => {
+            report.checks.push(Check::from_result(
+                "docker",
+                Err(failed("Docker Engine")(error)),
+                DOCKER_REMEDY,
+            ));
+            return;
+        }
+    };
+    report.checks.push(Check::from_result(
+        "docker",
+        engine.describe().map_err(failed("Docker Engine")),
+        DOCKER_REMEDY,
+    ));
+    if let Some(runtime) = &options.gvisor_runtime {
+        report.checks.push(Check::from_result(
+            "gvisor",
+            engine
+                .gvisor_arguments(runtime, false)
+                .map_err(failed(format!("gVisor runtime {runtime}"))),
+            "Register the runtime in the Docker daemon configuration with --host-uds=all and --overlay2=none among its runtimeArgs.",
+        ));
+    }
+
+    if let Some(runtime) = &options.gvisor_gpu_runtime {
+        report.checks.push(Check::from_result(
+            "gvisor_gpu",
+            engine
+                .gvisor_arguments(runtime, true)
+                .map_err(failed(format!("gVisor GPU runtime {runtime}"))),
+            "Register the runtime with --nvproxy, --host-uds=all, and --overlay2=none, and pin --nvproxy-driver-version to the host's NVIDIA driver or leave it out to detect it.",
+        ));
+    }
 }
 
 fn probe_kvm() -> Result<String, ProbeError> {

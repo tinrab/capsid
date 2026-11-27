@@ -5,16 +5,16 @@ use std::{
     sync::mpsc::{self, SyncSender},
 };
 
+use cell_image::pack_layout;
 use cell_model::TransferId;
 use cell_protocol::ContentDigest;
 use cell_registry::{Credentials, RegistryClient, RegistrySession, ResolvedImage};
 
 use super::{PLAN_LIMIT, PullOperation, SOURCE_LIMIT, Selection, controller::Event};
 use crate::{
-    client::transport,
     error::{Error, Result},
     fault,
-    host::IgnoreNotFound,
+    host::{IgnoreNotFound, StateLayout},
     storage::{ArtifactCache, ObjectSpec, Writer, WriterKind},
 };
 
@@ -46,7 +46,7 @@ fn source_objects(image: &ResolvedImage) -> Result<Vec<ObjectSpec>> {
 }
 
 fn cas(root: &Path, object: &ObjectSpec) -> PathBuf {
-    root.join("artifacts").join(object.digest.hex())
+    root.artifact(&object.digest)
 }
 
 fn verified(path: &Path, object: &ObjectSpec) -> Result<bool> {
@@ -221,7 +221,7 @@ fn pack(
         serde_json::to_vec(&serde_json::json!({"schemaVersion":2,"manifests":[image.manifest()]}))?,
     )?;
     let mut file = tempfile::tempfile_in(writer.staging()?)?;
-    transport::pack_layout(&layout, &mut file, SOURCE_LIMIT)?;
+    pack_layout(&layout, &mut file, SOURCE_LIMIT)?;
     file.sync_all()?;
     file.rewind()?;
     let archive = ObjectSpec {

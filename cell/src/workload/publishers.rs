@@ -250,7 +250,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        host,
+        host::{self, StateLayout},
         publication::wire::{Route, Snapshot},
         versions,
     };
@@ -281,9 +281,9 @@ mod tests {
     -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
-        host::private_directory(&publication::directory(root.path(), id))?;
+        host::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, vec![target(), target()])?;
-        let route = Route::read(&publication::directory(root.path(), id).join("route.json"))?;
+        let route = Route::read(&root.path().publisher(id).route())?;
         let snapshot = Snapshot {
             http: None,
             metrics: None,
@@ -297,7 +297,7 @@ mod tests {
             connections: BTreeMap::new(),
             error: None,
         };
-        let path = publication::directory(root.path(), id).join("status.json");
+        let path = root.path().publisher(id).status();
         host::atomic_json(&path, &snapshot)?;
         assert!(acknowledged(root.path(), id)?.is_some());
         host::atomic_json(
@@ -332,10 +332,10 @@ mod tests {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         let removed = target();
-        host::private_directory(&publication::directory(root.path(), id))?;
+        host::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, Vec::new())?;
-        let route = Route::read(&publication::directory(root.path(), id).join("route.json"))?;
-        let path = publication::directory(root.path(), id).join("status.json");
+        let route = Route::read(&root.path().publisher(id).route())?;
+        let path = root.path().publisher(id).status();
         let snapshot = Snapshot {
             http: None,
             metrics: None,
@@ -369,7 +369,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         let removed = target();
-        host::private_directory(&publication::directory(root.path(), id))?;
+        host::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, vec![removed.clone()])?;
         assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
         desired_route(root.path(), id, Vec::new())?;
@@ -377,7 +377,7 @@ mod tests {
             .read(true)
             .write(true)
             .create_new(true)
-            .open(publication::directory(root.path(), id).join("serve.lock"))?;
+            .open(root.path().publisher(id).lock())?;
         lock.lock()?;
         assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
         drop(lock);

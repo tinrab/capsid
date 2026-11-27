@@ -13,10 +13,11 @@ use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
-use cell_model::cluster::WorkerSession;
+use cell_model::cluster::{Role, WorkerSession};
 
-use super::{Claim, Failure, AttachmentPoll, Operation, Ticket, direct, direct::Handshake};
+use super::{AttachmentPoll, Failure, direct, direct::Handshake};
 use crate::{
+    attachment::{self, Claim, Operation, Ticket},
     cluster::{
         membership::load_membership,
         polling::{SessionPoller, SessionWork},
@@ -44,7 +45,6 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 const GUEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-const RELAY_BUFFER_BYTES: usize = 8192;
 
 pub(crate) struct Attachments {
     poller: SessionPoller<WorkerSession>,
@@ -107,7 +107,7 @@ impl Tickets {
         let limit = if data {
             NODE_LIMIT
         } else {
-            super::MAX_STREAMS_PER_NODE
+            attachment::MAX_STREAMS_PER_NODE
         };
         if self.active.values().filter(|value| **value == data).count() >= limit
             || self.active.insert(ticket.id, data).is_some()
@@ -136,7 +136,7 @@ impl SessionWork<WorkerSession> for Tickets {
         }
 
         let result = async {
-            let member = load_membership(&self.root)?;
+            let member = load_membership(&self.root, Role::Worker)?;
             transport::request::<Vec<Ticket>>(
                 &member.cluster,
                 Some(member.credentials()),
@@ -431,7 +431,7 @@ async fn serve(
 ) -> Result<()> {
     // Claim transport capacity before any guest side effect. A ticket that cannot
     // obtain a stream expires unclaimed, so the controller knows it never started.
-    let member = load_membership(root)?;
+    let member = load_membership(root, Role::Worker)?;
     let channel = transport::attachment_connect(
         &member.cluster,
         member.credentials(),
@@ -482,7 +482,7 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
     match prepared {
         Prepared::WorkspaceData(socket) => {
             let mut guest = tokio::net::UnixStream::from_std(socket)?;
-            crate::workspace::data::relay(&mut channel, &mut guest).await?;
+            net::relay_until_eof(&mut channel, &mut guest).await?;
         }
         Prepared::Tcp(socket) => {
             let mut guest = tokio::net::UnixStream::from_std(socket)?;
@@ -499,13 +499,7 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
         }
         Prepared::Stream(socket) => {
             let mut guest = tokio::net::UnixStream::from_std(socket)?;
-            tokio::io::copy_bidirectional_with_sizes(
-                &mut channel,
-                &mut guest,
-                RELAY_BUFFER_BYTES,
-                RELAY_BUFFER_BYTES,
-            )
-            .await?;
+            net::copy(&mut channel, &mut guest).await?;
         }
     }
     Ok(())
@@ -586,7 +580,7 @@ fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken)
         if intent
             .runtime_image
             .as_ref()
-            .is_none_or(|image| crate::image::manifest_path(root, image).is_file())
+            .is_none_or(|image| root.image(image).manifest().is_file())
         {
             return Ok(());
         }

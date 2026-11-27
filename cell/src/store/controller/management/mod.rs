@@ -117,8 +117,8 @@ pub(crate) fn observed_leases(
     incoming: &[Observation],
 ) -> Result<Vec<ManagementLease>, StoreError> {
     if incoming.len() > protocol::MAX_JOBS {
-        return Err(StoreError::Conflict(
-            "too many management observations".into(),
+        return Err(StoreError::conflict(
+            "too many management observations",
         ));
     }
 
@@ -126,7 +126,7 @@ pub(crate) fn observed_leases(
     let mut planned = Vec::new();
     for observation in incoming {
         if !ids.insert(observation.id) {
-            return Err(StoreError::Conflict("duplicate management proof".into()));
+            return Err(StoreError::conflict("duplicate management proof"));
         }
 
         let mut lease: ManagementLease = records::get(
@@ -134,17 +134,17 @@ pub(crate) fn observed_leases(
             "SELECT record FROM remote_management WHERE id = ?1 AND instance = ?2",
             params![observation.id, instance],
         )?
-        .ok_or_else(|| StoreError::Conflict("management proof has no controller grant".into()))?;
+        .ok_or_else(|| StoreError::conflict("management proof has no controller grant"))?;
         if lease.node != node || lease.command.is_none_or(|granted| command < granted) {
-            return Err(StoreError::Conflict(
-                "management proof belongs to another node or precedes its grant".into(),
+            return Err(StoreError::conflict(
+                "management proof belongs to another node or precedes its grant",
             ));
         }
 
         observation.validate(&lease.intent)?;
         if !lease.state.advances(&observation.state) {
-            return Err(StoreError::Conflict(
-                "management proof moves backwards or changes a retained result".into(),
+            return Err(StoreError::conflict(
+                "management proof moves backwards or changes a retained result",
             ));
         }
 
@@ -152,8 +152,8 @@ pub(crate) fn observed_leases(
             && let cell_protocol::copy::Action::Upload { identity, .. } = &lease.action
             && receipt.identity != *identity
         {
-            return Err(StoreError::Conflict(
-                "management upload receipt differs from its granted contents".into(),
+            return Err(StoreError::conflict(
+                "management upload receipt differs from its granted contents",
             ));
         }
 
@@ -220,13 +220,13 @@ fn admit(
 ) -> Result<(), StoreError> {
     let node = parent
         .worker
-        .ok_or_else(|| StoreError::Conflict("management requires an assigned worker".into()))?;
+        .ok_or_else(|| StoreError::conflict("management requires an assigned worker"))?;
     if report.id != node
         || !report.has(Capability::Management)
         || !report.has(Capability::Execution)
     {
-        return Err(StoreError::Conflict(
-            "worker does not support durable management intent".into(),
+        return Err(StoreError::conflict(
+            "worker does not support durable management intent",
         ));
     }
 
@@ -272,7 +272,7 @@ fn admit(
                 .saturating_sub(512 * 1024 * 1024)
                 .saturating_sub(disk)
     {
-        return Err(StoreError::Busy(
+        return Err(StoreError::busy(
             "worker has no unreserved management memory or scratch capacity",
         ));
     }
@@ -280,7 +280,7 @@ fn admit(
 }
 
 impl ControllerStore {
-    pub fn find_management_lease(&self, id: AttemptId) -> Result<ManagementLease, StoreError> {
+    pub(crate) fn find_management_lease(&self, id: AttemptId) -> Result<ManagementLease, StoreError> {
         records::find(
             &self.connection,
             "SELECT record FROM remote_management WHERE id = ?1",
@@ -290,7 +290,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn begin_management(
+    pub(crate) fn begin_management(
         &mut self,
         request: &protocol::Request,
         report: &Report,
@@ -299,14 +299,14 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let parent = super::find_instance(&tx, request.instance)?;
         if parent.attempt != request.expected_attempt {
-            return Err(StoreError::Conflict(
-                "management application attempt changed".into(),
+            return Err(StoreError::conflict(
+                "management application attempt changed",
             ));
         }
 
         let node = parent
             .worker
-            .ok_or_else(|| StoreError::Conflict("management requires an assigned worker".into()))?;
+            .ok_or_else(|| StoreError::conflict("management requires an assigned worker"))?;
         if parent.desired != DesiredState::Stopped
             || !matches!(
                 parent.observed,
@@ -314,8 +314,8 @@ impl ControllerStore {
             )
             || !super::dispatch::terminated(&tx, &parent)?
         {
-            return Err(StoreError::Conflict(
-                "management requires confirmed application termination".into(),
+            return Err(StoreError::conflict(
+                "management requires confirmed application termination",
             ));
         }
 
@@ -325,8 +325,8 @@ impl ControllerStore {
                 && lease.intent.request == request.request
                 && lease.action != request.action
             {
-                return Err(StoreError::Conflict(
-                    "copy request ID was already bound to different contents or destination".into(),
+                return Err(StoreError::conflict(
+                    "copy request ID was already bound to different contents or destination",
                 ));
             }
             if lease.intent.instance == parent.id && !lease.state.terminated() {
@@ -337,7 +337,7 @@ impl ControllerStore {
                 {
                     Ok(lease.clone())
                 } else {
-                    Err(StoreError::Busy(
+                    Err(StoreError::busy(
                         "instance has an active management operation",
                     ))
                 };
@@ -345,7 +345,7 @@ impl ControllerStore {
         }
 
         if existing.iter().filter(|lease| lease.node == node).count() >= protocol::MAX_JOBS {
-            return Err(StoreError::Busy("worker management capacity is full"));
+            return Err(StoreError::busy("worker management capacity is full"));
         }
 
         let intent = Intent {
@@ -359,7 +359,7 @@ impl ControllerStore {
                 .now_ms
                 .as_ms()
                 .checked_add(cell_protocol::copy::DEADLINE.as_millis() as u64)
-                .ok_or_else(|| StoreError::Conflict("management expiry overflow".into()))?,
+                .ok_or_else(|| StoreError::conflict("management expiry overflow"))?,
             runtime_image: request.runtime_image.clone(),
             temporary_bytes: request.temporary_bytes,
             desired: Desired::Open,
@@ -382,7 +382,7 @@ impl ControllerStore {
         Ok(lease)
     }
 
-    pub fn close_management(&mut self, id: AttemptId) -> Result<(), StoreError> {
+    pub(crate) fn close_management(&mut self, id: AttemptId) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         let mut lease: ManagementLease = records::get(
             &tx,
@@ -396,9 +396,9 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn expire_management(&mut self, now: UnixMillis) -> Result<(), StoreError> {
+    pub(crate) fn expire_management(&mut self, now: UnixMillis) -> Result<(), StoreError> {
         let cutoff = i64::try_from(now.as_ms())
-            .map_err(|_| StoreError::Conflict("management clock overflow".into()))?;
+            .map_err(|_| StoreError::conflict("management clock overflow"))?;
         if !records::exists(&self.connection, EXPIRED_LEASES, [cutoff])? {
             return Ok(());
         }
@@ -415,7 +415,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn management_accepted(&self, id: AttemptId) -> Result<bool, StoreError> {
+    pub(crate) fn management_accepted(&self, id: AttemptId) -> Result<bool, StoreError> {
         let lease = self.find_management_lease(id)?;
         let accepted: Option<i64> = self
             .connection
@@ -428,7 +428,7 @@ impl ControllerStore {
         }))
     }
 
-    pub fn cached_management_upload(
+    pub(crate) fn cached_management_upload(
         &self,
         instance: InstanceId,
         request: RequestId,
@@ -457,7 +457,7 @@ impl ControllerStore {
         Ok(None)
     }
 
-    pub fn list_management_images(
+    pub(crate) fn list_management_images(
         &self,
     ) -> Result<Vec<cell_protocol::ContentDigest>, StoreError> {
         Ok(leases(&self.connection, None)?

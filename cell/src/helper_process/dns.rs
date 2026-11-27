@@ -11,7 +11,7 @@ use crate::{
 
 const MIB: u64 = 1024 * 1024;
 
-pub fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
+pub(crate) fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
     let lease = netns::owned_lease(root, attempt)?;
     // Debug mode processes TCP synchronously and lets a stalled client block UDP.
     // PID 1 death kills every TCP worker; --kill-child ties it to our owner.

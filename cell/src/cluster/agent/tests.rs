@@ -1,14 +1,20 @@
 use std::{collections::BTreeSet, net::SocketAddr};
 
-use cell_model::{Category, Runtime as InstanceRuntime};
-use cell_model::cluster::{Endpoint, Role};
-
-use super::{
-    super::{Enrollment, Service, membership::Membership, pki, registry::Registry},
-    *,
+use cell_model::{
+    Category, Runtime as InstanceRuntime,
+    cluster::{Endpoint, Role},
 };
+
+use super::*;
 use crate::{
-    cluster::{Availability, Certificate, Renewal, digest, require_worker, transport::Route},
+    cluster::{
+        Availability, Certificate, Enrollment, Identity, Renewal, Service, digest,
+        membership::{Membership, RENEW_BEFORE, load_membership},
+        now, pki,
+        registry::Registry,
+        require_worker,
+        transport::Route,
+    },
     host::StateLayout,
     node::Capacity,
     testing::{Result, free_address},
@@ -17,16 +23,14 @@ use crate::{
 async fn fixture(age: i64) -> Result<(tempfile::TempDir, Service, PathBuf, Report)> {
     let root = tempfile::tempdir()?;
     let endpoint = free_address()?.try_into()?;
-    let service = Service::default();
+    let service = Service::new(root.path().to_owned());
     let info = service
-        .initialize(
-            root.path(),
-            NodeId::new(),
+        .initialize(NodeId::new(),
             endpoint,
             crate::cluster::ControlTransport::Tcp,
         )
         .await?;
-    let identity = transport::identity(root.path())?;
+    let identity = Identity::load(root.path())?;
     let worker = root.path().join("worker");
     host::private_directory(&worker)?;
     let mut journal = WorkerJournal::open(&worker.worker_db())?;
@@ -39,7 +43,7 @@ async fn fixture(age: i64) -> Result<(tempfile::TempDir, Service, PathBuf, Repor
     drop(journal);
     let key = rcgen::KeyPair::generate()?;
     let past = now()? - age;
-    let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
+    let mut registry = Registry::open(root.path(), identity.clone())?;
     let grant = registry.token(Role::Worker, 900, past)?;
     let certificate = registry.enroll(
         &Enrollment {
@@ -95,10 +99,10 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
     });
     let mut client = ClientState::open(&worker)?;
     client.tick(report.clone()).await?;
-    require_worker(root.path(), report.id)?;
+    require_worker(root.path(), report.id, &[Capability::Execution])?;
     report.capabilities.remove(&Capability::Execution);
     client.tick(report.clone()).await?;
-    assert!(require_worker(root.path(), report.id).is_err());
+    assert!(require_worker(root.path(), report.id, &[Capability::Execution]).is_err());
     service.shutdown().await;
     Ok(())
 }
@@ -106,19 +110,19 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enrollment() -> Result {
     let (root, service, worker, report) = fixture(1800).await?;
-    let identity = transport::identity(root.path())?;
+    let identity = Identity::load(root.path())?;
     let joined: SocketAddr = "127.0.0.1:9".parse()?;
     {
-        let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
+        let mut registry = Registry::open(root.path(), identity.clone())?;
         let grant = registry.token(Role::Controller, 900, now()?)?;
         registry.join_controller(&grant.token, NodeId::new(), joined, now()?)?;
     }
-    let enrolled = load_membership(&worker)?.cluster.controllers;
+    let enrolled = load_membership(&worker, Role::Worker)?.cluster.controllers;
     assert_eq!(enrolled.len(), 1);
     let mut client = ClientState::open(&worker)?;
     client.tick(report).await?;
     assert_eq!(
-        load_membership(&worker)?.cluster.controllers,
+        load_membership(&worker, Role::Worker)?.cluster.controllers,
         [enrolled[0], Endpoint::try_from(joined)?]
     );
     service.shutdown().await;
@@ -129,11 +133,11 @@ async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enroll
 async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_incarnation() -> Result
 {
     let (root, service, worker, report) = fixture(24 * 3600 - 1800).await?;
-    let before = load_membership(&worker)?;
+    let before = load_membership(&worker, Role::Worker)?;
     let old_key = digest(before.key.as_bytes());
     let mut client = ClientState::open(&worker)?;
     let first = client.tick(report.clone()).await?;
-    let after = load_membership(&worker)?;
+    let after = load_membership(&worker, Role::Worker)?;
     assert_eq!(first.session.node, report.id);
     assert_ne!(
         after.certificate.member.certificate_sha256,
@@ -142,13 +146,13 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     assert_ne!(digest(after.key.as_bytes()), old_key);
     assert!(!worker.renewal_pending().exists());
     assert_eq!(
-        service.nodes(root.path().to_owned()).await?[0].availability,
+        service.nodes().await?[0].availability,
         Availability::Online
     );
     service.shutdown().await;
-    let restarted = Service::default();
+    let restarted = Service::new(root.path().to_owned());
     restarted
-        .resume(root.path(), transport::identity(root.path())?.node)
+        .resume(Identity::load(root.path())?.node)
         .await?;
     assert!(client.tick(report.clone()).await.is_err());
     let second = client.tick(report.clone()).await?;
@@ -177,7 +181,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     assert_ne!(third.session.agent.id, second.session.agent.id);
     newer.disconnect().await;
     assert_eq!(
-        restarted.nodes(root.path().to_owned()).await?[0].availability,
+        restarted.nodes().await?[0].availability,
         Availability::Offline
     );
     restarted.shutdown().await;
@@ -188,7 +192,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
 async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renewal_window() -> Result
 {
     let (root, service, worker, report) = fixture(0).await?;
-    let before = load_membership(&worker)?;
+    let before = load_membership(&worker, Role::Worker)?;
     let key = rcgen::KeyPair::generate()?;
     let request = Renewal {
         request_id: cell_model::RequestId::new(),
@@ -201,14 +205,14 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
     let accepted: Certificate = transport::request(
         &before.cluster,
         Some(before.credentials()),
-        Route::WorkerRenew,
+        Route::Renew(Role::Worker),
         &request,
     )
     .await?;
-    assert!(before.certificate.member.expires_at - now()? > RENEW_BEFORE);
+    assert!(before.certificate.member.expires_at - now()? > i64::try_from(RENEW_BEFORE.as_secs())?);
     let mut client = ClientState::open(&worker)?;
     client.tick(report).await?;
-    let after = load_membership(&worker)?;
+    let after = load_membership(&worker, Role::Worker)?;
     assert_eq!(
         after.certificate.member.certificate_sha256,
         accepted.member.certificate_sha256
@@ -242,7 +246,7 @@ async fn test_expired_worker_credentials_are_fenced_without_reenrollment_or_sess
     assert_eq!(digest(&fs::read(worker.membership())?), digest(&original));
     assert!(!worker.renewal_pending().exists());
     assert_eq!(
-        service.nodes(root.path().to_owned()).await?[0].availability,
+        service.nodes().await?[0].availability,
         Availability::NeverConnected
     );
     service.shutdown().await;

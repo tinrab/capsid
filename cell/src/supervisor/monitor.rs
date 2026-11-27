@@ -9,7 +9,7 @@ use std::{
 };
 
 use cell_model::{ObservedState, StartupStage, pool::Deadline, time::UnixMillis};
-use cell_protocol::{ErrorReport, GuestAction, GuestResult, GuestState};
+use cell_protocol::{GuestAction, GuestResult, GuestState};
 
 use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, boot::Attempt, startup};
 use crate::{
@@ -20,6 +20,7 @@ use crate::{
     netns::NetworkLease,
     pool::controller::DEADLINE_FILE,
     publication::TcpPorts,
+    reason,
     runtime::{Channel, Exit, Process, RuntimeConfig, label},
     secrets::LaunchEnvironment,
     versions,
@@ -417,7 +418,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 version: versions::STATE_RECORD,
                 checkpoint: intent.id,
                 source_resumed: resumed,
-                error: error.report().to_string(),
+                error: reason::of(&error),
             },
         )?;
         fs::rename(
@@ -553,7 +554,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return self.kill(ObservedState::Failed {
                 code: None,
                 stage: StartupStage::Application,
-                reason: error.report().to_string(),
+                reason: reason::of(&error),
             });
         }
 

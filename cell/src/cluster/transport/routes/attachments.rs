@@ -11,32 +11,31 @@ use hyper_util::rt::TokioIo;
 use tokio::io::DuplexStream;
 use cell_model::cluster::WorkerSession;
 
-use super::{parse, require_peer};
+use super::parse;
 use crate::{
-    attachment::{Access, Target},
+    attachment::{Access, Claim, Claimed, PREPARE_TTL, Target},
     cluster::{
         PeerDigest,
-        attachments::{AttachmentPoll, Claim, Claimed, PREPARE_TTL, PROTOCOL, direct::Handshake},
-        dispatch,
+        attachments::{AttachmentPoll, PROTOCOL, direct::Handshake},
+        dispatch::AttachmentCheck,
         registry::Registry,
         transport::{Context, HttpError, Route},
     },
     diagnostic,
     error::{Error, Result},
     host,
-    net::{hop, read_frame},
+    net::{self, hop, read_frame},
 };
 
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-const RELAY_BUFFER_BYTES: usize = 8192;
 
 pub(crate) async fn serve(
     mut request: Request<Incoming>,
     route: Route,
-    peer: Option<PeerDigest>,
+    peer: PeerDigest,
     context: Context,
 ) -> Result<Response<Full<Bytes>>> {
     let upgrade = hyper::upgrade::on(&mut request);
@@ -46,7 +45,6 @@ pub(crate) async fn serve(
         .await
         .map_err(HttpError::Body)?
         .to_bytes();
-    let peer = require_peer(peer)?;
     let (session, claim) = if route == Route::Attachments {
         let poll: AttachmentPoll = parse(&bytes, "invalid attachment poll")?;
         (poll.session, None)
@@ -69,7 +67,7 @@ pub(crate) async fn serve(
     let (bytes, claimed) = context
         .operations
         .run(move || {
-            Registry::open(&root.join("cluster"), &identity)?.with_execution(
+            Registry::open(&root, identity)?.with_execution(
                 &certificate,
                 session,
                 epoch,
@@ -149,7 +147,7 @@ impl Attachment {
             return;
         }
 
-        let (channel, mut relay) = tokio::io::duplex(RELAY_BUFFER_BYTES);
+        let (channel, mut relay) = tokio::io::duplex(net::RELAY_BUFFER_BYTES);
         if response.send(Ok(channel)).is_err() {
             return;
         }
@@ -184,7 +182,7 @@ impl Attachment {
             context
                 .operations
                 .run(move || {
-                    Registry::open(&root.join("cluster"), &identity)?.with_execution(
+                    Registry::open(&root, identity)?.with_execution(
                         &certificate,
                         session,
                         epoch,
@@ -193,8 +191,7 @@ impl Attachment {
                     owner
                         .get()
                         .ok_or_else(|| Error::busy("attachment owner is unavailable"))?
-                        .call(dispatch::ControlRequest::AttachmentCheck { target, access })?;
-                    Ok(())
+                        .call_blocking(AttachmentCheck { target, access })
                 })
                 .await?;
             tokio::time::sleep(CHECK_INTERVAL).await;
@@ -206,7 +203,6 @@ async fn relay_wire(
     wire: &mut TokioIo<hyper::upgrade::Upgraded>,
     relay: &mut DuplexStream,
 ) -> Result<()> {
-    tokio::io::copy_bidirectional_with_sizes(wire, relay, RELAY_BUFFER_BYTES, RELAY_BUFFER_BYTES)
-        .await?;
+    net::copy(wire, relay).await?;
     Ok(())
 }

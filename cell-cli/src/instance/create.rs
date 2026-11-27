@@ -9,7 +9,7 @@ use std::{
 use cell::{
     client::Client,
     error::{Error, Result},
-    runs::{RunResponse, RunStage, RunState},
+    runs::{RunResponse, RunStage, self},
 };
 use cell_model::{
     EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, NodeId, ObservedState,
@@ -473,7 +473,7 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
                 RunResponse::Pending(intent) => intent,
             };
             match intent.state {
-                RunState::Pending { stage } if previous != Some(stage) => {
+                runs::State::Pending { stage } if previous != Some(stage) => {
                     match (stage, intent.worker) {
                         (RunStage::Capacity, Some(worker)) => eprintln!(
                             "run request {request}: waiting for capacity on worker {worker}"
@@ -484,12 +484,12 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
                     previous = Some(stage);
                     Ok(None)
                 }
-                RunState::Pending { .. } => Ok(None),
-                RunState::Failed { reason } => Err(Error::internal(reason)),
-                RunState::Cancelled => Err(Error::conflict(
+                runs::State::Pending { .. } => Ok(None),
+                runs::State::Failed { reason } => Err(Error::internal(reason)),
+                runs::State::Cancelled => Err(Error::conflict(
                     "run request was cancelled; use a new request ID for a new launch",
                 )),
-                RunState::Created { .. } => Err(Error::internal(
+                runs::State::Created { .. } => Err(Error::internal(
                     "run request committed without its creation result",
                 )),
             }

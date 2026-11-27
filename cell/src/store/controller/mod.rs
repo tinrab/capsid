@@ -47,7 +47,7 @@ pub(crate) use workspaces::GrantReport;
 use cell_model::volume::Volume;
 
 use super::{
-    AuthorityEpoch, ControllerStatus, Resource, Selector, StoreError, authority,
+    AuthorityEpoch, ControllerStatus, Resource, Target, StoreError, authority,
     receipts, records,
 };
 use crate::ledger::Commits;
@@ -81,11 +81,11 @@ impl ControllerStore {
         self.connection.epoch()
     }
 
-    pub fn is_leader(&self) -> bool {
+    pub(crate) fn is_leader(&self) -> bool {
         self.connection.leader()
     }
 
-    pub fn leader_address(&self) -> Option<String> {
+    pub(crate) fn leader_address(&self) -> Option<String> {
         self.connection.leader_address()
     }
 
@@ -93,11 +93,11 @@ impl ControllerStore {
         self.connection.promote_caught_up()
     }
 
-    pub fn remove_controller(&self, member: u64) -> Result<(), StoreError> {
+    pub(crate) fn remove_controller(&self, member: u64) -> Result<(), StoreError> {
         self.connection.remove_member(member)
     }
 
-    pub fn controllers(&self) -> ControllerStatus {
+    pub(crate) fn controllers(&self) -> ControllerStatus {
         self.connection.status()
     }
 

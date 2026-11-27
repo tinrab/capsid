@@ -24,6 +24,7 @@ use crate::{
     egress::resolver::Resolver,
     error::{Error, Result},
     host::lock,
+    net,
 };
 
 type Tunnel = Mutex<Option<(OnUpgrade, TcpStream)>>;
@@ -36,30 +37,20 @@ pub async fn serve_public(
     stop: CancellationToken,
 ) -> Result<()> {
     let resolver = Arc::new(resolver);
-    let mut tasks = JoinSet::new();
-    let result = loop {
-        tokio::select! {
-            () = stop.cancelled() => break Ok(()),
-            Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
-                if let Err(error) = joined {
-                    break Err(error.into());
-                }
+    net::serve_connections(
+        listeners,
+        MAX_CONNECTIONS,
+        stop,
+        "public egress connection failed",
+        move |stream| {
+            let resolver = Arc::clone(&resolver);
+            async move {
+                connection(stream, resolver).await;
+                Ok(())
             }
-            accepted = listeners.accept() => match accepted {
-                Ok(stream) => {
-                    while tasks.try_join_next().is_some() {}
-                    if tasks.len() < MAX_CONNECTIONS {
-                        tasks.spawn(connection(stream, Arc::clone(&resolver)));
-                    }
-                }
-                Err(error) => break Err(error.into()),
-            },
-        }
-    };
-    drop(listeners);
-    tasks.abort_all();
-    while tasks.join_next().await.is_some() {}
-    result
+        },
+    )
+    .await
 }
 
 async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(

@@ -2,13 +2,12 @@ use std::{mem, path::Path};
 
 use cell_model::{
     AgentId, AgentTag, Category, EgressPolicy, Instance, NodeId, ObservedState, OperationKind,
-    RequestId,
+    RequestId, cluster::Role, time::UnixMillis,
 };
-use cell_model::cluster::Role;
 
 use super::*;
 use crate::{
-    cluster::{self, Enrollment, PeerDigest, pki, sessions},
+    cluster::{self, Enrollment, PeerDigest, dispatch::Worker, pki, registry::Registry, sessions},
     egress::access,
     error,
     execution::{self, Command},
@@ -40,7 +39,7 @@ impl Fixture {
             cluster::ControlTransport::Tcp,
         )?;
         let node = NodeId::new();
-        let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
+        let mut registry = Registry::open(root.path(), identity.clone())?;
         let now = cluster::now()?;
         let token = registry.token(Role::Worker, 900, now)?;
         let certificate = registry.enroll(
@@ -150,12 +149,17 @@ impl Fixture {
         } else {
             Channel::Grant
         };
-        let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
+        let mut registry = Registry::open(self.root.path(), self.identity.clone())?;
+        let worker = Worker {
+            root: self.root.path(),
+            registry: &mut registry,
+            store: &mut self.store,
+            peer: &self.peer,
+            epoch: self.epoch,
+            now: UnixMillis::now(),
+        };
         execute(
-            &mut self.store,
-            &mut registry,
-            &self.peer,
-            self.epoch,
+            worker,
             AuthorityRequest {
                 version: versions::CLUSTER_PROTOCOL,
                 session: self.session,
@@ -163,7 +167,8 @@ impl Fixture {
             },
             channel,
             None,
-        )
+        )?
+        .encode()
     }
 
     fn accept(&mut self) -> Result {
@@ -183,7 +188,7 @@ impl Fixture {
             .ok_or("missing report")?;
         let node = NodeId::new();
         report.id = node;
-        let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
+        let mut registry = Registry::open(self.root.path(), self.identity.clone())?;
         let now = cluster::now()?;
         let token = registry.token(Role::Worker, 900, now)?;
         let certificate = registry.enroll(
@@ -480,7 +485,7 @@ fn test_termination_fences_a_committed_grant_without_replacing_or_restoring_it()
 fn test_replaced_worker_session_cannot_issue_a_grant() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     registry.connect(
         &fixture.peer,
         &sessions::Connect {
@@ -521,7 +526,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         .find(|node| node.id == fixture.session.node)
         .and_then(|node| node.report)
         .ok_or("missing report")?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     let epoch = registry.next_controller_epoch()?;
     drop(registry);
     let stale_controller = fixture
@@ -535,7 +540,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         .err()
         .ok_or("old session admitted")?;
     assert_eq!(stale_session.category(), Category::Busy);
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     fixture.session = registry
         .connect(
             &fixture.peer,
@@ -555,7 +560,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         .err()
         .ok_or("session without heartbeat admitted")?;
     assert_eq!(not_reported.category(), Category::Busy);
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     registry.heartbeat(
         &fixture.peer,
         &sessions::Heartbeat {

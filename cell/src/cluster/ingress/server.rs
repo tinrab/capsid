@@ -8,7 +8,7 @@ use std::{
 use cell_protocol::forwarding;
 use tokio::{net::TcpListener, sync::watch};
 use tokio_rustls::TlsAcceptor;
-use cell_model::cluster::{Endpoint, WorkerSession};
+use cell_model::cluster::{Endpoint, Role, WorkerSession};
 
 use super::{
     ALPN,
@@ -17,7 +17,10 @@ use super::{
 use crate::{
     cluster::{
         PeerDigest, attachments::direct, backend::Backend, membership::load_membership,
-        now, p2p::Origin, pki, private_services, },
+        now, p2p::Origin,
+        pki::{self, ScopedGrant},
+        private_services,
+    },
     error::{Error, Result},
     host::{self, ServiceTask},
     net,
@@ -28,7 +31,7 @@ use crate::{
 const MAX_CONNECTIONS: usize = 16;
 
 pub(crate) fn server_capable(root: &Path) -> Result<bool> {
-    let membership = load_membership(root)?;
+    let membership = load_membership(root, Role::Worker)?;
     Ok(pki::serves_worker_name(
         &membership.certificate.certificate,
         membership.certificate.member.node,
@@ -69,7 +72,7 @@ pub(crate) async fn serve<T>(
 where
     T: Stream + AsFd + 'static,
 {
-    let membership = load_membership(&root)?;
+    let membership = load_membership(&root, Role::Worker)?;
     let mut config = pki::node_server(
         &membership.cluster,
         &membership.certificate.certificate,
@@ -125,7 +128,7 @@ where
         .peer_certificates()
         .and_then(|certificates| certificates.first())
         .ok_or_else(|| Error::denied("ingress client certificate required"))?;
-    let (grant, expires) = IngressGrant::from_certificate(certificate.as_ref())?;
+    let (grant, expires) = IngressGrant::read(certificate.as_ref())?;
     if grant.cluster != membership.cluster.id || grant.node != membership.certificate.member.node {
         return Err(Error::denied(
             "ingress grant belongs to another worker or cluster",

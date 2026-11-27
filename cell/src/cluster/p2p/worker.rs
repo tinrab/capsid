@@ -13,7 +13,7 @@ use crate::{
     cluster::{self, attachments::direct, peers},
     error::{Error, Result},
     host::ServiceTask,
-    net::ErrorLog,
+    net::{self, ErrorLog},
     node::Ingress,
     versions,
 };
@@ -134,7 +134,7 @@ impl Streams {
                 let serving = |socket| {
                     cluster::ingress::serve(root.clone(), socket, direct, private, Some(origin))
                 };
-                cluster::connectivity::forward(incoming.stream, serving)
+                net::serve_bridged(incoming.stream, serving)
             })
             .await
         });

@@ -6,7 +6,7 @@ pub(crate) use controller::Controller;
 
 use crate::{
     error::{Error, Result},
-    image::PreparedImage,
+    image::{PreparedImage, resolve_run},
 };
 
 pub const DISK_HEADROOM: u64 = 20 * 1024 * 1024 * 1024;
@@ -31,7 +31,7 @@ pub(crate) fn resolve(
         user: template.defaults.process.user.clone(),
         stop_signal: template.defaults.process.stop_signal.number().to_string(),
     };
-    Ok(crate::image::resolve_run(input, &template.image, &defaults)?)
+    Ok(resolve_run(input, &template.image, &defaults)?)
 }
 
 pub(crate) fn validate_source(spec: &InstanceSpec) -> Result<()> {

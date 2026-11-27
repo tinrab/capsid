@@ -1,3 +1,5 @@
+mod native;
+
 use std::{fs, num::NonZeroU64, path::Path, thread, time::Instant};
 
 use cell_model::{ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, time::UnixMillis};
@@ -8,20 +10,21 @@ use super::*;
 use crate::{
     execution::Delivery,
     host::StateLayout,
+    runtime::Drivers,
     store::{ControllerStore, NewInstance},
     testing::Result,
-    worker::{CleanupState, DriverPaths, Runtime, WorkerConfig, WorkerRecord},
+    worker::{CleanupState, Enrolled, WorkerConfig, WorkerRecord},
 };
 
-fn paths() -> DriverPaths {
-    crate::testing::driver_paths()
+fn drivers() -> Drivers {
+    crate::testing::drivers()
 }
 
-fn stopped(root: &Path, paths: DriverPaths) -> Result<(Worker, WorkerJournal, Delivery)> {
+fn stopped(root: &Path, drivers: Drivers) -> Result<(Worker, WorkerJournal, Delivery)> {
     let mut worker = Worker::open(WorkerConfig::new(
         root.into(),
         RuntimeMode::DiagnosticUnjailed,
-        paths,
+        drivers,
     ))?;
     let mut journal = WorkerJournal::open(&root.worker_db())?;
     let node = journal.node_id()?;
@@ -62,7 +65,7 @@ fn stopped(root: &Path, paths: DriverPaths) -> Result<(Worker, WorkerJournal, De
         cleanup: CleanupState::TerminationConfirmed,
     })?;
     // The runtime owns another connection to this exact journal.
-    worker.reserve_auxiliary(Some(Default::default()));
+    worker.admission_mut().auxiliary = Some(Default::default());
     Ok((worker, journal, delivery))
 }
 
@@ -104,9 +107,9 @@ fn request(intent: &Intent) -> cell_protocol::copy::Request {
 #[test]
 fn test_never_launched_grant_is_released_on_recovery_without_creating_execution_files() -> Result {
     let root = tempfile::tempdir()?;
-    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), paths())?;
+    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), drivers())?;
     let intent = grant(&mut journal, &mut delivery)?;
-    let runtime = Runtime::start(worker, Default::default())?;
+    let runtime = Enrolled::start(worker, Default::default())?;
     assert!(Coordinator::fact(&journal, &intent)?.released());
     assert!(!journal.management_busy(intent.instance)?);
     assert!(
@@ -128,10 +131,10 @@ fn test_never_launched_grant_is_released_on_recovery_without_creating_execution_
 fn test_lost_recovery_metadata_after_launch_marker_refuses_startup_without_releasing_ownership()
 -> Result {
     let root = tempfile::tempdir()?;
-    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), paths())?;
+    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), drivers())?;
     let intent = grant(&mut journal, &mut delivery)?;
     journal.start_management(intent.id)?;
-    assert!(Runtime::start(worker, Default::default()).is_err());
+    assert!(Enrolled::start(worker, Default::default()).is_err());
     assert!(!Coordinator::fact(&journal, &intent)?.terminated());
     assert!(journal.management_busy(intent.instance)?);
     Ok(())
@@ -140,14 +143,14 @@ fn test_lost_recovery_metadata_after_launch_marker_refuses_startup_without_relea
 #[test]
 fn test_execution_artifacts_contradict_a_never_launched_grant_and_keep_the_disk_fenced() -> Result {
     let root = tempfile::tempdir()?;
-    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), paths())?;
+    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), drivers())?;
     let intent = grant(&mut journal, &mut delivery)?;
     fs::create_dir(
         root.path()
             .join("node/attempts")
             .join(intent.id.to_string()),
     )?;
-    assert!(Runtime::start(worker, Default::default()).is_err());
+    assert!(Enrolled::start(worker, Default::default()).is_err());
     assert!(journal.management_busy(intent.instance)?);
     assert!(!journal.management_started(intent.id)?);
     Ok(())
@@ -156,8 +159,8 @@ fn test_execution_artifacts_contradict_a_never_launched_grant_and_keep_the_disk_
 #[test]
 fn test_cancelled_body_cannot_activate_a_pending_grant_and_source_close_releases_it() -> Result {
     let root = tempfile::tempdir()?;
-    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), paths())?;
-    let runtime = Runtime::start(worker, Default::default())?;
+    let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), drivers())?;
+    let runtime = Enrolled::start(worker, Default::default())?;
     let intent = grant(&mut journal, &mut delivery)?;
     let cancel = CancellationToken::new();
     cancel.cancel();
@@ -180,5 +183,3 @@ fn test_cancelled_body_cannot_activate_a_pending_grant_and_source_close_releases
     drop(runtime);
     Ok(())
 }
-
-mod native;

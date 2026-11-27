@@ -1,22 +1,20 @@
-use std::{collections::BTreeMap, num::NonZeroU64, path::Path, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc, time::Duration};
 
 use cell_model::{
     AgentTag, AttemptId, Category, NodeId, ProcessIdentity, PublishedPort, WorkloadId,
+    cluster::Role,
     time::BootId,
 };
 use serde::{Deserialize, Serialize};
-use tokio::signal::unix::{SignalKind, signal};
-use cell_model::cluster::Role;
 
-use super::{
-    super::{membership, now, private_read, transport},
-    routes::{Close, Observation, Released, RoutePoll, Snapshot},
-};
+use super::routes::{Close, Observation, Released, RoutePoll, Snapshot};
 use crate::{
     cluster::{
         ingress::{self, Remote},
+        membership::{self, Renewer},
         p2p::{Network, PeerTraffic},
-        transport::Route,
+        private_read,
+        transport::{self, Route},
     },
     error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
@@ -35,7 +33,6 @@ const ROUTE: &str = "proxy-route.json";
 
 const MAX_SERVICE_BYTES: usize = 128;
 
-const RENEW_BEFORE: i64 = 3600;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -72,7 +69,7 @@ pub struct ProxyStatus {
 }
 
 pub fn status(root: &Path) -> Result<ProxyStatus> {
-    let member = membership::load_membership_as(root, Role::Proxy)?;
+    let member = membership::load_membership(root, Role::Proxy)?;
     let mut status: ProxyStatus = private_read(&root.join(STATUS))?;
     if status.node != member.certificate.member.node {
         return Err(Error::internal("proxy status belongs to another node"));
@@ -88,7 +85,7 @@ pub fn status(root: &Path) -> Result<ProxyStatus> {
 
 pub async fn release(root: &Path) -> Result<()> {
     let _lock = membership::lock(root)?;
-    let member = membership::load_membership_as(root, Role::Proxy)?;
+    let member = membership::load_membership(root, Role::Proxy)?;
     let mut status: ProxyStatus = private_read(&root.join(STATUS))?;
     if status.node != member.certificate.member.node
         || status.host_boot_id == host::boot_id()? && host::process_is_live(&status.process)?
@@ -209,7 +206,7 @@ impl Definition {
 struct ServiceProxy<'a> {
     root: &'a Path,
     definition: Definition,
-    member: membership::Membership,
+    renewer: Renewer,
     journal: WorkerJournal,
     agent: AgentTag,
     epoch: u64,
@@ -230,12 +227,13 @@ enum Next {
 
 impl<'a> ServiceProxy<'a> {
     fn start(root: &'a Path, definition: Definition) -> Result<Self> {
-        let member = membership::load_membership_as(root, Role::Proxy)?;
+        let renewer = Renewer::load(root, Role::Proxy)?;
+        let member = renewer.membership();
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_proxy()?;
         let previous: Option<Snapshot> = private_read(&root.join(ROUTE)).ignore_not_found()?;
         if let Some(cached) = &previous {
-            validate(cached, &member, None, &definition.ports)?;
+            validate(cached, member, None, &definition.ports)?;
             if cached.epoch.get() > started.controller_epoch {
                 return Err(Error::conflict(
                     "proxy cache is newer than its accepted controller history",
@@ -259,7 +257,7 @@ impl<'a> ServiceProxy<'a> {
         let proxy = Self {
             root,
             definition,
-            member,
+            renewer,
             journal,
             agent: started.tag,
             epoch: started.controller_epoch,
@@ -278,8 +276,7 @@ impl<'a> ServiceProxy<'a> {
     }
 
     async fn run(mut self) -> Result<()> {
-        let mut term = signal(SignalKind::terminate())?;
-        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut shutdown = host::Shutdown::listen()?;
         let served = async {
             loop {
                 if let Next::Stop = self.tick().await? {
@@ -290,8 +287,7 @@ impl<'a> ServiceProxy<'a> {
             }
         };
         let result = tokio::select! {
-            _ = term.recv() => Ok(()),
-            _ = interrupt.recv() => Ok(()),
+            () = shutdown.requested() => Ok(()),
             result = served => result,
         };
         self.close(result).await
@@ -338,19 +334,9 @@ impl<'a> ServiceProxy<'a> {
     }
 
     async fn renew(&mut self) -> Result<()> {
-        let expires_at = self.member.certificate.member.expires_at;
-        if expires_at > now()? + RENEW_BEFORE {
-            return Ok(());
-        }
-
-        match membership::renew_as_locked(self.root, Role::Proxy).await {
-            Ok(_) => self.member = membership::load_membership_as(self.root, Role::Proxy)?,
-            Err(error)
-                if error.category() == Category::PermissionDenied || expires_at <= now()? =>
-            {
-                return Err(error);
-            }
-            Err(error) => self.status.error = Some(reason::of(&error)),
+        self.renewer.renew().await?;
+        if let Some(error) = self.renewer.error() {
+            self.status.error = Some(error.to_owned());
         }
         Ok(())
     }
@@ -374,8 +360,8 @@ impl<'a> ServiceProxy<'a> {
             observation: self.observation.clone(),
         });
         transport::request(
-            &self.member.cluster,
-            Some(self.member.credentials()),
+            &self.renewer.membership().cluster,
+            Some(self.renewer.membership().credentials()),
             Route::ProxyRoutes,
             request,
         )
@@ -385,7 +371,7 @@ impl<'a> ServiceProxy<'a> {
     fn accept(&mut self, snapshot: Snapshot) -> Result<Next> {
         validate(
             &snapshot,
-            &self.member,
+            self.renewer.membership(),
             self.previous.as_ref(),
             &self.definition.ports,
         )?;
@@ -427,12 +413,12 @@ impl<'a> ServiceProxy<'a> {
             .iter()
             .map(|config| {
                 Ok(Endpoint {
-                    upstream: Upstream::Remote(Remote::create(
+                    upstream: Upstream::Remote(Arc::new(Remote::create(
                         self.root,
                         snapshot.workload,
                         &config.target,
                         config.node,
-                    )?),
+                    )?)),
                     attempt: config.target.attempt,
                     ports: self.definition.ports.clone(),
                 })
@@ -482,8 +468,8 @@ impl<'a> ServiceProxy<'a> {
                 workload: Some(snapshot.workload),
             };
             transport::request::<Released>(
-                &self.member.cluster,
-                Some(self.member.credentials()),
+                &self.renewer.membership().cluster,
+                Some(self.renewer.membership().credentials()),
                 Route::ProxyClose,
                 &close,
             )

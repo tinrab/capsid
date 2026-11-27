@@ -5,16 +5,16 @@ use cell_model::{
 use rusqlite::params;
 
 use super::{
-    ControllerStore, INSTANCE_BY_CREATION, Receipt, RequestKind, Selector, StoreError, budget,
+    ControllerStore, INSTANCE_BY_CREATION, Receipt, RequestKind, Target, StoreError, budget,
     claims, find_intent, find_pool, members, previous, receipts, records, save, templates,
 };
 use crate::{
     pool::{Inspection, MemberInspection},
-    runs::{RunSource, RunStage, RunState},
+    runs::{RunSource, RunStage, self},
 };
 
 impl ControllerStore {
-    pub fn list_pools(&self) -> Result<Vec<Pool>, StoreError> {
+    pub(crate) fn list_pools(&self) -> Result<Vec<Pool>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM sandbox_pools ORDER BY rowid",
@@ -22,8 +22,8 @@ impl ControllerStore {
         )
     }
 
-    pub fn find_pool(&self, target: impl Selector) -> Result<Pool, StoreError> {
-        records::find_named(&self.connection, &target.selector())
+    pub(crate) fn find_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Pool, StoreError> {
+        records::find_named(&self.connection, target)
     }
 
     pub(crate) fn replay_create_pool(
@@ -57,7 +57,7 @@ impl ControllerStore {
             "SELECT COUNT(*) FROM sandbox_pools",
             [],
             u64::from(pool::MAX_POOLS),
-            StoreError::Busy("pool catalogue is full"),
+            StoreError::busy("pool catalogue is full"),
         )?;
 
         let source = RunSource::Template {
@@ -71,7 +71,7 @@ impl ControllerStore {
             "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1)",
             [&request.spec.name],
         )? {
-            return Err(StoreError::Conflict("pool name is already owned".into()));
+            return Err(StoreError::conflict("pool name is already owned"));
         }
 
         let record = Pool {
@@ -105,7 +105,7 @@ impl ControllerStore {
         Ok(record)
     }
 
-    pub fn put_pool(
+    pub(crate) fn put_pool(
         &mut self,
         target: &str,
         request: pool::ChangeRequest,
@@ -121,8 +121,8 @@ impl ControllerStore {
         if matches!(record.state, State::Removing | State::Removed)
             && !matches!(request.change, Change::Remove { .. })
         {
-            return Err(StoreError::Conflict(
-                "pool removal already fences changes".into(),
+            return Err(StoreError::conflict(
+                "pool removal already fences changes",
             ));
         }
 
@@ -158,9 +158,9 @@ impl ControllerStore {
         Ok(record)
     }
 
-    pub fn inspect_pool(&self, target: impl Selector) -> Result<Inspection, StoreError> {
+    pub(crate) fn inspect_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Inspection, StoreError> {
         let tx = self.connection.snapshot()?;
-        let record: Pool = records::find_named(&tx, &target.selector())?;
+        let record: Pool = records::find_named(&tx, target)?;
         let members = members::members(&tx, record.id)?
             .into_iter()
             .filter(|member| member.state != MemberState::Removed)
@@ -193,7 +193,7 @@ impl ControllerStore {
             counts.capacity_waits += u32::from(entry.run.as_ref().is_some_and(|run| {
                 matches!(
                     run.state,
-                    RunState::Pending {
+                    runs::State::Pending {
                         stage: RunStage::Capacity
                     }
                 )
@@ -206,7 +206,7 @@ impl ControllerStore {
                 .filter(|claim| matches!(claim.state, ClaimState::Waiting { .. }))
                 .count(),
         )
-        .map_err(|_| StoreError::Conflict("pool waiter count exceeds supported bounds".into()))?;
+        .map_err(|_| StoreError::conflict("pool waiter count exceeds supported bounds"))?;
         Ok(Inspection {
             over_limit: counts.total > u32::from(record.spec.max_total),
             counts,
@@ -219,8 +219,8 @@ impl ControllerStore {
     pub(crate) fn observe_pool(&mut self, old: &Pool, next: &Pool) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         if records::encode(&find_pool(&tx, old.id)?)? != records::encode(old)? {
-            return Err(StoreError::Conflict(
-                "pool observation was superseded".into(),
+            return Err(StoreError::conflict(
+                "pool observation was superseded",
             ));
         }
 

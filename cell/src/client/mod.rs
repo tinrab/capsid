@@ -1,20 +1,19 @@
-mod direct;
 mod egress;
 mod exchange;
 mod files;
+mod peer_data;
 pub mod ssh;
-pub(crate) mod transport;
 
 use std::{
     fs::File,
-    io,
+    io::{self, Seek},
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use cell_image::MAX_SOURCE_BYTES;
+use cell_image::{MAX_SOURCE_BYTES, pack_layout};
 use cell_model::{
     Category, InstanceId, RequestId, TransferId,
     api::{self, route},
@@ -32,10 +31,12 @@ use tokio::net::UnixStream;
 use tokio_util::io::ReaderStream;
 
 use crate::{
+    cluster::attachments::direct::delegated,
     error::{Error, Result},
     host,
     image::PreparedImage,
     net::Attachment,
+    secrets,
 };
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
@@ -84,17 +85,11 @@ pub struct LeaderNotice(Arc<Mutex<Option<String>>>);
 
 impl LeaderNotice {
     pub fn get(&self) -> Option<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        host::lock(&self.0).clone()
     }
 
     fn set(&self, leader: String) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(leader);
+        *host::lock(&self.0) = Some(leader);
     }
 }
 
@@ -189,18 +184,17 @@ impl Client {
 
         let bytes = reply.delegation().await?;
         match kind {
-            Upgrade::Exec => direct::attach(self, &bytes).await,
-            Upgrade::Tcp { instance, port } => direct::tcp(self, &bytes, instance, port).await,
+            Upgrade::Exec => delegated::attach(self, &bytes).await,
+            Upgrade::Tcp { instance, port } => delegated::tcp(self, &bytes, instance, port).await,
         }
     }
 
     pub async fn upload_image(&self, path: &Path) -> Result<ContentDigest> {
         let path = path.to_owned();
         let (file, digest, length) = tokio::task::spawn_blocking(move || -> io::Result<_> {
-            use std::io::Seek;
             let mut file = if path.is_dir() {
                 let mut file = tempfile::tempfile()?;
-                transport::pack_layout(&path, &mut file, MAX_SOURCE_BYTES)?;
+                pack_layout(&path, &mut file, MAX_SOURCE_BYTES).map_err(Error::from)?;
                 file.rewind()?;
                 file
             } else {
@@ -323,7 +317,7 @@ impl Client {
         .await??;
         match delegation {
             Ok(bytes) => Ok(bytes.to_vec()),
-            Err(delegation) => direct::control(self, &delegation).await,
+            Err(delegation) => delegated::control(self, &delegation).await,
         }
     }
 
@@ -349,7 +343,7 @@ impl Client {
         name: &str,
         request: RequestId,
         expected: Option<cell_model::SecretReference>,
-        value: &crate::secrets::Value,
+        value: &secrets::Value,
     ) -> Result<SecretMetadata> {
         let path = route::secret(route::secret_name(name)?);
         let mut headers = HeaderMap::new();

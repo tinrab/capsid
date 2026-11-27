@@ -24,6 +24,7 @@ use super::{
     StoreError, shared,
 };
 use crate::{
+    host,
     ledger::Commits,
     store::{authority::group::Proposal, schema},
 };
@@ -122,7 +123,7 @@ impl ReplicatedConnection {
             .run(async move { raft.change_membership(change, true).await })?
             .map(|_| ())
             .map_err(|error| {
-                StoreError::Authority(format!(
+                StoreError::authority(format!(
                     "controller membership change failed: {}",
                     error.report()
                 ))
@@ -242,9 +243,7 @@ impl ReplicatedConnection {
             session.attach(Some(table.as_str()))?;
         }
 
-        let writer = self.shared.writers[self.database]
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let writer = host::lock(&self.shared.writers[self.database]);
         self.shared.settle()?;
         let transaction =
             rusqlite::Transaction::new_unchecked(&self.projection, TransactionBehavior::Immediate)?;
@@ -357,7 +356,7 @@ impl Transaction<'_> {
             // caller may retry against the leader.
             Ok(Proposal::NotLeader) => return Err(StoreError::NotLeader),
             Ok(Proposal::Rejected) => {
-                return Err(StoreError::Busy(
+                return Err(StoreError::busy(
                     "controller state changed during the transaction; retry",
                 ));
             }

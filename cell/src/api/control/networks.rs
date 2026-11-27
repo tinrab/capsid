@@ -3,8 +3,8 @@ use cell_model::{
     private_network::{self, Inspection, Network},
 };
 
-use super::{Owners, Request};
 use crate::{
+    controller::{Context, Request},
     error::{Error, Result},
     host::{self, StateLayout},
     private_network::{ConnectRequest, Route, verify_source},
@@ -20,7 +20,7 @@ pub(crate) struct Connect {
 impl Request for Connect {
     type Reply = Route;
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Route> {
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Route> {
         let request = self.request;
         let Backend {
             service,
@@ -51,7 +51,7 @@ impl Request for Create {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { worker, store, .. }: Owners<'_>) -> Result<Network> {
+    fn run(self, Context { worker, store, .. }: Context<'_>) -> Result<Network> {
         let network = store.create_private_network(self.request.request_id, self.request.spec)?;
         worker.update_private_networks(store.list_private_networks()?);
         Ok(network)
@@ -63,8 +63,8 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<Network>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Network>> {
-        Ok(owners.store.list_private_networks()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Network>> {
+        Ok(context.store.list_private_networks()?)
     }
 }
 
@@ -75,8 +75,8 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Network;
 
-    fn run(self, owners: Owners<'_>) -> Result<Network> {
-        Ok(owners.store.find_private_network(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Network> {
+        Ok(context.store.find_private_network(&self.target)?)
     }
 }
 
@@ -87,8 +87,8 @@ pub(crate) struct Status {
 impl Request for Status {
     type Reply = Inspection;
 
-    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
-        Ok(owners.store.inspect_private_network(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        Ok(context.store.inspect_private_network(&self.target)?)
     }
 }
 
@@ -105,7 +105,7 @@ impl Request for Remove {
         Some(self.request_id)
     }
 
-    fn run(self, Owners { worker, store, .. }: Owners<'_>) -> Result<Network> {
+    fn run(self, Context { worker, store, .. }: Context<'_>) -> Result<Network> {
         let network = store.remove_private_network(&self.target, self.request_id)?;
         worker.update_private_networks(store.list_private_networks()?);
         Ok(network)

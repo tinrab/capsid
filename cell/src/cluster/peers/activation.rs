@@ -15,12 +15,12 @@ use crate::{
 
 pub fn configure_profile(root: &Path, profile: &Config) -> Result<cell_p2p::MemoryReservation> {
     let _node = membership::lock(root)?;
-    let directory = root.join("peer");
+    let directory = root.peer_directory();
     let _store = IdentityStore::open(&directory)?;
     let peer = Identity::load(&directory)?.peer_id();
     let identity = [
-        root.join("cluster/identity.json"),
-        root.join("cluster/bootstrap.json"),
+        root.cluster_identity(),
+        root.cluster_bootstrap(),
     ]
     .into_iter()
     .find_map(|path| match cluster::present(&path) {
@@ -37,7 +37,7 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<cell_p2p::Memo
     } else {
         let member: membership::Membership = private_read(&root.membership())?;
         let role = member.certificate.member.role;
-        let member = membership::load_membership_as(root, role)?;
+        let member = membership::load_membership(root, role)?;
         (member.cluster, peer_traffic(root, role)?)
     };
     check_start(root, cluster.id, peer)?;
@@ -77,8 +77,8 @@ pub fn activate(
     role: Role,
 ) -> Result<Activation> {
     let _node = membership::lock(root)?;
-    let membership = membership::load_membership_as(root, role)?;
-    let directory = root.join("peer");
+    let membership = membership::load_membership(root, role)?;
+    let directory = root.peer_directory();
     let mut store = IdentityStore::open(&directory)?;
     let current = Identity::load(&directory)?.peer_id();
     let replacement = Identity::load(identity_directory)?;

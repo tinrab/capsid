@@ -119,6 +119,7 @@ async fn serve_port(
         permits,
         stop,
         "published TCP connection failed",
+        || {},
         move |stream| {
             // Count the selected attempt before a route writer can acknowledge
             // its replacement. Otherwise draining can miss a handshake.

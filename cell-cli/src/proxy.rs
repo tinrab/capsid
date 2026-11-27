@@ -4,13 +4,13 @@ use cell::{
     cluster::proxy::{self, relay},
     error::{Error, Result},
 };
-use cell_model::PublishedPort;
+use cell_model::{PublishedPort, cluster::Role};
 use clap::Subcommand;
 use serde::Serialize;
 
 use crate::{
     cli::StateDirArgs,
-    membership::{self, Member},
+    membership,
     output,
 };
 
@@ -93,7 +93,7 @@ pub(crate) async fn run(command: Command) -> Result<ExitCode> {
             ports,
         } => proxy::serve(&state_dir, service, ports).await?,
         Command::Status(args) => output::print_json(&proxy::status(&args.state_dir)?)?,
-        Command::Membership(command) => return membership::run(Member::Proxy, command).await,
+        Command::Membership(command) => return membership::run(Role::Proxy, command).await,
     }
     Ok(ExitCode::SUCCESS)
 }

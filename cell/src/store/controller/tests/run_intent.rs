@@ -6,7 +6,7 @@ use cell_model::{
 use super::*;
 use crate::{
     host::StateLayout,
-    runs::{RunSource, RunStage, RunState},
+    runs::{RunSource, RunStage, self},
     testing::{Result, valid_name},
 };
 
@@ -126,7 +126,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
             .get_run_intent(request)?
             .ok_or("missing intent")?
             .state,
-        RunState::Created {
+        runs::State::Created {
             instance: created.instance.id
         }
     );
@@ -156,7 +156,7 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
     let run = input("cancelled");
     store.begin_run(request, run.clone(), source())?;
     let cancelled = store.cancel_run(request)?;
-    assert_eq!(cancelled.state, RunState::Cancelled);
+    assert_eq!(cancelled.state, runs::State::Cancelled);
     assert_eq!(store.cancel_run(request)?, cancelled);
     assert!(
         store
@@ -167,7 +167,7 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
     assert_eq!(
         store.advance_run(
             request,
-            RunState::Pending {
+            runs::State::Pending {
                 stage: RunStage::Preparing
             }
         )?,
@@ -188,7 +188,7 @@ fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name() -> 
     store.begin_run(request, run.clone(), source())?;
     let failed = store.advance_run(
         request,
-        RunState::Failed {
+        runs::State::Failed {
             reason: "source unavailable".to_owned(),
         },
     )?;

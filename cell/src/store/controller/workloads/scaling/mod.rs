@@ -15,7 +15,7 @@ use super::{
     rollout::{begin_rollout, insert_launch},
 };
 use crate::{
-    runs::RunState,
+    runs,
     store::controller::{failure, find_instance, find_intent, put_instance, save_intent},
     workload::MAX_OWNED_REPLICAS,
 };
@@ -32,19 +32,19 @@ pub(crate) fn desired(workload: &Workload) -> DesiredSelection {
 pub(crate) fn increment(value: u64) -> Result<u64, StoreError> {
     value
         .checked_add(1)
-        .ok_or_else(|| StoreError::Conflict("workload generation exhausted".into()))
+        .ok_or_else(|| StoreError::conflict("workload generation exhausted"))
 }
 
 pub(crate) fn validate_count(count: u16, exclusive: bool) -> Result<(), StoreError> {
     if count > MAX_REPLICAS {
-        return Err(StoreError::Conflict(
-            "service replicas must be 0..16".into(),
+        return Err(StoreError::invalid(
+            "service replicas must be 0..16",
         ));
     }
 
     if count > 1 && exclusive {
-        return Err(StoreError::Conflict(
-            "exclusive volumes and workspace writers permit at most one replica".into(),
+        return Err(StoreError::conflict(
+            "exclusive volumes and workspace writers permit at most one replica",
         ));
     }
     Ok(())
@@ -62,13 +62,13 @@ pub(crate) fn validate_template_change(
         || next.kind != Kind::Service
         || current.kind != next.kind
     {
-        return Err(StoreError::Conflict("finite job definitions are immutable; retry the pinned job or deploy a new declaration".into()));
+        return Err(StoreError::conflict("finite job definitions are immutable; retry the pinned job or deploy a new declaration"));
     }
 
     if current.http != next.http {
-        return Err(StoreError::Conflict(
+        return Err(StoreError::conflict(
             "HTTP publication mode and limits are immutable; remove and redeploy to change them"
-                .into(),
+                ,
         ));
     }
 
@@ -76,18 +76,18 @@ pub(crate) fn validate_template_change(
         &current.launch.published_ports,
         &next.launch.published_ports,
     ) {
-        return Err(StoreError::Conflict("service host bindings cannot change during an update; remove and redeploy to select new bindings".into()));
+        return Err(StoreError::conflict("service host bindings cannot change during an update; remove and redeploy to select new bindings"));
     }
 
     if !workload.managed_publications() && !current.launch.published_ports.is_empty() {
-        return Err(StoreError::Conflict(
-            "job publications are owned by each run; remove and redeploy to update them".into(),
+        return Err(StoreError::conflict(
+            "job publications are owned by each run; remove and redeploy to update them",
         ));
     }
 
     if count > 1 && next.launch.has_exclusive_storage() {
-        return Err(StoreError::Conflict(
-            "exclusive volumes and workspace writers permit at most one replica".into(),
+        return Err(StoreError::conflict(
+            "exclusive volumes and workspace writers permit at most one replica",
         ));
     }
 
@@ -97,8 +97,8 @@ pub(crate) fn validate_template_change(
             .as_ref()
             .is_some_and(|rollout| !rollout.phase.terminal())
     }) {
-        return Err(StoreError::Conflict(
-            "another service rollout is in progress".into(),
+        return Err(StoreError::conflict(
+            "another service rollout is in progress",
         ));
     }
 
@@ -106,21 +106,21 @@ pub(crate) fn validate_template_change(
         if let State::Bound { instance } = replica.state {
             let instance = find_instance(connection, instance)?;
             if instance.desired == DesiredState::Absent {
-                return Err(StoreError::Conflict(
-                    "serving instance is being removed".into(),
+                return Err(StoreError::conflict(
+                    "serving instance is being removed",
                 ));
             }
 
             if manual_stop(connection, &instance)? {
-                return Err(StoreError::Conflict(
-                    "service was manually stopped; explicitly start it before updating".into(),
+                return Err(StoreError::conflict(
+                    "service was manually stopped; explicitly start it before updating",
                 ));
             }
             if (instance.spec.has_exclusive_storage() || next.launch.has_exclusive_storage())
                 && next.update.strategy != UpdateStrategy::StopBeforeStart
             {
-                return Err(StoreError::Conflict(
-                    "exclusive volumes and workspace writers require update.strategy = 'stop_before_start'".into(),
+                return Err(StoreError::conflict(
+                    "exclusive volumes and workspace writers require update.strategy = 'stop_before_start'",
                 ));
             }
         }
@@ -218,9 +218,9 @@ pub(crate) fn retire(
             }
         }
         if let Some(mut intent) = find_intent(tx, request)?
-            && matches!(intent.state, RunState::Pending { .. })
+            && matches!(intent.state, runs::State::Pending { .. })
         {
-            intent.state = RunState::Cancelled;
+            intent.state = runs::State::Cancelled;
             save_intent(tx, &intent)?;
         }
     }
@@ -281,7 +281,7 @@ fn free_ordinal(workload: &Workload) -> Result<u16, StoreError> {
                 })
                 .all(|replica| replica.ordinal != *ordinal)
         })
-        .ok_or(StoreError::Busy("replica ordinal capacity is full"))
+        .ok_or(StoreError::busy("replica ordinal capacity is full"))
 }
 
 fn add_replica(tx: &Transaction<'_>, workload: &mut Workload) -> Result<(), StoreError> {
@@ -334,7 +334,7 @@ pub(crate) fn reconcile_slots(
         .count();
     let add = usize::from(workload.desired_replicas).saturating_sub(count);
     if workload.replicas.len() + add > MAX_OWNED_REPLICAS {
-        return Err(StoreError::Busy(
+        return Err(StoreError::busy(
             "waiting for replica cleanup before admitting more incarnations",
         ));
     }

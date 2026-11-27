@@ -24,6 +24,36 @@ pub enum Error {
     #[error("peer protocol failure: {0}")]
     Protocol(&'static str),
 
+    #[error("gossip admission rejected")]
+    GossipRejected,
+
+    #[error("gossip admission rate exhausted")]
+    GossipRateExhausted,
+
+    #[error("peer socket path is not an owned socket")]
+    SocketNotOwned,
+
+    #[error("peer socket path changed during its lifetime")]
+    SocketReplaced,
+
+    #[error("frame is empty or exceeds the configured limit")]
+    FrameSize,
+
+    #[error("peer stream byte budget exhausted")]
+    StreamBudget,
+
+    #[error("peer runtime cancelled stream")]
+    StreamCancelled,
+
+    #[error("peer stream write direction is closed")]
+    StreamClosed,
+
+    #[error("peer stream failed; remote outcome is unknown")]
+    StreamFailed,
+
+    #[error("relay substream idle deadline expired")]
+    RelayIdle,
+
     #[error("{0} is unavailable after a panic")]
     Poisoned(&'static str),
 

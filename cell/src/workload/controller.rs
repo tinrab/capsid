@@ -5,14 +5,13 @@ use cell_model::{
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
     workload::{Lifecycle, Replica, RetirementPhase, Revision, State, Workload},
 };
-use cell_protocol::ErrorReport;
 
 use super::{Inspection, ReplicaInspection, infrastructure, publishers};
 use crate::{
     cluster,
     controller::Context,
     error::{Error, Result},
-    fault, host, management, reason,
+    fault, host, reason,
     store::{ControllerStore, StoreError},
 };
 
@@ -236,7 +235,7 @@ fn execution_lifecycle(
     ExecutionLifecycle::Waking { blocked }
 }
 
-pub(crate) fn poll(context: &mut Context<'_>, management: &management::Controller) -> Result<()> {
+pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     if let Some((epoch, nodes)) = cluster::worker_inventory(context.root)? {
         let workers: Vec<_> = nodes.iter().filter_map(cluster::Node::worker_presence).collect();
         context
@@ -254,7 +253,7 @@ pub(crate) fn poll(context: &mut Context<'_>, management: &management::Controlle
             .reconcile_workload(workload.id, context.wall)?;
         let workload = context.store.find_workload(workload.id)?;
         for replica in &workload.replicas {
-            poll_replica(context, management, &workload, replica)?;
+            poll_replica(context, &workload, replica)?;
         }
 
         finish_removal(context, workload.id)?;
@@ -282,7 +281,6 @@ fn finish_removal(context: &mut Context<'_>, id: WorkloadId) -> Result<()> {
 
 fn poll_replica(
     context: &mut Context<'_>,
-    management: &management::Controller,
     workload: &Workload,
     replica: &Replica,
 ) -> Result<()> {
@@ -291,7 +289,7 @@ fn poll_replica(
         && let Some(rollout) = &replica.rollout
         && !rollout.phase.terminal()
     {
-        return super::updates::poll(context, management, workload, replica);
+        return super::updates::poll(context, workload, replica);
     }
 
     match &replica.state {
@@ -404,7 +402,7 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
             context.store.block_replica(
                 workload.id,
                 replica.id,
-                Some(error.report().to_string()),
+                Some(reason::of(&error)),
             )?;
             return Ok(());
         }

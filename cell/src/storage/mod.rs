@@ -2,7 +2,7 @@ mod upload;
 
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{self, File, OpenOptions},
     io,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -11,6 +11,7 @@ use std::{
 
 use cell_model::{
     AttemptId, Category, PreparationId, ProcessIdentity, TransferId,
+    api::CacheUsage,
     time::{BootId, UnixMillis},
 };
 use cell_protocol::{ContentDigest, builder::MAX_OUTPUT_BYTES};
@@ -20,7 +21,9 @@ use uuid::Uuid;
 
 use crate::{
     error::{Error, Result},
-    host, versions,
+    host::{self, IMAGE_MANIFEST, IgnoreNotFound, StateLayout},
+    image::{self, MAX_MANIFEST_BYTES},
+    versions,
 };
 
 const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
@@ -120,21 +123,6 @@ struct Config {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct CacheUsage {
-    pub limit_bytes: u64,
-
-    pub used_bytes: u64,
-
-    pub reserved_bytes: u64,
-
-    pub leases: usize,
-
-    pub objects: usize,
-
-    pub reserved_objects: usize,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 pub struct TransferReceipt {
     pub transfer: TransferId,
 
@@ -208,11 +196,8 @@ impl ArtifactCache {
     }
 
     pub fn try_lock(&self) -> Result<CacheLock> {
-        let file = self.lock_file()?;
-        file.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => Error::busy("cache accounting is busy; retry the request"),
-            TryLockError::Error(error) => error.into(),
-        })?;
+        let file = host::try_lock_file(&self.directory().join("budget.lock"))?
+            .ok_or_else(|| Error::busy("cache accounting is busy; retry the request"))?;
         Ok(CacheLock {
             cache: self.clone(),
             _file: file,
@@ -245,12 +230,11 @@ impl ArtifactCache {
         object: &ObjectSpec,
     ) -> Result<Option<Writer>> {
         let mut guard = self.lock()?;
-        let path = self.root.join("artifacts").join(object.digest.hex());
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() && metadata.len() == object.bytes => {}
-            Ok(_) => return Err(Error::internal("cached artifact type or size mismatch")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let path = self.root.artifact(&object.digest);
+        match fs::symlink_metadata(&path).ignore_not_found()? {
+            Some(metadata) if metadata.is_file() && metadata.len() == object.bytes => {}
+            Some(_) => return Err(Error::internal("cached artifact type or size mismatch")),
+            None => return Ok(None),
         }
 
         let writer =
@@ -299,7 +283,7 @@ impl CacheLock {
                 .any(|object| object.bytes == 0 || object.bytes > MAX_OUTPUT_BYTES)
             || manifest
                 .as_ref()
-                .is_some_and(|manifest| manifest.bytes == 0 || manifest.bytes > 64 * 1024)
+                .is_some_and(|manifest| manifest.bytes == 0 || manifest.bytes > MAX_MANIFEST_BYTES)
         {
             return Err(Error::invalid("invalid cache reservation sizes"));
         }
@@ -376,14 +360,11 @@ impl CacheLock {
             }
 
             let directory = entry.path();
-            match host::read_json(&directory.join("record.json")) {
-                Ok(lease) => leases.push((directory, lease)),
+            match host::read_json_optional(&directory.join("record.json"))? {
+                Some(lease) => leases.push((directory, lease)),
                 // Reservation records are committed under this lock before a writer
                 // receives its staging directory. Missing records cannot own data.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    fs::remove_dir_all(directory)?
-                }
-                Err(error) => return Err(error.into()),
+                None => fs::remove_dir_all(directory)?,
             }
         }
         Ok(leases)
@@ -408,26 +389,14 @@ impl CacheLock {
         let mut bytes = 0u64;
         let mut objects = 0usize;
         for object in &lease.objects {
-            if !self
-                .cache
-                .root
-                .join("artifacts")
-                .join(object.digest.hex())
-                .exists()
-            {
+            if !self.cache.root.artifact(&object.digest).exists() {
                 bytes = bytes.saturating_add(charged(object.bytes));
                 objects += 1;
             }
         }
 
         if let Some(manifest) = &lease.manifest
-            && !self
-                .cache
-                .root
-                .join("images")
-                .join(manifest.digest.hex())
-                .join("prepared.json")
-                .exists()
+            && !self.cache.root.image(&manifest.digest).manifest().exists()
         {
             bytes = bytes.saturating_add(charged(manifest.bytes));
             objects += 1;
@@ -523,7 +492,7 @@ impl Writer {
         if !lease.live(&host::boot_id()?, UnixMillis::now())?
             || !lease.manifest.as_ref().is_some_and(|manifest| {
                 manifest.digest == *id
-                    && fs::metadata(staging.join("prepared.json"))
+                    && fs::metadata(staging.join(IMAGE_MANIFEST))
                         .is_ok_and(|metadata| metadata.len() == manifest.bytes)
             })
             || staging != directory.join("image")
@@ -533,12 +502,9 @@ impl Writer {
             ));
         }
 
-        let target = self.cache.root.join("images").join(id.hex());
+        let target = self.cache.root.image(id);
         if target.exists() {
-            use std::io::Read;
-            if ContentDigest::read(File::open(target.join("prepared.json"))?.take(64 * 1024 + 1))?
-                != *id
-            {
+            if ContentDigest::of(&image::read_manifest(&target.manifest())?) != *id {
                 return Err(Error::internal(
                     "cached prepared manifest checksum mismatch",
                 ));
@@ -546,10 +512,10 @@ impl Writer {
 
             fs::remove_dir_all(staging)?;
         } else {
-            fs::rename(staging, target)?;
+            fs::rename(staging, &target)?;
         }
 
-        host::sync_directory(self.cache.root.join("images"))?;
+        host::sync_directory(self.cache.root.images())?;
         Ok(host::sync_directory(directory)?)
     }
 
@@ -591,7 +557,7 @@ impl Writer {
             ));
         }
 
-        let target = self.cache.root.join("artifacts").join(object.digest.hex());
+        let target = self.cache.root.artifact(&object.digest);
         match fs::hard_link(&temporary, &target) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -605,7 +571,7 @@ impl Writer {
             Err(error) => return Err(error.into()),
         }
 
-        host::sync_directory(self.cache.root.join("artifacts"))?;
+        host::sync_directory(self.cache.root.artifacts())?;
         fs::remove_file(temporary)?;
         Ok(())
     }

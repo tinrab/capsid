@@ -13,6 +13,7 @@ use cell_model::workspace::{AttachRequest, Attachment, CreateRequest, DetachRequ
 use super::{ApiState, Error, control::workspaces as control, switching_protocols};
 use crate::{
     error::Result,
+    net,
     workspace::data::{self, Source},
 };
 
@@ -23,18 +24,18 @@ const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Workspace>, Error> {
+) -> Result<Json<Workspace>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Workspace>>, Error> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Workspace>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Inspection>, Error> {
+) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
@@ -42,7 +43,7 @@ pub(crate) async fn attach(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<AttachRequest>,
-) -> Result<Json<Attachment>, Error> {
+) -> Result<Json<Attachment>> {
     state
         .call(control::Attach { target, request })
         .await
@@ -52,7 +53,7 @@ pub(crate) async fn attach(
 pub(crate) async fn attachment(
     State(state): State<ApiState>,
     Path(id): Path<WorkspaceAttachmentId>,
-) -> Result<Json<Attachment>, Error> {
+) -> Result<Json<Attachment>> {
     state.call(control::GetAttachment { id }).await.map(Json)
 }
 
@@ -60,7 +61,7 @@ pub(crate) async fn detach(
     State(state): State<ApiState>,
     Path(id): Path<WorkspaceAttachmentId>,
     Json(request): Json<DetachRequest>,
-) -> Result<Json<Attachment>, Error> {
+) -> Result<Json<Attachment>> {
     state.call(control::Detach { id, request }).await.map(Json)
 }
 
@@ -68,7 +69,7 @@ pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Workspace>, Error> {
+) -> Result<Json<Workspace>> {
     state
         .call(control::Remove {
             target,
@@ -81,7 +82,7 @@ pub(crate) async fn remove(
 pub(crate) async fn data(
     State(state): State<ApiState>,
     mut request: axum::extract::Request,
-) -> Result<Response, Error> {
+) -> Result<Response> {
     data::require_upgrade(request.headers())?;
     let upgrade = hyper::upgrade::on(&mut request);
     let body = axum::body::to_bytes(request.into_body(), 4096).await?;
@@ -108,7 +109,7 @@ pub(crate) async fn data(
         tokio::select! {
             _ = state.cluster.attachments.stopped() => {},
             _ = monitor => {},
-            _ = data::relay(&mut wire, &mut backend) => {},
+            _ = net::relay_until_eof(&mut wire, &mut backend) => {},
         }
     });
     Ok(switching_protocols(data::PROTOCOL))

@@ -6,6 +6,10 @@ use hyper_util::rt::TokioIo;
 use tokio_util::sync::CancellationToken;
 use cell_model::api::CopyRequest;
 
+use super::{
+    ApiState,
+    control::instances::{DisposeManagement, InspectManagement},
+};
 use crate::{
     diagnostic,
     error::{Error, Result},
@@ -18,10 +22,11 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) async fn abandon(state: &ApiState, id: AttemptId) {
-    if let Err(error) = state
-        .management_close(id, management::Disposal::Release)
-        .await
-    {
+    let dispose = DisposeManagement {
+        attempt: id,
+        disposal: management::Disposal::Release,
+    };
+    if let Err(error) = state.call(dispose).await {
         diagnostic::error!("management copy cleanup: {}", error.report());
     }
 }
@@ -96,7 +101,10 @@ async fn wait_ready(state: &ApiState, id: AttemptId) -> Result<Channel> {
 
 async fn close_and_wait(state: &ApiState, id: AttemptId) -> Result<()> {
     state
-        .management_close(id, management::Disposal::Retain)
+        .call(DisposeManagement {
+            attempt: id,
+            disposal: management::Disposal::Retain,
+        })
         .await?;
     host::poll_until_async(STOP_TIMEOUT, POLL_INTERVAL, || async move {
         match management_state(state, id).await? {
@@ -112,5 +120,5 @@ async fn close_and_wait(state: &ApiState, id: AttemptId) -> Result<()> {
 }
 
 async fn management_state(state: &ApiState, id: AttemptId) -> Result<management::State> {
-    state.management_state(id).await
+    state.call(InspectManagement { attempt: id }).await
 }

@@ -2,24 +2,25 @@ pub(crate) mod fencing;
 
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 
-use cell_model::{AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId};
-use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 use cell_model::{
+    AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId,
     cluster::{Endpoint, Role},
     publication::Publication,
     workload::{Kind, Lifecycle, Placement, Workload},
 };
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{
         Certificate, Identity, PeerDigest, digest,
+        dispatch::Worker,
         ingress::{self, Configuration},
-        now, present, private_read, registry,
+        now, registry,
         registry::{Registry, controllers},
     },
     error::{Error, Result},
-    host::IgnoreNotFound,
+    host::{IgnoreNotFound, StateLayout},
     publication::wire::Route,
     store::ControllerStore,
     versions,
@@ -107,7 +108,7 @@ fn load(connection: &rusqlite::Connection, node: NodeId) -> Result<Option<Record
     Ok(value.map(|v| serde_json::from_str(&v)).transpose()?)
 }
 
-fn records(registry: &Registry<'_>, workload: WorkloadId) -> Result<Vec<Record>> {
+fn records(registry: &Registry, workload: WorkloadId) -> Result<Vec<Record>> {
     let mut statement = registry
         .connection
         .prepare("SELECT record FROM proxy_routes WHERE workload=?1")?;
@@ -115,11 +116,10 @@ fn records(registry: &Registry<'_>, workload: WorkloadId) -> Result<Vec<Record>>
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
 }
 
-fn open(root: &Path) -> Result<Option<Identity>> {
-    if !present(&root.join("cluster/identity.json"))? {
-        return Ok(None);
-    }
-    private_read(&root.join("cluster/identity.json")).map(Some)
+fn open(root: &Path) -> Result<Option<Registry>> {
+    Identity::load_if_present(root)?
+        .map(|identity| Registry::open(root, identity))
+        .transpose()
 }
 
 pub(crate) fn merge(
@@ -127,24 +127,16 @@ pub(crate) fn merge(
     workload: WorkloadId,
     publication: &mut Publication,
 ) -> Result<()> {
-    let Some(identity) = open(root)? else {
+    let Some(registry) = open(root)? else {
         return Ok(());
     };
-    let registry = Registry::open(&root.join("cluster"), &identity)?;
     let rows = records(&registry, workload)?;
     if rows.iter().all(|r| r.closed) {
         return Ok(());
     }
 
-    let epoch: i64 = registry.connection.query_row(
-        "SELECT generation FROM controller_epoch WHERE id=1",
-        [],
-        |r| r.get(0),
-    )?;
-    let path = root
-        .join("publishers")
-        .join(workload.to_string())
-        .join("route.json");
+    let epoch = registry::controller_epoch(&registry.connection)?;
+    let path = root.publisher(workload).route();
     let route = Route::read(&path).ignore_not_found()?;
     for row in rows.into_iter().filter(|r| !r.closed) {
         let matches = match (&row.observation, &route) {
@@ -155,9 +147,7 @@ pub(crate) fn merge(
                     connections,
                 },
                 Some(wanted),
-            ) if i64::try_from(seen.get()).ok() == Some(epoch)
-                && i64::try_from(row.epoch.get()).ok() == Some(epoch)
-                && applied == wanted =>
+            ) if seen.get() == epoch && row.epoch.get() == epoch && applied == wanted =>
             {
                 for (attempt, count) in connections {
                     let value = publication.connections.entry(*attempt).or_default();
@@ -182,23 +172,23 @@ pub(crate) fn merge(
 }
 
 pub(crate) fn stopped(root: &Path, workload: WorkloadId) -> Result<bool> {
-    let Some(identity) = open(root)? else {
+    let Some(registry) = open(root)? else {
         return Ok(true);
     };
-    let registry = Registry::open(&root.join("cluster"), &identity)?;
     Ok(records(&registry, workload)?.iter().all(|r| r.closed))
 }
 
-pub(crate) fn execute(
-    root: &Path,
-    store: &ControllerStore,
-    registry: &mut Registry<'_>,
-    peer: &PeerDigest,
-    epoch: NonZeroU64,
-    request: RoutePoll,
-) -> Result<Vec<u8>> {
+pub(crate) fn execute(worker: Worker<'_>, request: RoutePoll) -> Result<Snapshot> {
+    let Worker {
+        root,
+        registry,
+        store,
+        peer,
+        epoch,
+        ..
+    } = worker;
     let tx = registry.connection.write()?;
-    let member = registry::authorize_proxy(&tx, peer, now()?)?;
+    let member = registry::authorize(&tx, peer, now()?, Role::Proxy)?;
     let relay: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM proxy_relays WHERE node=?1)",
         [member.node.to_string()],
@@ -212,12 +202,7 @@ pub(crate) fn execute(
 
     validate(&request, epoch)?;
     let workload = published_service(store, &request)?;
-    let current: i64 = tx.query_row(
-        "SELECT generation FROM controller_epoch WHERE id=1",
-        [],
-        |r| r.get(0),
-    )?;
-    if i64::try_from(epoch.get()).ok() != Some(current) {
+    if registry::check_epoch(&tx, epoch).is_err() {
         return Err(Error::conflict(
             "proxy request belongs to a superseded controller",
         ));
@@ -259,7 +244,7 @@ pub(crate) fn execute(
     )?;
     let controllers = controllers(&tx)?;
     tx.commit()?;
-    Ok(serde_json::to_vec(&Snapshot {
+    Ok(Snapshot {
         version: versions::CLUSTER_PROTOCOL,
         cluster: member.cluster,
         node: member.node,
@@ -269,7 +254,7 @@ pub(crate) fn execute(
         stop,
         ingress,
         controllers,
-    })?)
+    })
 }
 
 fn validate(request: &RoutePoll, epoch: NonZeroU64) -> Result<()> {
@@ -389,12 +374,7 @@ fn current_route(root: &Path, workload: WorkloadId, stop: bool) -> Result<Route>
             targets: Vec::new(),
         }
     } else {
-        Route::read(
-            &root
-                .join("publishers")
-                .join(workload.to_string())
-                .join("route.json"),
-        )?
+        Route::read(&root.publisher(workload).route())?
     };
     if !route.valid() {
         return Err(Error::internal(
@@ -431,10 +411,10 @@ fn ingress(
 }
 
 pub(crate) fn close(
-    registry: &mut Registry<'_>,
+    registry: &mut Registry,
     peer: &PeerDigest,
     request: Close,
-) -> Result<Vec<u8>> {
+) -> Result<Released> {
     // Revocation can remove authority but must not prevent proof of listener release.
     let record: Option<String> = registry
         .connection
@@ -467,7 +447,7 @@ pub(crate) fn close(
         let newer = request.agent.generation > record.agent.generation;
         if !newer && record.agent != request.agent {
             if record.closed {
-                return Ok(serde_json::to_vec(&Released {})?);
+                return Ok(Released {});
             }
             return Err(Error::conflict(
                 "proxy close belongs to another assignment or agent",
@@ -489,7 +469,7 @@ pub(crate) fn close(
     }
 
     tx.commit()?;
-    Ok(serde_json::to_vec(&Released {})?)
+    Ok(Released {})
 }
 
 #[cfg(test)]

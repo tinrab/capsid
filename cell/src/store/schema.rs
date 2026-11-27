@@ -492,7 +492,7 @@ pub(crate) fn connect(path: &Path) -> Result<Connection, StoreError> {
     connection.pragma_update(None, "foreign_keys", true)?;
     let version = version(&connection)?;
     if version != 0 && version != versions::STORE_SCHEMA {
-        return Err(StoreError::Conflict(format!(
+        return Err(StoreError::conflict(format!(
             "unsupported database schema {version}"
         )));
     }

@@ -23,7 +23,7 @@ use crate::{
         systemd,
     },
     image, netns,
-    private_network::GatewayKind,
+    private_network::{self, GatewayKind},
     runtime::{Channel, Purpose},
     secrets::{self, LaunchEnvironment},
     supervisor::{self, SupervisorConfig},
@@ -55,42 +55,38 @@ impl Worker {
 
     pub fn validate(&self, spec: &InstanceSpec) -> Result<()> {
         self.validate_image(spec)?;
-        if spec.isolation == Isolation::Gvisor && !self.paths.gvisor() {
+        if spec.isolation == Isolation::Gvisor && !self.drivers.gvisor() {
             return Err(Error::unsupported(
                 "this worker has no working gvisor runtime",
             ));
         }
 
-        if usize::from(spec.resources.gpus) > self.paths.gpus().len() {
+        if usize::from(spec.resources.gpus) > self.drivers.gpus().len() {
             return Err(Error::unsupported(format!(
                 "this worker has {} GPUs for docker instances",
-                self.paths.gpus().len()
+                self.drivers.gpus().len()
             )));
         }
 
         if spec.isolation == Isolation::Gvisor
             && spec.resources.gpus > 0
-            && self
-                .paths
-                .docker
-                .as_ref()
-                .is_none_or(|docker| docker.gvisor_gpu.is_none())
+            && !self.drivers.gvisor_gpu()
         {
             return Err(Error::unsupported(
                 "this worker has no working gvisor GPU runtime",
             ));
         }
 
-        if spec.runtime == Runtime::Docker && spec.isolation < self.paths.minimum_isolation() {
+        if spec.runtime == Runtime::Docker && spec.isolation < self.drivers.minimum_isolation() {
             return Err(Error::denied(format!(
                 "this worker runs docker instances only with {} isolation",
-                self.paths.minimum_isolation()
+                self.drivers.minimum_isolation()
             )));
         }
 
         for mount in &spec.mounts {
             if spec.runtime == Runtime::Docker {
-                if !self.engine()?.volume_exists(mount.volume)? {
+                if !self.drivers.engine()?.volume_exists(mount.volume)? {
                     return Err(Error::internal(
                         "volume is missing or is not a docker volume",
                     ));
@@ -192,7 +188,7 @@ impl Worker {
                 }
                 .ok_or_else(|| Error::internal("private network catalogue is unavailable"))?;
                 network.validate_attachment(attachment)?;
-                Ok(crate::private_network::Context {
+                Ok(private_network::Context {
                     instance: instance.id,
                     attempt: instance.attempt,
                     attachment: attachment.clone(),
@@ -230,7 +226,7 @@ impl Worker {
             attempt: instance.attempt,
             spec: instance.spec.clone(),
             mode: self.mode,
-            runtime: self.paths.runtime(instance.spec.runtime)?,
+            runtime: self.drivers.runtime(instance.spec.runtime)?,
         };
         Channel::of(&self.root, &config.launch()).check()?;
         host::atomic_json(&directory.supervisor(), &config)?;
@@ -327,9 +323,9 @@ impl Worker {
                     u32::from(spec.resources.vcpus) * 100
                 ))
                 .args(supervisor::unit_environment())
-                .arg(&self.paths.cell);
+                .arg(&self.drivers.executable);
         } else {
-            command = Command::new(&self.paths.cell);
+            command = Command::new(&self.drivers.executable);
         }
 
         command

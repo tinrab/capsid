@@ -1,8 +1,8 @@
 use cell_model::{RequestId, SecretReference};
 use cell_model::api::SecretMetadata;
 
-use super::{Owners, Request};
 use crate::{
+    controller::{Context, Request},
     error::{Error, Result},
     secrets::Value,
 };
@@ -24,10 +24,10 @@ impl Request for Put {
         Some(self.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<SecretMetadata> {
-        let Owners {
+    fn run(self, context: Context<'_>) -> Result<SecretMetadata> {
+        let Context {
             store, secret_key, ..
-        } = owners;
+        } = context;
         let key = secret_key
             .ok_or_else(|| Error::busy("managed secrets require daemon --secret-key-file"))?;
         Ok(store.put_secret(
@@ -45,8 +45,8 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<SecretMetadata>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<SecretMetadata>> {
-        Ok(owners.store.list_secrets()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<SecretMetadata>> {
+        Ok(context.store.list_secrets()?)
     }
 }
 
@@ -57,8 +57,8 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = SecretMetadata;
 
-    fn run(self, owners: Owners<'_>) -> Result<SecretMetadata> {
-        owners
+    fn run(self, context: Context<'_>) -> Result<SecretMetadata> {
+        context
             .store
             .get_secret(&self.name)?
             .ok_or_else(|| Error::not_found("secret not found"))

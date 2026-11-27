@@ -40,15 +40,15 @@ fn check_key(connection: &Connection, key: &HostKey, authority: Uuid) -> Result<
         .optional()?;
     if let Some(envelope) = envelope {
         if key.open(key_context(authority)?, &envelope)?.expose() != KEY_CHECK {
-            return Err(StoreError::Conflict(
-                "invalid managed secret key binding".into(),
+            return Err(StoreError::conflict(
+                "invalid managed secret key binding",
             ));
         }
         Ok(true)
     } else {
         if records::count(connection, "SELECT COUNT(*) FROM managed_secrets", [])? != 0 {
-            return Err(StoreError::Conflict(
-                "managed secret key binding is missing".into(),
+            return Err(StoreError::conflict(
+                "managed secret key binding is missing",
             ));
         }
         Ok(false)
@@ -71,11 +71,11 @@ fn stored_metadata(name: String, id: String, revision: i64) -> Result<SecretMeta
     Ok(SecretMetadata {
         name,
         reference: SecretReference {
-            id: Uuid::parse_str(&id).map_err(|_| StoreError::Corrupt("secret identity"))?,
+            id: Uuid::parse_str(&id).map_err(|_| StoreError::corrupt("secret identity"))?,
             revision: u64::try_from(revision)
                 .ok()
                 .and_then(NonZeroU64::new)
-                .ok_or_else(|| StoreError::Corrupt("secret revision"))?,
+                .ok_or_else(|| StoreError::corrupt("secret revision"))?,
         },
     })
 }
@@ -93,7 +93,7 @@ fn resolve(
             |row| row.get::<_, Vec<u8>>(0),
         )
         .optional()?
-        .ok_or_else(|| StoreError::Conflict("managed secret revision is unavailable".into()))?;
+        .ok_or_else(|| StoreError::conflict("managed secret revision is unavailable"))?;
     Ok(key.open(
         Context::create(authority, reference.id, reference.revision.get())?,
         &envelope,
@@ -102,11 +102,11 @@ fn resolve(
 
 fn sql_revision(reference: SecretReference) -> Result<i64, StoreError> {
     i64::try_from(reference.revision.get())
-        .map_err(|_| StoreError::Conflict("secret revision exceeds the database limit".into()))
+        .map_err(|_| StoreError::conflict("secret revision exceeds the database limit"))
 }
 
 impl ControllerStore {
-    pub fn resolve_secret_environment(
+    pub(crate) fn resolve_secret_environment(
         &self,
         key: Option<&HostKey>,
         bindings: &SecretBindings,
@@ -119,7 +119,7 @@ impl ControllerStore {
         Ok(environment)
     }
 
-    pub fn check_secret_bindings(
+    pub(crate) fn check_secret_bindings(
         &self,
         key: Option<&HostKey>,
         bindings: &SecretBindings,
@@ -137,11 +137,11 @@ impl ControllerStore {
         cell_model::validate_secret_bindings(bindings, ordinary)?;
         let mut environment = LaunchEnvironment::new(ordinary);
         if !bindings.is_empty() {
-            let key = key.ok_or(StoreError::Busy("managed secret key is unavailable"))?;
+            let key = key.ok_or(StoreError::busy("managed secret key is unavailable"))?;
             let authority = self.authority_epoch()?.0;
             if !check_key(&self.connection, key, authority)? {
-                return Err(StoreError::Conflict(
-                    "managed secret key is not initialized".into(),
+                return Err(StoreError::conflict(
+                    "managed secret key is not initialized",
                 ));
             }
             for (name, reference) in bindings {
@@ -152,11 +152,11 @@ impl ControllerStore {
         Ok(environment)
     }
 
-    pub fn check_secret_key(&self, key: &HostKey) -> Result<bool, StoreError> {
+    pub(crate) fn check_secret_key(&self, key: &HostKey) -> Result<bool, StoreError> {
         check_key(&self.connection, key, self.authority_epoch()?.0)
     }
 
-    pub fn list_secrets(&self) -> Result<Vec<SecretMetadata>, StoreError> {
+    pub(crate) fn list_secrets(&self) -> Result<Vec<SecretMetadata>, StoreError> {
         let mut statement = self
             .connection
             .prepare("SELECT name, id, revision FROM managed_secrets ORDER BY name")?;
@@ -174,7 +174,7 @@ impl ControllerStore {
             .collect()
     }
 
-    pub fn put_secret(
+    pub(crate) fn put_secret(
         &mut self,
         request: RequestId,
         key: &HostKey,
@@ -184,7 +184,7 @@ impl ControllerStore {
     ) -> Result<SecretMetadata, StoreError> {
         SECRET_NAME.validate(name)?;
         if plaintext.len() > MAX_SECRET_BYTES {
-            return Err(StoreError::Conflict("secret exceeds 64 KiB".into()));
+            return Err(StoreError::invalid("secret exceeds 64 KiB"));
         }
 
         let authority = self.authority_epoch()?.0;
@@ -199,8 +199,8 @@ impl ControllerStore {
                 )
                 .is_err()
             {
-                return Err(StoreError::Conflict(
-                    "secret request ID was used with different input".into(),
+                return Err(StoreError::conflict(
+                    "secret request ID was used with different input",
                 ));
             }
             return Ok(receipt.result);
@@ -215,19 +215,19 @@ impl ControllerStore {
                     .get()
                     .checked_add(1)
                     .filter(|v| *v <= i64::MAX as u64)
-                    .ok_or_else(|| StoreError::Conflict("secret revision limit reached".into()))?;
+                    .ok_or_else(|| StoreError::quota_exceeded("secret revision limit reached"))?;
                 (expected.id, next)
             }
             _ => {
-                return Err(StoreError::Conflict(
-                    "secret current revision does not match the update precondition".into(),
+                return Err(StoreError::conflict(
+                    "secret current revision does not match the update precondition",
                 ));
             }
         };
         let reference = SecretReference {
             id,
             revision: NonZeroU64::new(revision)
-                .ok_or_else(|| StoreError::Corrupt("secret revision"))?,
+                .ok_or_else(|| StoreError::corrupt("secret revision"))?,
         };
         let result = SecretMetadata {
             name: name.to_owned(),
@@ -256,20 +256,20 @@ impl ControllerStore {
         Ok(result)
     }
 
-    pub fn get_secret(&self, name: &str) -> Result<Option<SecretMetadata>, StoreError> {
+    pub(crate) fn get_secret(&self, name: &str) -> Result<Option<SecretMetadata>, StoreError> {
         SECRET_NAME.validate(name)?;
         metadata(&self.connection, name)
     }
 
-    pub fn resolve_secret(
+    pub(crate) fn resolve_secret(
         &self,
         key: &HostKey,
         reference: SecretReference,
     ) -> Result<Value, StoreError> {
         let authority = self.authority_epoch()?.0;
         if !check_key(&self.connection, key, authority)? {
-            return Err(StoreError::Conflict(
-                "managed secret key is not initialized".into(),
+            return Err(StoreError::conflict(
+                "managed secret key is not initialized",
             ));
         }
         resolve(&self.connection, key, authority, reference)

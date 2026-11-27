@@ -106,17 +106,15 @@ fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_ver
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certificates() -> Result {
     let root = tempfile::tempdir()?;
-    let service = Service::default();
+    let service = Service::new(root.path().to_owned());
     let info = service
-        .initialize(
-            root.path(),
-            NodeId::new(),
+        .initialize(NodeId::new(),
             endpoint()?,
             ControlTransport::Tcp,
         )
         .await?;
     let grant = service
-        .token(root.path().to_owned(), Role::Worker, 900)
+        .token(Role::Worker, 900)
         .await?;
     let grant_path = root.path().join("grant.json");
     host::atomic_json(&grant_path, &grant)?;
@@ -145,7 +143,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     };
     let accepted: Certificate = transport::request(&info, None, Route::Enroll, &request).await?;
     assert!(!state.membership().exists());
-    let recovered = join(&state, &grant_path, None).await?;
+    let recovered = join(&state, &grant_path, None, Role::Worker).await?;
     assert_eq!(
         recovered.certificate_sha256,
         accepted.member.certificate_sha256
@@ -165,11 +163,11 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
             certificate: &accepted.certificate,
             key: &key.serialize_pem(),
         }),
-        Route::WorkerRenew,
+        Route::Renew(Role::Worker),
         &request,
     )
     .await?;
-    let recovered = renew(&state).await?;
+    let recovered = renew(&state, Role::Worker).await?;
     assert_eq!(
         recovered.certificate_sha256,
         accepted.member.certificate_sha256
@@ -187,22 +185,20 @@ fn endpoint() -> Result<Endpoint> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_copied_credentials_cannot_replace_another_workers_journal_identity() -> Result {
     let root = tempfile::tempdir()?;
-    let service = Service::default();
+    let service = Service::new(root.path().to_owned());
     service
-        .initialize(
-            root.path(),
-            NodeId::new(),
+        .initialize(NodeId::new(),
             endpoint()?,
             ControlTransport::Tcp,
         )
         .await?;
     for name in ["first", "second"] {
         let grant = service
-            .token(root.path().to_owned(), Role::Worker, 900)
+            .token(Role::Worker, 900)
             .await?;
         let path = root.path().join(format!("{name}.json"));
         host::atomic_json(&path, &grant)?;
-        join(&root.path().join(name), &path, None).await?;
+        join(&root.path().join(name), &path, None, Role::Worker).await?;
     }
     let original: serde_json::Value = private_read(&root.path().join("first/membership.json"))?;
     host::atomic_json(&root.path().join("second/membership.json"), &original)?;
@@ -240,10 +236,10 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
 #[test]
 fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
     let root = tempfile::tempdir()?;
-    let directory = root.path().join("cluster");
+    let directory = root.path().cluster_directory();
     host::private_directory(&directory)?;
     let initial = bootstrap(NodeId::new(), endpoint()?)?;
-    host::atomic_json(&directory.join("bootstrap.json"), &initial)?;
+    host::atomic_json(&root.path().cluster_bootstrap(), &initial)?;
     File::create(directory.join("registry.db"))?;
     let resumed = initialize(
         root.path(),
@@ -256,8 +252,8 @@ fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Resul
         digest(resumed.ca_key.as_bytes()),
         digest(initial.ca_key.as_bytes())
     );
-    assert!(!directory.join("bootstrap.json").exists());
-    Registry::open(&directory, &resumed)?;
+    assert!(!root.path().cluster_bootstrap().exists());
+    Registry::open(root.path(), resumed.clone())?;
     Ok(())
 }
 
@@ -270,7 +266,7 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
         endpoint()?,
         ControlTransport::Tcp,
     )?;
-    let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
+    let mut registry = Registry::open(root.path(), identity.clone())?;
     let current = now()?;
     let grant = registry.token(Role::Worker, 60, current)?;
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
@@ -281,7 +277,7 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
     );
     assert_eq!(
         registry
-            .authenticate(&accepted.member.certificate_sha256, current)?
+            .authenticate(&accepted.member.certificate_sha256, current, Role::Worker)?
             .node,
         request.node
     );
@@ -328,8 +324,8 @@ fn test_rejected_certificates_do_not_consume_tokens_or_leave_partial_node_owners
         endpoint()?,
         ControlTransport::Tcp,
     )?;
-    let directory = root.path().join("cluster");
-    let mut registry = Registry::open(&directory, &identity)?;
+    let directory = root.path().to_owned();
+    let mut registry = Registry::open(&directory, identity.clone())?;
     let current = now()?;
     let grant = registry.token(Role::Worker, 60, current)?;
     let request = enrollment(&grant, NodeId::new(), Role::Worker)?;
@@ -367,7 +363,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
         endpoint()?,
         ControlTransport::Tcp,
     )?;
-    let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
+    let mut registry = Registry::open(root.path(), identity.clone())?;
     let current = now()?;
     let grant = registry.token(Role::Worker, 60, current)?;
     let request = enrollment(&grant, NodeId::new(), Role::Worker)?;
@@ -376,21 +372,21 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
         request_id: RequestId::new(),
         csr: pki::csr(&KeyPair::generate()?)?,
     };
-    let second = registry.renew(&first.member.certificate_sha256, &renewal, current + 1)?;
+    let second = registry.renew(&first.member.certificate_sha256, &renewal, current + 1, Role::Worker)?;
     assert_ne!(
         second.member.certificate_sha256,
         first.member.certificate_sha256
     );
     assert_eq!(
         registry
-            .renew(&first.member.certificate_sha256, &renewal, current + 2)?
+            .renew(&first.member.certificate_sha256, &renewal, current + 2, Role::Worker)?
             .certificate,
         second.certificate
     );
     renewal.csr = pki::csr(&KeyPair::generate()?)?;
     assert!(
         registry
-            .renew(&first.member.certificate_sha256, &renewal, current + 2)
+            .renew(&first.member.certificate_sha256, &renewal, current + 2, Role::Worker)
             .is_err()
     );
     registry.revoke(first.member.node)?;
@@ -398,7 +394,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
     for certificate in [first, second] {
         assert!(
             registry
-                .authenticate(&certificate.member.certificate_sha256, current + 2)
+                .authenticate(&certificate.member.certificate_sha256, current + 2, Role::Worker)
                 .is_err()
         );
         assert!(
@@ -406,7 +402,8 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
                 .renew(
                     &certificate.member.certificate_sha256,
                     &renewal,
-                    current + 2
+                    current + 2,
+                    Role::Worker,
                 )
                 .is_err()
         );
@@ -457,51 +454,51 @@ fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_bec
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -> Result {
     let root = tempfile::tempdir()?;
-    let service = Service::default();
+    let service = Service::new(root.path().to_owned());
     let controller = NodeId::new();
     let address = endpoint()?;
     let info = service
-        .initialize(root.path(), controller, address, ControlTransport::Tcp)
+        .initialize(controller, address, ControlTransport::Tcp)
         .await?;
     let grant = service
-        .token(root.path().to_owned(), Role::Worker, 900)
+        .token(Role::Worker, 900)
         .await?;
     let grant_path = root.path().join("grant.json");
     host::atomic_json(&grant_path, &grant)?;
     let state = root.path().join("worker");
-    let member = join(&state, &grant_path, None).await?;
+    let member = join(&state, &grant_path, None, Role::Worker).await?;
     assert_eq!(
-        join(&state, &grant_path, None).await?.certificate_sha256,
+        join(&state, &grant_path, None, Role::Worker).await?.certificate_sha256,
         member.certificate_sha256
     );
-    assert_eq!(probe(&state).await?.node, member.node);
+    assert_eq!(probe(&state, Role::Worker).await?.node, member.node);
     assert!(
-        transport::request::<MemberInfo>(&info, None, Route::WorkerIdentity, &())
+        transport::request::<MemberInfo>(&info, None, Route::Identity(Role::Worker), &())
             .await
             .is_err()
     );
     let mut wrong = info.clone();
     wrong.ca_certificate = bootstrap(NodeId::new(), address)?.info.ca_certificate;
     assert!(
-        transport::request::<MemberInfo>(&wrong, None, Route::WorkerIdentity, &())
+        transport::request::<MemberInfo>(&wrong, None, Route::Identity(Role::Worker), &())
             .await
             .is_err()
     );
-    let rotated = renew(&state).await?;
+    let rotated = renew(&state, Role::Worker).await?;
     assert_eq!(rotated.node, member.node);
     assert_ne!(rotated.certificate_sha256, member.certificate_sha256);
     service.shutdown().await;
-    let restarted = Service::default();
-    restarted.resume(root.path(), controller).await?;
+    let restarted = Service::new(root.path().to_owned());
+    restarted.resume(controller).await?;
     assert_eq!(
-        probe(&state).await?.certificate_sha256,
+        probe(&state, Role::Worker).await?.certificate_sha256,
         rotated.certificate_sha256
     );
     restarted
-        .revoke(root.path().to_owned(), member.node)
+        .revoke(member.node)
         .await?;
-    assert!(probe(&state).await.is_err());
-    assert!(renew(&state).await.is_err());
+    assert!(probe(&state, Role::Worker).await.is_err());
+    assert!(renew(&state, Role::Worker).await.is_err());
     restarted.shutdown().await;
     Ok(())
 }
@@ -545,7 +542,7 @@ async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -
             },
         )?;
         let root = temporary.path().join("worker");
-        let result = join(&root, &file, None).await;
+        let result = join(&root, &file, None, Role::Worker).await;
         assert_eq!(
             result.err().map(|e| e.category()),
             Some(Category::InvalidInput)

@@ -28,8 +28,8 @@ pub(crate) fn resolve(
         .map(|request| {
             let workspace = find(connection, &request.workspace)?;
             if workspace.state != State::Ready {
-                return Err(StoreError::Conflict(
-                    "declared workspace is not ready".into(),
+                return Err(StoreError::conflict(
+                    "declared workspace is not ready",
                 ));
             }
             Ok(WorkspaceMount {
@@ -48,17 +48,17 @@ pub(crate) fn validate(
 ) -> Result<(), StoreError> {
     WorkspaceMount::validate_all(mounts)?;
     for mount in mounts {
-        if find(connection, &mount.workspace.to_string())?.state != State::Ready {
-            return Err(StoreError::Conflict(
-                "declared workspace is not ready".into(),
+        if find(connection, mount.workspace)?.state != State::Ready {
+            return Err(StoreError::conflict(
+                "declared workspace is not ready",
             ));
         }
         if blocks
             .iter()
             .any(|block| cell_protocol::path::overlap(&block.target, &mount.target))
         {
-            return Err(StoreError::Conflict(
-                "workspace target overlaps a block volume".into(),
+            return Err(StoreError::conflict(
+                "workspace target overlaps a block volume",
             ));
         }
     }
@@ -114,7 +114,7 @@ fn owners<T: FromStr>(
         .map(|owner| {
             owner
                 .parse()
-                .map_err(|_| StoreError::Corrupt("workspace declaration owner"))
+                .map_err(|_| StoreError::corrupt("workspace declaration owner"))
         })
         .collect()
 }

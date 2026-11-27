@@ -1,7 +1,7 @@
 mod copy;
 mod session;
 
-use std::{io, os::fd::OwnedFd, path::Path, sync::Arc, time::Duration};
+use std::{os::fd::OwnedFd, path::Path, sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -15,14 +15,17 @@ use hyper::upgrade::OnUpgrade;
 use serde::{Deserialize, Serialize};
 pub(crate) use session::attach_session;
 
-use super::{ApiState, Message, PeerSocket, proxy_session, switching_protocols};
+use super::{
+    ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols,
+};
 use crate::{
     attachment::{Access, Operation, Target},
-    cluster::{attachments as transport, proxy::relay::Plan},
+    cluster::{self, attachments as transport, proxy::relay::Plan},
     error::{Error, Result},
     host::{self, StateLayout},
     logs::LogStream,
     net::{Stream, hop},
+    node::Capability,
     runtime::Channel,
     store::{ControllerStore, PoolAccess},
     supervisor::SupervisorConfig,
@@ -51,7 +54,7 @@ pub(crate) enum Selection {
 pub(crate) fn check_expected(
     instance: &Instance,
     expected: Option<AttemptId>,
-) -> Result<(), Error> {
+) -> Result<()> {
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
         return Err(Error::conflict(
             "selected VM attempt changed; command was not rerun",
@@ -73,7 +76,7 @@ pub(crate) fn select(
     target: &str,
     attempt: Option<AttemptId>,
     purpose: Purpose,
-) -> Result<Selection, Error> {
+) -> Result<Selection> {
     let instance = store.find_instance(target)?;
     store.pool_access(instance.id, PoolAccess::Lease(&host::boot_time()?))?;
     match purpose {
@@ -91,7 +94,7 @@ fn select_logs(
     attempt: Option<AttemptId>,
     offset: u64,
     stream: LogStream,
-) -> Result<Selection, Error> {
+) -> Result<Selection> {
     let attempt = attempt.unwrap_or(instance.attempt);
     if instance.worker.is_some()
         && let Some(log) = store.get_remote_completion_log(instance.id, attempt, stream)?
@@ -114,7 +117,7 @@ fn select_logs(
     }
 
     if let Some(node) = instance.worker {
-        transport::require_worker(root, node, &[])?;
+        cluster::require_online_worker(root, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote {
             target: Target {
                 node,
@@ -135,7 +138,7 @@ fn select_command(
     root: &Path,
     instance: &Instance,
     expected: Option<AttemptId>,
-) -> Result<Selection, Error> {
+) -> Result<Selection> {
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
         return Err(Error::conflict(
             "selected VM attempt changed; command was not rerun",
@@ -155,7 +158,7 @@ fn select_command(
             attempt: instance.attempt,
         };
         transport::check(store, &target, Access::Application)?;
-        transport::require_worker(root, node, &[])?;
+        cluster::require_online_worker(root, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote { target });
     }
 
@@ -166,11 +169,8 @@ fn select_command(
     }
 
     let channel =
-        match host::read_json::<SupervisorConfig>(&root.attempt(instance.attempt).supervisor()) {
-            Ok(config) => Some(Channel::of(root, &config.launch())),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
+        host::read_json_optional::<SupervisorConfig>(&root.attempt(instance.attempt).supervisor())?
+            .map(|config| Channel::of(root, &config.launch()));
     Ok(Selection::Local {
         channel,
         attempt: instance.attempt,
@@ -184,12 +184,11 @@ impl ApiState {
         target: String,
         attempt: Option<AttemptId>,
         purpose: Purpose,
-    ) -> Result<Selection, Error> {
-        self.control(|reply| Message::Attachment {
+    ) -> Result<Selection> {
+        self.call(Select {
             target,
             attempt,
             purpose,
-            reply,
         })
         .await
     }
@@ -200,7 +199,7 @@ impl ApiState {
         request_id: String,
         action: cell_protocol::GuestAction,
         proxy: bool,
-    ) -> Result<Response, Error> {
+    ) -> Result<Response> {
         if let Some(plan) = self.relay_plan(target.node, proxy).await? {
             let operation = Operation::Control { request_id, action };
             return self.delegate(plan, target, operation, Box::new(())).await;
@@ -228,7 +227,7 @@ impl ApiState {
         request_id: String,
         action: cell_protocol::GuestAction,
         proxy: bool,
-    ) -> Result<Response, Error> {
+    ) -> Result<Response> {
         match selection {
             Selection::Remote { target } => {
                 self.remote_control(target, request_id, action, proxy).await
@@ -277,7 +276,7 @@ impl ApiState {
             return Ok(None);
         }
         self.cluster
-            .attachment_plan((*self.root).clone(), node)
+            .attachment_plan(node)
             .await
     }
 
@@ -290,7 +289,7 @@ impl ApiState {
     ) -> Result<Response> {
         let delegation = self
             .cluster
-            .delegate_attachment((*self.root).clone(), plan, target, operation, held)
+            .delegate_attachment(plan, target, operation, held)
             .await?;
         Ok(delegated(delegation))
     }

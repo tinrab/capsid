@@ -1,28 +1,29 @@
 use std::{
+    any::Any,
     collections::{BTreeMap, HashSet},
     sync::{Arc, Mutex, OnceLock},
     time::Instant,
 };
 
-use cell_model::{NodeId, WorkspaceGrantId};
+use cell_model::{NodeId, WorkspaceGrantId, cluster::WorkerSession};
 use serde::{Deserialize, Serialize};
 use tokio::{io::DuplexStream, sync::oneshot};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
-use cell_model::cluster::WorkerSession;
 
 use super::{
-    Access, Channel, Claim, MAX_STREAMS, MAX_STREAMS_PER_NODE, Operation, PENDING_TTL, PREPARE_TTL,
-    Registration, Target, Ticket, direct,
+    Access, Channel, Claim, MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_TICKET_BYTES, Operation,
+    PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket,
 };
 use crate::{
     error::{Error, Result},
     host,
     node::Report,
+    workspace::data::{GLOBAL_LIMIT, NODE_LIMIT},
 };
 
 pub(crate) struct Entry {
-    pub(crate) direct: Option<direct::EntryState>,
+    pub(crate) direct: Option<Delegated>,
     pub(crate) ticket: Ticket,
     pub(crate) session: Option<WorkerSession>,
     pub(crate) deadline: Instant,
@@ -30,6 +31,22 @@ pub(crate) struct Entry {
     pub(crate) claimed: bool,
     pub(crate) response: Option<oneshot::Sender<Result<DuplexStream>>>,
     pub(crate) cancel: CancellationToken,
+}
+
+// A ticket a worker serves over a direct connection instead of claiming it
+// from a poll. The cluster's direct-attachment module issues the grant and
+// keeps its relay plan and certificate fingerprint in `grant`.
+pub(crate) struct Delegated {
+    pub(crate) claim: ClaimState,
+    pub(crate) limit: Instant,
+    pub(crate) grant: Box<dyn Any + Send>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClaimState {
+    Pending,
+    Serving,
+    Draining,
 }
 
 #[derive(Default)]
@@ -77,9 +94,7 @@ pub(crate) struct Claimed {
 impl Broker {
     pub(crate) fn data_permit(&self, grant: WorkspaceGrantId) -> Result<DataPermit> {
         let permit = Arc::clone(self.data.get_or_init(|| {
-            Arc::new(tokio::sync::Semaphore::new(
-                crate::workspace::data::GLOBAL_LIMIT,
-            ))
+            Arc::new(tokio::sync::Semaphore::new(GLOBAL_LIMIT))
         }))
         .try_acquire_owned()
         .map_err(|_| Error::busy("workspace data capacity is unavailable"))?;
@@ -105,7 +120,7 @@ impl Broker {
                     && (e.response.is_some()
                         || e.direct
                             .as_ref()
-                            .is_some_and(|d| d.claim == direct::ClaimState::Pending))
+                            .is_some_and(|d| d.claim == ClaimState::Pending))
             })
             .count();
         Ok(AttachmentUsage {
@@ -130,8 +145,8 @@ impl Broker {
                 .values()
                 .filter(|e| e.ticket.operation.is_data() && e.response.is_some())
                 .count(),
-            workspace_data_global_limit: crate::workspace::data::GLOBAL_LIMIT,
-            workspace_data_per_worker_limit: crate::workspace::data::NODE_LIMIT,
+            workspace_data_global_limit: GLOBAL_LIMIT,
+            workspace_data_per_worker_limit: NODE_LIMIT,
         })
     }
 
@@ -140,7 +155,7 @@ impl Broker {
         target: Target,
         operation: Operation,
     ) -> Result<Channel> {
-        if serde_json::to_vec(&operation)?.len() > crate::cluster::BODY_LIMIT {
+        if serde_json::to_vec(&operation)?.len() > MAX_TICKET_BYTES {
             return Err(Error::invalid("attachment request exceeds 32 KiB"));
         }
 
@@ -222,7 +237,7 @@ impl Broker {
                 }
 
                 let size = serde_json::to_vec(&entry.ticket)?.len() + 1;
-                if bytes + size > crate::cluster::BODY_LIMIT {
+                if bytes + size > MAX_TICKET_BYTES {
                     continue;
                 }
 
@@ -283,15 +298,10 @@ impl Broker {
 }
 
 pub(crate) fn at_capacity(entries: &BTreeMap<Uuid, Entry>, node: NodeId, data: bool) -> bool {
-    let global = if data {
-        crate::workspace::data::GLOBAL_LIMIT
+    let (global, per_node) = if data {
+        (GLOBAL_LIMIT, NODE_LIMIT)
     } else {
-        MAX_STREAMS
-    };
-    let per_node = if data {
-        crate::workspace::data::NODE_LIMIT
-    } else {
-        MAX_STREAMS_PER_NODE
+        (MAX_STREAMS, MAX_STREAMS_PER_NODE)
     };
     entries
         .values()

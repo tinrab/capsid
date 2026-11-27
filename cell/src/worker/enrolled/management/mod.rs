@@ -1,7 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File},
-    io::{self, Read},
+    fs,
     path::Path,
     sync::{Arc, Weak, mpsc},
     time::Duration,
@@ -14,8 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     diagnostic,
     error::{Error, Result},
-    host,
-    host::StateLayout,
+    host::{self, IgnoreNotFound, StateLayout},
     image::{self, ManagementRuntime},
     management::{
         self, Controller,
@@ -32,8 +30,6 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-const MAX_RUNTIME_MANIFEST_BYTES: u64 = 64 * 1024;
 
 pub(crate) struct Message {
     id: AttemptId,
@@ -237,7 +233,7 @@ impl Coordinator {
         let jobs = Controller::open(
             &worker.root,
             worker.mode,
-            worker.paths.clone(),
+            worker.drivers.clone(),
             None,
             management::Disposal::Retain,
         )?;
@@ -327,7 +323,7 @@ impl Coordinator {
 
                     let instance = journal.find_execution_instance(intent.instance)?;
                     let runtime = load_runtime(&worker.root, &intent)?;
-                    worker.reserve_auxiliary(Some(self.jobs.reservations()?));
+                    worker.admission_mut().auxiliary = Some(self.jobs.reservations()?);
                     self.jobs.start_authorized(
                         &instance,
                         &intent,
@@ -375,7 +371,7 @@ impl Coordinator {
 
         self.owners.retain(|id, _| self.jobs.ids().contains(id));
         let reservation = self.jobs.reservations();
-        worker.reserve_auxiliary(reservation.as_ref().ok().copied());
+        worker.admission_mut().auxiliary = reservation.as_ref().ok().copied();
         reservation?;
         failed.map_or(Ok(()), Err)
     }
@@ -429,14 +425,10 @@ impl Coordinator {
                         .join("jails/firecracker")
                         .join(intent.id.to_string()),
                 ] {
-                    match fs::symlink_metadata(path) {
-                        Ok(_) => {
-                            return Err(Error::internal(
-                                "unstarted management intent has execution artifacts",
-                            ));
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(error.into()),
+                    if fs::symlink_metadata(path).ignore_not_found()?.is_some() {
+                        return Err(Error::internal(
+                            "unstarted management intent has execution artifacts",
+                        ));
                     }
                 }
 
@@ -488,13 +480,10 @@ fn load_runtime(root: &Path, intent: &Intent) -> Result<Option<ManagementRuntime
     let Some(id) = &intent.runtime_image else {
         return Ok(None);
     };
-    let directory = image::directory(root, id);
-    let path = directory.join("prepared.json");
-    let mut bytes = Vec::new();
-    File::open(&path)?
-        .take(MAX_RUNTIME_MANIFEST_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_RUNTIME_MANIFEST_BYTES || ContentDigest::of(&bytes) != *id {
+    let directory = root.image(id);
+    let path = directory.manifest();
+    let bytes = image::read_manifest(&path)?;
+    if ContentDigest::of(&bytes) != *id {
         return Err(Error::internal(
             "management runtime manifest identity differs from its grant",
         ));

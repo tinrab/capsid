@@ -11,7 +11,7 @@ use rusqlite::{Connection, Error::FromSqlConversionFailure, OptionalExtension, R
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ControllerStore, Resource, Selector, StoreError,
+    ControllerStore, Resource, Target, StoreError,
     receipts::{self, RequestKind},
     records::{self, Named},
     workloads,
@@ -136,13 +136,16 @@ fn insert_receipt(
     // mutation IDs cannot spend another group's cleanup budget.
     let reserved = records::count(connection, RESERVED_RECEIPTS, [])?;
     if count + reserved >= group::MAX_REQUESTS as u64 {
-        return Err(StoreError::Busy("job-group receipt history is full"));
+        return Err(StoreError::busy("job-group receipt history is full"));
     }
 
     receipts::insert(connection, RequestKind::JobGroup, id, receipt)
 }
 
-pub(crate) fn find(connection: &Connection, target: &str) -> Result<Group, StoreError> {
+pub(crate) fn find(
+    connection: &Connection,
+    target: impl Into<Target<JobGroupId>>,
+) -> Result<Group, StoreError> {
     records::find_named(connection, target)
 }
 
@@ -287,8 +290,8 @@ pub(crate) fn retry_member(
         return Ok(());
     };
     if find_by_id(connection, member.group)?.state != State::Active {
-        return Err(StoreError::Conflict(
-            "cancelled or removing groups cannot retry members".into(),
+        return Err(StoreError::conflict(
+            "cancelled or removing groups cannot retry members",
         ));
     }
 
@@ -300,8 +303,8 @@ pub(crate) fn retry_member(
         [workload],
     )?;
     if retained > group::MAX_RETAINED_RUNS as u64 {
-        return Err(StoreError::Conflict(
-            "group member retained-run limit reached; submit a new member".into(),
+        return Err(StoreError::quota_exceeded(
+            "group member retained-run limit reached; submit a new member",
         ));
     }
 
@@ -333,14 +336,14 @@ pub(crate) fn admit_member_removal(
         MEMBER_RECEIPTS,
         params![RequestKind::Workload, workload],
         group::MAX_MEMBER_REQUESTS as u64,
-        StoreError::Busy(
+        StoreError::busy(
             "group member receipt history is full; replay the original removal request",
         ),
     )
 }
 
 fn ordinal(value: i64) -> Result<u64, StoreError> {
-    u64::try_from(value).map_err(|_| StoreError::Corrupt("group queue ordinal"))
+    u64::try_from(value).map_err(|_| StoreError::corrupt("group queue ordinal"))
 }
 
 fn next_order(connection: &Connection) -> Result<i64, StoreError> {
@@ -350,7 +353,7 @@ fn next_order(connection: &Connection) -> Result<i64, StoreError> {
         |row| row.get(0),
     )?;
     last.checked_add(1)
-        .ok_or_else(|| StoreError::Conflict("job-group queue order exhausted".into()))
+        .ok_or_else(|| StoreError::conflict("job-group queue order exhausted"))
 }
 
 impl ControllerStore {
@@ -366,12 +369,14 @@ impl ControllerStore {
         admitted(&self.connection, workload)
     }
 
-    pub fn find_job_group(&self, target: impl Selector) -> Result<Group, StoreError> {
-        let target = &*target.selector();
+    pub(crate) fn find_job_group(
+        &self,
+        target: impl Into<Target<JobGroupId>>,
+    ) -> Result<Group, StoreError> {
         find(&self.connection, target)
     }
 
-    pub fn list_job_groups(&self) -> Result<Vec<Group>, StoreError> {
+    pub(crate) fn list_job_groups(&self) -> Result<Vec<Group>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM job_groups WHERE name IS NOT NULL ORDER BY rowid",

@@ -7,8 +7,11 @@ use crate::{
     node::Report,
     store::worker::volumes::compatible,
     versions,
-    volume::remote::{self as protocol, Snapshot},
-    worker::admission::Reservations,
+    volume::{
+        MAX_PROVISIONING_JOBS,
+        remote::{self as protocol, Snapshot},
+    },
+    worker::admission::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},
 };
 
 const PENDING_ON_WORKER: &str = "
@@ -27,8 +30,8 @@ impl ControllerStore {
             &self.connection,
             PENDING_ON_WORKER,
             [node],
-            crate::volume::MAX_PROVISIONING_JOBS as u64,
-            StoreError::Busy("owning worker volume provisioning or deletion capacity is busy"),
+            MAX_PROVISIONING_JOBS as u64,
+            StoreError::busy("owning worker volume provisioning or deletion capacity is busy"),
         )?;
 
         let mut resources = reservations(&self.connection, node)?;
@@ -59,7 +62,7 @@ impl ControllerStore {
         }
 
         let reserved = resources;
-        let needed = crate::volume::controller::RESERVATION_MIB;
+        let needed = VOLUME_PROVISIONING_MEMORY_MIB;
         if !reserved.fits_memory(report.capacity.memory_total_mib, needed)
             || !Reservations::default().fits_memory(report.capacity.memory_available_mib, needed)
             || !reserved.fits_disk(
@@ -67,7 +70,7 @@ impl ControllerStore {
                 size_mib.saturating_mul(1024 * 1024),
             )
         {
-            return Err(StoreError::Busy(
+            return Err(StoreError::busy(
                 "owning worker has insufficient unreserved volume capacity",
             ));
         }
@@ -108,8 +111,8 @@ impl ControllerStore {
         }
 
         if report.volumes.len() != snapshot.volumes.len() {
-            return Err(StoreError::Conflict(
-                "worker volume report is incomplete".into(),
+            return Err(StoreError::conflict(
+                "worker volume report is incomplete",
             ));
         }
 
@@ -122,8 +125,8 @@ impl ControllerStore {
                         && compatible(&intent.state, &volume.state)
                 })
             {
-                return Err(StoreError::Conflict(
-                    "worker volume report differs from accepted allocation".into(),
+                return Err(StoreError::conflict(
+                    "worker volume report differs from accepted allocation",
                 ));
             }
         }

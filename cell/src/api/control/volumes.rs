@@ -3,13 +3,14 @@ use cell_model::{
     volume::{CreateRequest, Inspection, Ownership, Volume},
 };
 
-use super::{Owners, Request};
 use crate::{
     cluster,
+    controller::{Context, Request},
     disk::{Disk, DiskLease},
     error::{Error, Result},
     node::Capability,
-    volume::{self, MAX_PROVISIONING_JOBS, controller::RESERVATION_MIB},
+    volume::{self, MAX_PROVISIONING_JOBS},
+    worker::admission::VOLUME_PROVISIONING_MEMORY_MIB,
 };
 
 pub(crate) struct Create {
@@ -25,13 +26,13 @@ impl Request for Create {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Volume> {
-        let Owners {
+    fn run(self, context: Context<'_>) -> Result<Volume> {
+        let Context {
             root,
             worker,
             store,
             ..
-        } = owners;
+        } = context;
         let request = self.request;
         request.spec.validate()?;
         if let Some(volume) =
@@ -56,7 +57,7 @@ impl Request for Create {
         }
 
         volume::check_backend(root)?;
-        if volume::controller::reservations(root, store)?.memory_mib / RESERVATION_MIB
+        if volume::controller::reservations(root, store)?.memory_mib / VOLUME_PROVISIONING_MEMORY_MIB
             >= MAX_PROVISIONING_JOBS as u64
         {
             return Err(Error::busy(
@@ -74,8 +75,8 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<Volume>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Volume>> {
-        Ok(owners.store.list_volumes()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Volume>> {
+        Ok(context.store.list_volumes()?)
     }
 }
 
@@ -86,7 +87,7 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Inspection;
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
         let volume = store.find_volume(&self.target)?;
         let references = store.volume_references(volume.id)?;
         Ok(Inspection {
@@ -116,7 +117,7 @@ impl Request for Remove {
         Some(self.request_id)
     }
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Volume> {
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Volume> {
         if let Some(volume) = store.replay_remove_volume(&self.target, self.request_id)? {
             return Ok(volume);
         }

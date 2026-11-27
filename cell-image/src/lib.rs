@@ -13,4 +13,4 @@ pub use layout::VerifiedImage;
 pub use limits::{
     ImageLimits, MAX_DOCUMENT_BYTES, MAX_INDEX_DEPTH, MAX_INDEX_DESCRIPTORS, MAX_SOURCE_BYTES,
 };
-pub use transport::unpack_transport;
+pub use transport::{pack_layout, unpack_transport};

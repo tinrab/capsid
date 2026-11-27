@@ -1,19 +1,21 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
-use cell_model::{AttemptId, Instance, RequestId, workload::Workload};
+use cell_model::{
+    AttemptId, Instance, RequestId,
+    job::State,
+    workload::Workload,
+};
 use cell_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use super::{ChildOperation, GuestReply};
 use crate::{
     api::{Purpose, Selection, select},
-    attachment::{Operation, Target},
-    cluster::attachments::{Broker, result},
+    attachment::{Broker, Operation, Target, result},
     error::{Error, Result},
     logs::{LogStream, local},
     store::ControllerStore,
-    workload::controller::inspect,
+    workload::{Inspection, controller::inspect},
 };
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -40,20 +42,21 @@ pub(crate) fn execute(
     parent: &Instance,
     operation: &ChildOperation,
 ) -> Result<GuestReply, Error> {
-    let value = match operation {
+    match operation {
         ChildOperation::Spawn { request, spec } => {
             let child = store.spawn_child(parent, *request, (**spec).clone())?;
-            describe(root, store, &child.name, child.workload)?
+            describe(root, store, &child.name, child.workload)
         }
-        ChildOperation::List => store
-            .list_children(parent.id)?
-            .into_iter()
-            .map(|child| describe(root, store, &child.name, child.workload))
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::Array)?,
+        ChildOperation::List => Ok(GuestReply::Children(
+            store
+                .list_children(parent.id)?
+                .into_iter()
+                .map(|child| describe_child(root, store, &child.name, child.workload))
+                .collect::<Result<Vec<_>, _>>()?,
+        )),
         ChildOperation::Inspect { name } => {
             let workload = store.find_child(parent.id, name)?;
-            describe(root, store, name, workload)?
+            describe(root, store, name, workload)
         }
         ChildOperation::Logs {
             name,
@@ -70,17 +73,17 @@ pub(crate) fn execute(
             };
             match select(store, root, &target, *attempt, purpose)? {
                 Selection::Complete { result } => {
-                    logs(result, attempt.unwrap_or(instance.attempt))?
+                    logs(result, attempt.unwrap_or(instance.attempt))
                 }
                 Selection::Remote { target } => {
-                    return Ok(GuestReply::Attach(Box::new(Attachment::Logs {
+                    Ok(GuestReply::Attach(Box::new(Attachment::Logs {
                         target,
                         offset: *offset,
                         stream: *stream,
-                    })));
+                    })))
                 }
                 Selection::Local { attempt, .. } => {
-                    logs(local(root, attempt, *offset, *stream)?, attempt)?
+                    logs(local(root, attempt, *offset, *stream)?, attempt)
                 }
             }
         }
@@ -117,22 +120,21 @@ pub(crate) fn execute(
                     exec_id: request_id.clone(),
                 },
             };
-            return Ok(GuestReply::Attach(Box::new(Attachment::Exec {
+            Ok(GuestReply::Attach(Box::new(Attachment::Exec {
                 selection: Box::new(selection),
                 request_id,
                 action,
-            })));
+            })))
         }
         ChildOperation::Remove { request, name } => {
             let workload = store.find_child(parent.id, name)?;
             let workload = store.remove_workload(&workload.id.to_string(), *request)?;
-            describe(root, store, name, workload)?
+            describe(root, store, name, workload)
         }
-    };
-    Ok(GuestReply::Value(value))
+    }
 }
 
-pub(crate) async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<Value> {
+pub(crate) async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<GuestReply> {
     match attachment {
         Attachment::Logs {
             target,
@@ -178,18 +180,36 @@ async fn remote(broker: &Arc<Broker>, target: Target, operation: Operation) -> R
         })?
 }
 
-#[derive(Serialize)]
-struct ChildLogs {
-    attempt: AttemptId,
-    offset: u64,
-    next_offset: u64,
-    truncated: bool,
-    text: String,
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Child {
+    pub name: String,
+
+    #[serde(flatten)]
+    pub inspection: Inspection,
 }
 
-#[derive(Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-enum ChildCommand {
+impl Child {
+    pub(crate) fn finished(&self) -> bool {
+        self.inspection
+            .job
+            .as_ref()
+            .is_some_and(|run| matches!(run.state, State::Finished { .. }))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChildLogs {
+    pub attempt: AttemptId,
+    pub offset: u64,
+    pub next_offset: u64,
+    pub truncated: bool,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ChildCommand {
     Running {
         attempt: AttemptId,
     },
@@ -202,7 +222,15 @@ enum ChildCommand {
     },
 }
 
-fn logs(reply: GuestResult, attempt: AttemptId) -> Result<Value> {
+impl ChildCommand {
+    pub(crate) fn attempt(&self) -> AttemptId {
+        match self {
+            Self::Running { attempt } | Self::Exited { attempt, .. } => *attempt,
+        }
+    }
+}
+
+fn logs(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
     let logs = match reply {
         GuestResult::Logs {
             offset,
@@ -219,10 +247,10 @@ fn logs(reply: GuestResult, attempt: AttemptId) -> Result<Value> {
         GuestResult::Error { message } => return Err(Error::internal(message)),
         _ => return Err(Error::internal("unexpected child log reply")),
     };
-    Ok(serde_json::to_value(logs)?)
+    Ok(GuestReply::Logs(logs))
 }
 
-fn exec(reply: GuestResult, attempt: AttemptId) -> Result<Value> {
+fn exec(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
     let command = match reply {
         GuestResult::Exec {
             state: ExecState::Running,
@@ -252,7 +280,7 @@ fn exec(reply: GuestResult, attempt: AttemptId) -> Result<Value> {
         }
         _ => return Err(Error::internal("unexpected child command reply")),
     };
-    Ok(serde_json::to_value(command)?)
+    Ok(GuestReply::Command(command))
 }
 
 fn replica_instance(
@@ -279,10 +307,20 @@ fn describe(
     store: &ControllerStore,
     name: &str,
     workload: Workload,
-) -> Result<Value, Error> {
-    let mut value = json!(inspect(root, store, workload)?);
-    value["name"] = json!(name);
-    Ok(value)
+) -> Result<GuestReply, Error> {
+    describe_child(root, store, name, workload).map(|child| GuestReply::Child(Box::new(child)))
+}
+
+fn describe_child(
+    root: &Path,
+    store: &ControllerStore,
+    name: &str,
+    workload: Workload,
+) -> Result<Child, Error> {
+    Ok(Child {
+        name: name.to_owned(),
+        inspection: inspect(root, store, workload)?,
+    })
 }
 
 pub(crate) fn reap(store: &mut ControllerStore) -> Result<(), Error> {

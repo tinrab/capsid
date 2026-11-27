@@ -1,17 +1,14 @@
 use std::{cmp::Ordering, path::Path};
 
 use cell_model::{
-    autoscale::{Control, Demand, Direction, HttpDemand, Progress, Source},
+    autoscale::{Control, Demand, Direction, HttpDemand, Policy, Progress, Source},
     publication::SAMPLE_MAX_AGE_MS,
     time::BootTime,
     workload::Workload,
 };
 
-use crate::{
-    error::{Error, Result},
-    publication,
-    store::ControllerStore,
-};
+use super::{Blocked, waiting};
+use crate::{error::Error, publication, store::ControllerStore};
 
 pub(crate) fn observe(
     root: &Path,
@@ -20,10 +17,10 @@ pub(crate) fn observe(
     control: &mut Control,
     floor: BootTime,
     now: &BootTime,
-) -> Result<Option<u16>> {
+) -> Result<Option<u16>, Blocked> {
     let targets = super::ready_targets(store, workload)?;
     if workload.desired_replicas == 0 && !store.list_workload_instances(workload.id)?.is_empty() {
-        return Err(Error::internal(
+        return Err(waiting(
             "waiting for owned HTTP worker termination and disk cleanup",
         ));
     }
@@ -32,16 +29,16 @@ pub(crate) fn observe(
     if sample.targets.len() != targets.len()
         || !sample.targets.iter().all(|target| targets.contains(target))
     {
-        return Err(Error::internal(
+        return Err(waiting(
             "HTTP observation does not cover current ready attempts",
         ));
     }
 
     let http = sample
         .http
-        .ok_or_else(|| Error::internal("publisher does not supply HTTP accounting"))?;
+        .ok_or_else(|| waiting("publisher does not supply HTTP accounting"))?;
     if !http.accepting || http.policy_generation != control.generation {
-        return Err(Error::internal(
+        return Err(waiting(
             "publisher has not acknowledged the current HTTP policy",
         ));
     }
@@ -59,20 +56,7 @@ pub(crate) fn observe(
         waiting: http.waiting,
         active,
     };
-    if control.demand.as_ref().is_none_or(|old| match old {
-        Demand::Http(old) => {
-            old.publisher != demand.publisher
-                || old.route_generation != demand.route_generation
-                || old.policy_generation != demand.policy_generation
-                || old.collected_at.boot_id != demand.collected_at.boot_id
-                || demand
-                    .collected_at
-                    .ms
-                    .saturating_sub(old.collected_at.ms)
-                    > SAMPLE_MAX_AGE_MS
-        }
-        _ => true,
-    }) {
+    if demand_changed(control.demand.as_ref(), &demand) {
         control.window = None;
     }
 
@@ -80,7 +64,7 @@ pub(crate) fn observe(
         concurrency_per_replica,
     } = control.policy.source
     else {
-        return Err(Error::internal("HTTP policy changed"));
+        return Err(Error::internal("HTTP policy changed").into());
     };
     let needed = (u64::from(demand.waiting) + u64::from(demand.active))
         .div_ceil(u64::from(concurrency_per_replica));
@@ -95,17 +79,7 @@ pub(crate) fn observe(
         Ordering::Less => Direction::Down,
         Ordering::Equal => {
             control.window = None;
-            control.progress = if needed > u64::from(control.policy.max_replicas) {
-                Progress::AtLimit {
-                    direction: Direction::Up,
-                }
-            } else if needed < u64::from(control.policy.min_replicas) {
-                Progress::AtLimit {
-                    direction: Direction::Down,
-                }
-            } else {
-                Progress::Balanced
-            };
+            control.progress = settled(needed, &control.policy);
             return Ok(None);
         }
     };
@@ -116,6 +90,35 @@ pub(crate) fn observe(
         &collected_at,
         now,
     ))
+}
+
+fn demand_changed(old: Option<&Demand>, demand: &HttpDemand) -> bool {
+    let Some(Demand::Http(old)) = old else {
+        return true;
+    };
+    old.publisher != demand.publisher
+        || old.route_generation != demand.route_generation
+        || old.policy_generation != demand.policy_generation
+        || old.collected_at.boot_id != demand.collected_at.boot_id
+        || demand
+            .collected_at
+            .ms
+            .saturating_sub(old.collected_at.ms)
+            > SAMPLE_MAX_AGE_MS
+}
+
+fn settled(needed: u64, policy: &Policy) -> Progress {
+    if needed > u64::from(policy.max_replicas) {
+        Progress::AtLimit {
+            direction: Direction::Up,
+        }
+    } else if needed < u64::from(policy.min_replicas) {
+        Progress::AtLimit {
+            direction: Direction::Down,
+        }
+    } else {
+        Progress::Balanced
+    }
 }
 
 #[cfg(test)]
@@ -145,17 +148,17 @@ mod tests {
         let policy = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
         let runtime = Controller::new();
         let now = host::boot_time()?;
-        let directory = root.path().join("publishers").join(workload.id.to_string());
+        let directory = root.path().publisher(workload.id);
         host::private_directory(&directory)?;
         host::atomic_json(
-            &directory.join("route.json"),
+            &directory.route(),
             &serde_json::json!({"version":versions::STATE_RECORD,"generation":1,"targets":[]}),
         )?;
         let mut snapshot = serde_json::json!({"version":versions::STATE_RECORD,"workload":workload.id,"host_boot_id":now.boot_id,
             "process":host::process_identity(std::process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
             "metrics":{"version":versions::STATE_RECORD,"collected_at":now},
             "http":{"limits":cell_model::publication::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
-        host::atomic_json(&directory.join("status.json"), &snapshot)?;
+        host::atomic_json(&directory.status(), &snapshot)?;
         runtime.scale(root.path(), &mut store, policy.clone(), &now)?;
         assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         snapshot["http"]["policy_generation"] = policy.generation.into();
@@ -163,13 +166,13 @@ mod tests {
             if elapsed == 1 {
                 snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(1))?;
             }
-            host::atomic_json(&directory.join("status.json"), &snapshot)?;
+            host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             runtime.scale(root.path(), &mut store, current, &now.after(elapsed))?;
             assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         }
         snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(1002))?;
-        host::atomic_json(&directory.join("status.json"), &snapshot)?;
+        host::atomic_json(&directory.status(), &snapshot)?;
         let current = store_policy(&store, workload.id)?;
         runtime.scale(root.path(), &mut store, current, &now.after(1002))?;
         let accepted = store.find_workload("api")?;
@@ -184,7 +187,7 @@ mod tests {
         let restarted = Controller::new();
         for elapsed in [2002, 3002, 4002] {
             snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(elapsed))?;
-            host::atomic_json(&directory.join("status.json"), &snapshot)?;
+            host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             restarted.scale(root.path(), &mut store, current, &now.after(elapsed))?;
             let pending = store.find_workload("api")?;

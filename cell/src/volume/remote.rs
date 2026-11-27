@@ -51,7 +51,7 @@ pub(crate) fn same_allocation(left: &Volume, right: &Volume) -> bool {
 
 pub(crate) fn bounded_state(volume: &Volume) -> bool {
     match &volume.state {
-        cell_model::volume::VolumeState::Failed { reason } => {
+        cell_model::volume::State::Failed { reason } => {
             reason.chars().count() <= reason::MAX_CHARS
         }
         _ => true,

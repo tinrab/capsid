@@ -1,5 +1,6 @@
 mod channel;
 pub mod docker;
+mod drivers;
 pub mod firecracker;
 
 use std::{
@@ -13,6 +14,8 @@ use cell_protocol::boot::{self, BootConfig, Network, Platform};
 pub use channel::Channel;
 pub(crate) use channel::{CopyOpening, DeadlineStream, attached, label};
 pub use docker::Docker;
+pub(crate) use drivers::DockerDriver;
+pub use drivers::Drivers;
 pub use firecracker::Firecracker;
 use serde::{Deserialize, Serialize};
 

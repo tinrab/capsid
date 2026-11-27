@@ -4,7 +4,7 @@ use std::{
     ffi::OsString,
     fmt,
     fs::File,
-    io::Read,
+    io::{Read, Write},
     os::{fd::OwnedFd, unix::fs::MetadataExt},
     path::Path,
 };
@@ -15,11 +15,11 @@ pub(crate) use launch::{
     decode_launch_environment, encode_launch_environment, receive_launch_environment,
     send_launch_environment,
 };
+use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
-
 
 pub const MAX_SECRET_BYTES: usize = 64 * 1024;
 
@@ -91,9 +91,6 @@ impl fmt::Debug for HostKey {
 
 impl HostKey {
     pub fn create(path: &Path) -> Result<()> {
-        use std::io::Write;
-
-        use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, unlinkat};
         let (directory, name) = key_parent(path)?;
         let temporary = format!(".cell-secret-key-{}.tmp", Uuid::new_v4());
         let mut file = File::from(openat(
@@ -125,7 +122,6 @@ impl HostKey {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        use rustix::fs::{Mode, OFlags, openat};
         let (directory, name) = key_parent(path)?;
         let uid = rustix::process::geteuid().as_raw();
         let mut file = File::from(openat(
@@ -201,7 +197,6 @@ impl HostKey {
 }
 
 fn key_parent(path: &Path) -> Result<(OwnedFd, OsString)> {
-    use rustix::fs::{Mode, OFlags, open};
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

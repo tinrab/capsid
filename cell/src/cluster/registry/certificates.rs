@@ -1,0 +1,129 @@
+use cell_model::{NodeId, RequestId, cluster::Role};
+use rusqlite::{Connection, OptionalExtension, ToSql, params, types::ToSqlOutput};
+
+use super::{Registry, ensure_capacity};
+use crate::{
+    cluster::{Certificate, MemberInfo, PeerDigest, Renewal, digest, pki},
+    error::{Error, Result},
+};
+
+const MAX_CERTIFICATES_PER_NODE: u32 = 64;
+
+pub(crate) enum Receipt {
+    Join(String),
+    Renew(RequestId),
+    Recover(RequestId),
+}
+
+impl ToSql for Receipt {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(match self {
+            Self::Join(token_hash) => format!("join:{token_hash}"),
+            Self::Renew(request) => format!("renew:{request}"),
+            Self::Recover(request) => format!("recover:{request}"),
+        }))
+    }
+}
+
+struct AcceptedRenewal {
+    node: NodeId,
+    csr_hash: String,
+    record: String,
+}
+
+pub(crate) fn authorize(
+    connection: &Connection,
+    peer: &PeerDigest,
+    current: i64,
+    role: Role,
+) -> Result<MemberInfo> {
+    let record: Option<String> = connection
+        .query_row(
+            "SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node WHERE
+        c.hash=?1 AND c.expires>?2 AND n.revoked=0 AND n.role=?3",
+            params![peer, current, role],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let certificate: Certificate = serde_json::from_str(&record.ok_or_else(|| {
+        Error::denied(format!(
+            "{} identity is unknown, expired, or revoked",
+            role.as_str()
+        ))
+    })?)?;
+    Ok(certificate.member)
+}
+
+impl Registry {
+    pub(crate) fn authenticate(
+        &self,
+        peer: &PeerDigest,
+        current: i64,
+        role: Role,
+    ) -> Result<MemberInfo> {
+        authorize(&self.connection, peer, current, role)
+    }
+
+    pub(crate) fn renew(
+        &mut self,
+        peer: &PeerDigest,
+        request: &Renewal,
+        current: i64,
+        role: Role,
+    ) -> Result<Certificate> {
+        let tx = self.connection.write()?;
+        let member = authorize(&tx, peer, current, role)?;
+        let receipt = Receipt::Renew(request.request_id);
+        let csr_hash = digest(&request.csr);
+        let accepted: Option<AcceptedRenewal> = tx
+            .query_row(
+                "SELECT node,csr_hash,record FROM certificates WHERE receipt=?1",
+                [&receipt],
+                |r| {
+                    Ok(AcceptedRenewal {
+                        node: r.get(0)?,
+                        csr_hash: r.get(1)?,
+                        record: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        if let Some(accepted) = accepted {
+            if accepted.node != member.node || accepted.csr_hash != csr_hash {
+                return Err(Error::conflict(
+                    "renewal request identity conflicts with its accepted receipt",
+                ));
+            }
+            return Ok(serde_json::from_str(&accepted.record)?);
+        }
+
+        tx.execute("DELETE FROM certificates WHERE expires<=?1", [current])?;
+        ensure_capacity(
+            &tx,
+            "SELECT count(*) FROM certificates WHERE node=?1",
+            [member.node],
+            MAX_CERTIFICATES_PER_NODE,
+            "node certificate renewal capacity is full until old certificates expire",
+        )?;
+        let certificate = pki::sign(
+            &self.identity,
+            member.node,
+            member.role,
+            &request.csr,
+            current,
+        )?;
+        tx.execute(
+            "INSERT INTO certificates VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                certificate.member.certificate_sha256,
+                member.node,
+                receipt,
+                csr_hash,
+                certificate.member.expires_at,
+                serde_json::to_string(&certificate)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(certificate)
+    }
+}

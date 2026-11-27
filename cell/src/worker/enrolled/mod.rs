@@ -15,10 +15,11 @@ pub(crate) use management::Handle as ManagementHandle;
 
 use super::{IntentStore, Worker};
 use crate::{
+    cluster::{egress_authority, secret_environment},
     diagnostic,
     egress::grants::{Handle, Scope},
     error::{Error, Result},
-    host::StateLayout,
+    host::{self, StateLayout},
     logs::RetainedLog,
     node::{Capability, Report},
     secrets::{HostKey, LaunchEnvironment},
@@ -31,11 +32,11 @@ const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Default)]
 pub(crate) struct Authority {
-    pub secrets: Option<crate::cluster::secret_environment::Source>,
-    pub egress: Option<crate::cluster::egress_authority::Source>,
+    pub secrets: Option<secret_environment::Source>,
+    pub egress: Option<egress_authority::Source>,
 }
 
-struct Enrolled<'a> {
+struct Journal<'a> {
     journal: &'a mut WorkerJournal,
     authority: &'a Authority,
 }
@@ -44,7 +45,7 @@ fn unavailable(what: &str) -> Error {
     Error::unsupported(format!("this worker has no {what} adapter"))
 }
 
-impl IntentStore for Enrolled<'_> {
+impl IntentStore for Journal<'_> {
     fn accepted_command(&self, instance: &Instance) -> Result<NonZeroU64> {
         self.journal.accepted_command(instance)
     }
@@ -119,14 +120,14 @@ impl IntentStore for Enrolled<'_> {
     }
 }
 
-pub(crate) struct Runtime {
+pub(crate) struct Enrolled {
     report: Arc<Mutex<Result<Report>>>,
     stop: mpsc::SyncSender<bool>,
     task: Option<thread::JoinHandle<()>>,
     management: ManagementHandle,
 }
 
-impl Runtime {
+impl Enrolled {
     pub(crate) fn start(mut worker: Worker, authority: Authority) -> Result<Self> {
         if authority.egress.is_some() {
             worker.enable_egress_authority();
@@ -150,13 +151,8 @@ impl Runtime {
             }
         }
 
-        let mut volumes = Volumes::open(
-            &worker.root,
-            worker.paths.cell.clone(),
-            worker.mode,
-            worker.paths.docker.as_ref(),
-        )?;
-        worker.reserved_volumes = volume::controller::reservations(&worker.root, &intents).ok();
+        let mut volumes = Volumes::open(&worker.root, worker.drivers.clone(), worker.mode)?;
+        worker.admission.volumes = volume::controller::reservations(&worker.root, &intents).ok();
         let mut management = management::Coordinator::open(&worker, &intents)?;
         management.poll(&mut worker, &mut intents)?;
         let report = Arc::new(Mutex::new(Ok(inspect(&worker)?)));
@@ -180,22 +176,20 @@ impl Runtime {
                     }
 
                     let volume_result = poll_volumes(&mut volumes, &mut worker, &mut intents);
-                    worker.reserved_volumes =
+                    worker.admission.volumes =
                         volume::controller::reservations(&worker.root, &intents).ok();
                     if let Err(error) = volume_result {
                         diagnostic::error!("worker volume reconciliation: {}", error.report());
                     }
 
                     let current = worker
-                        .reconcile(&mut Enrolled {
+                        .reconcile(&mut Journal {
                             journal: &mut intents,
                             authority: &authority,
                         })
                         .and_then(|()| worker.collect_remote_history(&mut intents))
                         .and_then(|()| inspect(&worker));
-                    let Ok(mut slot) = saved.lock() else { break };
-                    *slot = current;
-                    drop(slot);
+                    *host::lock(&saved) = current;
                     match receiving.recv_timeout(COMMAND_POLL_INTERVAL) {
                         Ok(command) => management.dispatch(command, &mut worker, &mut intents),
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -227,9 +221,7 @@ impl Runtime {
         if self.task.as_ref().is_none_or(|task| task.is_finished()) {
             return Err(Error::internal("worker runtime stopped unexpectedly"));
         }
-        self.report
-            .lock()
-            .map_err(|_| Error::internal("worker runtime report is unavailable"))?
+        host::lock(&self.report)
             .as_ref()
             .map(Clone::clone)
             .map_err(|error| Error::new(error.category(), error.report().to_string()))
@@ -258,19 +250,19 @@ fn poll_volumes(
                 Ok::<_, Error>(total + volume::controller::reservation(&root, volume)?)
             })?;
         let own = volume::controller::reservation(&root, volume)?;
-        worker.reserved_volumes = Some(Reservations {
+        worker.admission.volumes = Some(Reservations {
             memory_mib: total.memory_mib.saturating_sub(own.memory_mib),
             disk_bytes: total.disk_bytes.saturating_sub(own.disk_bytes),
         });
         let result = worker
             .admit_volume(own.disk_bytes.div_ceil(1024 * 1024), &all)
             .is_ok();
-        worker.reserved_volumes = Some(total);
+        worker.admission.volumes = Some(total);
         Ok(result)
     })
 }
 
-impl Drop for Runtime {
+impl Drop for Enrolled {
     fn drop(&mut self) {
         let _ = self.stop.try_send(true);
         if let Some(task) = self.task.take() {

@@ -22,24 +22,24 @@ use crate::{
         transport::{Context, Operations},
     },
     error::Error,
-    host,
+    host::{self, StateLayout},
     testing::Result,
 };
 
 fn fixture() -> Result<(tempfile::TempDir, Context, cluster::Certificate, String)> {
     let root = tempfile::tempdir()?;
-    let directory = root.path().join("cluster");
+    let directory = root.path().to_owned();
     host::private_directory(&directory)?;
     let identity = authority()?;
     Registry::initialize(&directory, &identity)?;
-    let mut registry = Registry::open(&directory, &identity)?;
+    let mut registry = Registry::open(&directory, identity.clone())?;
     let current = now()?;
     let grant = registry.token(Role::Worker, 900, current)?;
     let key = rcgen::KeyPair::generate()?;
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     request.csr = pki::csr(&key)?;
     let certificate = registry.enroll(&request, current)?;
-    let peer_identity = cell_p2p::Identity::create(&root.path().join("peer"))?;
+    let peer_identity = cell_p2p::Identity::create(&root.path().peer_directory())?;
     let proof = BindRequest::sign(&peer_identity, &certificate.member, RequestId::new())?;
     registry.bind_peer(
         &certificate.member.certificate_sha256,
@@ -95,7 +95,7 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
             }
         })
         .await?;
-        Registry::open(&context.root.join("cluster"), &context.identity)?
+        Registry::open(&context.root, context.identity.clone())?
             .revoke(certificate.member.node)?;
         let mut byte = [0];
         let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
@@ -119,7 +119,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
         .as_ref()
         .ok_or("missing test transport")?;
     peer.arm(
-        Registry::open(&context.root.join("cluster"), &context.identity)?
+        Registry::open(&context.root, context.identity.clone())?
             .binding_for_peer(peer.id, now()?)?,
     );
     let replacement = cell_p2p::Identity::create(&root.path().join("replacement"))?;
@@ -139,7 +139,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
         // Retain an upgrade without polling its reads or writes. Fencing must
         // still close the actual peer, rather than wait for this handler.
         let mut held = receiver.await?;
-        Registry::open(&context.root.join("cluster"), &context.identity)?.replace_peer(
+        Registry::open(&context.root, context.identity.clone())?.replace_peer(
             peer.id,
             &proof,
             now()?,

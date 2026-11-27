@@ -61,14 +61,14 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<
             grace_ms: 0,
         },
     )?;
-    supervise_attempt(temporary.path(), attempt)?;
+    run_supervisor(temporary.path(), attempt)?;
     let snapshot: Snapshot = host::read_json(&directory.status())?;
     assert!(matches!(
         snapshot.runtime,
         ProcessState::Exited { code: None }
     ));
     assert_eq!(snapshot.observed, ObservedState::Stopped { outcome: None });
-    assert!(supervise_attempt(temporary.path(), attempt).is_err());
+    assert!(run_supervisor(temporary.path(), attempt).is_err());
     Ok(())
 }
 

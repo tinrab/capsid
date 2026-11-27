@@ -150,17 +150,14 @@ struct Pending {
 }
 
 impl Pending {
-    fn read(&mut self, mut source: impl io::Read) -> io::Result<()> {
+    fn read(&mut self, mut source: impl io::Read) -> Result<()> {
         if !self.bytes.is_empty() {
             return Ok(());
         }
 
         let mut buffer = [0; BUFFER_BYTES];
         match source.read(&mut buffer) {
-            Ok(0) => Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "workspace transport closed",
-            )),
+            Ok(0) => Err(Error::Internal("workspace transport closed")),
             Ok(length) => {
                 self.bytes.extend_from_slice(&buffer[..length]);
                 Ok(())
@@ -173,19 +170,16 @@ impl Pending {
             {
                 Ok(())
             }
-            Err(error) => Err(error),
+            Err(error) => Err(error.into()),
         }
     }
 
-    fn write(&mut self, mut destination: impl io::Write) -> io::Result<()> {
+    fn write(&mut self, mut destination: impl io::Write) -> Result<()> {
         if self.bytes.is_empty() {
             return Ok(());
         }
         match destination.write(&self.bytes[self.offset..]) {
-            Ok(0) => Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "workspace transport stopped writing",
-            )),
+            Ok(0) => Err(Error::Internal("workspace transport stopped writing")),
             Ok(length) => {
                 self.offset += length;
                 if self.offset == self.bytes.len() {
@@ -202,7 +196,7 @@ impl Pending {
             {
                 Ok(())
             }
-            Err(error) => Err(error),
+            Err(error) => Err(error.into()),
         }
     }
 }
@@ -273,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn test_pump_preserves_bytes_across_short_writes() -> io::Result<()> {
+    fn test_pump_preserves_bytes_across_short_writes() -> Result<()> {
         struct ShortWriter(Vec<u8>);
 
         impl io::Write for ShortWriter {

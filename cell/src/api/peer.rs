@@ -17,7 +17,7 @@ pub(crate) async fn data(
     State(state): State<ApiState>,
     Path((node, peer)): Path<(NodeId, cell_p2p::PeerId)>,
     mut request: axum::extract::Request,
-) -> Result<Response, Error> {
+) -> Result<Response> {
     if !hop::requests_upgrade(request.headers(), PEER_DATA_UPGRADE) {
         return Err(Error::invalid(
             "peer data requires its versioned HTTP upgrade",
@@ -30,7 +30,7 @@ pub(crate) async fn data(
     let upgrade = hyper::upgrade::on(&mut request);
     state
         .cluster
-        .peer_data((*state.root).clone(), node, peer, upgrade, permit)
+        .peer_data(node, peer, upgrade, permit)
         .await?;
     Ok(switching_protocols(PEER_DATA_UPGRADE))
 }

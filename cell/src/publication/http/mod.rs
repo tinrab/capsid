@@ -20,7 +20,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::Semaphore,
     task::JoinSet,
     time::Instant,
 };
@@ -33,6 +33,7 @@ use super::{
 use crate::{
     error::{Error, Result},
     host::lock,
+    net,
 };
 
 type Clock = Arc<Mutex<Instant>>;
@@ -312,40 +313,29 @@ async fn serve_port(
     connections: Arc<Semaphore>,
     stop: CancellationToken,
 ) -> Result<()> {
-    let mut tasks = JoinSet::new();
-    let result = loop {
-        tokio::select! {
-            () = stop.cancelled() => break Ok(()),
-            Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
-            accepted = listener.accept() => {
-                let stream = match accepted {
-                    Ok((stream, _)) => stream,
-                    Err(error) => break Err(error.into()),
-                };
-                let Ok(permit) = Arc::clone(&connections).try_acquire_owned() else {
-                    shared.failure(Failure::ConnectionLimit);
-                    continue;
-                };
-                tasks.spawn(connection(
-                    stream,
-                    Arc::clone(&shared),
-                    binding.clone(),
-                    permit,
-                    stop.clone(),
-                ));
+    let limited = Arc::clone(&shared);
+    net::serve_with_permits(
+        listener,
+        connections,
+        stop,
+        "published HTTP connection failed",
+        move || limited.failure(Failure::ConnectionLimit),
+        move |stream| {
+            let shared = Arc::clone(&shared);
+            let binding = binding.clone();
+            async move {
+                connection(stream, shared, binding).await;
+                Ok(())
             }
-        }
-    };
-    tasks.shutdown().await;
-    result
+        },
+    )
+    .await
 }
 
 async fn connection(
     stream: TcpStream,
     shared: Arc<Shared>,
     binding: PublishedPort,
-    _permit: OwnedSemaphorePermit,
-    stop: CancellationToken,
 ) {
     if stream.set_nodelay(true).is_err() {
         shared.failure(Failure::ConnectionClosed);
@@ -374,7 +364,6 @@ async fn connection(
     let mut timer = tokio::time::interval(DEADLINE_CHECK_INTERVAL);
     loop {
         tokio::select! {
-            () = stop.cancelled() => return,
             result = &mut serving => {
                 if result.is_err() {
                     shared.failure(Failure::ConnectionClosed);

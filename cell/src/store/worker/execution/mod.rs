@@ -65,8 +65,8 @@ pub(crate) struct Intent {
 
 pub(crate) fn read(connection: &Connection) -> Result<Option<Receipt>, StoreError> {
     if records::count(connection, PROJECTION_TABLES, [])? != 5 {
-        return Err(StoreError::Conflict(
-            "worker execution projection is incomplete".into(),
+        return Err(StoreError::conflict(
+            "worker execution projection is incomplete",
         ));
     }
 
@@ -85,8 +85,8 @@ pub(crate) fn read(connection: &Connection) -> Result<Option<Receipt>, StoreErro
                 digest,
             }))
         }
-        _ => Err(StoreError::Conflict(
-            "worker execution history is invalid".into(),
+        _ => Err(StoreError::conflict(
+            "worker execution history is invalid",
         )),
     }
 }
@@ -95,7 +95,7 @@ fn positive(sequence: i64) -> Result<NonZeroU64, StoreError> {
     u64::try_from(sequence)
         .ok()
         .and_then(NonZeroU64::new)
-        .ok_or_else(|| StoreError::Corrupt("worker execution sequence"))
+        .ok_or_else(|| StoreError::corrupt("worker execution sequence"))
 }
 
 pub(crate) fn next(sequence: NonZeroU64) -> Result<NonZeroU64, StoreError> {
@@ -104,7 +104,7 @@ pub(crate) fn next(sequence: NonZeroU64) -> Result<NonZeroU64, StoreError> {
         .checked_add(1)
         .filter(|v| *v <= i64::MAX as u64)
         .and_then(NonZeroU64::new)
-        .ok_or_else(|| StoreError::Conflict("worker execution sequence exhausted".into()))
+        .ok_or_else(|| StoreError::conflict("worker execution sequence exhausted"))
 }
 
 fn get_intent(connection: &Connection, id: InstanceId) -> Result<Option<Intent>, StoreError> {
@@ -118,7 +118,7 @@ fn get_intent(connection: &Connection, id: InstanceId) -> Result<Option<Intent>,
 pub(crate) fn intent(connection: &Connection, id: InstanceId) -> Result<Intent, StoreError> {
     let value = get_intent(connection, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
     if value.instance.id != id {
-        return Err(StoreError::Corrupt("worker intent identity"));
+        return Err(StoreError::corrupt("worker intent identity"));
     }
     Ok(value)
 }
@@ -166,11 +166,11 @@ fn attempts(connection: &Connection, id: InstanceId) -> Result<Vec<Attempt>, Sto
 }
 
 impl WorkerJournal {
-    pub fn get_execution_receipt(&self) -> Result<Option<Receipt>, StoreError> {
+    pub(crate) fn get_execution_receipt(&self) -> Result<Option<Receipt>, StoreError> {
         read(&self.connection)
     }
 
-    pub fn accept_execution(&mut self, delivery: &Delivery) -> Result<Receipt, StoreError> {
+    pub(crate) fn accept_execution(&mut self, delivery: &Delivery) -> Result<Receipt, StoreError> {
         let command = &delivery.command;
         let receipt = checked_receipt(command)?;
         let tx = self.connection.write()?;
@@ -181,15 +181,15 @@ impl WorkerJournal {
                 return Ok(receipt);
             }
             if receipt.sequence <= old.sequence {
-                return Err(StoreError::Conflict(
-                    "stale or conflicting execution command".into(),
+                return Err(StoreError::conflict(
+                    "stale or conflicting execution command",
                 ));
             }
         }
 
         if receipt.sequence.get() != old.map_or(1, |old| old.sequence.get() + 1) {
-            return Err(StoreError::Conflict(
-                "execution command sequence has a gap".into(),
+            return Err(StoreError::conflict(
+                "execution command sequence has a gap",
             ));
         }
 
@@ -208,7 +208,7 @@ impl WorkerJournal {
             "UPDATE execution_head SET sequence = ?1, digest = ?2 WHERE id = 1",
             params![
                 i64::try_from(receipt.sequence.get())
-                    .map_err(|_| StoreError::Corrupt("worker execution sequence"))?,
+                    .map_err(|_| StoreError::corrupt("worker execution sequence"))?,
                 receipt.digest
             ],
         )?;
@@ -216,7 +216,7 @@ impl WorkerJournal {
         Ok(receipt)
     }
 
-    pub fn list_execution_instances(&self) -> Result<Vec<Instance>, StoreError> {
+    pub(crate) fn list_execution_instances(&self) -> Result<Vec<Instance>, StoreError> {
         let intents: Vec<Intent> = records::list(
             &self.connection,
             "SELECT record FROM execution_intents ORDER BY instance",
@@ -225,7 +225,7 @@ impl WorkerJournal {
         Ok(intents.into_iter().map(|intent| intent.instance).collect())
     }
 
-    pub fn find_execution_instance(&self, id: InstanceId) -> Result<Instance, StoreError> {
+    pub(crate) fn find_execution_instance(&self, id: InstanceId) -> Result<Instance, StoreError> {
         Ok(intent(&self.connection, id)?.instance)
     }
 
@@ -239,14 +239,14 @@ impl WorkerJournal {
             || accepted.instance.worker != instance.worker
             || accepted.instance.desired != DesiredState::Running
         {
-            return Err(StoreError::Busy(
+            return Err(StoreError::busy(
                 "secret request no longer matches accepted worker intent",
             ));
         }
         Ok(accepted.command)
     }
 
-    pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
+    pub(crate) fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
         attempts(&self.connection, id)
     }
 
@@ -291,15 +291,15 @@ impl WorkerJournal {
             || record.attempt == value.instance.attempt
             || Some(record.attempt) == value.instance.previous_attempt
         {
-            return Err(StoreError::Conflict(
-                "cleanup receipt targets a pinned or unremoved attempt".into(),
+            return Err(StoreError::conflict(
+                "cleanup receipt targets a pinned or unremoved attempt",
             ));
         }
 
         let proof = proof(&tx, record.attempt)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         if proof.instance != record.instance || proof.cleanup != CleanupState::ResourcesRemoved {
-            return Err(StoreError::Conflict(
-                "cleanup has no durable local removal proof".into(),
+            return Err(StoreError::conflict(
+                "cleanup has no durable local removal proof",
             ));
         }
 
@@ -342,7 +342,7 @@ impl WorkerJournal {
         Ok(tx.commit()?)
     }
 
-    pub fn list_execution_observations(&self) -> Result<Vec<Observation>, StoreError> {
+    pub(crate) fn list_execution_observations(&self) -> Result<Vec<Observation>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM execution_outbox ORDER BY instance",
@@ -350,7 +350,7 @@ impl WorkerJournal {
         )
     }
 
-    pub fn acknowledge_execution(
+    pub(crate) fn acknowledge_execution(
         &mut self,
         id: InstanceId,
         attempt: AttemptId,
@@ -416,15 +416,15 @@ impl WorkerJournal {
         Ok(tx.commit()?)
     }
 
-    pub fn check_execution_history(&self) -> Result<(), StoreError> {
+    pub(crate) fn check_execution_history(&self) -> Result<(), StoreError> {
         for record in self.list()? {
             if record.cleanup == CleanupState::ResourcesRemoved {
                 continue;
             }
 
             if owner(&self.connection, record.attempt)? != Some(record.instance) {
-                return Err(StoreError::Conflict(
-                    "unrecognized worker execution; restore accepted intent before starting this agent".into(),
+                return Err(StoreError::conflict(
+                    "unrecognized worker execution; restore accepted intent before starting this agent",
                 ));
             }
         }
@@ -461,8 +461,8 @@ fn check_command(
     let command = &delivery.command;
     let incoming = &command.instance;
     if incoming.worker.is_some_and(|node| node != delivery.session.node) {
-        return Err(StoreError::Conflict(
-            "execution command targets another worker".into(),
+        return Err(StoreError::conflict(
+            "execution command targets another worker",
         ));
     }
 
@@ -478,8 +478,8 @@ fn check_command(
         || !attempts.contains(&incoming.attempt)
         || command.attempts.iter().any(|a| a.instance != incoming.id)
     {
-        return Err(StoreError::Conflict(
-            "execution command attempt ownership is incomplete or inconsistent".into(),
+        return Err(StoreError::conflict(
+            "execution command attempt ownership is incomplete or inconsistent",
         ));
     }
 
@@ -492,8 +492,8 @@ fn check_command(
                 || Some(*id) == incoming.previous_attempt
         })
     {
-        return Err(StoreError::Conflict(
-            "collection grant includes a pinned or unknown attempt".into(),
+        return Err(StoreError::conflict(
+            "collection grant includes a pinned or unknown attempt",
         ));
     }
     Ok(CommandOwnership { attempts, granted })
@@ -516,8 +516,8 @@ fn retire_attempts(
             && (incoming.attempt != old.instance.attempt
                 || incoming.desired != DesiredState::Absent)
     {
-        return Err(StoreError::Conflict(
-            "execution command changes immutable instance ownership".into(),
+        return Err(StoreError::conflict(
+            "execution command changes immutable instance ownership",
         ));
     }
 
@@ -536,13 +536,13 @@ fn retire_attempts(
             )
             || proof.is_none_or(|p| p.instance != incoming.id || p.cleanup == CleanupState::Pending)
         {
-            return Err(StoreError::Conflict(
-                "new execution attempt lacks prior termination proof".into(),
+            return Err(StoreError::conflict(
+                "new execution attempt lacks prior termination proof",
             ));
         }
     } else if incoming.previous_attempt != old.instance.previous_attempt {
-        return Err(StoreError::Conflict(
-            "execution command changed the current attempt's disk predecessor".into(),
+        return Err(StoreError::conflict(
+            "execution command changed the current attempt's disk predecessor",
         ));
     }
 
@@ -554,8 +554,8 @@ fn retire_attempts(
         if proof(connection, attempt.id)?.is_none_or(|p| {
             p.instance != incoming.id || p.cleanup != CleanupState::ResourcesRemoved
         }) {
-            return Err(StoreError::Conflict(
-                "command drops an attempt before resource removal".into(),
+            return Err(StoreError::conflict(
+                "command drops an attempt before resource removal",
             ));
         }
 
@@ -579,11 +579,11 @@ fn admit_intent(connection: &Connection, delivery: &Delivery) -> Result<(), Stor
         ACTIVE_INTENTS,
         [],
         execution::ACTIVE_CAPACITY as u64,
-        StoreError::Busy("worker accepted instance capacity reached"),
+        StoreError::busy("worker accepted instance capacity reached"),
     )?;
     if command.instance.previous_attempt.is_some() || command.attempts.len() != 1 {
-        return Err(StoreError::Conflict(
-            "new worker intent cannot adopt an unknown disk or attempt history".into(),
+        return Err(StoreError::conflict(
+            "new worker intent cannot adopt an unknown disk or attempt history",
         ));
     }
     Ok(())
@@ -594,14 +594,14 @@ fn bind_attempts(connection: &Connection, delivery: &Delivery) -> Result<(), Sto
     for attempt in &delivery.command.attempts {
         let owner = owner(connection, attempt.id)?;
         if owner.is_some_and(|id| id != incoming.id) {
-            return Err(StoreError::Conflict(
-                "attempt already belongs to another instance".into(),
+            return Err(StoreError::conflict(
+                "attempt already belongs to another instance",
             ));
         }
 
         if owner.is_none() && records::exists(connection, PRIOR_OWNERSHIP, [attempt.id])? {
-            return Err(StoreError::Conflict(
-                "execution attempt already has prior worker ownership".into(),
+            return Err(StoreError::conflict(
+                "execution attempt already has prior worker ownership",
             ));
         }
 

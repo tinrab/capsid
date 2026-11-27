@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeSet,
-    env,
-    fs::{self, OpenOptions, TryLockError},
+    fs,
     io::{self, Read, Write},
     path::Path,
     process::{Child, Stdio},
@@ -17,12 +16,12 @@ use cell_model::RuntimeMode;
 
 use super::{
     PreparationId,
-    executor::{self, Config, FormatterState, Snapshot},
+    executor::{Config, FormatterState, Snapshot},
 };
 use crate::{
     error::{Error, Result},
     host::{
-        self, IgnoreNotFound,
+        self, IgnoreNotFound, StateLayout,
         internal::{Invocation, Task},
     },
     recovery,
@@ -124,27 +123,19 @@ fn failure(category: FailureCategory, reason: &str) -> Outcome {
     }
 }
 
-pub fn supervise(root: &Path, id: PreparationId) -> Result<()> {
+pub(crate) fn run(root: &Path, id: PreparationId) -> Result<()> {
     let deadline_uptime_ms = uptime_ms()?
         .checked_add(PIPELINE_SECONDS * 1000)
         .ok_or_else(|| Error::internal("preparation deadline overflow"))?;
-    let directory = executor::directory(root, id);
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(directory.join("supervisor.lock"))?;
-    lock.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => Error::busy("image preparation is already supervised"),
-        TryLockError::Error(error) => error.into(),
-    })?;
-    let config: Config = host::read_json(&directory.join("config.json"))?;
+    let directory = root.preparation(id);
+    let _lock = host::try_lock_file(&directory.lock())?
+        .ok_or_else(|| Error::busy("image preparation is already supervised"))?;
+    let config: Config = host::read_json(&directory.config())?;
     if config.storage_version != versions::PREPARATION_STORAGE
         || config.id != id
         || config.host_boot_id != host::boot_id()?
-        || directory.join("status.json").exists()
-        || directory.join("guard.json").exists()
+        || directory.status().exists()
+        || directory.guard().exists()
     {
         return Err(Error::internal(
             "preparation guard identity is stale or already claimed",
@@ -168,7 +159,7 @@ pub fn supervise(root: &Path, id: PreparationId) -> Result<()> {
         deadline_uptime_ms,
         outcome: None,
     };
-    let path = directory.join("guard.json");
+    let path = directory.guard();
     host::atomic_json(&path, &record)?;
     let child = Invocation::new(
         root,
@@ -177,7 +168,7 @@ pub fn supervise(root: &Path, id: PreparationId) -> Result<()> {
             owner: record.owner.clone(),
         },
     )
-    .command(env::current_exe()?)
+    .reexec()
     .stdin(Stdio::piped())
     .stdout(Stdio::null())
     .stderr(Stdio::null())
@@ -267,7 +258,7 @@ pub(crate) fn authorize_worker(
     host::detach_supervisor_session()?;
     let mut token = [0];
     io::stdin().read_exact(&mut token)?;
-    let record: Record = host::read_json(&executor::directory(root, id).join("guard.json"))?;
+    let record: Record = host::read_json(&root.preparation(id).guard())?;
     if token != *b"G"
         || record.schema_version != versions::PREPARATION_GUARD
         || record.id != id
@@ -290,8 +281,8 @@ pub(crate) fn observe(
     attempt: AttemptId,
     boot: &BootId,
 ) -> Result<Option<Observation>> {
-    let directory = executor::directory(root, id);
-    let read = || -> Result<Record> { Ok(host::read_json(&directory.join("guard.json"))?) };
+    let directory = root.preparation(id);
+    let read = || -> Result<Record> { Ok(host::read_json(&directory.guard())?) };
     let validate = |record: &Record| -> Result<()> {
         if record.schema_version != versions::PREPARATION_GUARD
             || record.id != id
@@ -304,13 +295,14 @@ pub(crate) fn observe(
         Ok(())
     };
     let read_snapshot = || -> Result<Option<Snapshot>> {
-        match host::read_json::<Snapshot>(&directory.join("status.json")) {
-            Ok(snapshot) if snapshot.id == id && snapshot.attempt == attempt => Ok(Some(snapshot)),
-            Ok(_) => Err(Error::internal(
+        match host::read_json_optional::<Snapshot>(&directory.status())? {
+            Some(snapshot) if snapshot.id == id && snapshot.attempt == attempt => {
+                Ok(Some(snapshot))
+            }
+            Some(_) => Err(Error::internal(
                 "preparation worker snapshot identity mismatch",
             )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
+            None => Ok(None),
         }
     };
     let Some(mut record) = read().ignore_not_found()? else {
@@ -385,7 +377,7 @@ pub(crate) fn observe(
 pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, String)>> {
     let mut blocked = Vec::new();
     let boot = host::boot_id()?;
-    for directory in recovery::entries(&root.join("preparations"))? {
+    for directory in recovery::entries(&root.preparations())? {
         let metadata = fs::symlink_metadata(&directory)?;
         if !metadata.is_dir() {
             return Err(Error::internal("preparation path is not a directory"));
@@ -396,7 +388,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, Strin
             .and_then(|name| name.to_str())
             .ok_or_else(|| Error::internal("invalid preparation directory"))?
             .parse::<PreparationId>()?;
-        let path = directory.join("guard.json");
+        let path = root.preparation(id).guard();
         if !path.try_exists()? {
             blocked.push((id, "preparation has no lifetime receipt".to_owned()));
             continue;

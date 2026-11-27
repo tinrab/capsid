@@ -64,7 +64,7 @@ pub(crate) fn history_count(
         "SELECT COUNT(*) FROM attempt_history WHERE instance = ?1",
         [id],
     )?;
-    usize::try_from(count).map_err(|_| StoreError::Corrupt("historical attempt count"))
+    usize::try_from(count).map_err(|_| StoreError::corrupt("historical attempt count"))
 }
 
 pub(crate) fn remote_candidates(
@@ -113,13 +113,13 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut instance = super::find_instance(&tx, attempt.instance)?;
         if instance.attempt == attempt.id || instance.previous_attempt == Some(attempt.id) {
-            return Err(StoreError::Conflict(
-                "attempt is still a current predecessor".into(),
+            return Err(StoreError::conflict(
+                "attempt is still a current predecessor",
             ));
         }
 
         if super::workspaces::references_attempt(&tx, attempt.id)? {
-            return Err(StoreError::Busy(
+            return Err(StoreError::busy(
                 "workspace endpoint cleanup still requires this attempt",
             ));
         }

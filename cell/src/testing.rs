@@ -10,8 +10,15 @@ use cell_model::{InstanceSpec, Name, Resources, Runtime, RuntimeMode};
 use cell_protocol::ContentDigest;
 
 use crate::{
-    runtime::Firecracker,
-    worker::{DriverPaths, Worker, WorkerConfig},
+    controller::Core,
+    host::StateLayout,
+    management::{self, Disposal},
+    preparation::{self, BuilderConcurrency},
+    pruning, pull,
+    runtime::{Drivers, Firecracker},
+    storage::ArtifactCache,
+    store::ControllerStore,
+    worker::{Worker, WorkerConfig},
 };
 
 pub(crate) type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
@@ -109,10 +116,10 @@ pub(crate) fn small_spec(name: impl Into<String>) -> InstanceSpec {
     }
 }
 
-// Driver paths that are never executed.
-pub(crate) fn driver_paths() -> DriverPaths {
-    DriverPaths {
-        cell: "/unused/cell".into(),
+// Drivers that are never executed.
+pub(crate) fn drivers() -> Drivers {
+    Drivers {
+        executable: "/unused/cell".into(),
         firecracker: Some(Firecracker {
             firecracker: "/unused/firecracker".into(),
             jailer: "/unused/jailer".into(),
@@ -125,6 +132,38 @@ pub(crate) fn worker(state: &Path) -> crate::error::Result<Worker> {
     Worker::open(WorkerConfig::new(
         state.to_owned(),
         RuntimeMode::DiagnosticUnjailed,
-        driver_paths(),
+        drivers(),
     ))
+}
+
+// A controller core over a fresh state directory, as the control actor owns it.
+pub(crate) fn core(state: &Path) -> crate::error::Result<Core> {
+    let worker = worker(state)?;
+    let images = preparation::Controller::open(
+        state.to_owned(),
+        None,
+        RuntimeMode::DiagnosticUnjailed,
+        drivers(),
+        BuilderConcurrency::default(),
+    )?;
+    let management = management::Controller::open(
+        state,
+        RuntimeMode::DiagnosticUnjailed,
+        drivers(),
+        None,
+        Disposal::Release,
+    )?;
+    let store = ControllerStore::open(&state.controller_db())?;
+    ArtifactCache::configure(state, None)?;
+    Ok(Core {
+        root: state.to_owned(),
+        store,
+        worker,
+        images,
+        pruner: pruning::Controller::open(state)?,
+        pulls: pull::Controller::open(state, Default::default())?,
+        management,
+        pool_claims: Default::default(),
+        secret_key: None,
+    })
 }

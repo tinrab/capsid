@@ -7,7 +7,7 @@ use cell::{
 use cell_model::{IdempotentRequest, NodeId, Runtime};
 use clap::Subcommand;
 use cell_model::api::route;
-use cell_model::volume::{CreateRequest, Filesystem, Inspection, Ownership, Volume, VolumeSpec, VolumeState, parse_size};
+use cell_model::volume::{CreateRequest, Filesystem, Inspection, Ownership, Volume, Spec, State, parse_size};
 
 use crate::{
     cli::{RequestArgs, TargetArgs},
@@ -75,7 +75,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             request,
         } => {
             let request_id = request.announce("volume", json);
-            let spec = VolumeSpec {
+            let spec = Spec {
                 name: name.parse()?,
                 size_mib: size,
                 uid,
@@ -158,9 +158,9 @@ async fn wait_for(client: &Client, volume: &Volume, goal: Goal) -> Result<Volume
 
 fn settled(volume: &Volume, goal: Goal) -> Option<Result<()>> {
     match (&volume.state, goal) {
-        (VolumeState::Ready, Goal::Ready) | (VolumeState::Removed, Goal::Removed) => Some(Ok(())),
-        (VolumeState::Failed { reason }, _) => Some(Err(Error::internal(reason.clone()))),
-        (VolumeState::Removed, Goal::Ready) => Some(Err(Error::conflict(
+        (State::Ready, Goal::Ready) | (State::Removed, Goal::Removed) => Some(Ok(())),
+        (State::Failed { reason }, _) => Some(Err(Error::internal(reason.clone()))),
+        (State::Removed, Goal::Ready) => Some(Err(Error::conflict(
             "volume was removed; the original request cannot create a replacement",
         ))),
         _ => None,

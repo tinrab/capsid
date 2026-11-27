@@ -1,25 +1,29 @@
 use cell_model::{
     Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec, NodeId,
     ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId, RunSpec,
-    StartupStage, VolumeMount, VolumeMountRequest,
+    StartupStage, VolumeId, VolumeMount, VolumeMountRequest,
     api::Creation,
     restart::{Phase, Policy},
+    volume::{Volume, self},
+    workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
 use rusqlite::{Connection, OptionalExtension, params};
-cell_model::{volume::{Volume, VolumeState}, workload::{Lifecycle, State, UpdateStrategy, Workload}};
 
 use super::{
-    ControllerStore, PoolAccess, Resource, Selector, StoreError, checkpoints, drain, failure, jobs,
+    ControllerStore, PoolAccess, Resource, StoreError, Target, checkpoints, drain, failure, jobs,
     management, pools, records, retention, templates, workloads, workspaces,
 };
 use crate::{
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
-    restart::Origin,
-    runs::{RunIntent, RunState},
+    restart::{self, Origin},
+    runs::{RunIntent, self},
     worker::HISTORY_CAPACITY,
 };
 
-pub(crate) fn find_volume(connection: &Connection, target: &str) -> Result<Volume, StoreError> {
+pub(crate) fn find_volume(
+    connection: &Connection,
+    target: impl Into<Target<VolumeId>>,
+) -> Result<Volume, StoreError> {
     records::find_named(connection, target)
 }
 
@@ -31,16 +35,16 @@ pub(crate) fn resolve_mounts(
     let mut selected = Vec::<VolumeMount>::new();
     for mount in mounts {
         let volume = find_volume(connection, &mount.volume)?;
-        if volume.state != VolumeState::Ready {
-            return Err(StoreError::Conflict(format!(
+        if volume.state != volume::State::Ready {
+            return Err(StoreError::conflict(format!(
                 "volume {} is not ready",
                 volume.spec.name
             )));
         }
 
         if selected.iter().any(|old| old.volume == volume.id) {
-            return Err(StoreError::Conflict(
-                "a volume cannot be attached twice, including through name and ID aliases".into(),
+            return Err(StoreError::conflict(
+                "a volume cannot be attached twice, including through name and ID aliases",
             ));
         }
 
@@ -68,11 +72,11 @@ pub(crate) fn validate_placed_mounts(
         .collect();
     resolve_mounts(connection, &requests)?;
     for mount in mounts {
-        let volume = find_volume(connection, &mount.volume.to_string())?;
+        let volume = find_volume(connection, mount.volume)?;
         if volume.worker != worker {
-            return Err(StoreError::Conflict(
+            return Err(StoreError::conflict(
                 "volume storage belongs to a different node than the selected execution target"
-                    .into(),
+                    ,
             ));
         }
     }
@@ -86,16 +90,19 @@ pub(crate) const OPERATION_BY_REQUEST: &str = "SELECT record FROM operations WHE
 
 const INSERT_INSTANCE: &str = "
     INSERT INTO instances (id, name, creation_request, worker, attempt, state, record)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+    VALUES (?1, ?2, ?3, ?4, ?5, json_extract(?6, '$.observed.kind'), ?6)";
 
 const UPDATE_INSTANCE: &str = "
-    UPDATE instances SET name = ?2, worker = ?3, attempt = ?4, state = ?5, record = ?6
+    UPDATE instances SET name = ?2, worker = ?3, attempt = ?4,
+        state = json_extract(?5, '$.observed.kind'), record = ?5
     WHERE id = ?1";
 
 const INSERT_OPERATION: &str = "
-    INSERT INTO operations (id, request, instance, state, record) VALUES (?1, ?2, ?3, ?4, ?5)";
+    INSERT INTO operations (id, request, instance, state, record)
+    VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
 
-const UPDATE_OPERATION: &str = "UPDATE operations SET state = ?2, record = ?3 WHERE id = ?1";
+const UPDATE_OPERATION: &str =
+    "UPDATE operations SET state = json_extract(?2, '$.state.kind'), record = ?2 WHERE id = ?1";
 
 const PENDING_OPERATIONS: &str =
     "SELECT record FROM operations WHERE instance = ?1 AND state = 'pending'";
@@ -104,26 +111,6 @@ const TRIM_COMPLETION_LOGS: &str = "
     DELETE FROM completion_logs WHERE rowid NOT IN (
         SELECT rowid FROM completion_logs ORDER BY rowid DESC LIMIT ?1
     )";
-
-fn observed_kind(observed: &ObservedState) -> &'static str {
-    match observed {
-        ObservedState::Pending { .. } => "pending",
-        ObservedState::Running { .. } => "running",
-        ObservedState::Stopped { .. } => "stopped",
-        ObservedState::Failed { .. } => "failed",
-        ObservedState::Unknown { .. } => "unknown",
-        ObservedState::Deleting => "deleting",
-        ObservedState::Removed => "removed",
-    }
-}
-
-fn operation_kind(state: &OperationState) -> &'static str {
-    match state {
-        OperationState::Pending => "pending",
-        OperationState::Complete => "complete",
-        OperationState::Failed { .. } => "failed",
-    }
-}
 
 fn live_name(instance: &Instance) -> Option<&str> {
     (instance.observed != ObservedState::Removed).then_some(instance.spec.name.as_str())
@@ -142,7 +129,6 @@ pub(crate) fn insert_instance(
             request,
             instance.worker,
             instance.attempt,
-            observed_kind(&instance.observed),
             records::encode(instance)?
         ])?;
     Ok(())
@@ -156,7 +142,6 @@ pub(crate) fn put_instance(connection: &Connection, instance: &Instance) -> Resu
             live_name(instance),
             instance.worker,
             instance.attempt,
-            observed_kind(&instance.observed),
             records::encode(instance)?
         ])?;
     Ok(())
@@ -172,7 +157,6 @@ pub(crate) fn insert_operation(
             operation.id,
             operation.request,
             operation.instance,
-            operation_kind(&operation.state),
             records::encode(operation)?
         ])?;
     Ok(())
@@ -186,7 +170,6 @@ pub(crate) fn put_operation(
         .prepare_cached(UPDATE_OPERATION)?
         .execute(params![
             operation.id,
-            operation_kind(&operation.state),
             records::encode(operation)?
         ])?;
     Ok(())
@@ -261,8 +244,8 @@ pub(crate) fn find_creation(
             CreationLookup::Resolved(_) => false,
         };
         if !matches {
-            return Err(StoreError::Conflict(
-                "request ID was already used with different creation input".to_owned(),
+            return Err(StoreError::conflict(
+                "request ID was already used with different creation input",
             ));
         }
     }
@@ -276,8 +259,8 @@ pub(crate) fn find_creation(
         (None, CreationLookup::Named(_)) | (Some(_), CreationLookup::Resolved(_)) => false,
     };
     if !matches {
-        return Err(StoreError::Conflict(
-            "request ID was already used with different creation input".to_owned(),
+        return Err(StoreError::conflict(
+            "request ID was already used with different creation input",
         ));
     }
 
@@ -314,7 +297,7 @@ pub(crate) fn find_instance(
 }
 
 pub(crate) fn save_intent(connection: &Connection, intent: &RunIntent) -> Result<(), StoreError> {
-    let name = matches!(intent.state, RunState::Pending { .. }).then_some(&intent.run.name);
+    let name = matches!(intent.state, runs::State::Pending { .. }).then_some(&intent.run.name);
     connection.execute(
         "UPDATE run_intents SET name = ?1, record = ?2 WHERE request = ?3",
         params![name, records::encode(intent)?, intent.request_id],
@@ -335,11 +318,14 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn find_instance(&self, target: impl Selector) -> Result<Instance, StoreError> {
-        records::find_named(&self.connection, &target.selector())
+    pub(crate) fn find_instance(
+        &self,
+        target: impl Into<Target<InstanceId>>,
+    ) -> Result<Instance, StoreError> {
+        records::find_named(&self.connection, target)
     }
 
-    pub fn list_instances(&self) -> Result<Vec<Instance>, StoreError> {
+    pub(crate) fn list_instances(&self) -> Result<Vec<Instance>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM instances WHERE name IS NOT NULL ORDER BY name",
@@ -347,7 +333,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn find_operation(&self, id: OperationId) -> Result<Operation, StoreError> {
+    pub(crate) fn find_operation(&self, id: OperationId) -> Result<Operation, StoreError> {
         records::find(
             &self.connection,
             "SELECT record FROM operations WHERE id = ?1",
@@ -364,22 +350,22 @@ impl ControllerStore {
         action: OperationKind,
     ) -> Result<Option<Operation>, StoreError> {
         if request.is_internal() {
-            return Err(StoreError::Conflict(
-                "request ID belongs to an automatic restart operation".into(),
+            return Err(StoreError::conflict(
+                "request ID belongs to an automatic restart operation",
             ));
         }
 
         records::get::<Operation>(&self.connection, OPERATION_BY_REQUEST, [request])?
             .map(|operation| {
                 if operation.instance != instance || operation.action != action {
-                    return Err(StoreError::Conflict(
-                        "request ID was already used for another action or instance".into(),
+                    return Err(StoreError::conflict(
+                        "request ID was already used for another action or instance",
                     ));
                 }
 
                 if !operation.source.is_operator() {
-                    return Err(StoreError::Conflict(
-                        "request ID belongs to an automatic restart operation".into(),
+                    return Err(StoreError::conflict(
+                        "request ID belongs to an automatic restart operation",
                     ));
                 }
                 Ok(operation)
@@ -387,9 +373,12 @@ impl ControllerStore {
             .transpose()
     }
 
-    pub fn list_attempts(&self, target: impl Selector) -> Result<Vec<Attempt>, StoreError> {
-        let target = &*target.selector();
-        let instance = self.find_instance(target)?;
+    pub(crate) fn list_attempts(
+        &self,
+        target: impl Into<Target<InstanceId>>,
+    ) -> Result<Vec<Attempt>, StoreError> {
+        let target = target.into();
+        let instance = self.find_instance(target.clone())?;
         if let Some(completion) = instance.completion {
             return Ok(vec![completion.attempt]);
         }
@@ -422,7 +411,7 @@ impl ControllerStore {
         Ok(history)
     }
 
-    pub fn find_attempt(&self, target: &str, attempt: AttemptId) -> Result<Attempt, StoreError> {
+    pub(crate) fn find_attempt(&self, target: &str, attempt: AttemptId) -> Result<Attempt, StoreError> {
         self.list_attempts(target)?
             .into_iter()
             .find(|record| record.id == attempt)
@@ -522,13 +511,13 @@ impl ControllerStore {
             .unwrap_or_default();
         let start = end
             .checked_sub(bytes.len() as u64)
-            .ok_or_else(|| StoreError::Corrupt("completion log offsets"))?;
+            .ok_or_else(|| StoreError::corrupt("completion log offsets"))?;
         let log = RetainedLog { start, end, bytes };
         log.validate()?;
         Ok(Some(log))
     }
 
-    pub fn observe_instance(
+    pub(crate) fn observe_instance(
         &mut self,
         id: InstanceId,
         attempt: AttemptId,
@@ -656,8 +645,8 @@ fn check_request(
     origin: Origin<'_>,
 ) -> Result<(), StoreError> {
     if action == OperationKind::Create {
-        return Err(StoreError::Conflict(
-            "use create with an instance specification".to_owned(),
+        return Err(StoreError::conflict(
+            "use create with an instance specification",
         ));
     }
 
@@ -666,14 +655,14 @@ fn check_request(
     }
 
     if matches!(origin, Origin::Operator) && request.is_internal() {
-        return Err(StoreError::Conflict(
-            "request ID belongs to an automatic restart operation".into(),
+        return Err(StoreError::conflict(
+            "request ID belongs to an automatic restart operation",
         ));
     }
 
     if find_intent(tx, request)?.is_some() {
-        return Err(StoreError::Conflict(
-            "request ID was already used for a run request".to_owned(),
+        return Err(StoreError::conflict(
+            "request ID was already used for a run request",
         ));
     }
     Ok(())
@@ -690,16 +679,16 @@ fn replayed_operation(
         return Ok(None);
     };
     if old.source != origin.source() {
-        return Err(StoreError::Conflict(
-            "request ID belongs to a different lifecycle operation source".into(),
+        return Err(StoreError::conflict(
+            "request ID belongs to a different lifecycle operation source",
         ));
     }
 
     if old.instance == id && old.action == action {
         Ok(Some(old))
     } else {
-        Err(StoreError::Conflict(
-            "request ID was already used for another action or instance".to_owned(),
+        Err(StoreError::conflict(
+            "request ID was already used for another action or instance",
         ))
     }
 }
@@ -712,14 +701,14 @@ fn admit_owners(
 ) -> Result<(), StoreError> {
     let id = instance.id;
     if checkpoints::operation_busy(tx, id)? || templates::operation_busy(tx, id)? {
-        return Err(StoreError::Conflict(
-            "instance is owned by an active checkpoint or template capture".into(),
+        return Err(StoreError::conflict(
+            "instance is owned by an active checkpoint or template capture",
         ));
     }
 
     if action == OperationKind::Remove && checkpoints::pins_instance(tx, id)? {
-        return Err(StoreError::Conflict(
-            "remove retained checkpoints before removing their instance".into(),
+        return Err(StoreError::conflict(
+            "remove retained checkpoints before removing their instance",
         ));
     }
 
@@ -739,9 +728,9 @@ fn admit_owners(
             _ => false,
         }
     {
-        return Err(StoreError::Conflict(
+        return Err(StoreError::conflict(
             "group member already has this desired state; replay the accepted lifecycle request"
-                .into(),
+                ,
         ));
     }
     Ok(())
@@ -763,7 +752,7 @@ fn admit_execution(
     }
 
     if matches!(action, OperationKind::Start | OperationKind::Remove) && management::busy(tx, id)? {
-        return Err(StoreError::Busy(
+        return Err(StoreError::busy(
             "instance disk is reserved by a management operation",
         ));
     }
@@ -775,20 +764,20 @@ fn admit_execution(
     if !matches!(origin, Origin::Job { .. })
         && workloads::owner(tx, id)?.is_some_and(|workload| workload.job.is_some())
     {
-        return Err(StoreError::Conflict(
-            "finite job instances require workload retry; direct start would bypass run results and retry budgets".into(),
+        return Err(StoreError::conflict(
+            "finite job instances require workload retry; direct start would bypass run results and retry budgets",
         ));
     }
 
     if workloads::owner(tx, id)?.is_some_and(|workload| !workload_admits_start(&workload, id)) {
-        return Err(StoreError::Conflict(
-            "instance belongs to a workload being removed, a retired revision, or a managed replacement".into(),
+        return Err(StoreError::conflict(
+            "instance belongs to a workload being removed, a retired revision, or a managed replacement",
         ));
     }
 
     if instance.spec.auto_remove {
-        return Err(StoreError::Conflict(
-            "automatic-removal instances cannot be started; use a new run request".into(),
+        return Err(StoreError::conflict(
+            "automatic-removal instances cannot be started; use a new run request",
         ));
     }
     Ok(())
@@ -811,14 +800,14 @@ fn check_lifecycle(instance: &Instance, action: OperationKind) -> Result<bool, S
         ObservedState::Stopped { .. } | ObservedState::Failed { .. }
     );
     if instance.desired == DesiredState::Absent {
-        return Err(StoreError::Conflict(
-            "instance removal is already in progress or complete".to_owned(),
+        return Err(StoreError::conflict(
+            "instance removal is already in progress or complete",
         ));
     }
 
     if action == OperationKind::Remove && !stopped {
-        return Err(StoreError::Conflict(
-            "stop the instance and confirm termination before removal".to_owned(),
+        return Err(StoreError::conflict(
+            "stop the instance and confirm termination before removal",
         ));
     }
     Ok(stopped)
@@ -832,7 +821,7 @@ fn begin_attempt(
 ) -> Result<(), StoreError> {
     let id = instance.id;
     if retention::history_count(tx, id)? >= HISTORY_CAPACITY {
-        return Err(StoreError::Busy(
+        return Err(StoreError::busy(
             "attempt history collection is pending; stop and removal remain available",
         ));
     }
@@ -843,9 +832,9 @@ fn begin_attempt(
     if (!stopped && !unknown_recovery)
         || (instance.desired != DesiredState::Stopped && !unknown_recovery)
     {
-        return Err(StoreError::Conflict(
+        return Err(StoreError::conflict(
             "start requires a stopped or failed instance; stop and confirm termination first"
-                .into(),
+                ,
         ));
     }
 
@@ -868,7 +857,7 @@ fn begin_attempt(
         "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
         params![previous.id, id, records::encode(&previous)?],
     )?;
-    if !crate::restart::unallocated_admission(instance) {
+    if !restart::unallocated_admission(instance) {
         instance.previous_attempt = Some(instance.attempt);
     }
 
@@ -937,13 +926,13 @@ pub(crate) fn bind_copy_in(
         .optional()?;
     if let Some((target, original)) = old {
         if target != instance {
-            return Err(StoreError::Conflict("copy request ID was already bound to a different instance; name reuse cannot retarget an upload".to_owned()));
+            return Err(StoreError::conflict("copy request ID was already bound to a different instance; name reuse cannot retarget an upload"));
         }
 
         let original: cell_protocol::copy::Action = records::decode(&original)?;
         if original != *action {
-            return Err(StoreError::Conflict(
-                "copy request ID was already bound to different contents or destination".to_owned(),
+            return Err(StoreError::conflict(
+                "copy request ID was already bound to different contents or destination",
             ));
         }
         return Ok(());
@@ -954,7 +943,7 @@ pub(crate) fn bind_copy_in(
         "SELECT COUNT(*) FROM copy_requests WHERE instance = ?1",
         [instance],
         cell_protocol::copy::MAX_HISTORY as u64,
-        StoreError::Conflict("copy request history limit reached for this instance; existing receipts remain available".to_owned()),
+        StoreError::quota_exceeded("copy request history limit reached for this instance; existing receipts remain available"),
     )?;
     connection.execute(
         "INSERT INTO copy_requests (request, instance, action) VALUES (?1, ?2, ?3)",

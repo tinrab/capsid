@@ -60,7 +60,7 @@ pub(crate) fn draining(
 
 pub(crate) fn admit(connection: &Connection, node: NodeId) -> Result<(), StoreError> {
     if draining(connection, node)?.is_some() {
-        return Err(StoreError::Busy(
+        return Err(StoreError::busy(
             "worker is draining; resume scheduling before assigning new execution or storage",
         ));
     }
@@ -76,20 +76,17 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<drain::Inspection, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(previous) = receipts::get::<Mutation>(&tx, RequestKind::NodePolicy, request)? {
-            if previous != input {
-                return Err(StoreError::Conflict(
-                    "node policy request ID was used with different input".into(),
-                ));
-            }
-        } else {
+        let replayed = receipts::replay(&tx, RequestKind::NodePolicy, request, |previous: Mutation| {
+            (previous == input).then_some(())
+        })?;
+        if replayed.is_none() {
             let mode = match &input {
                 Mutation::Drain {
                     timeout_seconds, ..
                 } => {
                     if !(1..=86400).contains(timeout_seconds) {
-                        return Err(StoreError::Conflict(
-                            "drain timeout must be 1..86400 seconds".into(),
+                        return Err(StoreError::invalid(
+                            "drain timeout must be 1..86400 seconds",
                         ));
                     }
                     Mode::Draining {

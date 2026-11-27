@@ -29,7 +29,7 @@ const STOP_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const MAX_NODE_ADDRESSES: usize = 1024;
 const DNS_PORT: u16 = 53;
 
-pub fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
+pub(crate) fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
     let lease = netns::owned_lease(root, attempt)?;
     if !lease.proxied() {
         return Err(Error::conflict("proxy has no restricted context"));
@@ -54,60 +54,72 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
         .build()?
         .block_on(async {
             let authority = match authority {
-                Some(context) => {
-                    let authority =
-                        Arc::new(LocalAuthority::new(context.api_socket, context.handle));
-                    // Disk preparation can outlive initial authority. Renew the same
-                    // grant, preserving cumulative charges, before binding the guest listener.
-                    authority
-                        .request(Action::Renew {
-                            request_id: RequestId::new(),
-                        })
-                        .await?;
-                    authority.request(Action::Snapshot).await?;
-                    Some(authority)
-                }
+                Some(context) => Some(renewed_authority(context).await?),
                 None => None,
             };
             let resolver = resolver(root, &lease.options, &lease.node_addresses)?;
-            let tcp = TcpListener::bind(network::PROXY_ADDRESS).await?;
-            let unix = match &lease.proxy_socket {
-                Some(path) => {
-                    fs::remove_file(path).ignore_not_found()?;
-                    Some(UnixListener::bind(path)?)
-                }
-                None => None,
-            };
-            let proxy = if unix.is_some() {
-                gateway::CONTAINER_PROXY_ADDRESS
-            } else {
-                network::PROXY_ADDRESS
-            };
-            let listeners = Listeners {
-                tcp,
-                unix,
-                proxy: proxy.to_owned(),
-            };
-            let stop = CancellationToken::new();
-            let serving = async {
-                match authority {
-                    Some(authority) => {
-                        gateway::serve(listeners, resolver, authority, stop.clone()).await
-                    }
-                    None => gateway::serve_public(listeners, resolver, stop.clone()).await,
-                }
-            };
-            tokio::pin!(serving);
-            tokio::select! {
-                result = &mut serving => Ok(result?),
-                result = stop_requested(&directory) => {
-                    stop.cancel();
-                    let cleanup = serving.await;
-                    result?;
-                    Ok(cleanup?)
-                }
-            }
+            let listeners = listeners(lease.proxy_socket.as_deref()).await?;
+            serve_until_stopped(listeners, resolver, authority, &directory).await
         })
+}
+
+// Disk preparation can outlive initial authority. Renew the same grant,
+// preserving cumulative charges, before binding the guest listener.
+async fn renewed_authority(context: gateway::Context) -> Result<Arc<LocalAuthority>> {
+    let authority = Arc::new(LocalAuthority::new(context.api_socket, context.handle));
+    authority
+        .request(Action::Renew {
+            request_id: RequestId::new(),
+        })
+        .await?;
+    authority.request(Action::Snapshot).await?;
+    Ok(authority)
+}
+
+async fn listeners(proxy_socket: Option<&Path>) -> Result<Listeners> {
+    let tcp = TcpListener::bind(network::PROXY_ADDRESS).await?;
+    let unix = match proxy_socket {
+        Some(path) => {
+            fs::remove_file(path).ignore_not_found()?;
+            Some(UnixListener::bind(path)?)
+        }
+        None => None,
+    };
+    let proxy = if unix.is_some() {
+        gateway::CONTAINER_PROXY_ADDRESS
+    } else {
+        network::PROXY_ADDRESS
+    };
+    Ok(Listeners {
+        tcp,
+        unix,
+        proxy: proxy.to_owned(),
+    })
+}
+
+async fn serve_until_stopped(
+    listeners: Listeners,
+    resolver: Resolver,
+    authority: Option<Arc<LocalAuthority>>,
+    directory: &AttemptDir,
+) -> Result<()> {
+    let stop = CancellationToken::new();
+    let serving = async {
+        match authority {
+            Some(authority) => gateway::serve(listeners, resolver, authority, stop.clone()).await,
+            None => gateway::serve_public(listeners, resolver, stop.clone()).await,
+        }
+    };
+    tokio::pin!(serving);
+    tokio::select! {
+        result = &mut serving => Ok(result?),
+        result = stop_requested(directory) => {
+            stop.cancel();
+            let cleanup = serving.await;
+            result?;
+            Ok(cleanup?)
+        }
+    }
 }
 
 // The node's protected addresses are re-read while the proxy runs, since they change.

@@ -1,7 +1,7 @@
 use cell_model::{
     InstanceSpec, ObservedState, OperationKind, RuntimeMode,
     checkpoint::Artifact,
-    template::{CreateRequest, Manifest, State},
+    template::{self, CreateRequest, Manifest},
 };
 use cell_protocol::ContentDigest;
 
@@ -14,9 +14,9 @@ use crate::{
 };
 
 fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {
-    std::fs::create_dir_all(image::directory(root, id))?;
+    std::fs::create_dir_all(root.image(id))?;
     std::fs::write(
-        image::manifest_path(root, id),
+        root.image(id).manifest(),
         image::test_manifest("unopened.ext4", &crate::testing::image_id('0'), 1, "/app"),
     )?;
     Ok(())
@@ -33,13 +33,13 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
         let temporary = tempfile::tempdir()?;
         let state = temporary.path().join("node");
         let root = state.as_path();
-        let paths = crate::testing::driver_paths();
+        let drivers = crate::testing::drivers();
         let mut worker = crate::testing::worker(root)?;
-        let images = Images::open(
+        let images = preparation::Controller::open(
             root.to_owned(),
             None,
             RuntimeMode::DiagnosticUnjailed,
-            paths,
+            drivers,
             Default::default(),
         )?;
         let mut pulls = pull::Controller::open(root, Default::default())?;
@@ -68,10 +68,10 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             "INSERT INTO image_names(name,runtime,preparation) VALUES('cached','firecracker',?1)",
             [id.to_string()],
         )?;
-        worker.reserve_auxiliary(Some(Reservations {
+        worker.admission_mut().auxiliary = Some(Reservations {
             memory_mib: crate::worker::admission::host_memory()?.total_mib,
             disk_bytes: 0,
-        }));
+        });
         let request = RequestId::new();
         let run: RunSpec = serde_json::from_value(serde_json::json!({
             "name":"waiting","image":"cached","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -103,7 +103,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             .ok_or("missing waiting image run")?;
         assert_eq!(
             retained.state,
-            RunState::Pending {
+            State::Pending {
                 stage: RunStage::Capacity
             }
         );
@@ -129,7 +129,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             start(root, &mut worker, &mut store, &images, request, run, target)?,
             RunResponse::Pending(_)
         ));
-        worker.reserve_auxiliary(Some(Reservations::default()));
+        worker.admission_mut().auxiliary = Some(Reservations::default());
         poll(
             &mut Context::create(root, &mut store, &mut worker)?,
             &images,
@@ -166,7 +166,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
                 .get_run_intent(cancelled)?
                 .ok_or("lost cancellation")?
                 .state,
-            RunState::Cancelled
+            State::Cancelled
         );
         assert_eq!(
             worker
@@ -183,13 +183,13 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
 fn test_template_capacity_wait_survives_restart_without_allocating_attempts() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let paths = crate::testing::driver_paths();
+    let drivers = crate::testing::drivers();
     let mut worker = crate::testing::worker(root.as_path())?;
-    let images = Images::open(
+    let images = preparation::Controller::open(
         root.as_path().to_owned(),
         None,
         RuntimeMode::DiagnosticUnjailed,
-        paths,
+        drivers,
         Default::default(),
     )?;
     let mut pulls = pull::Controller::open(root.as_path(), Default::default())?;
@@ -218,7 +218,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
         128 * 1024 * 1024,
     )?;
     let mut ready = captured.clone();
-    ready.state = State::Ready;
+    ready.state = template::State::Ready;
     let artifact = Artifact {
         size_bytes: 1,
         digest: crate::testing::image_id('b'),
@@ -249,10 +249,10 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
         },
     )?;
     // Charge all host RAM to another accepted owner. No large VM is started.
-    worker.reserve_auxiliary(Some(Reservations {
+    worker.admission_mut().auxiliary = Some(Reservations {
         memory_mib: crate::worker::admission::host_memory()?.total_mib,
         disk_bytes: 0,
-    }));
+    });
     poll(
         &mut Context::create(root.as_path(), &mut store, &mut worker)?,
         &images,
@@ -270,7 +270,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
         .ok_or("missing pending clone")?;
     assert!(matches!(
         intent.state,
-        RunState::Pending {
+        State::Pending {
             stage: RunStage::Capacity
         }
     ));

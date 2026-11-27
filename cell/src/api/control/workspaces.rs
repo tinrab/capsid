@@ -1,8 +1,8 @@
 use cell_model::{RequestId, WorkspaceAttachmentId};
 use cell_model::workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace};
 
-use super::{InstanceUse, Owners, Request};
 use crate::{
+    controller::{Context, InstanceUse, Request},
     error::Result,
     workspace::data::{self, Plan, Source},
 };
@@ -14,7 +14,7 @@ pub(crate) struct DataPlan {
 impl Request for DataPlan {
     type Reply = Plan;
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Plan> {
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Plan> {
         Ok(data::select(root, store, self.source, None)?)
     }
 }
@@ -26,8 +26,8 @@ pub(crate) struct DataCheck {
 impl Request for DataCheck {
     type Reply = ();
 
-    fn run(self, owners: Owners<'_>) -> Result<()> {
-        data::authorize(owners.store, self.source, None, false)?;
+    fn run(self, context: Context<'_>) -> Result<()> {
+        data::authorize(context.store, self.source, None, false)?;
         Ok(())
     }
 }
@@ -43,8 +43,8 @@ impl Request for Create {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Workspace> {
-        Ok(owners.store.create_workspace(self.request)?)
+    fn run(self, context: Context<'_>) -> Result<Workspace> {
+        Ok(context.store.create_workspace(self.request)?)
     }
 }
 
@@ -53,8 +53,8 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<Workspace>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Workspace>> {
-        Ok(owners.store.list_workspaces()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Workspace>> {
+        Ok(context.store.list_workspaces()?)
     }
 }
 
@@ -65,8 +65,8 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Inspection;
 
-    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
-        Ok(owners.store.inspect_workspace(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        Ok(context.store.inspect_workspace(&self.target)?)
     }
 }
 
@@ -87,8 +87,8 @@ impl Request for Attach {
         Some(InstanceUse::Lifecycle(&self.request.instance))
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Attachment> {
-        Ok(owners.store.attach_workspace(&self.target, self.request)?)
+    fn run(self, context: Context<'_>) -> Result<Attachment> {
+        Ok(context.store.attach_workspace(&self.target, self.request)?)
     }
 }
 
@@ -99,8 +99,8 @@ pub(crate) struct GetAttachment {
 impl Request for GetAttachment {
     type Reply = Attachment;
 
-    fn run(self, owners: Owners<'_>) -> Result<Attachment> {
-        Ok(owners.store.find_workspace_attachment(self.id)?)
+    fn run(self, context: Context<'_>) -> Result<Attachment> {
+        Ok(context.store.find_workspace_attachment(self.id)?)
     }
 }
 
@@ -117,8 +117,8 @@ impl Request for Detach {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Attachment> {
-        Ok(owners.store.detach_workspace(self.id, self.request)?)
+    fn run(self, context: Context<'_>) -> Result<Attachment> {
+        Ok(context.store.detach_workspace(self.id, self.request)?)
     }
 }
 
@@ -135,8 +135,8 @@ impl Request for Remove {
         Some(self.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Workspace> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<Workspace> {
+        Ok(context
             .store
             .remove_workspace(&self.target, self.request_id)?)
     }

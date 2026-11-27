@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Mutex, PoisonError},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -10,7 +10,10 @@ use serde_json::Value;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    host,
+};
 
 pub const MAX_READ_WAIT: Duration = Duration::from_secs(30);
 
@@ -34,20 +37,13 @@ impl Commits {
     pub(crate) fn committed(&self, ledger: LedgerId) {
         let bump = |count: &mut u64| *count = count.wrapping_add(1);
         self.any.send_modify(bump);
-        if let Some(sender) = self
-            .ledgers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&ledger)
-        {
+        if let Some(sender) = host::lock(&self.ledgers).get(&ledger) {
             sender.send_modify(bump);
         }
     }
 
     pub(crate) fn ledger(&self, ledger: LedgerId) -> watch::Receiver<u64> {
-        self.ledgers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        host::lock(&self.ledgers)
             .entry(ledger)
             .or_insert_with(|| watch::Sender::new(0))
             .subscribe()

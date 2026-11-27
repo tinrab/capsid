@@ -11,7 +11,7 @@ use cell_model::api::route;
 
 use super::{ApiState, control::ledgers as control};
 use crate::{
-    error::{Error, Result},
+    error::Result,
     guest::{GuestCall, GuestReply, attach, decide_waiting},
     ledger::{
         AppendRequest, Appended, CreateRequest, Ledger, MAX_READ_WAIT, Page, Query as LedgerQuery,
@@ -22,19 +22,19 @@ use crate::{
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Ledger>, Error> {
+) -> Result<Json<Ledger>> {
     request.spec.validate()?;
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Ledger>>, Error> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Ledger>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Ledger>, Error> {
+) -> Result<Json<Ledger>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
@@ -42,7 +42,7 @@ pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Ledger>, Error> {
+) -> Result<Json<Ledger>> {
     state
         .call(control::Remove {
             target,
@@ -56,7 +56,7 @@ pub(crate) async fn append(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<AppendRequest>,
-) -> Result<Json<Appended>, Error> {
+) -> Result<Json<Appended>> {
     request.encoded()?;
     state
         .call(control::Append { target, request })
@@ -77,7 +77,7 @@ pub(crate) async fn read(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Query(params): Query<ReadParams>,
-) -> Result<Json<Page>, Error> {
+) -> Result<Json<Page>> {
     let defaults = LedgerQuery::default();
     let query = LedgerQuery {
         from: params.from.unwrap_or(defaults.from),
@@ -105,7 +105,7 @@ pub(crate) async fn snapshot(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<SnapshotRequest>,
-) -> Result<Json<Snapshot>, Error> {
+) -> Result<Json<Snapshot>> {
     request.encoded()?;
     state
         .call(control::Snapshot { target, request })
@@ -116,7 +116,7 @@ pub(crate) async fn snapshot(
 pub(crate) async fn guest(
     State(state): State<ApiState>,
     Json(call): Json<GuestCall>,
-) -> Result<Json<GuestReply>, Error> {
+) -> Result<Json<GuestReply>> {
     let reply = decide_waiting(&state.commits, &call, || {
         state.call(control::Guest { call: call.clone() })
     })

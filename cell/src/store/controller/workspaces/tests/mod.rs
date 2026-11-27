@@ -3,7 +3,7 @@ mod declarations;
 use std::fs;
 
 use cell_model::{NodeId, VolumeMount, WorkspaceGrantId};
-use cell_model::volume::{Filesystem, VolumeSpec, VolumeState};
+use cell_model::volume::{Filesystem, self};
 use cell_model::workspace::{Access, AttachRequest, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota};
 
 use super::*;
@@ -69,7 +69,7 @@ impl Fixture {
         let mut store = ControllerStore::open(&root.path().controller_db())?;
         let volume = store.create_volume(
             RequestId::new(),
-            VolumeSpec {
+            volume::Spec {
                 runtime: Default::default(),
                 name: valid_name("shared"),
                 size_mib: 128,
@@ -78,7 +78,7 @@ impl Fixture {
                 filesystem: Filesystem::Ext4Quota,
             },
         )?;
-        store.observe_volume(volume.id, VolumeState::Ready)?;
+        store.observe_volume(volume.id, volume::State::Ready)?;
         let mut storage = spec("storage");
         storage.mounts.push(VolumeMount {
             volume: volume.id,

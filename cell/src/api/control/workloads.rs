@@ -8,10 +8,10 @@ use cell_model::{
     workload::{DeployRequest, Placement, RollbackRequest, ScaleRequest, Workload},
 };
 
-use super::{Owners, Request};
 use crate::{
+    controller::{Context, Request},
     error::Result,
-    host,
+    netns,
     store::{ControllerStore, Resource, StoreError},
     workload::{Inspection, RevisionInspection, controller, sources},
 };
@@ -53,14 +53,14 @@ impl Request for Deploy {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
-        let Owners {
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let Context {
             root,
             worker,
             store,
             secret_key,
             ..
-        } = owners;
+        } = context;
         let request = self.request;
         let template = &request.spec.template;
         request.spec.validate()?;
@@ -73,7 +73,7 @@ impl Request for Deploy {
         if template.launch.private_network.is_some()
             && matches!(template.placement, Placement::Local)
         {
-            crate::netns::preflight_private()?;
+            netns::preflight_private()?;
         }
 
         if !template.launch.secret_environment.is_empty() {
@@ -91,7 +91,7 @@ impl Request for Deploy {
                     resource: Resource::Workload,
                     ..
                 }) => {
-                    worker.reserve_publications(store.publication_memory_mib()?);
+                    worker.admission_mut().publication_memory_mib = store.publication_memory_mib()?;
                     worker.admit_publication(
                         &store.list_instances()?,
                         template.http.as_ref().map_or(0, Http::memory_mib),
@@ -113,8 +113,8 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<Workload>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Workload>> {
-        Ok(owners.store.list_workloads()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Workload>> {
+        Ok(context.store.list_workloads()?)
     }
 }
 
@@ -125,7 +125,7 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Inspection;
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
         controller::inspect(root, store, store.find_workload(&self.target)?)
     }
 }
@@ -137,7 +137,7 @@ pub(crate) struct Revisions {
 impl Request for Revisions {
     type Reply = Vec<RevisionInspection>;
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Vec<RevisionInspection>> {
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Vec<RevisionInspection>> {
         Ok(store
             .list_workload_revisions(&self.target)?
             .into_iter()
@@ -158,8 +158,8 @@ pub(crate) struct JobRuns {
 impl Request for JobRuns {
     type Reply = Vec<Run>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Run>> {
-        Ok(owners.store.list_job_runs(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Run>> {
+        Ok(context.store.list_job_runs(&self.target)?)
     }
 }
 
@@ -172,8 +172,8 @@ pub(crate) struct JobRun {
 impl Request for JobRun {
     type Reply = Run;
 
-    fn run(self, owners: Owners<'_>) -> Result<Run> {
-        Ok(owners.store.find_job_run(&self.target, self.run)?)
+    fn run(self, context: Context<'_>) -> Result<Run> {
+        Ok(context.store.find_job_run(&self.target, self.run)?)
     }
 }
 
@@ -190,8 +190,8 @@ impl Request for JobRetry {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
-        let workload = store.retry_job(&self.target, &self.request, &host::boot_time()?)?;
+    fn run(self, Context { root, store, boot, .. }: Context<'_>) -> Result<Inspection> {
+        let workload = store.retry_job(&self.target, &self.request, &boot)?;
         let mut inspection = controller::inspect(root, store, workload)?;
         inspection.job_submission = job_submission(store, &inspection, self.request.request_id)?;
         Ok(inspection)
@@ -213,7 +213,7 @@ impl Request for Rollback {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
         let request = self.request;
         let workload =
             store.rollback_workload(&self.target, request.request_id, request.revision)?;
@@ -238,7 +238,7 @@ impl Request for Scale {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
         let (target, request) = (self.target, self.request);
         let workload =
             match store.replay_scale_workload(&target, request.request_id, request.replicas)? {
@@ -264,7 +264,7 @@ impl Request for Autoscale {
         Some(self.mutation.request_id)
     }
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
         let workload = store.put_autoscale(&self.target, &self.mutation)?;
         controller::inspect(root, store, workload)
     }
@@ -277,7 +277,7 @@ pub(crate) struct Queue {
 impl Request for Queue {
     type Reply = queue::State;
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<queue::State> {
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<queue::State> {
         let workload = store.find_workload(&self.target)?;
         Ok(store.autoscale_queue(workload.id)?)
     }
@@ -296,10 +296,10 @@ impl Request for QueueMutate {
         Some(self.mutation.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<queue::State> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<queue::State> {
+        Ok(context
             .store
-            .put_autoscale_queue(&self.target, &self.mutation, &host::boot_time()?)?)
+            .put_autoscale_queue(&self.target, &self.mutation, &context.boot)?)
     }
 }
 
@@ -312,10 +312,10 @@ pub(crate) struct QueueReport {
 impl Request for QueueReport {
     type Reply = queue::State;
 
-    fn run(self, owners: Owners<'_>) -> Result<queue::State> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<queue::State> {
+        Ok(context
             .store
-            .report_autoscale_queue(&self.target, &self.report, &host::boot_time()?)?)
+            .report_autoscale_queue(&self.target, &self.report, &context.boot)?)
     }
 }
 
@@ -332,7 +332,7 @@ impl Request for Remove {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Inspection> {
         let workload = store.remove_workload(&self.target, self.request.request_id)?;
         controller::inspect(root, store, workload)
     }

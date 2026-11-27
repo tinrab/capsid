@@ -4,14 +4,11 @@ mod launch;
 mod reconcile;
 mod record;
 mod retention;
-mod runtime;
+mod enrolled;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    env::{
-        self,
-        consts::{ARCH, OS},
-    },
+    env::consts::{ARCH, OS},
     fs,
     path::{Path, PathBuf},
     process::Child,
@@ -20,105 +17,61 @@ use std::{
     time::Instant,
 };
 
-use admission::{Reservations, SUPERVISOR_MEMORY_MIB, UploadBudget};
+use admission::{Admission, SUPERVISOR_MEMORY_MIB};
 use cell_model::{
-    AttemptId, Category, Instance, InstanceId, Isolation, NetworkId, PendingReason,
-    Runtime as InstanceRuntime, RuntimeMode, private_network::Network,
+    AttemptId, Category, Instance, InstanceId, NetworkId, PendingReason,
+    RuntimeMode, private_network::Network,
     time::BootId,
 };
 use cell_protocol::ErrorReport;
 pub use intent::IntentStore;
 pub use record::{CleanupState, WorkerRecord};
 pub(crate) use retention::{COLLECTION_BATCH, HISTORY_CAPACITY, admit_metadata};
-pub(crate) use runtime::{Authority, ManagementHandle, Runtime};
+pub(crate) use enrolled::{Authority, Enrolled, ManagementHandle};
 
 use crate::{
     cluster, diagnostic,
     error::{Error, Result, retained_category},
+    guest,
     host::{self, StateLayout},
     netns::{self, Budget, NetworkOptions, protection},
     node::{Capability, Capacity, Report, Scheduling},
     private_network::GatewayKind,
-    runtime::{Docker, Firecracker, RuntimeConfig, docker::Engine},
+    runtime::{DockerDriver, Drivers},
     secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
+    workspace,
 };
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct DriverPaths {
-    pub cell: PathBuf,
+// Keeps only the Docker features this host's engine can run.
+fn probe_docker(probes: &Path, docker: &mut DockerDriver) {
+    let DockerDriver { settings, engine } = docker;
+    settings.gpus = engine.gpus().unwrap_or_else(|error| {
+        diagnostic::warning!("docker GPUs are unavailable: {}", error.report());
+        Vec::new()
+    });
+    if let Some(runtime) = settings.gvisor.clone()
+        && let Err(error) = engine.probe(probes, settings, &runtime, None)
+    {
+        diagnostic::warning!(
+            "gvisor runtime {runtime} is unavailable: {}",
+            error.report()
+        );
+        settings.gvisor = None;
+    }
 
-    pub firecracker: Option<Firecracker>,
-
-    pub docker: Option<Docker>,
-}
-
-impl DriverPaths {
-    // A Docker-only host may lack Firecracker; any other host needs it.
-    pub fn discover(bundled: Option<&Path>, docker: Option<Docker>) -> Result<Self> {
-        let firecracker = match Firecracker::locate(bundled) {
-            Ok(tools) => Some(tools),
-            Err(error) if docker.is_none() => return Err(error),
-            Err(_) => None,
+    if let Some(runtime) = settings.gvisor_gpu.clone() {
+        let probed = match settings.gpus.first() {
+            Some(gpu) => engine.probe(probes, settings, &runtime, Some(gpu)),
+            None => Err(Error::unsupported("docker has no GPUs")),
         };
-        Ok(Self {
-            cell: env::current_exe()?,
-            firecracker,
-            docker,
-        })
-    }
-
-    pub(crate) fn runtime(&self, runtime: InstanceRuntime) -> Result<RuntimeConfig> {
-        match runtime {
-            InstanceRuntime::Firecracker => self
-                .firecracker
-                .clone()
-                .map(RuntimeConfig::Firecracker)
-                .ok_or_else(|| {
-                    Error::unsupported("this worker is not configured for the firecracker runtime")
-                }),
-            InstanceRuntime::Docker => self.docker().cloned().map(RuntimeConfig::Docker),
+        if let Err(error) = probed {
+            diagnostic::warning!(
+                "gvisor GPU runtime {runtime} is unavailable: {}",
+                error.report()
+            );
+            settings.gvisor_gpu = None;
         }
-    }
-
-    pub(crate) fn engine(&self) -> Result<Engine> {
-        Engine::connect(&self.docker()?.socket)
-    }
-
-    pub(crate) fn docker(&self) -> Result<&Docker> {
-        self.docker.as_ref().ok_or_else(|| {
-            Error::unsupported("this worker is not configured for the docker runtime")
-        })
-    }
-
-    pub(crate) fn minimum_isolation(&self) -> Isolation {
-        self.docker
-            .as_ref()
-            .map_or(Isolation::Standard, |docker| docker.minimum_isolation)
-    }
-
-    pub(crate) fn gpus(&self) -> &[String] {
-        self.docker
-            .as_ref()
-            .map_or(&[][..], |docker| docker.gpus.as_slice())
-    }
-
-    pub(crate) fn gvisor(&self) -> bool {
-        self.docker
-            .as_ref()
-            .is_some_and(|docker| docker.gvisor.is_some())
-    }
-
-    pub(crate) fn runtimes(&self) -> BTreeSet<InstanceRuntime> {
-        let mut runtimes = BTreeSet::new();
-        if self.firecracker.is_some() {
-            runtimes.insert(InstanceRuntime::Firecracker);
-        }
-
-        if self.docker.is_some() {
-            runtimes.insert(InstanceRuntime::Docker);
-        }
-        runtimes
     }
 }
 
@@ -133,13 +86,13 @@ pub(crate) struct WorkerConfig {
 
     pub mode: RuntimeMode,
 
-    pub paths: DriverPaths,
+    pub drivers: Drivers,
 
     pub network: NetworkOptions,
 
-    pub workspace_gateway: Option<crate::workspace::gateway::Handle>,
+    pub workspace_gateway: Option<workspace::gateway::Handle>,
 
-    pub guest_gateway: Option<crate::guest::gateway::Handle>,
+    pub guest_gateway: Option<guest::gateway::Handle>,
 
     pub private_gateway: Option<PrivateGateway>,
 
@@ -149,11 +102,11 @@ pub(crate) struct WorkerConfig {
 }
 
 impl WorkerConfig {
-    pub(crate) fn new(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> Self {
+    pub(crate) fn new(root: PathBuf, mode: RuntimeMode, drivers: Drivers) -> Self {
         Self {
             root,
             mode,
-            paths,
+            drivers,
             network: NetworkOptions::default(),
             workspace_gateway: None,
             guest_gateway: None,
@@ -165,8 +118,8 @@ impl WorkerConfig {
 }
 
 pub struct Worker {
-    workspace_gateway: Option<crate::workspace::gateway::Handle>,
-    guest_gateway: Option<crate::guest::gateway::Handle>,
+    workspace_gateway: Option<workspace::gateway::Handle>,
+    guest_gateway: Option<guest::gateway::Handle>,
     private_gateway_kind: GatewayKind,
     private_api: Option<PathBuf>,
     private_catalog: BTreeMap<NetworkId, Network>,
@@ -175,32 +128,20 @@ pub struct Worker {
     secret_key: Option<Arc<HostKey>>,
     root: PathBuf,
     mode: RuntimeMode,
-    paths: DriverPaths,
-    docker: Option<Engine>,
+    drivers: Drivers,
     journal: WorkerJournal,
     boot: BootId,
     children: Vec<Child>,
     bootstrap_retries: HashMap<AttemptId, Instant>,
     containers_collected: Option<Instant>,
     history_cursor: Option<InstanceId>,
-    reserved_auxiliary: Option<Reservations>,
-    reserved_volumes: Option<Reservations>,
-    reserved_publication_memory_mib: u64,
-    peer_network: Option<cell_p2p::MemoryReservation>,
+    admission: Admission,
     network: NetworkOptions,
-    uploads: UploadBudget,
-    reserved_acquisitions: Reservations,
 }
 
 impl Worker {
     pub(crate) fn update_private_networks(&mut self, networks: Vec<Network>) {
         self.private_catalog = networks.into_iter().map(|n| (n.id, n)).collect();
-    }
-
-    fn engine(&self) -> Result<&Engine> {
-        self.docker.as_ref().ok_or_else(|| {
-            Error::unsupported("this worker is not configured for the docker runtime")
-        })
     }
 
     fn capabilities(&self) -> BTreeSet<Capability> {
@@ -227,16 +168,11 @@ impl Worker {
             capabilities.insert(Capability::RestrictedEgress);
         }
 
-        if self.paths.gvisor() {
+        if self.drivers.gvisor() {
             capabilities.insert(Capability::Gvisor);
         }
 
-        if self
-            .paths
-            .docker
-            .as_ref()
-            .is_some_and(|docker| docker.gvisor_gpu.is_some())
-        {
+        if self.drivers.gvisor_gpu() {
             capabilities.insert(Capability::GvisorGpus);
         }
         capabilities
@@ -246,7 +182,7 @@ impl Worker {
         let memory = admission::host_memory()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
         Ok(Report {
-            peer_network: self.peer_network,
+            peer_network: self.admission.peer_network,
             capabilities: self.capabilities(),
             ingress: None,
             scheduling: Some(Scheduling {
@@ -260,16 +196,16 @@ impl Worker {
             boot_id: self.boot.clone(),
             architecture: ARCH.to_owned(),
             operating_system: OS.to_owned(),
-            runtimes: self.paths.runtimes(),
+            runtimes: self.drivers.runtimes(),
             diagnostic_unjailed: self.mode == RuntimeMode::DiagnosticUnjailed,
-            minimum_isolation: self.paths.minimum_isolation(),
+            minimum_isolation: self.drivers.minimum_isolation(),
             capacity: Capacity {
                 logical_cpus: thread::available_parallelism()?.get(),
                 memory_total_mib: memory.total_mib,
                 memory_available_mib: memory.available_mib,
                 storage_total_bytes: filesystem.f_blocks.saturating_mul(filesystem.f_frsize),
                 storage_available_bytes: filesystem.f_bavail.saturating_mul(filesystem.f_frsize),
-                gpus: self.paths.gpus().len(),
+                gpus: self.drivers.gpus().len(),
             },
         })
     }
@@ -282,7 +218,7 @@ impl Worker {
         let WorkerConfig {
             root,
             mode,
-            mut paths,
+            mut drivers,
             network,
             workspace_gateway,
             guest_gateway,
@@ -299,22 +235,6 @@ impl Worker {
 
         host::private_directory(&root)?;
         let root = fs::canonicalize(root)?;
-        let engine = paths
-            .docker
-            .as_ref()
-            .map(|docker| {
-                Engine::connect(&docker.socket)
-                    .and_then(|engine| engine.ping().map(|()| engine))
-                    .map_err(|error| {
-                        Error::internal(format!(
-                            "docker engine at {} is unreachable",
-                            docker.socket.display()
-                        ))
-                        .with_source(error)
-                    })
-            })
-            .transpose()?;
-
         for name in [
             "artifacts",
             "imports",
@@ -326,34 +246,8 @@ impl Worker {
             host::private_directory(&root.join(name))?;
         }
 
-        if let (Some(docker), Some(engine)) = (&mut paths.docker, &engine) {
-            docker.gpus = engine.gpus().unwrap_or_else(|error| {
-                diagnostic::warning!("docker GPUs are unavailable: {}", error.report());
-                Vec::new()
-            });
-            let probes = root.join("gvisor-probe");
-            if let Some(runtime) = docker.gvisor.clone()
-                && let Err(error) = engine.probe(&probes, docker, &runtime, None)
-            {
-                diagnostic::warning!(
-                    "gvisor runtime {runtime} is unavailable: {}",
-                    error.report()
-                );
-                docker.gvisor = None;
-            }
-            if let Some(runtime) = docker.gvisor_gpu.clone() {
-                let probed = match docker.gpus.first() {
-                    Some(gpu) => engine.probe(&probes, docker, &runtime, Some(gpu)),
-                    None => Err(Error::unsupported("docker has no GPUs")),
-                };
-                if let Err(error) = probed {
-                    diagnostic::warning!(
-                        "gvisor GPU runtime {runtime} is unavailable: {}",
-                        error.report()
-                    );
-                    docker.gvisor_gpu = None;
-                }
-            }
+        if let Some(docker) = &mut drivers.docker {
+            probe_docker(&root.join("gvisor-probe"), docker);
         }
 
         let journal = WorkerJournal::open(&root.worker_db())?;
@@ -375,21 +269,15 @@ impl Worker {
             secret_key,
             root,
             mode,
-            paths,
-            docker: engine,
+            drivers,
             journal,
             boot: host::boot_id()?,
             children: Vec::new(),
             bootstrap_retries: HashMap::new(),
             containers_collected: None,
             history_cursor: None,
-            reserved_auxiliary: Some(Reservations::default()),
-            reserved_volumes: Some(Reservations::default()),
-            reserved_publication_memory_mib: 0,
-            peer_network: None,
+            admission: Admission::default(),
             network,
-            uploads: UploadBudget::default(),
-            reserved_acquisitions: Reservations::default(),
         };
         worker.update_private_networks(private_networks);
         worker.reserve_peer_network(peer_network)?;

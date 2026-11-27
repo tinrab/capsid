@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use cell_model::{ClusterId, RequestId};
 use cell_model::cluster::WorkerSession;
-use cell_model::volume::{VolumeSpec, VolumeState};
+use cell_model::volume::{Spec, State};
 
 use super::*;
 use crate::{
@@ -38,7 +38,7 @@ impl Fixture {
         };
         let volume = source.create_volume_on(
             RequestId::new(),
-            VolumeSpec {
+            Spec {
                 runtime: Default::default(),
                 filesystem: cell_model::volume::Filesystem::Ext4,
                 name: valid_name("data"),
@@ -69,10 +69,10 @@ fn test_worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewou
     let creating = f.snapshot()?;
     f.worker.accept_volumes(f.session, &creating)?;
     f.worker
-        .observe_worker_volume(f.volume.id, VolumeState::Ready)?;
+        .observe_worker_volume(f.volume.id, State::Ready)?;
     f.source
         .observe_volumes(&creating, &f.worker.volume_report()?)?;
-    assert_eq!(f.source.find_volume("data")?.state, VolumeState::Ready);
+    assert_eq!(f.source.find_volume("data")?.state, State::Ready);
     let ready = f.snapshot()?;
     f.worker.accept_volumes(f.session, &ready)?;
     assert!(f.worker.accept_volumes(f.session, &creating).is_err());
@@ -86,7 +86,7 @@ fn test_worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewou
     stale.controller_epoch = NonZeroU64::new(2).ok_or("epoch")?;
     assert!(f.worker.accept_volumes(stale, &ready).is_err());
     let reopened = WorkerJournal::open(&f.root.path().worker_db())?;
-    assert_eq!(reopened.list_worker_volumes()?[0].state, VolumeState::Ready);
+    assert_eq!(reopened.list_worker_volumes()?[0].state, State::Ready);
     Ok(())
 }
 
@@ -97,16 +97,16 @@ fn test_removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurre
     let creating = f.snapshot()?;
     f.worker.accept_volumes(f.session, &creating)?;
     f.worker
-        .observe_worker_volume(f.volume.id, VolumeState::Ready)?;
+        .observe_worker_volume(f.volume.id, State::Ready)?;
     let stale = f.worker.volume_report()?;
     f.source.observe_volumes(&creating, &stale)?;
     f.source.remove_volume("data", RequestId::new())?;
     let deleting = f.snapshot()?;
     f.source.observe_volumes(&deleting, &stale)?;
-    assert_eq!(f.source.find_volume("data")?.state, VolumeState::Deleting);
+    assert_eq!(f.source.find_volume("data")?.state, State::Deleting);
     f.worker.accept_volumes(f.session, &deleting)?;
     f.worker
-        .observe_worker_volume(f.volume.id, VolumeState::Removed)?;
+        .observe_worker_volume(f.volume.id, State::Removed)?;
     f.source
         .observe_volumes(&deleting, &f.worker.volume_report()?)?;
     let removed = f.snapshot()?;
@@ -121,11 +121,11 @@ fn test_removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurre
     let rows = f.worker.list_worker_volumes()?;
     assert!(
         rows.iter()
-            .any(|v| v.id == f.volume.id && v.state == VolumeState::Removed)
+            .any(|v| v.id == f.volume.id && v.state == State::Removed)
     );
     assert!(
         rows.iter()
-            .any(|v| v.id == next.id && v.state == VolumeState::Creating)
+            .any(|v| v.id == next.id && v.state == State::Creating)
     );
     assert!(f.worker.accept_volumes(f.session, &creating).is_err());
     Ok(())
@@ -135,7 +135,7 @@ fn test_removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurre
 fn test_lost_projection_and_ready_volume_without_history_fail_before_reprovisioning() -> Result {
     let mut f = Fixture::create()?;
     let mut snapshot = f.snapshot()?;
-    snapshot.volumes[0].state = VolumeState::Ready;
+    snapshot.volumes[0].state = State::Ready;
     assert!(f.worker.accept_volumes(f.session, &snapshot).is_err());
     assert!(f.worker.list_worker_volumes()?.is_empty());
     f.worker.accept_volumes(f.session, &f.snapshot()?)?;
@@ -161,7 +161,7 @@ fn test_malformed_catalogues_and_observations_preserve_original_allocation() -> 
     let mut report = f.worker.volume_report()?;
     report.volumes[0].worker = Some(NodeId::new());
     assert!(f.source.observe_volumes(&original, &report).is_err());
-    assert_eq!(f.source.find_volume("data")?.state, VolumeState::Creating);
+    assert_eq!(f.source.find_volume("data")?.state, State::Creating);
     let mut oversized = original;
     oversized.volumes = vec![f.volume; protocol::CAPACITY + 1];
     assert!(protocol::digest(&oversized).is_err());

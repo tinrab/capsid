@@ -18,10 +18,10 @@ use super::{
 };
 use crate::{
     api::attachments::{Client, Purpose, Selection},
-    attachment::Operation as AttachmentOperation,
+    attachment::{self, Operation as AttachmentOperation},
     error::{Error, Result},
     host,
-    logs::LogStream,
+    logs::{self, LogStream},
     publication::routing::MAX_ROUTED_ATTEMPTS,
     runs::{RunIntent, RunResponse},
     runtime::label,
@@ -53,7 +53,7 @@ pub(crate) async fn create(
     State(state): State<ApiState>,
     headers: HeaderMap,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Creation>, Error> {
+) -> Result<Json<Creation>> {
     state
         .call(control::Create {
             request,
@@ -66,7 +66,7 @@ pub(crate) async fn create(
 pub(crate) async fn run_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
-) -> Result<Json<RunResponse>, Error> {
+) -> Result<Json<RunResponse>> {
     state
         .call(control::RunStatus { request_id: id })
         .await
@@ -76,7 +76,7 @@ pub(crate) async fn run_status(
 pub(crate) async fn cancel_run(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
-) -> Result<Json<RunIntent>, Error> {
+) -> Result<Json<RunIntent>> {
     state
         .call(control::CancelRun { request_id: id })
         .await
@@ -86,25 +86,25 @@ pub(crate) async fn cancel_run(
 pub(crate) async fn run(
     State(state): State<ApiState>,
     Json(request): Json<RunRequest>,
-) -> Result<Json<RunResponse>, Error> {
+) -> Result<Json<RunResponse>> {
     state.call(control::Run { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Instance>>, Error> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Instance>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Instance>, Error> {
+) -> Result<Json<Instance>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn operation(
     State(state): State<ApiState>,
     Path(id): Path<OperationId>,
-) -> Result<Json<Operation>, Error> {
+) -> Result<Json<Operation>> {
     state.call(control::GetOperation { id }).await.map(Json)
 }
 
@@ -112,7 +112,7 @@ pub(crate) async fn stop(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<InstanceRequest>,
-) -> Result<Json<Operation>, Error> {
+) -> Result<Json<Operation>> {
     state
         .call(control::Mutate {
             target,
@@ -127,7 +127,7 @@ pub(crate) async fn start(
     State(state): State<ApiState>,
     Path(mut target): Path<String>,
     Json(request): Json<InstanceRequest>,
-) -> Result<Json<Operation>, Error> {
+) -> Result<Json<Operation>> {
     let deadline = tokio::time::Instant::now() + START_REDIRECT_TIMEOUT;
     loop {
         let reply = state
@@ -154,14 +154,14 @@ pub(crate) async fn start(
 pub(crate) async fn attempts(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Vec<Attempt>>, Error> {
+) -> Result<Json<Vec<Attempt>>> {
     state.call(control::Attempts { target }).await.map(Json)
 }
 
 pub(crate) async fn attempt(
     State(state): State<ApiState>,
     Path((target, attempt)): Path<(String, AttemptId)>,
-) -> Result<Json<Attempt>, Error> {
+) -> Result<Json<Attempt>> {
     state
         .call(control::GetAttempt { target, attempt })
         .await
@@ -172,7 +172,7 @@ pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<InstanceRequest>,
-) -> Result<Json<Operation>, Error> {
+) -> Result<Json<Operation>> {
     state
         .call(control::Mutate {
             target,
@@ -188,7 +188,7 @@ pub(crate) async fn exec(
     Path(target): Path<String>,
     headers: HeaderMap,
     Json(request): Json<ExecRequest>,
-) -> Result<Response, Error> {
+) -> Result<Response> {
     reject_internal(request.request_id)?;
     let selection = state
         .attachment_target(target, request.expected_attempt, Purpose::Command)
@@ -211,7 +211,7 @@ pub(crate) async fn exec_session(
     Path(target): Path<String>,
     headers: HeaderMap,
     Json(request): Json<ExecSessionRequest>,
-) -> Result<Response, Error> {
+) -> Result<Response> {
     reject_internal(request.request_id)?;
     let selection = state
         .attachment_target(target, request.expected_attempt, Purpose::Command)
@@ -231,7 +231,7 @@ pub(crate) async fn exec_session(
         .await
 }
 
-fn reject_internal(request: RequestId) -> Result<(), Error> {
+fn reject_internal(request: RequestId) -> Result<()> {
     if request.is_internal() {
         return Err(Error::conflict(
             "request ID belongs to an automatic restart operation",
@@ -254,7 +254,7 @@ pub(crate) async fn session_attach(
     Path((target, id)): Path<(String, RequestId)>,
     Query(query): Query<SessionQuery>,
     mut request: Request,
-) -> Result<Response, Error> {
+) -> Result<Response> {
     let client = Client::accept(&mut request, peer, EXEC_PROTOCOL, "streaming exec")?;
     let permit = Arc::clone(&state.sessions)
         .try_acquire_owned()
@@ -270,7 +270,7 @@ pub(crate) async fn copy_files(
     ConnectInfo(peer): ConnectInfo<PeerSocket>,
     Path(target): Path<String>,
     mut request: Request,
-) -> Result<Response, Error> {
+) -> Result<Response> {
     let client = Client::accept(&mut request, peer, FILES_PROTOCOL, "file copy")?;
     let permit = Arc::clone(&state.copies)
         .try_acquire_owned()
@@ -296,7 +296,7 @@ pub(crate) async fn exec_status(
     Path((target, id)): Path<(String, RequestId)>,
     headers: HeaderMap,
     Query(query): Query<SessionQuery>,
-) -> Result<Response, Error> {
+) -> Result<Response> {
     let action = cell_protocol::GuestAction::ExecStatus {
         exec_id: id.to_string(),
     };
@@ -350,7 +350,7 @@ pub(crate) async fn logs(
     Path(target): Path<String>,
     headers: HeaderMap,
     Query(query): Query<LogQuery>,
-) -> Result<Response, Error> {
+) -> Result<Response> {
     match state
         .attachment_target(
             target.clone(),
@@ -367,14 +367,12 @@ pub(crate) async fn logs(
             if attachments::accepts_proxy(&headers)
                 && let Some(plan) = state
                     .cluster
-                    .attachment_plan((*state.root).clone(), target.node)
+                    .attachment_plan(target.node)
                     .await?
             {
                 let value = state
                     .cluster
-                    .delegate_attachment(
-                        (*state.root).clone(),
-                        plan,
+                    .delegate_attachment(plan,
                         target,
                         AttachmentOperation::Logs {
                             offset: query.offset,
@@ -400,7 +398,7 @@ pub(crate) async fn logs(
             let result: cell_protocol::GuestResult = host::with_deadline(
                 REMOTE_LOG_TIMEOUT,
                 "remote log response",
-                crate::cluster::attachments::result(&mut channel),
+                attachment::result(&mut channel),
             )
             .await??;
             Ok(Json(result).into_response())
@@ -408,7 +406,7 @@ pub(crate) async fn logs(
         Selection::Local { attempt, .. } => {
             let root = Arc::clone(&state.root);
             let result = tokio::task::spawn_blocking(move || {
-                crate::logs::local(
+                logs::local(
                     &root,
                     attempt,
                     query.offset,

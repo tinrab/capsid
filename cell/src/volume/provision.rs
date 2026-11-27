@@ -1,9 +1,9 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::Read,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::MetadataExt,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     thread::Builder,
     time::Duration,
 };
@@ -11,21 +11,21 @@ use std::{
 use cell_model::{
     AttemptId, ProcessIdentity, VolumeId,
     time::BootId,
-    volume::{Filesystem, Volume, VolumeSpec},
+    volume::{Volume, Spec},
 };
 use serde::{Deserialize, Serialize};
 use cell_model::RuntimeMode;
 
-use super::{check_backend, directory, mkfs_options};
+use super::{check_backend, directory};
 use crate::{
-    disk::{Disk, DiskClaims},
+    disk::{self, Disk, DiskClaims, Ext4},
     error::{Error, Result},
     fault, host, reason,
 };
 
 // A provisioning worker and its formatter can coexist. Bound both processes
 // and reserve their combined address-space budget alongside applications.
-pub(crate) const PROCESS_MEMORY_MIB: u64 = 256;
+pub(crate) const PROVISIONER_MEMORY_MIB: u64 = 256;
 const MAX_OPEN_FILES: u64 = 128;
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(180);
 const FORMAT_POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -35,7 +35,7 @@ const MAX_DIAGNOSTIC_BYTES: usize = 4096;
 pub(crate) struct Config {
     pub id: VolumeId,
     pub attempt: AttemptId,
-    pub spec: VolumeSpec,
+    pub spec: Spec,
     pub mode: RuntimeMode,
 }
 
@@ -91,7 +91,7 @@ pub(crate) fn verify_publication(
     Ok(())
 }
 
-pub fn provision(root: &Path, id: VolumeId) -> Result<()> {
+pub(crate) fn run(root: &Path, id: VolumeId) -> Result<()> {
     limit_resources()?;
     let path = directory(root, id);
     check_backend(&path)?;
@@ -132,7 +132,7 @@ fn limit_resources() -> Result<()> {
     for (resource, value) in [
         (
             rustix::process::Resource::As,
-            PROCESS_MEMORY_MIB * 1024 * 1024,
+            PROVISIONER_MEMORY_MIB * 1024 * 1024,
         ),
         (rustix::process::Resource::Nofile, MAX_OPEN_FILES),
     ] {
@@ -202,29 +202,12 @@ fn format(
         fs::remove_file(stage)?;
     }
 
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(stage)?;
-    fs::set_permissions(stage, fs::Permissions::from_mode(0o600))?;
-    let capacity = config.spec.size_mib * 1024 * 1024;
-    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, capacity)?;
-    file.sync_all()?;
+    let capacity = disk::mib(config.spec.size_mib);
+    let file = disk::allocate(stage, capacity)?;
     fault::point(root, "volume_allocated", config.attempt)?;
     run_formatter(config, claims, stage)?;
-
-    // Some formatter implementations can discard or sparsify the
-    // fresh file. Reassert its physical reservation before publication.
-    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, capacity)?;
-    file.sync_all()?;
+    disk::reserve(&file, capacity, "volume backing")?;
     let metadata = file.metadata()?;
-    if metadata.blocks().saturating_mul(512) < capacity {
-        return Err(Error::internal(
-            "volume backing did not retain its full physical allocation",
-        ));
-    }
-
     Ok(Publication {
         id: config.id,
         attempt: config.attempt,
@@ -236,21 +219,15 @@ fn format(
 
 fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Result<()> {
     let spec = &config.spec;
-    let quota = match spec.filesystem {
-        Filesystem::Ext4 => "",
-        Filesystem::Ext4Quota => ",quotatype=usrquota",
-    };
-    let mut command = Command::new("mkfs.ext4");
+    let mut command = Ext4 {
+        filesystem: spec.filesystem,
+        uid: spec.uid,
+        gid: spec.gid,
+        uuid: Some(config.id.to_string()),
+        source: None,
+    }
+    .mkfs(stage);
     command
-        .args(["-q", "-F", "-U"])
-        .arg(config.id.to_string())
-        .arg("-E")
-        .arg(format!(
-            "root_owner={}:{},lazy_itable_init=0,lazy_journal_init=0,nodiscard{quota}",
-            spec.uid, spec.gid
-        ))
-        .args(mkfs_options(spec.filesystem))
-        .arg(stage)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());

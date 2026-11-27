@@ -10,10 +10,8 @@ use cell_model::cluster::Role;
 
 use super::*;
 use crate::{
-    cluster::{
-        Enrollment, PeerDigest, attachments::MAX_STREAMS_PER_NODE, registry::Registry,
-        testing::reporting,
-    },
+    attachment::MAX_STREAMS_PER_NODE,
+    cluster::{Enrollment, PeerDigest, registry::Registry, testing::reporting},
     error,
     logs::LogStream,
     net::{read_frame, write_frame},
@@ -104,7 +102,7 @@ impl Fixture {
             "127.0.0.1:39999".parse()?,
             cluster::ControlTransport::Tcp,
         )?;
-        let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
+        let mut registry = Registry::open(root.path(), identity.clone())?;
         let proxy = NodeId::new();
         let worker = NodeId::new();
         let token = registry.token(Role::Proxy, 900, cluster::now()?)?;
@@ -223,7 +221,7 @@ async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticke
         &pki::csr(&KeyPair::generate()?)?,
         cluster::now()?,
     )?;
-    assert!(DirectGrant::parse(pki::certificates(&ordinary.certificate)?[0].as_ref()).is_err());
+    assert!(DirectGrant::read(pki::certificates(&ordinary.certificate)?[0].as_ref()).is_err());
     broker.shutdown().await;
     Ok(())
 }

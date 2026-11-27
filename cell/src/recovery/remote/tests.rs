@@ -1,7 +1,7 @@
 use std::{fs, num::NonZeroU64};
 
 use cell_model::{ObservedState, OperationKind, RequestId};
-use cell_model::volume::{Filesystem, VolumeSpec, VolumeState};
+use cell_model::volume::{Filesystem, Spec, State};
 
 use super::*;
 use crate::{
@@ -94,7 +94,7 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
     let node = NodeId::new();
     let volume = store.create_volume_on(
         RequestId::new(),
-        VolumeSpec {
+        Spec {
             runtime: Default::default(),
             filesystem: Filesystem::Ext4,
             name: valid_name("data"),
@@ -105,13 +105,13 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
         Some(node),
     )?;
     assert!(!recovery::inspect(root.path())?.quiescent);
-    store.observe_volume(volume.id, VolumeState::Ready)?;
+    store.observe_volume(volume.id, State::Ready)?;
     let ready = recovery::inspect(root.path())?;
     assert!(ready.quiescent && ready.remote_instances.is_empty() && ready.disks == 0);
     assert_eq!(ready.remote_volumes.len(), 1);
     assert_eq!(ready.remote_volumes[0].node, node);
     assert_eq!(ready.remote_volumes[0].volume, volume.id);
-    assert_eq!(ready.remote_volumes[0].state, VolumeState::Ready);
+    assert_eq!(ready.remote_volumes[0].state, State::Ready);
     // A released controller-local claim is real local proof, never remote proof.
     let mut local =
         DiskClaims::acquire(root.path(), vec![Disk::Volume(volume.id)], volume.attempt)?;
@@ -120,8 +120,8 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
     let deleting = recovery::inspect(root.path())?;
     assert!(!deleting.quiescent);
     assert!(deleting.blockers.iter().any(|blocker| matches!(blocker, Blocker::RemoteVolume { node: owner, volume: id, .. } if *owner == node && *id == volume.id)));
-    assert_eq!(deleting.remote_volumes[0].state, VolumeState::Deleting);
-    store.observe_volume(volume.id, VolumeState::Removed)?;
+    assert_eq!(deleting.remote_volumes[0].state, State::Deleting);
+    store.observe_volume(volume.id, State::Removed)?;
     let removed = recovery::inspect(root.path())?;
     assert!(removed.quiescent && removed.remote_volumes.is_empty());
     Ok(())
@@ -133,7 +133,7 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let volume = store.create_volume_on(
         RequestId::new(),
-        VolumeSpec {
+        Spec {
             runtime: Default::default(),
             filesystem: Filesystem::Ext4,
             name: valid_name("failed"),
@@ -145,7 +145,7 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
     )?;
     store.observe_volume(
         volume.id,
-        VolumeState::Failed {
+        State::Failed {
             reason: "formatter result unknown".into(),
         },
     )?;
@@ -159,7 +159,7 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
     ));
     assert!(matches!(
         failed.remote_volumes[0].state,
-        VolumeState::Failed { .. }
+        State::Failed { .. }
     ));
     Ok(())
 }
@@ -170,7 +170,7 @@ fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> R
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let volume = store.create_volume_on(
         RequestId::new(),
-        VolumeSpec {
+        Spec {
             runtime: Default::default(),
             filesystem: Filesystem::Ext4,
             name: valid_name("remote"),
@@ -180,7 +180,7 @@ fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> R
         },
         Some(NodeId::new()),
     )?;
-    store.observe_volume(volume.id, VolumeState::Ready)?;
+    store.observe_volume(volume.id, State::Ready)?;
     let directory = root.path().join("volumes").join(volume.id.to_string());
     fs::create_dir_all(&directory)?;
     fs::write(directory.join("unrecognized"), b"preserve")?;

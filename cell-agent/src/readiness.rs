@@ -175,7 +175,7 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|value| !value.is_zero())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "readiness deadline"))
+        .ok_or_else(|| io::ErrorKind::TimedOut.into())
 }
 
 fn parse_headers(bytes: &[u8]) -> Option<CheckResult> {

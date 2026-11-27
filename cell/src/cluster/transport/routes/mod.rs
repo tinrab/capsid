@@ -2,18 +2,20 @@ mod attachments;
 mod workspaces;
 
 #[cfg(feature = "fault-injection")]
-use cell_protocol::ErrorReport;
-use std::{path::Path, sync::Arc};
+use std::path::Path;
+use std::sync::Arc;
 
+#[cfg(feature = "fault-injection")]
+use cell_model::AttemptId;
+use cell_model::Category;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
     http::{HeaderValue, Request, Response, StatusCode},
 };
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::OwnedSemaphorePermit;
 use zeroize::Zeroizing;
-use cell_model::cluster::Role;
 
 use super::{
     CREDENTIAL_VERSION, Context, LEADER_HEADER, Route,
@@ -21,20 +23,21 @@ use super::{
 };
 use crate::{
     cluster::{
-        Enrollment, PeerDigest, Renewal, controllers::{self, artifacts},
-        dispatch::{self, Call, Caller},
+        Enrollment, PeerDigest, Renewal,
+        controllers::{self, artifacts},
+        dispatch::{Call, Caller, Reply, WorkerRequest},
         egress_authority, guest_calls, now, peers,
         proxy::relay,
         registry::Registry,
         sessions::{Connect, Disconnect, Heartbeat},
     },
+    controller,
     error::{self, Error, Result},
-    guest::{GuestReply, attach, decide_waiting},
+    guest::{attach, decide_waiting},
     host, versions,
 };
 #[cfg(feature = "fault-injection")]
-use crate::{egress::grants::Handle, fault};
-use cell_model::{AttemptId, Category};
+use crate::fault;
 
 struct SecretBytes {
     bytes: Zeroizing<Vec<u8>>,
@@ -77,6 +80,17 @@ pub(crate) async fn handle(
         return misdirected(&context);
     }
 
+    if route == Route::Enroll {
+        return reply(route, enroll(request, &context).await, None);
+    }
+
+    let Some(peer) = peer else {
+        return reply(
+            route,
+            Err(Error::denied("worker client certificate is required")),
+            None,
+        );
+    };
     if route == Route::Guest {
         return reply(route, guest(request, peer, &context).await, None);
     }
@@ -89,8 +103,7 @@ pub(crate) async fn handle(
         let authorized = context
             .operations
             .run(move || {
-                let certificate = require_peer(certificate)?;
-                Registry::open(&root.join("cluster"), &identity)?.authorize_transport_peer(
+                Registry::open(&root, identity)?.authorize_transport_peer(
                     transport_peer,
                     &certificate,
                     now()?,
@@ -119,10 +132,18 @@ pub(crate) async fn handle(
     }
 }
 
+async fn body(request: Request<Incoming>, route: Route) -> Result<Bytes> {
+    Ok(Limited::new(request.into_body(), route.request_limit())
+        .collect()
+        .await
+        .map_err(|_| Error::invalid("cluster request exceeds its size limit"))?
+        .to_bytes())
+}
+
 async fn call(
     request: Request<Incoming>,
     route: Route,
-    peer: Option<PeerDigest>,
+    peer: PeerDigest,
     context: Context,
 ) -> Response<Full<Bytes>> {
     let permit = if matches!(route, Route::Egress | Route::EgressCredential) {
@@ -138,12 +159,9 @@ async fn call(
     } else {
         None
     };
-    let result = match Limited::new(request.into_body(), route.request_limit())
-        .collect()
-        .await
-    {
-        Ok(body) => execute(route, body.to_bytes(), peer, &context).await,
-        Err(_) => Err(Error::invalid("cluster request exceeds its size limit")),
+    let result = match body(request, route).await {
+        Ok(body) => execute(route, body, peer, &context).await,
+        Err(error) => Err(error),
     };
     reply(route, result, permit)
 }
@@ -151,7 +169,7 @@ async fn call(
 async fn execute(
     route: Route,
     body: Bytes,
-    peer: Option<PeerDigest>,
+    peer: PeerDigest,
     context: &Context,
 ) -> Result<Vec<u8>> {
     let call = match route {
@@ -183,36 +201,70 @@ async fn execute(
             Call::ProxyRoutes(parse(&body, "invalid proxy route poll")?)
         }
         Route::ProxyClose => Call::ProxyClose(parse(&body, "invalid proxy close request")?),
-        _ => return registry(route, &body, peer, context).await,
+        Route::ProxyRelay
+        | Route::PeerAuthority(_)
+        | Route::Identity(_)
+        | Route::Renew(_)
+        | Route::PeerBinding(_)
+        | Route::Connect
+        | Route::Heartbeat
+        | Route::Disconnect => return registry(route, &body, peer, context).await,
+        Route::Raft
+        | Route::JoinController
+        | Route::ControllerArtifact
+        | Route::Enroll
+        | Route::Guest
+        | Route::Attachments
+        | Route::Attachment
+        | Route::WorkspaceData => {
+            return Err(Error::internal("route has its own cluster handler"));
+        }
     };
     let caller = Caller {
-        peer: require_peer(peer)?,
+        peer,
         epoch: context.epoch,
     };
     #[cfg(feature = "fault-injection")]
     let termination = call.termination();
-    let result = owner(context, dispatch::ControlRequest::Worker { caller, call }).await;
+    let reply = owner(context, WorkerRequest { caller, call }).await?;
     #[cfg(feature = "fault-injection")]
-    let result = match route {
-        Route::Egress => grant_reply(&context.root, result, termination).await,
-        _ => result,
-    };
-    result
+    if route == Route::Egress {
+        grant_faults(&context.root, &reply, termination).await?;
+    }
+    reply.encode()
 }
 
-async fn owner(context: &Context, request: dispatch::ControlRequest) -> Result<Vec<u8>> {
+async fn owner<R: controller::Request>(context: &Context, request: R) -> Result<R::Reply> {
     let owner = context
         .execution
         .get()
         .cloned()
         .ok_or_else(|| Error::busy("controller execution owner is unavailable"))?;
-    context.operations.run(move || owner.call(request)).await
+    context.operations.run(move || owner.call_blocking(request)).await
 }
 
+async fn enroll(request: Request<Incoming>, context: &Context) -> Result<Vec<u8>> {
+    let body = body(request, Route::Enroll).await?;
+    let (root, identity) = (Arc::clone(&context.root), Arc::clone(&context.identity));
+    context
+        .operations
+        .run(move || {
+            let request: Enrollment = parse(&body, "invalid enrollment request")?;
+            json(&Registry::open(&root, identity)?.enroll(&request, now()?)?)
+        })
+        .await
+}
+
+fn json(value: &impl Serialize) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(value)?)
+}
+
+// Registry metadata, such as relay liveness, must not wait behind image
+// preparation or execution work in the controller actor.
 async fn registry(
     route: Route,
     body: &[u8],
-    peer: Option<PeerDigest>,
+    peer: PeerDigest,
     context: &Context,
 ) -> Result<Vec<u8>> {
     let (root, identity) = (Arc::clone(&context.root), Arc::clone(&context.identity));
@@ -221,108 +273,56 @@ async fn registry(
     context
         .operations
         .run(move || {
-            let mut registry = Registry::open(&root.join("cluster"), &identity)?;
+            let mut registry = Registry::open(&root, identity)?;
             let current = now()?;
-            let reply =
-                match route {
-                    Route::Enroll => {
-                        let request: Enrollment = parse(&body, "invalid enrollment request")?;
-                        serde_json::to_vec(&registry.enroll(&request, current)?)
+            match route {
+                Route::ProxyRelay => {
+                    let request = parse(&body, "invalid proxy relay poll")?;
+                    json(&relay::execute(&mut registry, &peer, epoch, request)?)
+                }
+                Route::PeerAuthority(role) => {
+                    registry.authenticate(&peer, current, role)?;
+                    let request: peers::Check = parse(&body, "invalid peer authority request")?;
+                    if request.version != versions::STATE_RECORD {
+                        return Err(Error::invalid("unsupported peer authority request"));
                     }
-                    Route::ProxyRelay => {
-                        // Relay liveness is registry metadata. It must not wait behind
-                        // image preparation or execution work in the controller actor.
-                        let request = parse(&body, "invalid proxy relay poll")?;
-                        return relay::execute(&mut registry, &require_peer(peer)?, epoch, request);
+                    json(&registry.binding_for_peer(request.peer, current)?)
+                }
+                Route::Identity(role) => json(&registry.authenticate(&peer, current, role)?),
+                Route::Renew(role) => {
+                    let request: Renewal = parse(&body, "invalid renewal request")?;
+                    json(&registry.renew(&peer, &request, current, role)?)
+                }
+                Route::PeerBinding(role) => {
+                    let request: peers::BindRequest =
+                        parse(&body, "invalid peer binding request")?;
+                    if transport_peer.is_some_and(|transport| transport.id != request.peer) {
+                        return Err(Error::denied("binding proof differs from Noise peer"));
                     }
-                    Route::WorkerPeerAuthority | Route::ProxyPeerAuthority => {
-                        let certificate = require_peer(peer)?;
-                        authenticate(&registry, route, &certificate, current)?;
-                        let request: peers::Check = parse(&body, "invalid peer authority request")?;
-                        if request.version != versions::STATE_RECORD {
-                            return Err(Error::invalid("unsupported peer authority request"));
-                        }
-                        serde_json::to_vec(&registry.binding_for_peer(request.peer, current)?)
-                    }
-                    Route::WorkerIdentity | Route::ProxyIdentity => serde_json::to_vec(
-                        &authenticate(&registry, route, &require_peer(peer)?, current)?,
-                    ),
-                    Route::WorkerRenew | Route::ProxyRenew => {
-                        let peer = require_peer(peer)?;
-                        let request: Renewal = parse(&body, "invalid renewal request")?;
-                        let certificate = if route == Route::ProxyRenew {
-                            registry.renew_as(&peer, &request, current, Role::Proxy)?
-                        } else {
-                            registry.renew(&peer, &request, current)?
-                        };
-                        serde_json::to_vec(&certificate)
-                    }
-                    Route::WorkerPeerBinding | Route::ProxyPeerBinding => {
-                        let peer = require_peer(peer)?;
-                        let request: peers::BindRequest =
-                            parse(&body, "invalid peer binding request")?;
-                        if transport_peer.is_some_and(|transport| transport.id != request.peer) {
-                            return Err(Error::denied("binding proof differs from Noise peer"));
-                        }
-
-                        let role = if route == Route::ProxyPeerBinding {
-                            Role::Proxy
-                        } else {
-                            Role::Worker
-                        };
-                        serde_json::to_vec(&registry.bind_peer(&peer, role, &request, current)?)
-                    }
-                    Route::Connect => {
-                        let request: Connect = parse(&body, "invalid worker connection request")?;
-                        serde_json::to_vec(&registry.connect(
-                            &require_peer(peer)?,
-                            &request,
-                            epoch,
-                            current,
-                        )?)
-                    }
-                    Route::Heartbeat => {
-                        let request: Heartbeat = parse(&body, "invalid worker observation")?;
-                        serde_json::to_vec(&registry.heartbeat(
-                            &require_peer(peer)?,
-                            &request,
-                            epoch,
-                            current,
-                            host::boot_time()?.ms,
-                        )?)
-                    }
-                    Route::Disconnect => {
-                        let request: Disconnect = parse(&body, "invalid worker disconnect")?;
-                        serde_json::to_vec(&registry.disconnect(
-                            &require_peer(peer)?,
-                            &request,
-                            epoch,
-                            current,
-                        )?)
-                    }
-                    _ => {
-                        return Err(Error::denied(
-                            "endpoint is not authorized on the cluster worker listener",
-                        ));
-                    }
-                };
-            Ok(reply?)
+                    json(&registry.bind_peer(&peer, role, &request, current)?)
+                }
+                Route::Connect => {
+                    let request: Connect = parse(&body, "invalid worker connection request")?;
+                    json(&registry.connect(&peer, &request, epoch, current)?)
+                }
+                Route::Heartbeat => {
+                    let request: Heartbeat = parse(&body, "invalid worker observation")?;
+                    json(&registry.heartbeat(
+                        &peer,
+                        &request,
+                        epoch,
+                        current,
+                        host::boot_time()?.ms,
+                    )?)
+                }
+                Route::Disconnect => {
+                    let request: Disconnect = parse(&body, "invalid worker disconnect")?;
+                    json(&registry.disconnect(&peer, &request, epoch, current)?)
+                }
+                _ => Err(Error::internal("route is not a registry route")),
+            }
         })
         .await
-}
-
-fn authenticate(
-    registry: &Registry<'_>,
-    route: Route,
-    certificate: &PeerDigest,
-    current: i64,
-) -> Result<crate::cluster::MemberInfo> {
-    match route {
-        Route::ProxyIdentity | Route::ProxyPeerAuthority => {
-            registry.authenticate_proxy(certificate, current)
-        }
-        _ => registry.authenticate(certificate, current),
-    }
 }
 
 fn parse<T: DeserializeOwned>(body: &[u8], message: &'static str) -> Result<T> {
@@ -330,27 +330,23 @@ fn parse<T: DeserializeOwned>(body: &[u8], message: &'static str) -> Result<T> {
 }
 
 #[cfg(feature = "fault-injection")]
-async fn grant_reply(
-    root: &Path,
-    result: Result<Vec<u8>>,
-    termination: Option<AttemptId>,
-) -> Result<Vec<u8>> {
-    let bytes = result?;
-    // Only a committed launch returns a Handle. Accounting replies have another
-    // shape, and raw credentials never enter this test-only decoder.
-    if let Ok(handle) = serde_json::from_slice::<Handle>(&bytes) {
-        let attempt = handle.scope.attempt.to_string();
-        fault::reject_egress_launch(root, handle.scope.attempt).await?;
-        fault::delay_reply(root, "egress_launch_delayed", &attempt).await?;
-        fault::reply(root, "egress_launch_reply", &attempt).await?;
-    } else if bytes == b"null"
-        && let Some(attempt) = termination
-    {
-        // Termination is the only metadata action returning a null success.
-        // Hold its acknowledgement after the durable cleanup transaction.
-        fault::reply(root, "egress_termination_reply", &attempt.to_string()).await?;
+async fn grant_faults(root: &Path, reply: &Reply, termination: Option<AttemptId>) -> Result<()> {
+    match reply {
+        Reply::Grant(handle) => {
+            let attempt = handle.scope.attempt.to_string();
+            fault::reject_egress_launch(root, handle.scope.attempt).await?;
+            fault::delay_reply(root, "egress_launch_delayed", &attempt).await?;
+            fault::reply(root, "egress_launch_reply", &attempt).await?;
+        }
+        // Hold a termination acknowledgement after the durable cleanup transaction.
+        Reply::Empty => {
+            if let Some(attempt) = termination {
+                fault::reply(root, "egress_termination_reply", &attempt.to_string()).await?;
+            }
+        }
+        _ => {}
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn traffic_allows(protocol: Option<&str>, traffic: Traffic) -> bool {
@@ -368,11 +364,7 @@ async fn controller(
         ));
     }
 
-    let body = Limited::new(request.into_body(), route.request_limit())
-        .collect()
-        .await
-        .map_err(|_| Error::invalid("controller request exceeds its size limit"))?
-        .to_bytes();
+    let body = body(request, route).await?;
     let root = Arc::clone(&context.root);
     let identity = Arc::clone(&context.identity);
     if route == Route::JoinController {
@@ -404,21 +396,8 @@ async fn controller(
     controllers::serve(&root, &body).await
 }
 
-fn require_peer(peer: Option<PeerDigest>) -> Result<PeerDigest> {
-    peer.ok_or_else(|| Error::denied("worker client certificate is required"))
-}
-
-async fn guest(
-    request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    context: &Context,
-) -> Result<Vec<u8>> {
-    let peer = require_peer(peer)?;
-    let body = Limited::new(request.into_body(), Route::Guest.request_limit())
-        .collect()
-        .await
-        .map_err(|_| Error::invalid("cluster request exceeds its size limit"))?
-        .to_bytes();
+async fn guest(request: Request<Incoming>, peer: PeerDigest, context: &Context) -> Result<Vec<u8>> {
+    let body = body(request, Route::Guest).await?;
     let request: guest_calls::GuestCallRequest = parse(&body, "invalid guest request")?;
     let owner = context
         .execution
@@ -431,15 +410,14 @@ async fn guest(
         };
         let call = Call::Guest(request.clone());
         async move {
-            let reply = self::owner(context, dispatch::ControlRequest::Worker { caller, call }).await?;
-            serde_json::from_slice::<GuestReply>(&reply)
-                .map_err(|error| Error::internal("invalid guest reply").with_source(error))
+            match self::owner(context, WorkerRequest { caller, call }).await? {
+                Reply::Guest(reply) => Ok(reply),
+                _ => Err(Error::internal("guest call returned another reply")),
+            }
         }
     })
     .await?;
-    Ok(serde_json::to_vec(
-        &attach(reply, &context.attachments).await?,
-    )?)
+    json(&attach(reply, &context.attachments).await?)
 }
 
 fn reply(

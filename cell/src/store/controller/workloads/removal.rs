@@ -8,7 +8,7 @@ use super::{
     save,
 };
 use crate::{
-    runs::RunState,
+    runs,
     store::{
         controller::{autoscale, find_intent, job_groups, jobs, save_intent},
         receipts::RequestKind,
@@ -16,20 +16,17 @@ use crate::{
 };
 
 impl ControllerStore {
-    pub fn remove_workload(&mut self, target: &str, id: RequestId) -> Result<Workload, StoreError> {
+    pub(crate) fn remove_workload(&mut self, target: &str, id: RequestId) -> Result<Workload, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(old) = receipts::get::<Request>(&tx, RequestKind::Workload, id)? {
-            return match old {
-                Request::Remove {
-                    target: original,
-                    workload,
-                } if target == original || target == workload.to_string() => {
-                    find_by_id(&tx, workload)
-                }
-                _ => Err(StoreError::Conflict(
-                    "workload request ID was already used for a different action or target".into(),
-                )),
-            };
+        let replayed = receipts::replay(&tx, RequestKind::Workload, id, |old: Request| match old {
+            Request::Remove {
+                target: original,
+                workload,
+            } if target == original || target == workload.to_string() => Some(workload),
+            _ => None,
+        })?;
+        if let Some(workload) = replayed {
+            return find_by_id(&tx, workload);
         }
 
         let mut workload = find(&tx, target)?;
@@ -67,9 +64,9 @@ impl ControllerStore {
                     cleanup_request(&tx, instance.id, stop, OperationKind::Stop)?;
                 }
                 if let Some(mut intent) = find_intent(&tx, request)?
-                    && matches!(intent.state, RunState::Pending { .. })
+                    && matches!(intent.state, runs::State::Pending { .. })
                 {
-                    intent.state = RunState::Cancelled;
+                    intent.state = runs::State::Cancelled;
                     save_intent(&tx, &intent)?;
                 }
             }

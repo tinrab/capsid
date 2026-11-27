@@ -15,6 +15,7 @@ thiserror.workspace = true
 cell-oci-spec = { workspace = true, default-features = false, features = ["image"] }
 tar.workspace = true
 flate2.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 tempfile.workspace = true

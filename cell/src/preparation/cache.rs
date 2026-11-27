@@ -1,6 +1,5 @@
 use std::{
-    fs::{File, OpenOptions, TryLockError},
-    io::Read,
+    fs::File,
     path::{Path, PathBuf},
 };
 
@@ -13,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::PreparedRecord;
 use crate::{
     error::{Error, Result},
-    host,
+    host::{self, StateLayout},
     image::{self, PreparedImage},
 };
 
@@ -46,18 +45,10 @@ pub(crate) struct Conversion {
 
 impl Conversion {
     pub fn claim(root: &Path, key: &ConversionKey) -> Result<Self> {
-        let directory = root.join("conversions").join(key.hex());
+        let directory = root.conversion(key.hex());
         host::private_directory(&directory)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(directory.join("owner.lock"))?;
-        lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => Error::busy("conversion is owned by another operation"),
-            TryLockError::Error(error) => error.into(),
-        })?;
+        let lock = host::try_lock_file(&directory.join("owner.lock"))?
+            .ok_or_else(|| Error::busy("conversion is owned by another operation"))?;
         Ok(Self {
             directory,
             _lock: lock,
@@ -76,10 +67,8 @@ impl Conversion {
             return Err(Error::internal("cached conversion identity is corrupt"));
         }
 
-        let manifest = image::manifest_path(root, &record.id);
-        if ContentDigest::read(File::open(&manifest)?.take(image::MAX_MANIFEST_BYTES + 1))?
-            != record.id
-        {
+        let manifest = root.image(&record.id).manifest();
+        if ContentDigest::of(&image::read_manifest(&manifest)?) != record.id {
             return Err(Error::internal(
                 "cached prepared manifest checksum mismatch",
             ));
@@ -141,7 +130,7 @@ mod tests {
         }
         let disk = ContentDigest::read(b"test artifact".as_slice())?;
         fs::write(
-            root.path().join("artifacts").join(disk.hex()),
+            root.path().artifact(&disk),
             b"test artifact",
         )?;
         let bytes = crate::image::test_manifest(disk.hex(), &disk, 13, "/echo");
@@ -174,7 +163,7 @@ mod tests {
             },
         })?;
         assert!(conversion.load(root.path(), &key)?.is_some());
-        let path = crate::image::manifest_path(root.path(), &id);
+        let path = root.path().image(&id).manifest();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         let mut changed = bytes;
         changed.push(b'\n');

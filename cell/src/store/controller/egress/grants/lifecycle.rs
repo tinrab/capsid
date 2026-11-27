@@ -24,7 +24,7 @@ use crate::{
 const MAX_BROKER_CREDENTIAL_BYTES: usize = 4096;
 
 impl ControllerStore {
-    pub fn ensure_egress_grant(&mut self, scope: Scope, now_ms: i64) -> Result<Grant, StoreError> {
+    pub(crate) fn ensure_egress_grant(&mut self, scope: Scope, now_ms: i64) -> Result<Grant, StoreError> {
         if let Some(id) = attempt_grant(&self.connection, scope.attempt)? {
             let grant = self.find_egress_grant(id)?;
             let handle = Handle {
@@ -44,7 +44,7 @@ impl ControllerStore {
         }
     }
 
-    pub fn authorize_egress_grant(
+    pub(crate) fn authorize_egress_grant(
         &self,
         handle: &Handle,
         now_ms: i64,
@@ -54,7 +54,7 @@ impl ControllerStore {
         Ok(grant)
     }
 
-    pub fn authorized_egress_snapshot(
+    pub(crate) fn authorized_egress_snapshot(
         &self,
         handle: &Handle,
         now_ms: i64,
@@ -66,7 +66,7 @@ impl ControllerStore {
         for (name, reference) in &policy.brokers {
             let Definition::Broker(route) = resolve(&self.connection, *reference)?.definition
             else {
-                return Err(StoreError::Conflict("invalid broker revision".into()));
+                return Err(StoreError::conflict("invalid broker revision"));
             };
             brokers.insert(name.clone(), route);
         }
@@ -89,8 +89,8 @@ impl ControllerStore {
 
         let instance = execution(&tx, &request.scope)?;
         let Some(reference) = instance.spec.egress.policy() else {
-            return Err(StoreError::Conflict(
-                "execution has no restricted or brokered policy".into(),
+            return Err(StoreError::conflict(
+                "execution has no restricted or brokered policy",
             ));
         };
         validate_selection(&tx, instance.spec.egress)?;
@@ -99,13 +99,13 @@ impl ControllerStore {
             "SELECT EXISTS(SELECT 1 FROM egress_grants WHERE attempt = ?1)",
             [request.scope.attempt],
         )? {
-            return Err(StoreError::Conflict(
-                "attempt already owns a network grant; renew or revoke it".into(),
+            return Err(StoreError::conflict(
+                "attempt already owns a network grant; renew or revoke it",
             ));
         }
 
         let Definition::Policy(policy) = resolve(&tx, reference)?.definition else {
-            return Err(StoreError::Conflict("invalid restricted policy".into()));
+            return Err(StoreError::conflict("invalid restricted policy"));
         };
         let grant = Grant {
             id: EgressGrantId::new(),
@@ -133,7 +133,7 @@ impl ControllerStore {
         Ok(grant)
     }
 
-    pub fn renew_egress_grant(
+    pub(crate) fn renew_egress_grant(
         &mut self,
         request: RequestId,
         handle: &Handle,
@@ -161,7 +161,7 @@ impl ControllerStore {
         Ok(grant)
     }
 
-    pub fn revoke_egress_grant(
+    pub(crate) fn revoke_egress_grant(
         &mut self,
         request: RequestId,
         id: EgressGrantId,
@@ -187,7 +187,7 @@ impl ControllerStore {
         Ok(grant)
     }
 
-    pub fn egress_credential(
+    pub(crate) fn egress_credential(
         &self,
         handle: &Handle,
         id: RequestId,
@@ -198,38 +198,38 @@ impl ControllerStore {
         current(&self.connection, &grant, handle, now_ms, Expiry::Enforced)?;
         let operation = owned_operation(&self.connection, id, handle)?;
         if operation.state != OperationState::Admitted || now_ms >= operation.deadline_ms {
-            return Err(StoreError::Conflict(
-                "broker credential requires an active undispatched operation".into(),
+            return Err(StoreError::conflict(
+                "broker credential requires an active undispatched operation",
             ));
         }
 
         let policy = policy(&self.connection, &grant)?;
         target_limits(&self.connection, &policy, &operation.target)?;
         let Target::Broker { route, .. } = operation.target else {
-            return Err(StoreError::Conflict(
-                "proxy operations cannot retrieve broker credentials".into(),
+            return Err(StoreError::conflict(
+                "proxy operations cannot retrieve broker credentials",
             ));
         };
         let reference = policy
             .brokers
             .get(&route)
-            .ok_or_else(|| StoreError::Conflict("broker route denied".into()))?;
+            .ok_or_else(|| StoreError::conflict("broker route denied"))?;
         let Definition::Broker(route) = resolve(&self.connection, *reference)?.definition else {
-            return Err(StoreError::Conflict("invalid broker revision".into()));
+            return Err(StoreError::conflict("invalid broker revision"));
         };
         let value = self.resolve_secret(key, route.secret)?;
         if value.expose().is_empty()
             || value.expose().len() > MAX_BROKER_CREDENTIAL_BYTES
             || !value.expose().iter().all(|byte| (33..=126).contains(byte))
         {
-            return Err(StoreError::Conflict(
-                "broker credential must contain 1..4096 visible ASCII bytes".into(),
+            return Err(StoreError::invalid(
+                "broker credential must contain 1..4096 visible ASCII bytes",
             ));
         }
         Ok(value)
     }
 
-    pub fn confirm_egress_termination(
+    pub(crate) fn confirm_egress_termination(
         &mut self,
         owner: &Scope,
         now_ms: i64,
@@ -243,8 +243,8 @@ impl ControllerStore {
         )?;
         let already_confirmed = old.is_some();
         if old.is_some_and(|old| old != *owner) {
-            return Err(StoreError::Conflict(
-                "terminated network grant scope mismatch".into(),
+            return Err(StoreError::conflict(
+                "terminated network grant scope mismatch",
             ));
         }
 
@@ -272,8 +272,8 @@ fn owned_grant(
 ) -> Result<Grant, StoreError> {
     let grant = load(connection, id)?;
     if &grant.scope != owner {
-        return Err(StoreError::Conflict(
-            "terminated network grant scope mismatch".into(),
+        return Err(StoreError::conflict(
+            "terminated network grant scope mismatch",
         ));
     }
     Ok(grant)
@@ -306,8 +306,8 @@ fn revoke_terminated(
 
     close_pending(connection, &mut grant)?;
     if grant.usage.active != 0 || grant.brokers.values().any(|usage| usage.active != 0) {
-        return Err(StoreError::Conflict(
-            "network handlers remain after termination recovery".into(),
+        return Err(StoreError::conflict(
+            "network handlers remain after termination recovery",
         ));
     }
     save(connection, &grant)
@@ -316,8 +316,8 @@ fn revoke_terminated(
 fn close_pending(connection: &Connection, grant: &mut Grant) -> Result<(), StoreError> {
     let pending: Vec<Reservation> = records::list(connection, PENDING_OPERATIONS, [grant.id])?;
     if pending.len() > MAX_PENDING_OPERATIONS {
-        return Err(StoreError::Conflict(
-            "network handler accounting exceeds its bound".into(),
+        return Err(StoreError::conflict(
+            "network handler accounting exceeds its bound",
         ));
     }
 
@@ -326,8 +326,8 @@ fn close_pending(connection: &Connection, grant: &mut Grant) -> Result<(), Store
             OperationState::Admitted => Outcome::Cancelled,
             OperationState::Dispatched => Outcome::Uncertain,
             OperationState::Closed { .. } => {
-                return Err(StoreError::Conflict(
-                    "invalid pending network handler".into(),
+                return Err(StoreError::conflict(
+                    "invalid pending network handler",
                 ));
             }
         };

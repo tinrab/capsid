@@ -15,7 +15,7 @@ pub struct CreateRequest {
 
     pub request_id: RequestId,
 
-    pub spec: VolumeSpec,
+    pub spec: Spec,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -58,7 +58,7 @@ pub const MAX_SIZE_MIB: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct VolumeSpec {
+pub struct Spec {
     pub name: Name,
 
     pub size_mib: u64,
@@ -106,7 +106,7 @@ impl FromStr for Filesystem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum VolumeState {
+pub enum State {
     Creating,
 
     Ready,
@@ -129,12 +129,12 @@ pub struct Volume {
 
     pub attempt: AttemptId,
 
-    pub spec: VolumeSpec,
+    pub spec: Spec,
 
-    pub state: VolumeState,
+    pub state: State,
 }
 
-impl VolumeSpec {
+impl Spec {
     pub fn validate(&self) -> Result<()> {
         if self.runtime == Runtime::Docker
             && (self.uid != 0 || self.gid != 0 || self.filesystem != Filesystem::Ext4)

@@ -11,7 +11,7 @@ use crate::{
     error::{Error, Result},
 };
 
-fn normalize(registry: &str) -> Result<String, Error> {
+fn normalize(registry: &str) -> Result<String> {
     let invalid = || Error::invalid("invalid registry host");
     if registry.is_empty() || registry.contains(['/', '@']) {
         return Err(invalid());
@@ -23,14 +23,14 @@ fn normalize(registry: &str) -> Result<String, Error> {
     Ok(reference.registry().to_owned())
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<RegistryLogin>>, Error> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<RegistryLogin>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn put(
     State(state): State<ApiState>,
     Json(mut login): Json<RegistryLogin>,
-) -> Result<Json<RegistryLogin>, Error> {
+) -> Result<Json<RegistryLogin>> {
     login.registry = normalize(&login.registry)?;
     cell_model::SECRET_NAME.validate(&login.secret)?;
     state.call(control::Put { login }).await.map(Json)
@@ -39,7 +39,7 @@ pub(crate) async fn put(
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Json(request): Json<RegistryLogoutRequest>,
-) -> Result<Json<RegistryLogout>, Error> {
+) -> Result<Json<RegistryLogout>> {
     state
         .call(control::Remove {
             registry: normalize(&request.registry)?,

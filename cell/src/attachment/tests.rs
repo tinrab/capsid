@@ -1,15 +1,12 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
-use cell_model::{
-    AttemptId, Category, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
-};
+use cell_model::Category;
 
 use super::*;
 use crate::{
-    cluster::{BODY_LIMIT, testing::reporting},
+    cluster::testing::reporting,
     error,
     host::StateLayout,
-    logs::LogStream,
     store::NewInstance,
     testing::Result,
 };
@@ -117,7 +114,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
     let destination = target();
     let selected = session(destination.node);
     let mut tasks = Vec::new();
-    for _ in 0..crate::workspace::data::NODE_LIMIT {
+    for _ in 0..workspace::data::NODE_LIMIT {
         let owner = Arc::clone(&broker);
         let target = destination.clone();
         tasks.push(tokio::spawn(async move {
@@ -151,7 +148,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
     }
     assert_eq!(
         broker.usage()?.workspace_data,
-        crate::workspace::data::NODE_LIMIT
+        workspace::data::NODE_LIMIT
     );
     assert_eq!(broker.usage()?.pending, MAX_STREAMS_PER_NODE);
     let control: Vec<Ticket> = serde_json::from_slice(&broker.poll(
@@ -173,7 +170,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
             Capability::WorkspaceData,
         ]),
     )?;
-    assert!(bytes.len() <= BODY_LIMIT);
+    assert!(bytes.len() <= MAX_TICKET_BYTES);
     let tickets: Vec<Ticket> = serde_json::from_slice(&bytes)?;
     assert!(tickets.iter().any(|ticket| ticket.operation.is_data()));
     assert_eq!(
@@ -519,7 +516,7 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
             Operation::Control {
                 request_id: Uuid::new_v4().to_string(),
                 action: cell_protocol::GuestAction::Exec {
-                    argv: vec!["x".repeat(BODY_LIMIT)],
+                    argv: vec!["x".repeat(MAX_TICKET_BYTES)],
                     overrides: Default::default(),
                 },
             },

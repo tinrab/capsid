@@ -1,7 +1,7 @@
 use std::fs;
 
 use cell_model::{DesiredState, Instance, NamedCreation, OperationKind, RunSpec, time::UnixMillis};
-use cell_model::volume::{VolumeSpec, VolumeState};
+use cell_model::volume;
 use cell_model::{
     job::{Outcome, RetryRequest},
     workload::{Spec, State, UpdatePhase, Workload},
@@ -87,7 +87,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     let spec = small_spec("accepted");
     let first = store.create_instance(NewInstance::new(request, spec.clone()).on(node))?;
     let volume_request = RequestId::new();
-    let volume_spec = VolumeSpec {
+    let volume_spec = volume::Spec {
         runtime: Default::default(),
         filesystem: cell_model::volume::Filesystem::Ext4,
         name: valid_name("data"),
@@ -96,7 +96,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         gid: 0,
     };
     let volume = store.create_volume_on(volume_request, volume_spec.clone(), Some(node))?;
-    store.observe_volume(volume.id, VolumeState::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready)?;
     store.drain_node(
         node,
         drain::DrainRequest {
@@ -125,7 +125,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     assert!(matches!(
         store.create_volume_on(
             RequestId::new(),
-            VolumeSpec {
+            volume::Spec {
                 name: valid_name("new"),
                 ..volume_spec
             },

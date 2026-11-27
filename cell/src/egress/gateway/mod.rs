@@ -7,7 +7,7 @@ use std::{future::Future, io, path::PathBuf, time::Duration};
 
 use cell_model::{EgressPolicy, RequestId, Runtime};
 use cell_protocol::network::PROXY_ADDRESS;
-pub use credit::Metered;
+pub(crate) use credit::Metered;
 pub use server::{Listeners, serve, serve_public};
 use tokio::time::Instant;
 

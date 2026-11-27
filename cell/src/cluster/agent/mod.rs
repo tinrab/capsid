@@ -2,22 +2,23 @@ use std::{
     fs,
     num::NonZeroU64,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use cell_model::{AgentTag, Category, ClusterId, NodeId, ProcessIdentity, RuntimeMode, time::BootId};
+use cell_model::{
+    AgentTag, Category, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
+    cluster::{Labels, Role, WorkerSession},
+    time::BootId,
+};
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
-use tokio::signal::unix::{SignalKind, signal};
-use cell_model::cluster::{Labels, Role, WorkerSession};
 
 use super::{
     attachments::worker::Attachments,
     connectivity::Connectivity,
     delivery::{Assignment, Delivery},
     egress_authority, ingress,
-    membership::{self, Membership, load_membership, renew_locked, save_controllers},
-    now,
+    membership::{self, Membership, Renewer, renew_locked},
     p2p::{Network, PeerIngress, PeerTraffic},
     present, private_read, private_services, secret_environment,
     sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
@@ -26,6 +27,7 @@ use super::{
 };
 use crate::{
     cluster::PeerDigest,
+    daemon::Host,
     diagnostic,
     error::{Error, Result},
     guest,
@@ -34,17 +36,14 @@ use crate::{
     node::{Capability, Ingress, Report},
     private_network::GatewayKind,
     reason, recovery,
+    runtime::Drivers,
     store::WorkerJournal,
     versions,
-    worker::{Authority, DriverPaths, PrivateGateway, Runtime, Worker, WorkerConfig},
+    worker::{Authority, Enrolled, PrivateGateway, Worker, WorkerConfig},
     workspace,
 };
 
 const STATUS: &str = "agent-status.json";
-
-const RENEW_BEFORE: i64 = 3600;
-
-const RENEW_RETRY: Duration = Duration::from_secs(30);
 
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -117,38 +116,61 @@ pub fn status(root: &Path) -> Result<AgentStatus> {
     })
 }
 
+// The worker's controller session: its renewed membership and its heartbeats.
 struct ClientState {
-    root: PathBuf,
+    renewer: Renewer,
+    heartbeats: Heartbeats,
+}
+
+impl ClientState {
+    fn open(root: &Path) -> Result<Self> {
+        Ok(Self {
+            renewer: Renewer::load(root, Role::Worker)?,
+            heartbeats: Heartbeats::open(root)?,
+        })
+    }
+
+    async fn tick(&mut self, report: Report) -> Result<Ack> {
+        let membership = self.renewer.renew().await?;
+        let ack = self.heartbeats.tick(membership, report).await?;
+        if !ack.controllers.is_empty()
+            && let Err(error) = self.renewer.save_controllers(&ack.controllers)
+        {
+            diagnostic::error!("worker controller list: {}", error.report());
+        }
+        Ok(ack)
+    }
+
+    async fn disconnect(&mut self) {
+        self.heartbeats.disconnect(self.renewer.membership()).await;
+    }
+}
+
+struct Heartbeats {
     journal: WorkerJournal,
     tag: AgentTag,
     last_epoch: u64,
     session: Option<WorkerSession>,
     sequence: u64,
     pending: Option<Heartbeat>,
-    next_renewal: Instant,
-    renewal_error: Option<String>,
 }
 
-impl ClientState {
+impl Heartbeats {
     fn open(root: &Path) -> Result<Self> {
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_agent()?;
         Ok(Self {
-            root: root.to_owned(),
             journal,
             tag: started.tag,
             last_epoch: started.controller_epoch,
             session: None,
             sequence: 0,
             pending: None,
-            next_renewal: Instant::now(),
-            renewal_error: None,
         })
     }
 
-    async fn tick(&mut self, report: Report) -> Result<Ack> {
-        let membership = self.renewed_membership().await?;
-        let session = self.connect(&membership, &report).await?;
+    async fn tick(&mut self, membership: &Membership, report: Report) -> Result<Ack> {
+        let session = self.connect(membership, &report).await?;
         if self.pending.is_none() {
             let sequence = self
                 .sequence
@@ -193,49 +215,7 @@ impl ClientState {
 
         self.sequence = ack.sequence.get();
         self.pending = None;
-        if !ack.controllers.is_empty()
-            && let Err(error) = save_controllers(&self.root, &ack.controllers)
-        {
-            diagnostic::error!("worker controller list: {}", error.report());
-        }
         Ok(ack)
-    }
-
-    async fn renewed_membership(&mut self) -> Result<Membership> {
-        let membership = load_membership(&self.root)?;
-        let current = now()?;
-        if current >= membership.certificate.member.expires_at {
-            return Err(Error::denied(
-                "worker certificate expired; recover credentials with the operator before restarting",
-            ));
-        }
-
-        if (membership.certificate.member.expires_at - current > RENEW_BEFORE
-            && !present(&self.root.renewal_pending())?)
-            || Instant::now() < self.next_renewal
-        {
-            return Ok(membership);
-        }
-
-        match renew_locked(&self.root).await {
-            Ok(_) => {
-                self.renewal_error = None;
-                load_membership(&self.root)
-            }
-            Err(error)
-                if matches!(
-                    error.category(),
-                    Category::PermissionDenied | Category::InvalidInput
-                ) =>
-            {
-                Err(error)
-            }
-            Err(error) => {
-                self.renewal_error = Some(diagnostic(&error));
-                self.next_renewal = Instant::now() + RENEW_RETRY;
-                Ok(membership)
-            }
-        }
     }
 
     async fn connect(&mut self, membership: &Membership, report: &Report) -> Result<WorkerSession> {
@@ -283,7 +263,7 @@ impl ClientState {
         Ok(connected.session)
     }
 
-    async fn disconnect(&mut self) {
+    async fn disconnect(&mut self, membership: &Membership) {
         let Some(session) = self.session else { return };
         let Some(sequence) = self
             .pending
@@ -294,23 +274,21 @@ impl ClientState {
         else {
             return;
         };
-        if let Ok(membership) = load_membership(&self.root) {
-            let request = Disconnect {
-                protocol: versions::CLUSTER_PROTOCOL,
-                session,
-                sequence,
-            };
-            let _ = tokio::time::timeout(
-                DISCONNECT_TIMEOUT,
-                transport::request::<Ack>(
-                    &membership.cluster,
-                    Some(membership.credentials()),
-                    Route::Disconnect,
-                    &request,
-                ),
-            )
-            .await;
-        }
+        let request = Disconnect {
+            protocol: versions::CLUSTER_PROTOCOL,
+            session,
+            sequence,
+        };
+        let _ = tokio::time::timeout(
+            DISCONNECT_TIMEOUT,
+            transport::request::<Ack>(
+                &membership.cluster,
+                Some(membership.credentials()),
+                Route::Disconnect,
+                &request,
+            ),
+        )
+        .await;
     }
 }
 
@@ -332,32 +310,18 @@ fn diagnostic(error: &Error) -> String {
     reason::of(&error)
 }
 
-pub async fn serve(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> Result<()> {
-    let connectivity = Connectivity::load(&root)?;
-    serve_with_connectivity(
+pub async fn serve(host: Host, labels: Labels, connectivity: Connectivity) -> Result<()> {
+    let Host {
         root,
         mode,
-        paths,
-        Default::default(),
-        connectivity,
-        Default::default(),
-    )
-    .await
-}
-
-pub async fn serve_with_connectivity(
-    root: PathBuf,
-    mode: RuntimeMode,
-    paths: DriverPaths,
-    labels: Labels,
-    connectivity: Connectivity,
-    network_options: NetworkOptions,
-) -> Result<()> {
+        drivers,
+        network: network_options,
+    } = host;
     network_options.validate()?;
     let _lock = membership::lock_node(&root)?;
     let root = fs::canonicalize(root)?;
     recovery::check(&root)?;
-    host::atomic_json(&root.join("worker-connectivity.json"), &connectivity)?;
+    host::atomic_json(&root.worker_connectivity(), &connectivity)?;
     protection::publish(
         &root,
         network_options.protected_addresses.iter().copied(),
@@ -376,12 +340,12 @@ pub async fn serve_with_connectivity(
     }
 
     if connectivity.ingress() && !ingress::server_capable(&root)? {
-        renew_locked(&root).await?;
+        renew_locked(&root, Role::Worker).await?;
     }
 
     let mut agent = Agent::start(&root, connectivity, labels)?;
     let services =
-        match Services::start(&root, mode, paths, network_options, network, connectivity).await {
+        match Services::start(&root, mode, drivers, network_options, network, connectivity).await {
             Ok(services) => services,
             Err(error) => {
                 agent.record.state = State::Unavailable {
@@ -409,16 +373,16 @@ impl Agent {
         connectivity: Connectivity,
         labels: Labels,
     ) -> Result<Self> {
-        let membership = load_membership(root)?;
         let client = ClientState::open(root)?;
+        let membership = client.renewer.membership();
         let record = Record {
             cluster: membership.cluster.id,
             node: membership.certificate.member.node,
-            agent: client.tag,
+            agent: client.heartbeats.tag,
             host_boot_id: host::boot_id()?,
             process: host::process_identity(std::process::id())?,
             state: State::Starting,
-            certificate_sha256: membership.certificate.member.certificate_sha256,
+            certificate_sha256: membership.certificate.member.certificate_sha256.clone(),
             certificate_expires_at: membership.certificate.member.expires_at,
             renewal_error: None,
             execution_error: None,
@@ -439,14 +403,12 @@ impl Agent {
     }
 
     async fn run(&mut self, services: &Services) -> Result<()> {
-        let mut terminate = signal(SignalKind::terminate())?;
-        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut shutdown = host::Shutdown::listen()?;
         let mut previous = label(&self.record.state);
         loop {
             let report = self.report(services)?;
             let result = tokio::select! {
-                _ = terminate.recv() => break,
-                _ = interrupt.recv() => break,
+                () = shutdown.requested() => break,
                 result = self.client.tick(report) => result,
             };
             services.update(result.as_ref().ok());
@@ -456,14 +418,11 @@ impl Agent {
                 diagnostic::error!("worker {}: {previous}", self.record.node);
             }
 
-            self.record
-                .renewal_error
-                .clone_from(&self.client.renewal_error);
+            self.record.renewal_error = self.client.renewer.error().map(str::to_owned);
             self.record.execution_error = services.execution_error();
             self.save()?;
             tokio::select! {
-                _ = terminate.recv() => break,
-                _ = interrupt.recv() => break,
+                () = shutdown.requested() => break,
                 () = tokio::time::sleep(HEARTBEAT_INTERVAL) => {}
             }
         }
@@ -526,17 +485,16 @@ impl Agent {
                 reason: diagnostic(&error),
             },
         };
-        if let Ok(member) = load_membership(&self.root) {
-            self.record.certificate_sha256 = member.certificate.member.certificate_sha256;
-            self.record.certificate_expires_at = member.certificate.member.expires_at;
-        }
+        let certificate = &self.client.renewer.membership().certificate.member;
+        self.record.certificate_sha256 = certificate.certificate_sha256.clone();
+        self.record.certificate_expires_at = certificate.expires_at;
         Ok(())
     }
 }
 
 // The worker's long-running services, each following the current controller session.
 struct Services {
-    worker: Runtime,
+    worker: Enrolled,
     secrets: secret_environment::Source,
     egress: egress_authority::Authority,
     workspace_gateway: workspace::gateway::Service,
@@ -552,7 +510,7 @@ impl Services {
     async fn start(
         root: &Path,
         mode: RuntimeMode,
-        paths: DriverPaths,
+        drivers: Drivers,
         network_options: NetworkOptions,
         network: Option<Network>,
         connectivity: Connectivity,
@@ -576,10 +534,10 @@ impl Services {
                 kind: GatewayKind::WorkerRelay,
                 socket: private_services::socket(root),
             }),
-            ..WorkerConfig::new(root.to_owned(), mode, paths)
+            ..WorkerConfig::new(root.to_owned(), mode, drivers)
         })?;
 
-        let worker = Runtime::start(
+        let worker = Enrolled::start(
             worker,
             Authority {
                 secrets: Some(secrets.clone()),

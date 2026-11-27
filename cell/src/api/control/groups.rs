@@ -1,9 +1,10 @@
 use cell_model::{IdempotentRequest, RequestId, workload::Placement};
 
-use super::{Owners, Request};
 use crate::{
+    controller::{Context, Request},
     error::Result,
     job::group::{self, Inspection, SubmitRequest},
+    netns,
     workload::{self, controller, sources},
 };
 
@@ -18,7 +19,7 @@ impl Request for Create {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Inspection> {
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Inspection> {
         let group = store.create_job_group(self.request.request_id, self.request.spec)?;
         Ok(store.inspect_job_group(group.id)?)
     }
@@ -29,8 +30,8 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<group::Group>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<group::Group>> {
-        Ok(owners.store.list_job_groups()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<group::Group>> {
+        Ok(context.store.list_job_groups()?)
     }
 }
 
@@ -41,8 +42,8 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Inspection;
 
-    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
-        Ok(owners.store.inspect_job_group(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        Ok(context.store.inspect_job_group(&self.target)?)
     }
 }
 
@@ -61,14 +62,14 @@ impl Request for Submit {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<workload::Inspection> {
-        let Owners {
+    fn run(self, context: Context<'_>) -> Result<workload::Inspection> {
+        let Context {
             root,
             worker,
             store,
             secret_key,
             ..
-        } = owners;
+        } = context;
         let (target, request) = (self.target, self.request);
         // Resolve accepted identities before consulting mutable live prerequisites.
         let workload = if let Some(workload) =
@@ -82,7 +83,7 @@ impl Request for Submit {
             if launch.private_network.is_some()
                 && matches!(request.spec.template.placement, Placement::Local)
             {
-                crate::netns::preflight_private()?;
+                netns::preflight_private()?;
             }
 
             if !launch.secret_environment.is_empty() {
@@ -118,7 +119,7 @@ impl Request for Cancel {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Inspection> {
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Inspection> {
         let group = store.cancel_job_group(&self.target, self.request.request_id)?;
         Ok(store.inspect_job_group(group.id)?)
     }
@@ -137,7 +138,7 @@ impl Request for Remove {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Inspection> {
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Inspection> {
         let group = store.remove_job_group(&self.target, self.request.request_id)?;
         Ok(store.inspect_job_group(group.id)?)
     }

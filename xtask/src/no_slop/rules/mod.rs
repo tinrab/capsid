@@ -9,6 +9,7 @@ mod error_sources;
 mod error_support;
 mod fallible_constructors;
 mod grouped_imports;
+mod inline_crate_paths;
 mod lint_suppressions;
 mod literal_io_errors;
 mod log_and_return;
@@ -217,7 +218,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: "no-literal-io-errors",
         fixable: false,
-        description: "Return a typed error instead of `io::Error::other` with a written message.",
+        description: "Return a typed error instead of `io::Error::other` or `io::Error::new` with a written message.",
         check: literal_io_errors::check,
     },
     Rule {
@@ -225,6 +226,12 @@ pub const RULES: &[Rule] = &[
         fixable: false,
         description: "Name literal durations as `Duration` constants instead of writing them in function bodies.",
         check: duration_literals::check,
+    },
+    Rule {
+        id: "no-inline-crate-paths",
+        fixable: false,
+        description: "Import items instead of writing `crate::a::b` paths inside function bodies.",
+        check: inline_crate_paths::check,
     },
 ];
 

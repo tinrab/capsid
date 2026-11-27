@@ -11,12 +11,12 @@ fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transpor
 -> testing::Result {
     for (error, category, code) in [
         (
-            StoreError::QuotaExceeded("restricted budget exhausted"),
+            StoreError::quota_exceeded("restricted budget exhausted"),
             Category::QuotaExceeded,
             "quota_exceeded",
         ),
         (
-            StoreError::Busy("accounting handlers full"),
+            StoreError::busy("accounting handlers full"),
             Category::Busy,
             "authority_unavailable",
         ),

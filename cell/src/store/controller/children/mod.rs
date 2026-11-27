@@ -109,15 +109,15 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         .spec
         .children
         .as_ref()
-        .ok_or_else(|| StoreError::Denied("this sandbox declares no children budget".into()))?;
+        .ok_or_else(|| StoreError::denied("this sandbox declares no children budget"))?;
     let Source::Image(image) = &spec.template.launch.source else {
-        return Err(StoreError::Denied(
-            "children start from an image in the budget".into(),
+        return Err(StoreError::denied(
+            "children start from an image in the budget",
         ));
     };
     if !budget.images.contains(image) {
-        return Err(StoreError::Denied(
-            "the children budget does not allow this image".into(),
+        return Err(StoreError::denied(
+            "the children budget does not allow this image",
         ));
     }
 
@@ -130,14 +130,14 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         || spec.autoscale.is_some()
         || spec.template.placement != Placement::Local
     {
-        return Err(StoreError::Denied("children cannot publish ports, mount storage, join private networks, receive secrets, autoscale, or choose placement".into()));
+        return Err(StoreError::denied("children cannot publish ports, mount storage, join private networks, receive secrets, autoscale, or choose placement"));
     }
 
     if let Some(own) = &spec.template.launch.children {
         own.validate()?;
         if !own.images.iter().all(|image| budget.images.contains(image)) {
-            return Err(StoreError::Denied(
-                "a child's children budget may name only its parent's images".into(),
+            return Err(StoreError::denied(
+                "a child's children budget may name only its parent's images",
             ));
         }
     }
@@ -147,8 +147,8 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         .egress
         .permits_child(&spec.template.launch.egress)
     {
-        return Err(StoreError::Denied(
-            "a child cannot reach further than its parent".into(),
+        return Err(StoreError::denied(
+            "a child cannot reach further than its parent",
         ));
     }
 
@@ -159,11 +159,11 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
             .iter()
             .find(|own| own.name == binding.name)
             .ok_or_else(|| {
-                StoreError::Denied("a child can bind only its parent's ledgers".into())
+                StoreError::denied("a child can bind only its parent's ledgers")
             })?;
         if binding.access == Access::Append && granted.access != Access::Append {
-            return Err(StoreError::Denied(
-                "a child cannot write a ledger its parent only reads".into(),
+            return Err(StoreError::denied(
+                "a child cannot write a ledger its parent only reads",
             ));
         }
     }
@@ -194,21 +194,21 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         if receipts::get::<workloads::Request>(&tx, RequestKind::Workload, request_id)?.is_none() {
             let budget = parent.spec.children.as_ref().ok_or_else(|| {
-                StoreError::Denied("this sandbox declares no children budget".into())
+                StoreError::denied("this sandbox declares no children budget")
             })?;
             if depth(&tx, parent.id)? >= MAX_DEPTH {
-                return Err(StoreError::Denied(
-                    "this tree of children is already four levels deep".into(),
+                return Err(StoreError::denied(
+                    "this tree of children is already four levels deep",
                 ));
             }
 
             let children = current(&tx, parent.id)?;
             if children.iter().any(|child| child.name == name) {
-                return Err(StoreError::Conflict(format!("child {name} already exists")));
+                return Err(StoreError::conflict(format!("child {name} already exists")));
             }
 
             if children.len() >= usize::from(budget.max) {
-                return Err(StoreError::QuotaExceeded(
+                return Err(StoreError::quota_exceeded(
                     "the children budget allows no more children",
                 ));
             }
@@ -221,7 +221,7 @@ impl ControllerStore {
                 total.memory_mib = total.memory_mib.saturating_add(charged.memory_mib);
             }
             if total.vcpus > u32::from(budget.vcpus) || total.memory_mib > budget.memory_mib {
-                return Err(StoreError::QuotaExceeded(
+                return Err(StoreError::quota_exceeded(
                     "the children budget has no CPU or memory left for this child",
                 ));
             }

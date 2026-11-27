@@ -1,17 +1,32 @@
 use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, time::UnixMillis};
 
-use super::{Owners, Request};
 use crate::{
-    api::egress::local_owner,
+    controller::{Context, Request},
     egress::{
         access::{Entry, PutRequest, RemoveRequest},
-        grants::{self, Grant, Inspection, OperationFilter, OperationPage, Response},
+        grants::{
+            self, CredentialRequest, Grant, Handle, Inspection, OperationFilter, OperationPage,
+            Response,
+        },
     },
     error::{Error, Result},
+    secrets,
+    store::ControllerStore,
+    versions,
+    worker::Worker,
 };
 
-fn now_ms() -> Result<i64> {
-    Ok(i64::try_from(UnixMillis::now().as_ms())?)
+fn local_owner(worker: &Worker, store: &ControllerStore, handle: &Handle) -> Result<()> {
+    let node = worker.inspect_node()?.id;
+    let grant = store.find_egress_grant(handle.grant)?;
+    if handle.scope != grant.scope || grant.scope.node != node || grant.scope.cluster.is_some() {
+        return Err(Error::denied("local gateway owner denied"));
+    }
+    Ok(())
+}
+
+fn milliseconds(wall: UnixMillis) -> Result<i64> {
+    Ok(i64::try_from(wall.as_ms())?)
 }
 
 pub(crate) struct Put {
@@ -25,9 +40,9 @@ impl Request for Put {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Entry> {
+    fn run(self, context: Context<'_>) -> Result<Entry> {
         let request = self.request;
-        Ok(owners.store.put_egress(
+        Ok(context.store.put_egress(
             request.request_id,
             &request.name,
             request.expected,
@@ -47,8 +62,8 @@ impl Request for Remove {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Entry> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<Entry> {
+        Ok(context
             .store
             .remove_egress(self.request.request_id, self.request.reference)?)
     }
@@ -61,8 +76,8 @@ pub(crate) struct List {
 impl Request for List {
     type Reply = Vec<Entry>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Entry>> {
-        Ok(owners.store.list_egress_entries(self.after.as_deref())?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Entry>> {
+        Ok(context.store.list_egress_entries(self.after.as_deref())?)
     }
 }
 
@@ -73,8 +88,8 @@ pub(crate) struct Named {
 impl Request for Named {
     type Reply = Entry;
 
-    fn run(self, owners: Owners<'_>) -> Result<Entry> {
-        owners
+    fn run(self, context: Context<'_>) -> Result<Entry> {
+        context
             .store
             .get_named_egress(&self.name)?
             .ok_or_else(|| Error::not_found("network configuration not found"))
@@ -88,8 +103,8 @@ pub(crate) struct Revision {
 impl Request for Revision {
     type Reply = Entry;
 
-    fn run(self, owners: Owners<'_>) -> Result<Entry> {
-        Ok(owners.store.find_egress_revision(self.reference)?)
+    fn run(self, context: Context<'_>) -> Result<Entry> {
+        Ok(context.store.find_egress_revision(self.reference)?)
     }
 }
 
@@ -100,8 +115,8 @@ pub(crate) struct GetGrant {
 impl Request for GetGrant {
     type Reply = Grant;
 
-    fn run(self, owners: Owners<'_>) -> Result<Grant> {
-        Ok(owners.store.find_egress_grant(self.id)?)
+    fn run(self, context: Context<'_>) -> Result<Grant> {
+        Ok(context.store.find_egress_grant(self.id)?)
     }
 }
 
@@ -112,8 +127,10 @@ pub(crate) struct InspectGrant {
 impl Request for InspectGrant {
     type Reply = Inspection;
 
-    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
-        Ok(owners.store.inspect_egress_grant(self.id, now_ms()?)?)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        Ok(context
+            .store
+            .inspect_egress_grant(self.id, milliseconds(context.wall)?)?)
     }
 }
 
@@ -124,7 +141,7 @@ pub(crate) struct Status {
 impl Request for Status {
     type Reply = Inspection;
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Inspection> {
+    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<Inspection> {
         cell_model::SELECTOR.validate(&self.target)?;
         let instance = store.find_instance(&self.target)?;
         let grant = store
@@ -137,7 +154,7 @@ impl Request for Status {
                 "network grant does not match the current execution",
             ));
         }
-        Ok(store.inspect_egress_grant(grant.id, now_ms()?)?)
+        Ok(store.inspect_egress_grant(grant.id, milliseconds(wall)?)?)
     }
 }
 
@@ -152,8 +169,8 @@ pub(crate) struct Operations {
 impl Request for Operations {
     type Reply = OperationPage;
 
-    fn run(self, owners: Owners<'_>) -> Result<OperationPage> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<OperationPage> {
+        Ok(context
             .store
             .egress_operations(self.id, self.filter, self.after)?)
     }
@@ -166,9 +183,9 @@ pub(crate) struct Local {
 impl Request for Local {
     type Reply = Response;
 
-    fn run(self, Owners { worker, store, .. }: Owners<'_>) -> Result<Response> {
+    fn run(self, Context { worker, store, wall, .. }: Context<'_>) -> Result<Response> {
         local_owner(worker, store, &self.request.handle)?;
-        Ok(store.egress_request(&self.request.handle, self.request.action, now_ms()?)?)
+        Ok(store.egress_request(&self.request.handle, self.request.action, milliseconds(wall)?)?)
     }
 }
 
@@ -185,9 +202,37 @@ impl Request for Revoke {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Grant> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<Grant> {
+        Ok(context
             .store
-            .revoke_egress_grant(self.request.request_id, self.id, now_ms()?)?)
+            .revoke_egress_grant(self.request.request_id, self.id, milliseconds(context.wall)?)?)
+    }
+}
+
+pub(crate) struct Credential {
+    pub(crate) request: CredentialRequest,
+}
+
+impl Request for Credential {
+    type Reply = secrets::Value;
+
+    fn run(
+        self,
+        Context {
+            worker,
+            store,
+            secret_key,
+            wall,
+            ..
+        }: Context<'_>,
+    ) -> Result<secrets::Value> {
+        let request = self.request;
+        if request.version != versions::CLUSTER_PROTOCOL {
+            return Err(Error::invalid("unsupported broker credential contract"));
+        }
+
+        local_owner(worker, store, &request.handle)?;
+        let key = secret_key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
+        Ok(store.egress_credential(&request.handle, request.operation, key, milliseconds(wall)?)?)
     }
 }

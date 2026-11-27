@@ -7,12 +7,17 @@ use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId, time::UnixMillis,
     workload::Spec,
 };
+use children::{Child, ChildCommand, ChildLogs};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::{
-    egress::gateway::proxy_address,
+    attachment::Broker,
+    egress::{
+        access::Destination,
+        gateway::proxy_address,
+        grants::{Allowance, Usage},
+    },
     error::{Error, Result},
     ledger::{Commits, LedgerOperation, LedgerReply},
     logs::LogStream,
@@ -57,14 +62,40 @@ impl GuestOperation {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum GuestReply {
     Ledger(LedgerReply),
 
-    Value(Value),
+    Brokers(Vec<Broker>),
+
+    Children(Vec<Child>),
+
+    Child(Box<Child>),
+
+    Logs(ChildLogs),
+
+    Command(ChildCommand),
 
     Attach(Box<children::Attachment>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Broker {
+    pub name: String,
+
+    pub url: String,
+
+    pub upstream: Destination,
+
+    pub methods: Vec<String>,
+
+    pub paths: Vec<String>,
+
+    pub usage: Usage,
+
+    pub remaining: Allowance,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,7 +172,7 @@ pub(crate) fn execute(
             store.ledger_guest(&instance, *ledger, operation, now)?,
         )),
         GuestOperation::Child(operation) => children::execute(root, store, &instance, operation),
-        GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Value),
+        GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Brokers),
     }
 }
 
@@ -177,19 +208,21 @@ where
 
 pub(crate) async fn attach(
     reply: GuestReply,
-    broker: &Arc<crate::cluster::attachments::Broker>,
+    broker: &Arc<Broker>,
 ) -> Result<GuestReply> {
     match reply {
-        GuestReply::Attach(attachment) => children::attach(*attachment, broker)
-            .await
-            .map(GuestReply::Value),
+        GuestReply::Attach(attachment) => children::attach(*attachment, broker).await,
         reply => Ok(reply),
     }
 }
 
-fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Result<Value, Error> {
+fn brokers(
+    store: &ControllerStore,
+    instance: &Instance,
+    now: UnixMillis,
+) -> Result<Vec<Broker>, Error> {
     if instance.spec.egress.policy().is_none() {
-        return Ok(json!([]));
+        return Ok(Vec::new());
     }
 
     let grant = store
@@ -199,20 +232,18 @@ fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Res
     let inspection = store.inspect_egress_grant(grant.id, now)?;
     Ok(inspection
         .brokers
-        .iter()
-        .map(|(name, broker)| {
-            json!({
-                "name": name,
-                "url": format!(
-                    "http://{}/broker/{name}",
-                    proxy_address(instance.spec.runtime)
-                ),
-                "upstream": broker.route.upstream,
-                "methods": broker.route.methods,
-                "paths": broker.route.paths,
-                "usage": broker.usage,
-                "remaining": broker.remaining,
-            })
+        .into_iter()
+        .map(|(name, broker)| Broker {
+            url: format!(
+                "http://{}/broker/{name}",
+                proxy_address(instance.spec.runtime)
+            ),
+            name,
+            upstream: broker.route.upstream,
+            methods: broker.route.methods,
+            paths: broker.route.paths,
+            usage: broker.usage,
+            remaining: broker.remaining,
         })
         .collect())
 }

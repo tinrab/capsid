@@ -1,12 +1,13 @@
 use std::{num::NonZeroU64, path::Path};
 
-use cell_model::{AttemptId, EgressPolicy, InstanceId, NodeId, ProcessIdentity, time::BootId, time::UnixMillis};
+use cell_model::{
+    AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, ProcessIdentity,
+    cluster::WorkerSession, time::BootId,
+};
 use serde::{Deserialize, Serialize};
-use cell_model::cluster::WorkerSession;
 
-use super::registry::Registry;
+use super::dispatch::{Reply, Worker};
 use crate::{
-    cluster::PeerDigest,
     egress::grants::{self, Handle, Scope},
     error::{Error, Result},
     node::Capability,
@@ -28,21 +29,12 @@ pub(crate) fn require(root: &Path, node: NodeId, policy: EgressPolicy) -> Result
         return Ok(());
     }
 
-    let (_, nodes) = super::worker_inventory(root)?
-        .ok_or_else(|| Error::denied("enrolled network authority denied"))?;
-    if !nodes.iter().any(|entry| {
-        entry.id == node
-            && entry.availability == super::Availability::Online
-            && entry
-                .report
-                .as_ref()
-                .is_some_and(|report| report.has(Capability::RestrictedEgress))
-    }) {
-        return Err(Error::denied(
-            "selected worker does not support restricted network authority",
-        ));
-    }
-    Ok(())
+    super::require_online_worker(root, node, &[Capability::RestrictedEgress])
+        .map(drop)
+        .map_err(|error| {
+            Error::denied("selected worker does not support restricted network authority")
+                .with_source(error)
+        })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -89,119 +81,160 @@ pub(crate) enum Channel {
     Credential,
 }
 
+// Every refusal reads the same, so a worker learns nothing about other scopes.
+fn denied() -> Error {
+    Error::denied("enrolled network authority denied")
+}
+
+struct Owner<'a> {
+    store: &'a mut ControllerStore,
+    cluster: ClusterId,
+    node: NodeId,
+    now: i64,
+}
+
 pub(crate) fn execute(
-    store: &mut ControllerStore,
-    registry: &mut Registry<'_>,
-    peer: &PeerDigest,
-    epoch: NonZeroU64,
+    worker: Worker<'_>,
     request: AuthorityRequest,
     channel: Channel,
     key: Option<&HostKey>,
-) -> Result<Vec<u8>> {
-    let credential = matches!(&request.action, Action::Credential { .. });
+) -> Result<Reply> {
+    let credential_action = matches!(&request.action, Action::Credential { .. });
     if request.version != versions::CLUSTER_PROTOCOL
-        || credential != (channel == Channel::Credential)
+        || credential_action != (channel == Channel::Credential)
     {
-        return Err(Error::denied("enrolled network authority denied"));
+        return Err(denied());
     }
 
+    let Worker {
+        registry,
+        store,
+        peer,
+        epoch,
+        now,
+        ..
+    } = worker;
     let cluster = registry.identity.info.id;
     let session = request.session;
     registry.with_execution(peer, session, epoch, |report| {
         if !report.has(Capability::RestrictedEgress) {
-            return Err(Error::denied("enrolled network authority denied"));
+            return Err(denied());
         }
 
-        let owner = |scope: &Scope| {
-            if scope.cluster != Some(cluster) || scope.node != session.node {
-                Err(Error::denied("enrolled network authority denied"))
-            } else {
-                Ok(())
-            }
+        let mut owner = Owner {
+            store,
+            cluster,
+            node: session.node,
+            now: i64::try_from(now.as_ms())?,
         };
-        let now = i64::try_from(UnixMillis::now().as_ms())?;
         match request.action {
             Action::Launch {
                 instance,
                 attempt,
                 command,
-            } => {
-                store.accepted_execution_instance(session.node, instance, attempt, command)?;
-                let grant = store.ensure_egress_grant(
-                    Scope {
-                        cluster: Some(cluster),
-                        node: session.node,
-                        instance,
-                        attempt,
-                    },
-                    now,
-                )?;
-                Ok(serde_json::to_vec(&Handle {
-                    grant: grant.id,
-                    scope: grant.scope,
-                })?)
-            }
-            Action::Account { request } => {
-                owner(&request.handle.scope)?;
-                Ok(serde_json::to_vec(&store.egress_request(
-                    &request.handle,
-                    request.action,
-                    now,
-                )?)?)
-            }
-            Action::Credential { request } => {
-                owner(&request.handle.scope)?;
-                if request.version != versions::CLUSTER_PROTOCOL {
-                    return Err(Error::denied("enrolled network authority denied"));
-                }
-
-                let key =
-                    key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
-                let value =
-                    store.egress_credential(&request.handle, request.operation, key, now)?;
-                // This endpoint returns only bounded raw bytes, never JSON values.
-                Ok(value.expose().to_vec())
-            }
-            Action::Terminated {
-                owner: scope,
-                proof,
-            } => {
-                owner(&scope)?;
-                if proof.instance != scope.instance
-                    || proof.attempt != scope.attempt
-                    || proof.cleanup != CleanupState::TerminationConfirmed
-                {
-                    return Err(Error::denied("enrolled network authority denied"));
-                }
-
-                if let Some(grant) = store.get_attempt_egress_grant(scope.attempt)? {
-                    // Historical cleanup follows the accepted grant owner even
-                    // when a newer attempt has moved to another worker.
-                    if grant.scope != scope {
-                        return Err(Error::denied("enrolled network authority denied"));
-                    }
-                } else {
-                    let instance = store.find_instance(scope.instance)?;
-                    if instance.attempt != scope.attempt {
-                        if store
-                            .list_execution_attempts(instance.id)?
-                            .iter()
-                            .any(|attempt| attempt.id == scope.attempt)
-                        {
-                            return Ok(b"null".to_vec());
-                        }
-                        return Err(Error::denied("enrolled network authority denied"));
-                    }
-                    if instance.worker != Some(session.node) {
-                        return Err(Error::denied("enrolled network authority denied"));
-                    }
-                }
-
-                store.confirm_egress_termination(&scope, now)?;
-                Ok(b"null".to_vec())
-            }
+            } => owner.launch(instance, attempt, command),
+            Action::Account { request } => owner.account(request),
+            Action::Credential { request } => owner.credential(request, key),
+            Action::Terminated { owner: scope, proof } => owner.terminated(scope, proof),
         }
     })
+}
+
+impl Owner<'_> {
+    fn owns(&self, scope: &Scope) -> Result<()> {
+        if scope.cluster != Some(self.cluster) || scope.node != self.node {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    fn launch(
+        &mut self,
+        instance: InstanceId,
+        attempt: AttemptId,
+        command: NonZeroU64,
+    ) -> Result<Reply> {
+        self.store
+            .accepted_execution_instance(self.node, instance, attempt, command)?;
+        let grant = self.store.ensure_egress_grant(
+            Scope {
+                cluster: Some(self.cluster),
+                node: self.node,
+                instance,
+                attempt,
+            },
+            self.now,
+        )?;
+        Ok(Reply::Grant(Handle {
+            grant: grant.id,
+            scope: grant.scope,
+        }))
+    }
+
+    fn account(&mut self, request: grants::Request) -> Result<Reply> {
+        self.owns(&request.handle.scope)?;
+        Ok(Reply::Account(self.store.egress_request(
+            &request.handle,
+            request.action,
+            self.now,
+        )?))
+    }
+
+    fn credential(
+        &mut self,
+        request: grants::CredentialRequest,
+        key: Option<&HostKey>,
+    ) -> Result<Reply> {
+        self.owns(&request.handle.scope)?;
+        if request.version != versions::CLUSTER_PROTOCOL {
+            return Err(denied());
+        }
+
+        let key = key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
+        let value = self
+            .store
+            .egress_credential(&request.handle, request.operation, key, self.now)?;
+        // This endpoint returns only bounded raw bytes, never JSON values.
+        Ok(Reply::Bytes(value.expose().to_vec()))
+    }
+
+    fn terminated(&mut self, scope: Scope, proof: Termination) -> Result<Reply> {
+        self.owns(&scope)?;
+        if proof.instance != scope.instance
+            || proof.attempt != scope.attempt
+            || proof.cleanup != CleanupState::TerminationConfirmed
+        {
+            return Err(denied());
+        }
+
+        if let Some(grant) = self.store.get_attempt_egress_grant(scope.attempt)? {
+            // Historical cleanup follows the accepted grant owner even
+            // when a newer attempt has moved to another worker.
+            if grant.scope != scope {
+                return Err(denied());
+            }
+        } else {
+            let instance = self.store.find_instance(scope.instance)?;
+            if instance.attempt != scope.attempt {
+                if self
+                    .store
+                    .list_execution_attempts(instance.id)?
+                    .iter()
+                    .any(|attempt| attempt.id == scope.attempt)
+                {
+                    return Ok(Reply::Empty);
+                }
+                return Err(denied());
+            }
+
+            if instance.worker != Some(self.node) {
+                return Err(denied());
+            }
+        }
+
+        self.store.confirm_egress_termination(&scope, self.now)?;
+        Ok(Reply::Empty)
+    }
 }
 
 #[cfg(test)]

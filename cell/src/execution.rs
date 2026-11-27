@@ -4,7 +4,12 @@ use cell_model::{Attempt, AttemptId, Instance, cluster::WorkerSession};
 use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
-use crate::{error::Result, logs::RetainedLog, management::remote::Intent, worker::WorkerRecord};
+use crate::{
+    error::Result,
+    logs::RetainedLog,
+    management::remote::{self, Intent},
+    worker::WorkerRecord,
+};
 
 pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
 
@@ -65,7 +70,7 @@ pub struct Completion {
 #[serde(deny_unknown_fields)]
 pub struct Observation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub management: Vec<crate::management::remote::Observation>,
+    pub management: Vec<remote::Observation>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collected: Vec<WorkerRecord>,

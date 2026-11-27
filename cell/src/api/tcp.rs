@@ -22,7 +22,7 @@ pub(crate) async fn attach(
     State(state): State<ApiState>,
     Path((target, port)): Path<(String, NonZeroU16)>,
     mut request: Request,
-) -> Result<Response, Error> {
+) -> Result<Response> {
     if !hop::requests_upgrade(request.headers(), TCP_PROTOCOL) {
         return Err(Error::invalid(
             "TCP attachment requires a cell-tcp-v1 HTTP upgrade",

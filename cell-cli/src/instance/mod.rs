@@ -10,7 +10,7 @@ use std::{io::Write, process::ExitCode, time::Duration};
 use cell::{
     client::Client,
     error::{Error, Result},
-    runs::{RunIntent, RunResponse, RunState},
+    runs::{RunIntent, RunResponse, self},
 };
 use cell_model::{
     Attempt, AttemptId, Category, Instance, Isolation, ObservedState, Operation, OperationKind,
@@ -135,7 +135,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
 async fn cancel(client: &Client, request: RequestId, json: bool) -> Result<()> {
     let path = route::run_cancel(request);
     let intent: RunIntent = client.post(&path, &()).await?;
-    if intent.state != RunState::Cancelled {
+    if intent.state != runs::State::Cancelled {
         return Err(Error::conflict("run request was not cancelled"));
     }
 

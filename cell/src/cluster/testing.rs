@@ -33,7 +33,7 @@ pub(crate) fn enrollment(grant: &Grant, node: NodeId, role: Role) -> Result<Enro
     })
 }
 
-pub(crate) fn enroll(registry: &mut Registry<'_>, role: Role, current: i64) -> Result<Certificate> {
+pub(crate) fn enroll(registry: &mut Registry, role: Role, current: i64) -> Result<Certificate> {
     let grant = registry.token(role, 900, current)?;
     registry.enroll(&enrollment(&grant, NodeId::new(), role)?, current)
 }

@@ -2,12 +2,11 @@ use std::{
     io::{self, Read},
     os::unix::process::CommandExt,
     path::Path,
-    process::Command,
 };
 
 use cell_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity};
 
-use super::{Disk, GroupPhase, GroupRecord, Owner, read_group};
+use super::{Disk, Ext4, GroupPhase, GroupRecord, Owner, read_group};
 use crate::{
     error::{Error, Result},
     host::{self, IgnoreNotFound},
@@ -98,7 +97,7 @@ fn authorize_formatter(
     Ok(())
 }
 
-pub fn run(
+pub(crate) fn run(
     root: &Path,
     instance: InstanceId,
     attempt: AttemptId,
@@ -125,14 +124,5 @@ pub fn run(
         .join("instances")
         .join(instance.to_string())
         .join(format!("private-{staging}.ext4.tmp"));
-    Err(Command::new("mkfs.ext4")
-        .args([
-            "-q",
-            "-F",
-            "-E",
-            "root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0,nodiscard",
-        ])
-        .arg(path)
-        .exec()
-        .into())
+    Err(Ext4::root().mkfs(&path).exec().into())
 }

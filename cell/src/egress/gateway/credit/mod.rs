@@ -9,7 +9,6 @@ use std::{
 use cell_model::{EgressGrantId, RequestId};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    sync::watch,
     time::Instant,
 };
 
@@ -17,13 +16,14 @@ use super::{Authority, Authorized};
 use crate::{
     egress::grants::{Action, OperationState, Reply, Reservation},
     error::{Error, Result},
+    net::Activity,
 };
 
 const CREDIT_CHUNK: u64 = 4096;
 
 type Pending = Pin<Box<dyn Future<Output = Result<Authorized>> + Send>>;
 
-pub struct Metered<S, A> {
+pub(crate) struct Metered<S, A> {
     inner: S,
     authority: Arc<A>,
     operation: RequestId,
@@ -33,16 +33,16 @@ pub struct Metered<S, A> {
     reserved: u64,
     used: u64,
     pending: Option<Pending>,
-    activity: watch::Sender<Instant>,
+    activity: Activity,
 }
 
 impl<S, A: Authority> Metered<S, A> {
-    pub fn create(
+    pub(crate) fn create(
         inner: S,
         authority: Arc<A>,
         reservation: &Reservation,
         deadline: Instant,
-        activity: watch::Sender<Instant>,
+        activity: Activity,
     ) -> Result<Self> {
         if reservation.state != OperationState::Dispatched || reservation.bytes != 0 {
             return Err(Error::denied(
@@ -139,7 +139,7 @@ impl<S: AsyncRead + Unpin, A: Authority> AsyncRead for Metered<S, A> {
         buffer.advance(length);
         this.used += u64::try_from(length).map_err(io::Error::other)?;
         if length != 0 {
-            this.activity.send_replace(Instant::now());
+            this.activity.touch();
         }
         Poll::Ready(Ok(()))
     }
@@ -161,7 +161,7 @@ impl<S: AsyncWrite + Unpin, A: Authority> AsyncWrite for Metered<S, A> {
             ready!(Pin::new(&mut this.inner).poll_write(cx, &bytes[..credit.min(bytes.len())]))?;
         this.used += u64::try_from(length).map_err(io::Error::other)?;
         if length != 0 {
-            this.activity.send_replace(Instant::now());
+            this.activity.touch();
         }
         Poll::Ready(Ok(length))
     }

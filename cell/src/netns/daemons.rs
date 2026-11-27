@@ -96,7 +96,7 @@ impl Daemon {
         kind: Kind,
     ) -> Result<Self> {
         let mut child = Invocation::new(root, kind.task(attempt))
-            .command(std::env::current_exe()?)
+            .reexec()
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

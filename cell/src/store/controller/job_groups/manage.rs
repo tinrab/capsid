@@ -12,9 +12,9 @@ use super::{
 use crate::{
     job::group::{Group, Inspection, Member, Progress, State},
     restart::Origin,
-    runs::RunState,
+    runs,
     store::{
-        Selector,
+        Target,
         controller::{find_intent, jobs, request_in_transaction, save_intent},
         receipts::{self, RequestKind},
     },
@@ -65,11 +65,11 @@ fn inspect_member(
         connection,
         workload
             .job
-            .ok_or_else(|| StoreError::Conflict("group member is not a finite job".into()))?,
+            .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?,
     )?;
     let replica = workload
         .job_replica()
-        .ok_or_else(|| StoreError::Conflict("group member lost its allocation".into()))?;
+        .ok_or_else(|| StoreError::conflict("group member lost its allocation"))?;
     let instance = workloads::created(connection, replica.run_request)?;
     let blocked = blocked_reason(group, &member, &run, replica);
     Ok(Member {
@@ -132,8 +132,10 @@ fn progress(group: &Group, members: &[Member], occupied: usize) -> Progress {
 }
 
 impl ControllerStore {
-    pub fn inspect_job_group(&self, target: impl Selector) -> Result<Inspection, StoreError> {
-        let target = &*target.selector();
+    pub(crate) fn inspect_job_group(
+        &self,
+        target: impl Into<Target<JobGroupId>>,
+    ) -> Result<Inspection, StoreError> {
         let tx = self.connection.snapshot()?;
         let group = find(&tx, target)?;
         let values = members(&tx, Some(group.id))?
@@ -160,24 +162,22 @@ impl ControllerStore {
         })
     }
 
-    pub fn cancel_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
+    pub(crate) fn cancel_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(old) = receipts::get::<Request>(&tx, RequestKind::JobGroup, id)? {
-            return match old {
-                Request::Cancel {
-                    target: accepted,
-                    group,
-                } if matches_target(target, &accepted, group) => find_by_id(&tx, group),
-                _ => Err(StoreError::Conflict(
-                    "group request ID already used with different input".into(),
-                )),
-            };
+        if let Some(group) = receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
+            Request::Cancel {
+                target: accepted,
+                group,
+            } if matches_target(target, &accepted, group) => Some(group),
+            _ => None,
+        })? {
+            return find_by_id(&tx, group);
         }
 
         let mut group = find(&tx, target)?;
         if matches!(group.state, State::Removing | State::Removed) {
-            return Err(StoreError::Conflict(
-                "group removal is already in progress".into(),
+            return Err(StoreError::conflict(
+                "group removal is already in progress",
             ));
         }
 
@@ -191,7 +191,7 @@ impl ControllerStore {
             let mut run = jobs::find(
                 &tx,
                 workload.job.ok_or_else(|| {
-                    StoreError::Conflict("group member is not a finite job".into())
+                    StoreError::conflict("group member is not a finite job")
                 })?,
             )?;
             if matches!(run.state, JobState::Finished { .. }) || workload.state != Lifecycle::Active
@@ -201,7 +201,7 @@ impl ControllerStore {
 
             let replica = workload
                 .job_replica()
-                .ok_or_else(|| StoreError::Conflict("group member lost its allocation".into()))?;
+                .ok_or_else(|| StoreError::conflict("group member lost its allocation"))?;
             if let Some(instance) = workloads::created(&tx, replica.run_request)? {
                 run.state = JobState::Stopping {
                     attempt: instance.attempt,
@@ -217,9 +217,9 @@ impl ControllerStore {
                 )?;
             } else {
                 if let Some(mut intent) = find_intent(&tx, replica.run_request)?
-                    && matches!(intent.state, RunState::Pending { .. })
+                    && matches!(intent.state, runs::State::Pending { .. })
                 {
-                    intent.state = RunState::Cancelled;
+                    intent.state = runs::State::Cancelled;
                     save_intent(&tx, &intent)?;
                 }
 
@@ -250,18 +250,16 @@ impl ControllerStore {
         Ok(group)
     }
 
-    pub fn remove_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
+    pub(crate) fn remove_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(old) = receipts::get::<Request>(&tx, RequestKind::JobGroup, id)? {
-            return match old {
-                Request::Remove {
-                    target: accepted,
-                    group,
-                } if matches_target(target, &accepted, group) => find_by_id(&tx, group),
-                _ => Err(StoreError::Conflict(
-                    "group request ID already used with different input".into(),
-                )),
-            };
+        if let Some(group) = receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
+            Request::Remove {
+                target: accepted,
+                group,
+            } if matches_target(target, &accepted, group) => Some(group),
+            _ => None,
+        })? {
+            return find_by_id(&tx, group);
         }
 
         let mut group = find(&tx, target)?;
@@ -270,7 +268,7 @@ impl ControllerStore {
             let run = jobs::find(
                 &tx,
                 workload.job.ok_or_else(|| {
-                    StoreError::Conflict("group member is not a finite job".into())
+                    StoreError::conflict("group member is not a finite job")
                 })?,
             )?;
             if member.slot.is_some()
@@ -280,7 +278,7 @@ impl ControllerStore {
                         JobState::Finished { .. } | JobState::Unknown { .. }
                     )
             {
-                return Err(StoreError::Conflict("group still owns queued, active, or uncertain execution; cancel and wait for termination before removal".into()));
+                return Err(StoreError::conflict("group still owns queued, active, or uncertain execution; cancel and wait for termination before removal"));
             }
         }
 

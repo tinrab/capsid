@@ -10,7 +10,7 @@ use super::{rollout::insert_launch, scaling::desired, *};
 use crate::{
     host::StateLayout,
     ledger::{Limits, Query, Writer},
-    runs::{RunSource, RunStage, RunState},
+    runs::{RunSource, RunStage, self},
     store::{NewInstance, controller::ledgers::record_event},
     testing::{Result, valid_name},
     workload::AcquisitionState,
@@ -22,7 +22,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let local = store.create_volume(
         RequestId::new(),
-        cell_model::volume::VolumeSpec {
+        cell_model::volume::Spec {
             runtime: Default::default(),
             filesystem: cell_model::volume::Filesystem::Ext4,
             name: valid_name("local"),
@@ -31,7 +31,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
             gid: 0,
         },
     )?;
-    store.observe_volume(local.id, cell_model::volume::VolumeState::Ready)?;
+    store.observe_volume(local.id, cell_model::volume::State::Ready)?;
     let mut definition = spec()?;
     definition.template.placement = Placement::Cluster {
         labels: Default::default(),
@@ -48,13 +48,13 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
     assert!(store.list_workloads()?.is_empty());
     let remote = store.create_volume_on(
         RequestId::new(),
-        cell_model::volume::VolumeSpec {
+        cell_model::volume::Spec {
             name: valid_name("remote"),
             ..local.spec
         },
         Some(NodeId::new()),
     )?;
-    store.observe_volume(remote.id, cell_model::volume::VolumeState::Ready)?;
+    store.observe_volume(remote.id, cell_model::volume::State::Ready)?;
     definition.template.launch.mounts[0].volume = remote.id.to_string();
     definition.template.placement = Placement::Local;
     assert!(matches!(
@@ -126,7 +126,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
                 .get_run_intent(replica.run_request)?
                 .ok_or("missing intent")?
                 .state,
-            RunState::Cancelled
+            runs::State::Cancelled
         ));
         store.observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
     }
@@ -167,7 +167,7 @@ fn launch(store: &ControllerStore, revision: RevisionId) -> Result<RequestId, St
     )?;
     request
         .parse()
-        .map_err(|error| StoreError::Conflict(format!("invalid launch: {error}")))
+        .map_err(|error| StoreError::conflict(format!("invalid launch: {error}")))
 }
 
 fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
@@ -477,7 +477,7 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
             .get_run_intent(selection.run_request)?
             .ok_or("intent missing")?
             .state,
-        RunState::Cancelled
+        runs::State::Cancelled
     );
     assert!(store.list_pending_runs()?.is_empty());
     assert_eq!(store.find_instance(old.id)?.desired, DesiredState::Stopped);
@@ -504,12 +504,12 @@ fn test_publisher_ownership_and_memory_survive_deleting_until_removed() -> Resul
     assert_eq!(publisher(&store.connection, RequestId::new())?, None);
     assert_eq!(
         store.publication_memory_mib()?,
-        crate::publication::RESERVATION_MIB
+        crate::worker::admission::PUBLISHER_MEMORY_MIB
     );
     let deleting = store.remove_workload("web", RequestId::new())?;
     assert_eq!(
         store.publication_memory_mib()?,
-        crate::publication::RESERVATION_MIB
+        crate::worker::admission::PUBLISHER_MEMORY_MIB
     );
     store.observe_replica(
         workload.id,
@@ -650,7 +650,7 @@ fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconcilia
     let intent = store
         .get_run_intent(launch(&store, revision.id)?)?
         .ok_or("pending child disappeared")?;
-    assert_eq!(intent.state, RunState::Cancelled);
+    assert_eq!(intent.state, runs::State::Cancelled);
     assert!(store.list_pending_runs()?.is_empty());
     Ok(())
 }

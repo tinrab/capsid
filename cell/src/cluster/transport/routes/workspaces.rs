@@ -7,15 +7,16 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 
-use super::{owner, parse, require_peer};
+use super::{owner, parse};
 use crate::{
     cluster::{
         PeerDigest,
-        dispatch::{self, Call, Caller},
+        dispatch::{Call, Caller, Reply, WorkerRequest, WorkspaceDataCheck},
         transport::{Context, HttpError},
         workspaces,
     },
-    error::Result,
+    error::{Error, Result},
+    net,
     workspace::data,
 };
 
@@ -27,11 +28,10 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) async fn open(
     mut request: Request<Incoming>,
-    peer: Option<PeerDigest>,
+    peer: PeerDigest,
     context: Context,
 ) -> Result<Response<Full<Bytes>>> {
     data::require_upgrade(request.headers())?;
-    let peer = require_peer(peer)?;
     let upgrade = hyper::upgrade::on(&mut request);
     let bytes = Limited::new(request.into_body(), MAX_REQUEST_BYTES)
         .collect()
@@ -45,15 +45,18 @@ pub(crate) async fn open(
         peer: peer.clone(),
         epoch: context.epoch,
     };
-    let plan = owner(
+    let plan = match owner(
         &context,
-        dispatch::ControlRequest::Worker {
+        WorkerRequest {
             caller,
             call: Call::WorkspaceData(input),
         },
     )
-    .await?;
-    let plan: data::Plan = serde_json::from_slice(&plan)?;
+    .await?
+    {
+        Reply::Plan(plan) => plan,
+        _ => return Err(Error::internal("workspace data call returned another reply")),
+    };
     let mut backend = data::backend(plan, Arc::clone(&context.attachments)).await?;
     let broker = Arc::clone(&context.attachments);
     let tasks = broker.tasks.clone();
@@ -65,7 +68,7 @@ pub(crate) async fn open(
         let mut wire = TokioIo::new(upgraded);
         let monitor = async {
             loop {
-                let check = dispatch::ControlRequest::WorkspaceDataCheck {
+                let check = WorkspaceDataCheck {
                     peer: peer.clone(),
                     source,
                     node,
@@ -82,7 +85,7 @@ pub(crate) async fn open(
         tokio::select! {
             () = broker.stopped() => {},
             () = monitor => {},
-            _ = data::relay(&mut wire, &mut backend) => {},
+            _ = net::relay_until_eof(&mut wire, &mut backend) => {},
         }
     });
     Ok(Response::builder()

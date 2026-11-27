@@ -13,7 +13,7 @@ use super::{
     receipts::{self, RequestKind},
     records, workloads,
 };
-use crate::{placement::Candidate, restart::Origin};
+use crate::{host, job, placement::Candidate, restart::Origin};
 
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run, StoreError> {
     records::find(
@@ -25,30 +25,19 @@ pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run, StoreEr
     )
 }
 
-fn state(run: &Run) -> &'static str {
-    match run.state {
-        State::Pending => "pending",
-        State::Preparing { .. } => "preparing",
-        State::Watching { .. } => "watching",
-        State::Unknown { .. } => "unknown",
-        State::Stopping { .. } => "stopping",
-        State::Retrying { .. } => "retrying",
-        State::Finished { .. } => "finished",
-    }
-}
-
 pub(crate) fn save(connection: &Connection, run: &Run) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE job_runs SET state = ?1, record = ?2 WHERE id = ?3",
-        params![state(run), records::encode(run)?, run.id],
+        "UPDATE job_runs SET state = json_extract(?1, '$.state.kind'), record = ?1 WHERE id = ?2",
+        params![records::encode(run)?, run.id],
     )?;
     Ok(())
 }
 
 fn insert(connection: &Connection, run: &Run) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO job_runs (id, workload, state, record) VALUES (?1, ?2, ?3, ?4)",
-        params![run.id, run.workload, state(run), records::encode(run)?],
+        "INSERT INTO job_runs (id, workload, state, record)
+        VALUES (?1, ?2, json_extract(?3, '$.state.kind'), ?3)",
+        params![run.id, run.workload, records::encode(run)?],
     )?;
     Ok(())
 }
@@ -113,7 +102,7 @@ pub(crate) fn deleting(connection: &Connection, workload: &Workload) -> Result<(
 
     let request = workload
         .job_replica()
-        .ok_or_else(|| StoreError::Conflict("finite job allocation is missing".into()))?
+        .ok_or_else(|| StoreError::conflict("finite job allocation is missing"))?
         .run_request;
     if let Some(instance) = workloads::created(connection, request)? {
         if let ObservedState::Unknown { reason } = &instance.observed
@@ -125,8 +114,8 @@ pub(crate) fn deleting(connection: &Connection, workload: &Workload) -> Result<(
                 run.attempts = run
                     .attempts
                     .checked_add(1)
-                    .ok_or_else(|| StoreError::Conflict("job attempt counter exhausted".into()))?;
-                crate::host::boot_time()?
+                    .ok_or_else(|| StoreError::conflict("job attempt counter exhausted"))?;
+                host::boot_time()?
             };
             run.state = State::Unknown {
                 attempt: instance.attempt,
@@ -134,7 +123,7 @@ pub(crate) fn deleting(connection: &Connection, workload: &Workload) -> Result<(
                 started,
             };
         } else if !matches!(run.state, State::Stopping { .. } | State::Retrying { .. })
-            && let Some(result) = crate::job::known(&instance)
+            && let Some(result) = job::known(&instance)
         {
             run.attempts = run.attempts.max(1);
             run.state = State::Finished { result };
@@ -199,26 +188,26 @@ fn replayed_retry(
     target: &str,
     request: &RetryRequest,
 ) -> Result<Option<Workload>, StoreError> {
-    match receipts::get::<workloads::Request>(
+    receipts::replay(
         connection,
         RequestKind::Workload,
         request.request_id,
-    )? {
-        Some(workloads::Request::RetryJob {
-            target: original,
-            workload,
-            allow_unknown,
-            ..
-        }) if allow_unknown == request.allow_unknown
-            && (target == original || target == workload.to_string()) =>
-        {
-            workloads::find_by_id(connection, workload).map(Some)
-        }
-        Some(_) => Err(StoreError::Conflict(
-            "workload request ID already used with different input".into(),
-        )),
-        None => Ok(None),
-    }
+        |old: workloads::Request| match old {
+            workloads::Request::RetryJob {
+                target: original,
+                workload,
+                allow_unknown,
+                ..
+            } if allow_unknown == request.allow_unknown
+                && (target == original || target == workload.to_string()) =>
+            {
+                Some(workload)
+            }
+            _ => None,
+        },
+    )?
+    .map(|workload| workloads::find_by_id(connection, workload))
+    .transpose()
 }
 
 fn retry_instance(
@@ -228,28 +217,28 @@ fn retry_instance(
 ) -> Result<Instance, StoreError> {
     let replica = workload
         .job_replica()
-        .ok_or_else(|| StoreError::Conflict("finite job allocation is missing".into()))?;
+        .ok_or_else(|| StoreError::conflict("finite job allocation is missing"))?;
     if workload.state != Lifecycle::Active || !matches!(replica.state, WorkloadState::Bound { .. })
     {
-        return Err(StoreError::Conflict("job must have a retained instance before retry; remove and redeploy if acquisition failed or the declaration was removed".into()));
+        return Err(StoreError::conflict("job must have a retained instance before retry; remove and redeploy if acquisition failed or the declaration was removed"));
     }
 
     if !matches!(
         current.state,
         State::Finished { .. } | State::Unknown { .. }
     ) {
-        return Err(StoreError::Conflict(
-            "job is still active; stop it or wait for its result before retry".into(),
+        return Err(StoreError::conflict(
+            "job is still active; stop it or wait for its result before retry",
         ));
     }
 
     let WorkloadState::Bound { instance } = replica.state else {
-        return Err(StoreError::Conflict("job has no instance".into()));
+        return Err(StoreError::conflict("job has no instance"));
     };
     let instance = find_instance(connection, instance)?;
     if instance.desired == DesiredState::Absent {
-        return Err(StoreError::Conflict(
-            "job instance was removed; deploy a fresh declaration".into(),
+        return Err(StoreError::conflict(
+            "job instance was removed; deploy a fresh declaration",
         ));
     }
 
@@ -294,18 +283,18 @@ impl ControllerStore {
         let workload = workloads::find(&self.connection, target)?;
         let run = find(&self.connection, id)?;
         if run.workload != workload.id {
-            return Err(StoreError::Conflict(
-                "job run belongs to another workload".into(),
+            return Err(StoreError::conflict(
+                "job run belongs to another workload",
             ));
         }
         Ok(run)
     }
 
-    pub fn list_job_runs(&self, target: &str) -> Result<Vec<Run>, StoreError> {
+    pub(crate) fn list_job_runs(&self, target: &str) -> Result<Vec<Run>, StoreError> {
         let workload = workloads::find(&self.connection, target)?;
         if workload.job.is_none() {
-            return Err(StoreError::Conflict(
-                "workload is a service, not a finite job".into(),
+            return Err(StoreError::conflict(
+                "workload is a service, not a finite job",
             ));
         }
 
@@ -342,7 +331,7 @@ impl ControllerStore {
         Ok(true)
     }
 
-    pub fn retry_job(
+    pub(crate) fn retry_job(
         &mut self,
         target: &str,
         request: &RetryRequest,
@@ -358,13 +347,13 @@ impl ControllerStore {
             &tx,
             workload
                 .job
-                .ok_or_else(|| StoreError::Conflict("only finite jobs can be retried".into()))?,
+                .ok_or_else(|| StoreError::conflict("only finite jobs can be retried"))?,
         )?;
         let instance = retry_instance(&tx, &workload, &current)?;
         let uncertain = matches!(current.state, State::Unknown { .. })
             || matches!(instance.observed, ObservedState::Unknown { .. });
         if uncertain && !request.allow_unknown {
-            return Err(StoreError::Conflict("job outcome is unknown; retry requires --allow-unknown because application effects may repeat".into()));
+            return Err(StoreError::conflict("job outcome is unknown; retry requires --allow-unknown because application effects may repeat"));
         }
 
         let next = retry_run(&workload, &current, &instance, now);

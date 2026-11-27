@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use cell_model::cluster::WorkerSession;
+use cell_model::cluster::{Role, WorkerSession};
 
 use super::{membership::load_membership, transport};
 use crate::{
@@ -18,7 +18,7 @@ pub(crate) struct GuestCallRequest {
 }
 
 pub(crate) async fn call(root: &Path, session: WorkerSession, call: GuestCall) -> Result<GuestReply> {
-    let member = load_membership(root)?;
+    let member = load_membership(root, Role::Worker)?;
     transport::request(
         &member.cluster,
         Some(member.credentials()),

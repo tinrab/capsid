@@ -82,7 +82,7 @@ fn fixture(limit: u64) -> io::Result<Arc<Fixture>> {
 async fn test_read_and_write_share_one_credit_pool_and_cannot_forward_an_extra_byte() -> Result {
     let authority = fixture(5)?;
     let (inner, mut peer) = tokio::io::duplex(64);
-    let (activity, _) = watch::channel(Instant::now());
+    let activity = Activity::new();
     let mut stream = Metered::create(
         inner,
         Arc::clone(&authority),
@@ -124,7 +124,7 @@ async fn test_expired_or_unavailable_authority_does_not_write_to_the_underlying_
         let authority = fixture(4096)?;
         authority.unavailable.store(true, Ordering::Relaxed);
         let (inner, mut peer) = tokio::io::duplex(64);
-        let (activity, _) = watch::channel(Instant::now());
+        let activity = Activity::new();
         let deadline = if expired {
             Instant::now() - Duration::from_secs(1)
         } else {

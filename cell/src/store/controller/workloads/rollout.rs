@@ -16,7 +16,7 @@ use super::{
 use crate::{
     drain::Mode,
     reason,
-    runs::RunState,
+    runs,
     store::controller::{drain, find_instance, find_intent, save_intent},
 };
 
@@ -44,11 +44,11 @@ pub(crate) fn begin_rollout(
         .iter_mut()
         .find(|replica| replica.id == replica_id)
         .ok_or_else(|| {
-            StoreError::Conflict("replica is no longer owned by this workload".into())
+            StoreError::conflict("replica is no longer owned by this workload")
         })?;
     let State::Bound { instance } = replica.state else {
-        return Err(StoreError::Conflict(
-            "service has no serving instance".into(),
+        return Err(StoreError::conflict(
+            "service has no serving instance",
         ));
     };
     insert_launch(connection, workload.id, &selected)?;
@@ -199,11 +199,11 @@ pub(crate) fn retire_selected(
                 }
                 && replica.revision == target.revision
         })
-        .ok_or_else(|| StoreError::Conflict("selected idle replica is no longer current".into()))?;
+        .ok_or_else(|| StoreError::conflict("selected idle replica is no longer current"))?;
     let instance = find_instance(tx, target.instance)?;
     if instance.attempt != target.attempt || instance.desired != DesiredState::Running {
-        return Err(StoreError::Conflict(
-            "selected idle attempt is no longer current".into(),
+        return Err(StoreError::conflict(
+            "selected idle attempt is no longer current",
         ));
     }
     scaling::retire(tx, replica, workload.update.drain_timeout_ms)
@@ -215,8 +215,8 @@ pub(crate) fn scale_in_transaction(
     replicas: u16,
 ) -> Result<(), StoreError> {
     if workload.state != Lifecycle::Active || workload.job.is_some() {
-        return Err(StoreError::Conflict(
-            "only active services can scale; finite jobs use explicit retry".into(),
+        return Err(StoreError::conflict(
+            "only active services can scale; finite jobs use explicit retry",
         ));
     }
 
@@ -292,9 +292,9 @@ impl ControllerStore {
             }
 
             if let Some(mut intent) = find_intent(&tx, expected.selection.run_request)?
-                && matches!(intent.state, RunState::Pending { .. })
+                && matches!(intent.state, runs::State::Pending { .. })
             {
-                intent.state = RunState::Cancelled;
+                intent.state = runs::State::Cancelled;
                 save_intent(&tx, &intent)?;
             }
             if let Some(created) = created(&tx, expected.selection.run_request)?

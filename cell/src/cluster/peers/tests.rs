@@ -1,29 +1,28 @@
-use std::fs;
-
 use cell_model::RequestId;
 use cell_model::cluster::Role;
 
-use super::{BindRequest, PeerIdentity, Registry};
+use super::{BindRequest, PeerIdentity};
 use crate::{
     cluster::{
         Renewal, pki,
+        registry::Registry,
         testing::{authority, enroll},
     },
+    host::StateLayout,
     testing::Result,
 };
 
 #[test]
 fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> Result {
     let temporary = tempfile::tempdir()?;
-    let directory = temporary.path().join("registry");
-    fs::create_dir(&directory)?;
+    let directory = temporary.path().to_owned();
     let authority = authority()?;
     Registry::initialize(&directory, &authority)?;
-    let mut registry = Registry::open(&directory, &authority)?;
+    let mut registry = Registry::open(&directory, authority.clone())?;
     let current = crate::cluster::now()?;
     let first = enroll(&mut registry, Role::Worker, current)?;
     let second = enroll(&mut registry, Role::Worker, current)?;
-    let identity = PeerIdentity::create(&temporary.path().join("peer"))?;
+    let identity = PeerIdentity::create(&temporary.path().peer_directory())?;
     let request = BindRequest::sign(&identity, &first.member, RequestId::new())?;
     assert!(
         registry
@@ -77,14 +76,13 @@ fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> R
 #[test]
 fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocation() -> Result {
     let temporary = tempfile::tempdir()?;
-    let directory = temporary.path().join("registry");
-    fs::create_dir(&directory)?;
+    let directory = temporary.path().to_owned();
     let authority = authority()?;
     Registry::initialize(&directory, &authority)?;
-    let mut registry = Registry::open(&directory, &authority)?;
+    let mut registry = Registry::open(&directory, authority.clone())?;
     let current = crate::cluster::now()?;
     let member = enroll(&mut registry, Role::Worker, current)?;
-    let identity = PeerIdentity::create(&temporary.path().join("peer"))?;
+    let identity = PeerIdentity::create(&temporary.path().peer_directory())?;
     let request = BindRequest::sign(&identity, &member.member, RequestId::new())?;
     registry.bind_peer(
         &member.member.certificate_sha256,
@@ -100,6 +98,7 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
             csr: pki::csr(&new_key)?,
         },
         current + 1,
+        Role::Worker,
     )?;
     let request = BindRequest::sign(&identity, &renewed.member, RequestId::new())?;
     let binding = registry.bind_peer(
@@ -144,11 +143,10 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
 #[test]
 fn test_peer_key_replacement_requires_explicit_expected_identity_and_retires_old_key() -> Result {
     let temporary = tempfile::tempdir()?;
-    let directory = temporary.path().join("registry");
-    fs::create_dir(&directory)?;
+    let directory = temporary.path().to_owned();
     let authority = authority()?;
     Registry::initialize(&directory, &authority)?;
-    let mut registry = Registry::open(&directory, &authority)?;
+    let mut registry = Registry::open(&directory, authority.clone())?;
     let current = crate::cluster::now()?;
     let member = enroll(&mut registry, Role::Worker, current)?;
     let old = PeerIdentity::create(&temporary.path().join("old"))?;

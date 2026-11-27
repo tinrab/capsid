@@ -2,6 +2,8 @@ use std::io::{self, Read, Write};
 
 use serde::{Serialize, de::DeserializeOwned};
 
+use crate::Error;
+
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 
 pub const FRAME_HEADER_BYTES: usize = 4;
@@ -9,10 +11,7 @@ pub const FRAME_HEADER_BYTES: usize = 4;
 pub fn frame_length(header: [u8; FRAME_HEADER_BYTES]) -> io::Result<usize> {
     let length = u32::from_be_bytes(header) as usize;
     if length == 0 || length > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid frame length",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, Error::FrameLength));
     }
     Ok(length)
 }
@@ -24,10 +23,7 @@ pub fn decode_frame<T: DeserializeOwned>(body: &[u8]) -> io::Result<T> {
 pub fn encode_frame<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
     let body = serde_json::to_vec(value)?;
     if body.is_empty() || body.len() > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "frame exceeds protocol limit",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, Error::FrameSize));
     }
 
     let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + body.len());
@@ -53,10 +49,7 @@ pub fn read_bounded(reader: impl Read, max: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
-        return Err(io::Error::new(
-            io::ErrorKind::FileTooLarge,
-            format!("input exceeds {max} bytes"),
-        ));
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, Error::InputSize { max }));
     }
     Ok(bytes)
 }

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use cell_model::{DesiredState, Instance, NodeId, VolumeId, cluster::WorkerSession};
 use rusqlite::{Connection, params};
-use cell_model::volume::{Volume, VolumeState};
+use cell_model::volume::{Volume, State};
 
 use super::{StoreError, Transactions, WorkerJournal, agent, node};
 use crate::{
@@ -27,8 +27,8 @@ pub(crate) fn check(connection: &Connection) -> Result<(), StoreError> {
         if node::read_identity(&tx)? != snapshot.node
             || node::read_cluster(&tx)?.map(|c| c.0) != Some(snapshot.cluster)
         {
-            return Err(StoreError::Conflict(
-                "worker volume catalogue has another enrolled identity".into(),
+            return Err(StoreError::conflict(
+                "worker volume catalogue has another enrolled identity",
             ));
         }
         if snapshot.volumes.len() != rows.len()
@@ -38,13 +38,13 @@ pub(crate) fn check(connection: &Connection) -> Result<(), StoreError> {
                 })
             })
         {
-            return Err(StoreError::Conflict(
-                "worker volume projection differs from accepted catalogue".into(),
+            return Err(StoreError::conflict(
+                "worker volume projection differs from accepted catalogue",
             ));
         }
     } else if !rows.is_empty() {
-        return Err(StoreError::Conflict(
-            "worker volume catalogue has no accepted head".into(),
+        return Err(StoreError::conflict(
+            "worker volume catalogue has no accepted head",
         ));
     }
     Ok(())
@@ -62,7 +62,7 @@ pub(crate) fn check_worker_mounts(
     let volumes = worker_volumes(connection)?;
     for mount in &instance.spec.mounts {
         if !volumes.iter().any(|v| {
-            v.id == mount.volume && v.worker == Some(node) && v.state == VolumeState::Ready
+            v.id == mount.volume && v.worker == Some(node) && v.state == State::Ready
         }) {
             return Err(StoreError::invalid(
                 "application mount requires ready storage accepted on this worker",
@@ -88,30 +88,30 @@ fn head(connection: &Connection) -> Result<Option<Snapshot>, StoreError> {
     head.map(|head| records::decode(&head)).transpose()
 }
 
-pub(crate) fn compatible(desired: &VolumeState, actual: &VolumeState) -> bool {
+pub(crate) fn compatible(desired: &State, actual: &State) -> bool {
     match desired {
-        VolumeState::Creating => matches!(
+        State::Creating => matches!(
             actual,
-            VolumeState::Creating | VolumeState::Ready | VolumeState::Failed { .. }
+            State::Creating | State::Ready | State::Failed { .. }
         ),
-        VolumeState::Ready => *actual == VolumeState::Ready,
-        VolumeState::Failed { .. } => matches!(actual, VolumeState::Failed { .. }),
-        VolumeState::Deleting => matches!(actual, VolumeState::Deleting | VolumeState::Removed),
-        VolumeState::Removed => *actual == VolumeState::Removed,
+        State::Ready => *actual == State::Ready,
+        State::Failed { .. } => matches!(actual, State::Failed { .. }),
+        State::Deleting => matches!(actual, State::Deleting | State::Removed),
+        State::Removed => *actual == State::Removed,
     }
 }
 
-fn advances(old: &VolumeState, next: &VolumeState) -> bool {
+fn advances(old: &State, next: &State) -> bool {
     old == next
         || matches!(
             (old, next),
             (
-                VolumeState::Creating,
-                VolumeState::Ready | VolumeState::Failed { .. } | VolumeState::Deleting
+                State::Creating,
+                State::Ready | State::Failed { .. } | State::Deleting
             ) | (
-                VolumeState::Ready | VolumeState::Failed { .. },
-                VolumeState::Deleting
-            ) | (VolumeState::Deleting, VolumeState::Removed)
+                State::Ready | State::Failed { .. },
+                State::Deleting
+            ) | (State::Deleting, State::Removed)
         )
 }
 
@@ -157,8 +157,8 @@ impl WorkerJournal {
                     return Err(StoreError::invalid("volume allocation changed"));
                 }
 
-                if intent.state == VolumeState::Deleting && value.state != VolumeState::Removed {
-                    value.state = VolumeState::Deleting;
+                if intent.state == State::Deleting && value.state != State::Removed {
+                    value.state = State::Deleting;
                 }
 
                 if !compatible(&intent.state, &value.state) {
@@ -168,7 +168,7 @@ impl WorkerJournal {
                 }
                 value
             } else {
-                if !matches!(intent.state, VolumeState::Creating | VolumeState::Deleting) {
+                if !matches!(intent.state, State::Creating | State::Deleting) {
                     return Err(StoreError::invalid(
                         "existing volume has no worker provisioning history",
                     ));
@@ -205,7 +205,7 @@ impl WorkerJournal {
     pub(crate) fn observe_worker_volume(
         &mut self,
         id: VolumeId,
-        state: VolumeState,
+        state: State,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
         let record: String = tx.query_row(WORKER_VOLUME, [id], |row| row.get(0))?;
@@ -213,9 +213,9 @@ impl WorkerJournal {
         if !matches!(
             (&value.state, &state),
             (
-                VolumeState::Creating,
-                VolumeState::Ready | VolumeState::Failed { .. }
-            ) | (VolumeState::Deleting, VolumeState::Removed)
+                State::Creating,
+                State::Ready | State::Failed { .. }
+            ) | (State::Deleting, State::Removed)
         ) {
             return Ok(false);
         }

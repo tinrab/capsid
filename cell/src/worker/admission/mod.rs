@@ -15,6 +15,7 @@ use cell_model::{EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runti
 use crate::{
     egress,
     error::{Error, Result},
+    netns, volume,
 };
 
 const HEADROOM_MIB: u64 = 512;
@@ -55,6 +56,29 @@ impl Add for Reservations {
 impl AddAssign for Reservations {
     fn add_assign(&mut self, other: Self) {
         *self = *self + other;
+    }
+}
+
+// What the worker holds back from new admissions besides the instances it already runs.
+pub(crate) struct Admission {
+    pub auxiliary: Option<Reservations>,
+    pub volumes: Option<Reservations>,
+    pub publication_memory_mib: u64,
+    pub peer_network: Option<cell_p2p::MemoryReservation>,
+    pub uploads: UploadBudget,
+    pub acquisitions: Reservations,
+}
+
+impl Default for Admission {
+    fn default() -> Self {
+        Self {
+            auxiliary: Some(Reservations::default()),
+            volumes: Some(Reservations::default()),
+            publication_memory_mib: 0,
+            peer_network: None,
+            uploads: UploadBudget::default(),
+            acquisitions: Reservations::default(),
+        }
     }
 }
 
@@ -154,6 +178,12 @@ const GVISOR_SUPERVISOR_MEMORY_MIB: u64 = 96;
 
 const PRIVATE_GATEWAY_MEMORY_MIB: u64 = 64;
 
+pub(crate) const PUBLISHER_MEMORY_MIB: u64 = 32;
+
+pub(crate) const EGRESS_AUTHORITY_MEMORY_MIB: u64 = 64;
+
+pub(crate) const VOLUME_PROVISIONING_MEMORY_MIB: u64 = 2 * volume::PROVISIONER_MEMORY_MIB;
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Footprint<'a> {
     pub resources: &'a Resources,
@@ -199,7 +229,7 @@ impl Footprint<'_> {
     pub(crate) fn reserved_memory_mib(&self) -> Result<u64> {
         Ok(self.memory_mib(
             self.supervisor_memory_mib(),
-            crate::netns::Budget::load()?.memory_mib(),
+            netns::Budget::load()?.memory_mib(),
         ))
     }
 

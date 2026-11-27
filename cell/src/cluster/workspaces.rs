@@ -1,26 +1,22 @@
 use std::{
-    num::NonZeroU64,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use cell_model::NodeId;
+use cell_model::cluster::{Role, WorkerSession};
 use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
-use cell_model::cluster::WorkerSession;
 
 use super::{
+    dispatch::Worker,
     membership::load_membership,
     pki,
-    registry::Registry,
     transport::{self, Route},
 };
 use crate::{
-    cluster::PeerDigest,
     error::{Error, Result},
     net::Attachment,
     node::Capability,
-    store::ControllerStore,
     workspace::{
         data::{self, Source},
         gateway::Connector,
@@ -34,14 +30,15 @@ pub(crate) struct WorkspaceDataRequest {
     pub(crate) source: Source,
 }
 
-pub(crate) fn execute(
-    root: &Path,
-    store: &ControllerStore,
-    registry: &mut Registry<'_>,
-    peer: &PeerDigest,
-    epoch: NonZeroU64,
-    request: WorkspaceDataRequest,
-) -> Result<(Vec<u8>, Source, NodeId)> {
+pub(crate) fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Result<data::Plan> {
+    let Worker {
+        root,
+        registry,
+        store,
+        peer,
+        epoch,
+        ..
+    } = worker;
     registry.with_execution(peer, request.session, epoch, |report| {
         if !report.has(Capability::WorkspaceData) {
             return Err(Error::denied(
@@ -50,12 +47,7 @@ pub(crate) fn execute(
         }
         Ok(())
     })?;
-    let plan = data::select(root, store, request.source, Some(request.session.node))?;
-    Ok((
-        serde_json::to_vec(&plan)?,
-        request.source,
-        request.session.node,
-    ))
+    Ok(data::select(root, store, request.source, Some(request.session.node))?)
 }
 
 pub(crate) fn connector(root: PathBuf) -> Connector {
@@ -66,7 +58,7 @@ pub(crate) fn connector(root: PathBuf) -> Connector {
 }
 
 async fn connect(root: &Path, session: WorkerSession, source: Source) -> Result<Attachment> {
-    let member = load_membership(root)?;
+    let member = load_membership(root, Role::Worker)?;
     let config = Arc::new(pki::client(&member.cluster, Some(member.credentials()))?);
     // Only the leader serves workspace data; try each controller in turn.
     let info = &member.cluster;

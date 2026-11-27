@@ -81,18 +81,21 @@ where
         Arc::new(Semaphore::new(limit)),
         stop,
         context,
+        || {},
         serve,
     )
     .await
 }
 
 // As `serve_connections`, with the connection limit shared by every listener
-// that holds the same `permits`.
+// that holds the same `permits`; `rejected` runs for each connection closed
+// over the limit.
 pub(crate) async fn serve_with_permits<L, F>(
     mut listener: L,
     permits: Arc<Semaphore>,
     stop: CancellationToken,
     context: &'static str,
+    mut rejected: impl FnMut(),
     mut serve: impl FnMut(L::Stream) -> F,
 ) -> Result<()>
 where
@@ -111,6 +114,7 @@ where
                     Err(error) => break Err(error.into()),
                 };
                 let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                    rejected();
                     continue;
                 };
                 connections.spawn(connection(

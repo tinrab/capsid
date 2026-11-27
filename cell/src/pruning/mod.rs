@@ -1,30 +1,34 @@
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions, TryLockError},
-    io::{self, Read},
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
 
-use cell_model::{AttemptId, PreparationId, RequestId, template::State};
-use cell_protocol::{ContentDigest, ErrorReport};
-use rusqlite::{Connection, OptionalExtension, params};
+use cell_model::{AttemptId, PreparationId, RequestId, api::CacheUsage, template};
+use cell_protocol::{ContentDigest, read_bounded};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    controller::Context,
     error::{Error, Result},
     fault,
     host::{self, IgnoreNotFound, StateLayout},
     image,
-    preparation::{Images, PreparedRecord},
-    runs,
+    preparation::{self, PreparedRecord},
+    reason, runs,
     runtime::docker,
-    storage::{ArtifactCache, CacheLock, CacheUsage, Roots},
-    store::{self, ControllerStore, Database},
+    storage::{ArtifactCache, CacheLock, Roots},
+    store::{ControllerStore, PruneJournal},
     supervisor::SupervisorConfig,
     workload::sources,
 };
+
+pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+    context.pruner.poll(context.images)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +41,7 @@ pub struct PruneRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PruneState {
+pub enum State {
     Running {
         stage: String,
     },
@@ -59,7 +63,7 @@ pub enum PruneState {
 pub struct PruneOperation {
     pub request: PruneRequest,
 
-    pub state: PruneState,
+    pub state: State,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -84,7 +88,7 @@ struct Prepared {
 
 enum Outcome {
     Prepared(Prepared),
-    Complete(PruneState),
+    Complete(State),
 }
 
 struct Work {
@@ -94,52 +98,36 @@ struct Work {
 
 pub(crate) struct Controller {
     root: PathBuf,
-    connection: Connection,
+    journal: PruneJournal,
     work: Option<Work>,
 }
 
 impl Controller {
     pub fn open(root: &Path) -> Result<Self> {
-        let connection = store::open(&root.join("cache/prunes.db"), Database::Prunes)?;
         Ok(Self {
             root: root.to_owned(),
-            connection,
+            journal: PruneJournal::open(root)?,
             work: None,
         })
     }
 
     pub fn get(&self, id: RequestId) -> Result<PruneOperation> {
-        let record: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT record FROM prunes WHERE request=?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let record = record.ok_or_else(|| Error::not_found("cache prune operation not found"))?;
-        Ok(serde_json::from_str(&record)?)
+        self.journal
+            .get(id)?
+            .ok_or_else(|| Error::not_found("cache prune operation not found"))
     }
 
     fn save(&self, operation: &PruneOperation, plan: Option<&Plan>) -> Result<()> {
-        self.connection.execute(
-            "INSERT INTO prunes(request,record,plan) VALUES(?1,?2,?3) ON
-            CONFLICT(request) DO UPDATE SET
-            record=excluded.record,plan=COALESCE(excluded.plan,prunes.plan)",
-            params![
-                operation.request.request_id.to_string(),
-                serde_json::to_string(operation)?,
-                plan.map(serde_json::to_string).transpose()?
-            ],
-        )?;
-        Ok(())
+        Ok(self
+            .journal
+            .put(operation.request.request_id, operation, plan)?)
     }
 
     pub fn start(
         &mut self,
         request: PruneRequest,
         store: &ControllerStore,
-        images: &Images,
+        images: &preparation::Controller,
     ) -> Result<PruneOperation> {
         match self.get(request.request_id) {
             Ok(operation) if operation.request == request => return Ok(operation),
@@ -160,7 +148,7 @@ impl Controller {
         let roots = roots(&self.root, store, images, request.all)?;
         let operation = PruneOperation {
             request: request.clone(),
-            state: PruneState::Running {
+            state: State::Running {
                 stage: "planning".to_owned(),
             },
         };
@@ -175,7 +163,7 @@ impl Controller {
         Ok(operation)
     }
 
-    pub fn poll(&mut self, images: &mut Images) -> Result<()> {
+    pub fn poll(&mut self, images: &mut preparation::Controller) -> Result<()> {
         let Some(work) = self.work.take() else {
             return Ok(());
         };
@@ -193,8 +181,8 @@ impl Controller {
         {
             let failed = PruneOperation {
                 request: work.request,
-                state: PruneState::Failed {
-                    reason: error.report().to_string(),
+                state: State::Failed {
+                    reason: reason::of(&error),
                 },
             };
             self.save(&failed, None)?;
@@ -205,7 +193,7 @@ impl Controller {
 
     fn advance(
         &mut self,
-        images: &mut Images,
+        images: &mut preparation::Controller,
         request: &PruneRequest,
         outcome: Outcome,
     ) -> Result<()> {
@@ -219,7 +207,7 @@ impl Controller {
         prepared.plan.catalog = images.eviction_candidates(&prepared.plan.images)?;
         let operation = PruneOperation {
             request: request.clone(),
-            state: PruneState::Running {
+            state: State::Running {
                 stage: "deleting".to_owned(),
             },
         };
@@ -245,20 +233,9 @@ impl Controller {
         Ok(())
     }
 
-    pub fn recover(&mut self, store: &ControllerStore, images: &mut Images) -> Result<()> {
-        let pending: Vec<(String, Option<String>)> = self
-            .connection
-            .prepare(
-                "SELECT record,plan FROM prunes WHERE
-            json_extract(record,'$.state.kind')='running'",
-            )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        for (record, previous) in pending {
-            let operation: PruneOperation = serde_json::from_str(&record)?;
-            let previous: Option<Plan> = previous
-                .map(|plan| serde_json::from_str(&plan))
-                .transpose()?;
+    pub fn recover(&mut self, store: &ControllerStore, images: &mut preparation::Controller) -> Result<()> {
+        let pending: Vec<(PruneOperation, Option<Plan>)> = self.journal.running()?;
+        for (operation, previous) in pending {
             let guard = ArtifactCache::open(&self.root).lock()?;
             let mut protected = roots(&self.root, store, images, operation.request.all)?;
             if let Some(previous) = &previous {
@@ -266,7 +243,7 @@ impl Controller {
                     .images
                     .extend(images.newer_cache_roots(&previous.catalog)?);
                 // Data outside the original plan cannot be collected by its retry.
-                for id in cached(&self.root.join("images"))? {
+                for id in cached(&self.root.images())? {
                     if !previous.images.contains(&id) {
                         protected.images.insert(id);
                     }
@@ -279,13 +256,13 @@ impl Controller {
                     + previous
                         .images
                         .iter()
-                        .filter(|id| !image::directory(&self.root, id).exists())
+                        .filter(|id| !self.root.image(id).exists())
                         .count();
                 prepared.plan.removed_artifacts = previous.removed_artifacts
                     + previous
                         .artifacts
                         .iter()
-                        .filter(|id| !self.root.join("artifacts").join(id.hex()).exists())
+                        .filter(|id| !self.root.artifact(&id).exists())
                         .count();
                 prepared
                     .plan
@@ -312,11 +289,11 @@ impl Controller {
     }
 }
 
-fn roots(root: &Path, store: &ControllerStore, images: &Images, all: bool) -> Result<Roots> {
+fn roots(root: &Path, store: &ControllerStore, images: &preparation::Controller, all: bool) -> Result<Roots> {
     let mut roots = images.cache_roots(all)?;
-    for template in store.list_templates()? {
-        if template.state != State::Deleted {
-            roots.images.insert(template.image);
+    for record in store.list_templates()? {
+        if record.state != template::State::Deleted {
+            roots.images.insert(record.image);
         }
     }
 
@@ -360,7 +337,7 @@ fn prepare(
     // A cache-hit supervisor can finish after the controller captured its roots.
     // It publishes Ready before releasing its conversion lock. Refresh snapshots
     // after claiming those locks, so that handoff cannot lose the last reference.
-    roots.images.extend(crate::preparation::snapshot_images(
+    roots.images.extend(preparation::snapshot_images(
         root,
         &roots.preparations,
     )?);
@@ -403,12 +380,10 @@ fn protect_supervisor_images(root: &Path, roots: &mut Roots) -> Result<()> {
             continue;
         }
 
-        match host::read_json::<SupervisorConfig>(&entry.path().join("supervisor.json")) {
-            Ok(config) => {
-                roots.images.insert(config.spec.image);
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        if let Some(config) =
+            host::read_json_optional::<SupervisorConfig>(&entry.path().join("supervisor.json"))?
+        {
+            roots.images.insert(config.spec.image);
         }
     }
     Ok(())
@@ -424,7 +399,7 @@ fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
         locks: Vec::new(),
         owned: Vec::new(),
     };
-    for entry in entries(&root.join("conversions"))? {
+    for entry in entries(&root.conversions())? {
         let Some(key) = entry
             .file_name()
             .to_str()
@@ -433,17 +408,8 @@ fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
         else {
             continue;
         };
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(entry.path().join("owner.lock"))?;
-        let claimed = match lock.try_lock() {
-            Ok(()) => true,
-            Err(TryLockError::WouldBlock) => false,
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        };
+        let lock = host::try_lock_file(&entry.path().join("owner.lock"))?;
+        let claimed = lock.is_some();
         let record: Option<PreparedRecord> =
             host::read_json_optional(&entry.path().join("ready.json"))?;
         if let Some(record) = &record {
@@ -460,7 +426,7 @@ fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
             }
         }
 
-        if claimed {
+        if let Some(lock) = lock {
             claims.owned.push((key, record));
             claims.locks.push(lock);
         }
@@ -474,7 +440,7 @@ fn protect_manifest_objects(
     required: &HashSet<ContentDigest>,
 ) -> Result<()> {
     for id in &roots.images {
-        let path = image::manifest_path(root, id);
+        let path = root.image(id).manifest();
         let file = match File::open(&path) {
             Ok(file) => file,
             // A writer's pinned manifest may still be in private staging.
@@ -483,9 +449,7 @@ fn protect_manifest_objects(
             }
             Err(error) => return Err(error.into()),
         };
-        let mut bytes = Vec::new();
-        file.take(image::MAX_MANIFEST_BYTES + 1)
-            .read_to_end(&mut bytes)?;
+        let bytes = read_bounded(file, image::MAX_MANIFEST_BYTES)?;
         let (objects, _) = image::manifest_requirements(id, &bytes)?;
         roots
             .objects
@@ -510,9 +474,9 @@ fn remove_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn delete(root: &Path, prepared: Prepared) -> Result<PruneState> {
+fn delete(root: &Path, prepared: Prepared) -> Result<State> {
     for key in &prepared.plan.conversions {
-        let directory = root.join("conversions").join(key);
+        let directory = root.conversion(key);
         remove_file(&directory.join("ready.json"))?;
         host::sync_directory(directory)?;
         // Never unlink owner.lock: a waiting builder must retain the same inode.
@@ -523,17 +487,17 @@ fn delete(root: &Path, prepared: Prepared) -> Result<PruneState> {
             docker::forget_image(root, id, &image.manifest)?;
         }
 
-        fs::remove_dir_all(image::directory(root, id)).ignore_not_found()?;
+        fs::remove_dir_all(root.image(id)).ignore_not_found()?;
     }
 
-    host::sync_directory(root.join("images"))?;
+    host::sync_directory(root.images())?;
     for id in &prepared.plan.artifacts {
-        remove_file(&root.join("artifacts").join(id.hex()))?;
+        remove_file(&root.artifact(&id))?;
     }
 
-    host::sync_directory(root.join("artifacts"))?;
+    host::sync_directory(root.artifacts())?;
     let CacheUsage { used_bytes, .. } = prepared.guard.usage()?;
-    Ok(PruneState::Complete {
+    Ok(State::Complete {
         images: prepared.plan.removed_images + prepared.plan.images.len(),
         artifacts: prepared.plan.removed_artifacts + prepared.plan.artifacts.len(),
         reclaimed_bytes: prepared.plan.used_before.saturating_sub(used_bytes),

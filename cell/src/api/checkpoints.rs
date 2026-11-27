@@ -9,24 +9,24 @@ use cell_model::{
     checkpoint::{Checkpoint, CreateRequest, RestoreReply},
 };
 
-use super::{ApiState, Error, control::checkpoints as control};
+use super::{ApiState, control::checkpoints as control};
 use crate::error::Result;
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Checkpoint>, Error> {
+) -> Result<Json<Checkpoint>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Checkpoint>>, Error> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Checkpoint>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Checkpoint>, Error> {
+) -> Result<Json<Checkpoint>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
@@ -34,7 +34,7 @@ pub(crate) async fn restore(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<RestoreReply>, Error> {
+) -> Result<Json<RestoreReply>> {
     state
         .call(control::Restore { target, request })
         .await
@@ -45,7 +45,7 @@ pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Checkpoint>, Error> {
+) -> Result<Json<Checkpoint>> {
     state
         .call(control::Remove { target, request })
         .await

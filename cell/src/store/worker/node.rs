@@ -1,11 +1,10 @@
-use std::{fs, io::ErrorKind, path::Path};
+use std::path::Path;
 
-use cell_model::{ClusterId, NodeId};
-use rusqlite::{Connection, OptionalExtension};
-use cell_model::cluster::Role;
+use cell_model::{ClusterId, NodeId, cluster::Role};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use super::{StoreError, Transactions, WorkerJournal, records};
-use crate::host::StateLayout;
+use crate::host::{FileKind, StateLayout, file_kind};
 
 pub(crate) fn read_identity(connection: &Connection) -> Result<NodeId, StoreError> {
     connection
@@ -14,12 +13,12 @@ pub(crate) fn read_identity(connection: &Connection) -> Result<NodeId, StoreErro
         })
         .optional()?
         .ok_or_else(|| {
-            StoreError::Conflict(
-                "worker node identity is missing; restore its worker journal".into(),
+            StoreError::conflict(
+                "worker node identity is missing; restore its worker journal",
             )
         })?
         .parse()
-        .map_err(|_| StoreError::Corrupt("worker node identity"))
+        .map_err(|_| StoreError::corrupt("worker node identity"))
 }
 
 pub(crate) fn create_identity(connection: &Connection) -> Result<(), StoreError> {
@@ -31,11 +30,9 @@ pub(crate) fn create_identity(connection: &Connection) -> Result<(), StoreError>
 }
 
 pub(crate) fn read_role(connection: &Connection) -> Result<Role, StoreError> {
-    let role: String =
-        connection.query_row("SELECT role FROM node_role WHERE id = 1", [], |row| {
-            row.get(0)
-        })?;
-    role.parse().map_err(|_| StoreError::Corrupt("node role"))
+    Ok(connection.query_row("SELECT role FROM node_role WHERE id = 1", [], |row| {
+        row.get(0)
+    })?)
 }
 
 pub(crate) fn read_cluster(
@@ -56,30 +53,29 @@ pub(crate) fn read_cluster(
             Ok(Some((
                 cluster
                     .parse()
-                    .map_err(|_| StoreError::Corrupt("worker cluster identity"))?,
+                    .map_err(|_| StoreError::corrupt("worker cluster identity"))?,
                 ca,
             )))
         }
-        _ => Err(StoreError::Conflict(
-            "worker cluster ownership is missing or invalid".into(),
+        _ => Err(StoreError::conflict(
+            "worker cluster ownership is missing or invalid",
         )),
     }
 }
 
 pub(crate) fn cluster_worker(root: &Path) -> Result<bool, StoreError> {
     let path = root.worker_db();
-    match fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e.into()),
-        Ok(metadata) if !metadata.file_type().is_file() => {
-            return Err(StoreError::Conflict(
-                "worker journal is not a regular file".into(),
+    match file_kind(&path)? {
+        FileKind::Missing => return Ok(false),
+        FileKind::Other => {
+            return Err(StoreError::conflict(
+                "worker journal is not a regular file",
             ));
         }
-        Ok(_) => {}
+        FileKind::Regular => {}
     }
 
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(read_cluster(&connection)?.is_some())
 }
 
@@ -92,8 +88,8 @@ impl WorkerJournal {
     ) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         if super::authority(&tx)?.is_some() {
-            return Err(StoreError::Conflict(
-                "standalone controller ownership cannot be merged into a worker".into(),
+            return Err(StoreError::conflict(
+                "standalone controller ownership cannot be merged into a worker",
             ));
         }
 
@@ -101,8 +97,8 @@ impl WorkerJournal {
             Some((existing, expected))
                 if existing != cluster || expected != ca || read_role(&tx)? != role =>
             {
-                return Err(StoreError::Conflict(
-                    "worker already belongs to a different cluster authority".into(),
+                return Err(StoreError::conflict(
+                    "worker already belongs to a different cluster authority",
                 ));
             }
             Some(_) => {}
@@ -113,7 +109,7 @@ impl WorkerJournal {
                 )?;
                 tx.execute(
                     "UPDATE node_role SET role = ?1 WHERE id = 1",
-                    [role.as_str()],
+                    [role],
                 )?;
             }
         }
@@ -136,8 +132,8 @@ pub(crate) fn check_worker_cluster(
 ) -> Result<(), StoreError> {
     let path = root.worker_db();
     if !fs::symlink_metadata(&path)?.file_type().is_file() {
-        return Err(StoreError::Conflict(
-            "worker journal must be a regular file".into(),
+        return Err(StoreError::conflict(
+            "worker journal must be a regular file",
         ));
     }
 
@@ -146,8 +142,8 @@ pub(crate) fn check_worker_cluster(
         || read_cluster(&connection)? != Some((cluster, ca.to_owned()))
         || read_role(&connection)? != role
     {
-        return Err(StoreError::Conflict(
-            "worker credentials differ from its journal identity or cluster authority".into(),
+        return Err(StoreError::conflict(
+            "worker credentials differ from its journal identity or cluster authority",
         ));
     }
     Ok(())
@@ -160,29 +156,28 @@ pub(crate) fn check_enrollment_state(
     role: Role,
 ) -> Result<(), StoreError> {
     let path = root.worker_db();
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    if !metadata.file_type().is_file() {
-        return Err(StoreError::Conflict(
-            "worker journal must be a regular file".into(),
-        ));
+    match file_kind(&path)? {
+        FileKind::Missing => return Ok(()),
+        FileKind::Other => {
+            return Err(StoreError::conflict(
+                "worker journal must be a regular file",
+            ));
+        }
+        FileKind::Regular => {}
     }
 
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     if let Some((retained, retained_ca)) = read_cluster(&connection)?
         && (retained != cluster || retained_ca != ca || read_role(&connection)? != role)
     {
-        return Err(StoreError::Conflict(
-            "worker journal belongs to a different cluster authority or role".into(),
+        return Err(StoreError::conflict(
+            "worker journal belongs to a different cluster authority or role",
         ));
     }
 
     if records::exists(&connection, "SELECT EXISTS(SELECT 1 FROM attempts)", [])? {
-        return Err(StoreError::Conflict(
-            "worker execution journal is not empty".into(),
+        return Err(StoreError::conflict(
+            "worker execution journal is not empty",
         ));
     }
     Ok(())

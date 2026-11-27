@@ -10,28 +10,31 @@ use crate::{
     cluster,
     error::{Error, Result},
     fault,
-    host::StateLayout,
+    host::{IgnoreNotFound, StateLayout},
     netns::protection,
-    node::EGRESS_AUTHORITY_MEMORY_MIB,
     pull::ACQUISITION_RESERVATION,
     restart,
     worker::{
-        CleanupState, Worker, WorkerRecord,
-        admission::{self, Footprint, Reservations, UploadAllocation, reserved_memory_mib},
+        self, CleanupState, Worker, WorkerRecord,
+        admission::{
+            self, Admission, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations,
+            UploadAllocation, reserved_memory_mib,
+        },
     },
 };
 
 impl Worker {
-    pub(crate) fn reserve_auxiliary(&mut self, resources: Option<Reservations>) {
-        self.reserved_auxiliary = resources;
+    pub(crate) fn admission_mut(&mut self) -> &mut Admission {
+        &mut self.admission
     }
 
     pub(crate) fn auxiliary(&self) -> Option<Reservations> {
         Some(
-            self.reserved_auxiliary?
-                + self.reserved_volumes?
+            self.admission.auxiliary?
+                + self.admission.volumes?
                 + Reservations {
                     memory_mib: self
+                        .admission
                         .peer_network
                         .map_or(0, |reservation| reservation.memory_mib)
                         + if self.egress_authority {
@@ -59,13 +62,13 @@ impl Worker {
 
             let extra = reservation
                 .memory_mib
-                .saturating_sub(self.peer_network.map_or(0, |old| old.memory_mib));
+                .saturating_sub(self.admission.peer_network.map_or(0, |old| old.memory_mib));
             if !Reservations::default().fits_memory(available, extra) {
                 return Err(Error::busy("insufficient host memory for peer networking"));
             }
         }
 
-        self.peer_network = reservation;
+        self.admission.peer_network = reservation;
         Ok(())
     }
 
@@ -85,21 +88,17 @@ impl Worker {
             Some(self.network.dns_upstream),
         )?;
         let reservation = config.memory_reservation()?;
-        let previous = self.peer_network;
+        let previous = self.admission.peer_network;
         let extra = reservation
             .memory_mib
             .saturating_sub(previous.map_or(0, |old| old.memory_mib));
         self.admit_capacity(extra, self.reservations(all, None)?, 0)?;
         self.reserve_peer_network(Some(reservation))?;
         if let Err(error) = cluster::install_peer_profile(&self.root, &config) {
-            self.peer_network = previous;
+            self.admission.peer_network = previous;
             return Err(error);
         }
         Ok(())
-    }
-
-    pub(crate) fn reserve_acquisitions(&mut self, resources: Reservations) {
-        self.reserved_acquisitions = resources;
     }
 
     pub(crate) fn acquisition_wait(&self, all: &[Instance]) -> Result<Option<PendingReason>> {
@@ -109,7 +108,7 @@ impl Worker {
         let shared = self.reservations(all, None)?
             + auxiliary
             + Reservations {
-                memory_mib: self.reserved_publication_memory_mib,
+                memory_mib: self.admission.publication_memory_mib,
                 disk_bytes: 0,
             };
         let needed = ACQUISITION_RESERVATION;
@@ -134,16 +133,12 @@ impl Worker {
         )
     }
 
-    pub(crate) fn reserve_publications(&mut self, memory_mib: u64) {
-        self.reserved_publication_memory_mib = memory_mib;
-    }
-
     pub(crate) fn admit_replacement(
         &self,
         footprint: Footprint<'_>,
         all: &[Instance],
     ) -> Result<()> {
-        crate::worker::admit_metadata(&self.root)?;
+        worker::admit_metadata(&self.root)?;
         self.admit_cpus(footprint.resources, all, None)?;
         self.admit_gpus(footprint.resources, all, None)?;
         self.admit_capacity(
@@ -155,7 +150,7 @@ impl Worker {
 
     pub(crate) fn admit_publication(&self, all: &[Instance], additional_mib: u64) -> Result<()> {
         self.admit_capacity(
-            crate::publication::RESERVATION_MIB + additional_mib,
+            admission::PUBLISHER_MEMORY_MIB + additional_mib,
             self.reservations(all, None)?,
             0,
         )
@@ -222,7 +217,7 @@ impl Worker {
         instances: &[Instance],
         exclude: Option<InstanceId>,
     ) -> Result<Reservations> {
-        let mut resources = self.uploads.reservations() + self.reserved_acquisitions;
+        let mut resources = self.admission.uploads.reservations() + self.admission.acquisitions;
         let local = self.journal.node_id()?;
         for instance in instances {
             if instance.worker.is_some_and(|node| node != local)
@@ -241,15 +236,14 @@ impl Worker {
                 .join("instances")
                 .join(instance.id.to_string())
                 .join("private.ext4");
-            let allocated = match fs::symlink_metadata(path) {
-                Ok(metadata) if metadata.is_file() => metadata.blocks().saturating_mul(512),
-                Ok(_) => {
+            let allocated = match fs::symlink_metadata(path).ignore_not_found()? {
+                Some(metadata) if metadata.is_file() => metadata.blocks().saturating_mul(512),
+                Some(_) => {
                     return Err(Error::internal(
                         "instance writable backing is not a regular file",
                     ));
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
-                Err(error) => return Err(error.into()),
+                None => 0,
             };
             resources += Reservations {
                 memory_mib: reserved_memory_mib(&instance.spec)?,
@@ -281,7 +275,7 @@ impl Worker {
                 "insufficient unreserved disk capacity for artifact staging and cleanup headroom",
             ));
         }
-        self.uploads.claim(bytes, reserved)
+        self.admission.uploads.claim(bytes, reserved)
     }
 
     pub(crate) fn reserved_cpus(
@@ -343,7 +337,7 @@ impl Worker {
             })
             .map(|instance| usize::from(instance.spec.resources.gpus))
             .sum();
-        if held + usize::from(resources.gpus) > self.paths.gpus().len() {
+        if held + usize::from(resources.gpus) > self.drivers.gpus().len() {
             return Err(Error::from(PendingReason::GpuCapacity));
         }
         Ok(())
@@ -387,7 +381,7 @@ impl Worker {
         }
 
         if instance.spec.runtime == Runtime::Docker {
-            if !self.engine()?.exists(instance.id)? && !restart::unallocated_admission(instance) {
+            if !self.drivers.engine()?.exists(instance.id)? && !restart::unallocated_admission(instance) {
                 return Err(Error::conflict(
                     "retained instance container is missing; refusing to create an empty replacement",
                 ));
@@ -425,7 +419,7 @@ impl Worker {
     }
 
     pub(crate) fn admit_restart(&self, instance: &Instance, all: &[Instance]) -> Result<()> {
-        crate::worker::admit_metadata(&self.root)?;
+        worker::admit_metadata(&self.root)?;
         fault::restart_capacity(&self.root, instance.attempt)?;
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
         self.admit_resources(
@@ -450,7 +444,7 @@ impl Worker {
 
     pub(crate) fn admit_volume(&self, disk_mib: u64, all: &[Instance]) -> Result<()> {
         self.admit_capacity(
-            crate::volume::controller::RESERVATION_MIB,
+            admission::VOLUME_PROVISIONING_MEMORY_MIB,
             self.reservations(all, None)?,
             disk_mib,
         )
@@ -471,7 +465,7 @@ impl Worker {
         } = admission::host_memory()?;
         let shared = reserved + auxiliary;
         let publications = Reservations {
-            memory_mib: self.reserved_publication_memory_mib,
+            memory_mib: self.admission.publication_memory_mib,
             disk_bytes: 0,
         };
         if !(shared + publications).fits_memory(total_memory, needed)

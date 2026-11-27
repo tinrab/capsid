@@ -1,65 +1,32 @@
 use std::cmp::Ordering;
 
 use cell_model::{
-    autoscale::queue::{Observation, Phase, Retirement},
+    autoscale::queue::{Observation, Phase, Retirement, State},
     time::BootTime,
     workload::Workload,
 };
 
-use super::{Control, Demand, Direction, Progress, Source, ready_targets, step};
-use crate::{
-    error::{Error, Result},
-    store::ControllerStore,
+use super::{
+    Blocked, Control, Demand, Direction, Progress, Source, ready_targets, step, waiting,
 };
+use crate::{error::Error, store::ControllerStore};
 
 pub(crate) fn observe(
     store: &mut ControllerStore,
     workload: &Workload,
     control: &mut Control,
     now: &BootTime,
-) -> Result<Option<u16>> {
+) -> Result<Option<u16>, Blocked> {
     let Source::Queue {
         capacity_per_replica,
         report_ttl_ms,
         ..
     } = control.policy.source
     else {
-        return Err(Error::internal("queue policy no longer selected"));
+        return Err(Error::internal("queue policy no longer selected").into());
     };
     let state = store.autoscale_queue(workload.id)?;
-    let sample = state.observation.as_ref().ok_or_else(|| {
-        Error::internal("waiting for a registered reporter and complete queue report")
-    })?;
-    if state.authority.as_ref() != Some(&sample.report.authority)
-        || sample.report.authority.policy_generation != control.generation
-        || Some(sample.observer) != control.observer
-        || !sample.received_at.reached_by(now)
-        || now.ms - sample.received_at.ms > report_ttl_ms
-    {
-        return Err(Error::internal(
-            "queue report unavailable, expired, or from a previous controller or reporter",
-        ));
-    }
-
-    let targets = ready_targets(store, workload)?;
-    if workload.desired_replicas == 0 && !store.list_workload_instances(workload.id)?.is_empty() {
-        return Err(Error::internal(
-            "waiting for owned launch termination and disk cleanup before activation",
-        ));
-    }
-
-    if sample.report.workers.len() != targets.len()
-        || !sample
-            .report
-            .workers
-            .iter()
-            .all(|worker| targets.contains(&worker.target))
-    {
-        return Err(Error::internal(
-            "queue report does not cover every current ready worker attempt",
-        ));
-    }
-
+    let sample = current_sample(store, workload, control, &state, report_ttl_ms, now)?;
     if demand_changed(control.demand.as_ref(), sample, report_ttl_ms) {
         control.window = None;
     }
@@ -97,20 +64,75 @@ pub(crate) fn observe(
         now,
     );
     if target.is_some() && direction == Direction::Down {
-        let worker = sample
-            .report
-            .workers
-            .iter()
-            .min_by_key(|worker| worker.active)
-            .ok_or_else(|| Error::internal("no current worker is eligible for retirement"))?;
-        store.begin_queue_retirement(control, workload, &worker.target, now)?;
-        control.window = None;
-        control.progress = Progress::Blocked {
-            reason: "waiting for selected worker to acknowledge idle".into(),
-        };
+        begin_retirement(store, workload, control, sample, now)?;
         return Ok(None);
     }
     Ok(target)
+}
+
+fn current_sample<'a>(
+    store: &ControllerStore,
+    workload: &Workload,
+    control: &Control,
+    state: &'a State,
+    report_ttl_ms: u64,
+    now: &BootTime,
+) -> Result<&'a Observation, Blocked> {
+    let sample = state
+        .observation
+        .as_ref()
+        .ok_or_else(|| waiting("waiting for a registered reporter and complete queue report"))?;
+    if state.authority.as_ref() != Some(&sample.report.authority)
+        || sample.report.authority.policy_generation != control.generation
+        || Some(sample.observer) != control.observer
+        || !sample.received_at.reached_by(now)
+        || now.ms - sample.received_at.ms > report_ttl_ms
+    {
+        return Err(waiting(
+            "queue report unavailable, expired, or from a previous controller or reporter",
+        ));
+    }
+
+    let targets = ready_targets(store, workload)?;
+    if workload.desired_replicas == 0 && !store.list_workload_instances(workload.id)?.is_empty() {
+        return Err(waiting(
+            "waiting for owned launch termination and disk cleanup before activation",
+        ));
+    }
+
+    if sample.report.workers.len() != targets.len()
+        || !sample
+            .report
+            .workers
+            .iter()
+            .all(|worker| targets.contains(&worker.target))
+    {
+        return Err(waiting(
+            "queue report does not cover every current ready worker attempt",
+        ));
+    }
+    Ok(sample)
+}
+
+fn begin_retirement(
+    store: &mut ControllerStore,
+    workload: &Workload,
+    control: &mut Control,
+    sample: &Observation,
+    now: &BootTime,
+) -> Result<(), Blocked> {
+    let worker = sample
+        .report
+        .workers
+        .iter()
+        .min_by_key(|worker| worker.active)
+        .ok_or_else(|| Error::internal("no current worker is eligible for retirement"))?;
+    store.begin_queue_retirement(control, workload, &worker.target, now)?;
+    control.window = None;
+    control.progress = Progress::Blocked {
+        reason: "waiting for selected worker to acknowledge idle".into(),
+    };
+    Ok(())
 }
 
 fn demand_changed(old: Option<&Demand>, sample: &Observation, report_ttl_ms: u64) -> bool {
@@ -164,7 +186,7 @@ fn continue_retirement(
     sample: &Observation,
     operation: &Retirement,
     desired: u16,
-) -> Result<Option<u16>> {
+) -> Result<Option<u16>, Blocked> {
     match operation.phase {
         Phase::Idle if desired < workload.desired_replicas => {
             let idle = sample
@@ -175,7 +197,7 @@ fn continue_retirement(
             if idle {
                 return Ok(Some(workload.desired_replicas - 1));
             }
-            return Err(Error::internal(
+            return Err(waiting(
                 "waiting for a fresh report confirming the acknowledged worker holds no tasks",
             ));
         }
@@ -186,7 +208,7 @@ fn continue_retirement(
     }
 
     control.window = None;
-    Err(Error::internal(match operation.phase {
+    Err(waiting(match operation.phase {
         Phase::Cancelling { .. } => {
             "waiting for retirement cancellation acknowledgement; worker preserved"
         }

@@ -27,8 +27,8 @@ impl ControllerStore {
 
         let generation = old
             .map_or(Some(0), |old| old.generation.checked_add(1))
-            .ok_or(StoreError::Conflict(
-                "publisher route generation exhausted".into(),
+            .ok_or(StoreError::conflict(
+                "publisher route generation exhausted",
             ))?;
         let route = Route {
             version: versions::STATE_RECORD,
@@ -36,7 +36,7 @@ impl ControllerStore {
             targets,
         };
         if !route.valid() {
-            return Err(StoreError::Conflict("invalid publisher route set".into()));
+            return Err(StoreError::conflict("invalid publisher route set"));
         }
 
         tx.execute(PUT_ROUTE, params![workload, records::encode(&route)?])?;

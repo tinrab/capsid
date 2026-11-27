@@ -5,6 +5,8 @@ use cell_model::{
     time::{BootId, BootTime},
 };
 
+use super::IgnoreNotFound;
+
 pub fn boot_id() -> io::Result<BootId> {
     static BOOT_ID: OnceLock<BootId> = OnceLock::new();
     if let Some(boot) = BOOT_ID.get() {
@@ -41,11 +43,7 @@ pub(crate) fn inspect_process(pid: u32) -> io::Result<Option<ProcessIdentity>> {
 }
 
 pub(crate) fn process_is_live(identity: &ProcessIdentity) -> io::Result<bool> {
-    match inspect_process(identity.pid) {
-        Ok(actual) => Ok(actual.as_ref() == Some(identity)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
+    Ok(inspect_process(identity.pid).ignore_not_found()?.flatten().as_ref() == Some(identity))
 }
 
 pub(crate) fn detach_supervisor_session() -> io::Result<()> {

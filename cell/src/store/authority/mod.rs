@@ -1,6 +1,9 @@
+mod connection;
+mod group;
+mod status;
+
 use std::{
     collections::BTreeMap,
-    fs,
     io::{Error, ErrorKind},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak, atomic::AtomicBool},
@@ -10,14 +13,21 @@ use std::{
 use cell_raft::{
     BasicNode, LogStore, NodeId, Request, Response, Transport, applied_index, caught_up,
 };
+use connection::history;
+pub(crate) use connection::{ReplicatedConnection, Transaction};
+use group::{Group, Mode};
 use rusqlite::Connection as Sqlite;
+pub use status::{ControllerRole, ControllerStatus};
 use tokio::sync::watch;
 
 use super::{
     AuthorityEpoch, StoreError, Transactions,
     schema::{self, Database},
 };
-use crate::{host::StateLayout, ledger::Commits};
+use crate::{
+    host::{self, FileKind, StateLayout, file_kind},
+    ledger::Commits,
+};
 
 pub(crate) const FIRST_MEMBER: NodeId = 1;
 
@@ -56,20 +66,19 @@ fn lock_path(log: &Path) -> PathBuf {
 }
 
 fn regular(path: &Path) -> Result<bool, StoreError> {
-    match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-        Ok(metadata) if !metadata.file_type().is_file() => Err(StoreError::Authority(
-            "controller log must be a regular file".into(),
+    match file_kind(path)? {
+        FileKind::Missing => Ok(false),
+        FileKind::Regular => Ok(true),
+        FileKind::Other => Err(StoreError::authority(
+            "controller log must be a regular file",
         )),
-        Ok(_) => Ok(true),
     }
 }
 
 fn label(path: &Path) -> Result<AuthorityEpoch, StoreError> {
     let value = LogStore::open(path)?
         .label(EPOCH_LABEL)?
-        .ok_or_else(|| StoreError::Authority("controller log has no history identity".into()))?;
+        .ok_or_else(|| StoreError::authority("controller log has no history identity"))?;
     AuthorityEpoch::from_record(&value)
 }
 
@@ -79,12 +88,12 @@ pub(crate) fn check_bound_epoch(
 ) -> Result<(), StoreError> {
     let path = log_path(controller);
     if !regular(&path)? {
-        return Err(StoreError::Authority("bound controller log is missing; restore its accepted history before starting this node".into()));
+        return Err(StoreError::authority("bound controller log is missing; restore its accepted history before starting this node"));
     }
 
     if label(&path)? != *expected {
-        return Err(StoreError::Authority(
-            "bound controller history differs from worker journal".into(),
+        return Err(StoreError::authority(
+            "bound controller history differs from worker journal",
         ));
     }
     Ok(())
@@ -95,10 +104,14 @@ pub(crate) fn check_recovery_projection(
     controller: &Path,
 ) -> Result<(), StoreError> {
     let path = log_path(controller);
-    crate::recovery::regular(&path)?;
+    if !regular(&path)? {
+        return Err(StoreError::authority(
+            "controller log is missing; restore its accepted history before offline recovery inspection",
+        ));
+    }
     // A single controller's logged entries are all committed when it starts.
     if !caught_up(&path, CONTROLLER, source)? {
-        return Err(StoreError::Authority("controller database has not applied the accepted history; start the controller before offline recovery inspection".into()));
+        return Err(StoreError::authority("controller database has not applied the accepted history; start the controller before offline recovery inspection"));
     }
     Ok(())
 }
@@ -110,8 +123,8 @@ pub(crate) fn prepare_join(
 ) -> Result<(), StoreError> {
     let log = log_path(controller);
     if regular(&log)? || regular(controller)? {
-        return Err(StoreError::Authority(
-            "joining requires a controller with no retained state".into(),
+        return Err(StoreError::authority(
+            "joining requires a controller with no retained state",
         ));
     }
 
@@ -124,9 +137,7 @@ pub(crate) fn prepare_join(
 
 pub(crate) async fn serve_raft(controller: &Path, request: Request) -> std::io::Result<Response> {
     let raft = {
-        let groups = GROUPS
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let groups = host::lock(&GROUPS);
         groups
             .get(controller)
             .and_then(|slot| slot.try_lock().ok().and_then(|group| group.upgrade()))
@@ -188,10 +199,10 @@ pub(crate) struct Authority(Arc<Shared>);
 impl Authority {
     pub(crate) fn start(path: &Path, transport: impl Transport) -> Result<Self, StoreError> {
         let slot = slot(path);
-        let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut slot = host::lock(&slot);
         if slot.upgrade().is_some() {
-            return Err(StoreError::Authority(
-                "controller group is already running in this process".into(),
+            return Err(StoreError::authority(
+                "controller group is already running in this process",
             ));
         }
 
@@ -256,9 +267,7 @@ impl Leadership {
 }
 
 fn slot(path: &Path) -> Slot {
-    let mut groups = GROUPS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut groups = host::lock(&GROUPS);
     groups.retain(|_, slot| {
         // Keep slots another thread holds or that still name a live group.
         Arc::strong_count(slot) > 1
@@ -277,7 +286,7 @@ fn shared(path: &Path) -> Result<Arc<Shared>, StoreError> {
     }
 
     let slot = slot(path);
-    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut slot = host::lock(&slot);
     if let Some(group) = slot.upgrade() {
         return Ok(group);
     }
@@ -290,8 +299,8 @@ fn shared(path: &Path) -> Result<Arc<Shared>, StoreError> {
 fn prepare(path: &Path, fresh: bool, database: Database) -> Result<Sqlite, StoreError> {
     let mut projection = schema::connect(path)?;
     if fresh && applied_index(&projection)?.is_some() {
-        return Err(StoreError::Authority(
-            "controller log is missing; refusing to replace accepted history".into(),
+        return Err(StoreError::authority(
+            "controller log is missing; refusing to replace accepted history",
         ));
     }
 
@@ -317,7 +326,7 @@ fn start(
             .label(MEMBER_LABEL)?
             .map(|value| value.parse::<NodeId>())
             .transpose()
-            .map_err(|_| StoreError::Authority("invalid controller member label".into()))?
+            .map_err(|_| StoreError::authority("invalid controller member label"))?
             .unwrap_or(FIRST_MEMBER);
         (member, labels.label(JOINING_LABEL)?.is_some())
     };
@@ -337,8 +346,8 @@ fn start(
         label(&log)?
     };
     if history(&projection)?.is_some_and(|recorded| recorded != epoch) {
-        return Err(StoreError::Authority(
-            "controller database and log belong to different histories".into(),
+        return Err(StoreError::authority(
+            "controller database and log belong to different histories",
         ));
     }
 
@@ -364,15 +373,6 @@ fn start(
         _ephemeral: ephemeral,
     })
 }
-
-mod connection;
-mod group;
-mod status;
-
-use connection::history;
-pub(crate) use connection::{ReplicatedConnection, Transaction};
-use group::{Group, Mode};
-pub use status::{ControllerRole, ControllerStatus};
 
 #[cfg(test)]
 mod tests;

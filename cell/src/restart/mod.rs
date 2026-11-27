@@ -1,4 +1,8 @@
-use cell_model::{Instance, ObservedState, OperationSource, StartupStage, restart::Policy};
+pub(crate) mod controller;
+
+use cell_model::{
+    Instance, ObservedState, OperationSource, StartupStage, restart::Policy, time::Backoff,
+};
 
 pub const INITIAL_DELAY_MS: u64 = 1_000;
 
@@ -7,9 +11,11 @@ pub const MAX_DELAY_MS: u64 = 60_000;
 pub const RESET_AFTER_MS: u64 = 60_000;
 
 pub fn delay_ms(consecutive: u32) -> u64 {
-    INITIAL_DELAY_MS
-        .saturating_mul(1_u64 << consecutive.saturating_sub(1).min(16))
-        .min(MAX_DELAY_MS)
+    Backoff {
+        initial_ms: INITIAL_DELAY_MS,
+        max_ms: MAX_DELAY_MS,
+    }
+    .delay_ms(consecutive)
 }
 
 pub(crate) fn decision(policy: Policy, observed: &ObservedState) -> Decision {
@@ -75,8 +81,6 @@ pub(crate) fn unallocated_admission(instance: &Instance) -> bool {
             }
         )
 }
-
-pub(crate) mod controller;
 
 #[cfg(test)]
 mod tests {

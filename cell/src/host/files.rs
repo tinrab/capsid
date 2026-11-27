@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
@@ -8,6 +8,7 @@ use std::{
 
 use cell_model::Category;
 use cell_protocol::read_bounded;
+use rustix::fs::OFlags;
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
@@ -42,6 +43,21 @@ pub fn read_toml<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> Result<T> 
         Error::invalid(format!("{}: not UTF-8", path.display())).with_source(error)
     })?;
     toml::from_str(text).map_err(|error| Error::invalid(format!("{}: {error}", path.display())))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileKind {
+    Missing,
+    Regular,
+    Other,
+}
+
+pub(crate) fn file_kind(path: &Path) -> io::Result<FileKind> {
+    Ok(match fs::symlink_metadata(path).ignore_not_found()? {
+        None => FileKind::Missing,
+        Some(metadata) if metadata.file_type().is_file() => FileKind::Regular,
+        Some(_) => FileKind::Other,
+    })
 }
 
 pub trait IgnoreNotFound<T> {
@@ -154,6 +170,23 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
             .mode(0o700)
             .create(path),
         Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        // NONBLOCK keeps a planted FIFO from blocking the open.
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
     }
 }
 

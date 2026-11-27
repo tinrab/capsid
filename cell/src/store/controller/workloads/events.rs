@@ -1,16 +1,99 @@
 use cell_model::{
-    InstanceId, RevisionId,
+    InstanceId, ReplicaId, RevisionId,
     time::UnixMillis,
-    workload::{Replica, State, Workload},
+    workload::{Replica, State, UpdatePhase, Workload},
 };
 use rusqlite::{Connection, OptionalExtension};
-use serde_json::{Value, json};
+use serde::Serialize;
 
 use super::StoreError;
 use crate::store::controller::ledgers::{events_name, record_event};
 
 const EVENTS_ENABLED: &str =
     "SELECT json_extract(record, '$.spec.events') FROM workload_revisions WHERE id = ?1";
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Event {
+    Revision {
+        revision: RevisionId,
+    },
+
+    Replica {
+        replica: ReplicaId,
+
+        ordinal: u16,
+
+        revision: RevisionId,
+
+        instance: InstanceId,
+    },
+
+    Rollout {
+        replica: ReplicaId,
+
+        ordinal: u16,
+
+        revision: RevisionId,
+
+        phase: Phase,
+    },
+
+    ReplicaRemoved {
+        replica: ReplicaId,
+
+        ordinal: u16,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    Preparing,
+
+    Starting,
+
+    Switching,
+
+    Draining,
+
+    Retiring,
+
+    Aborting,
+
+    Succeeded,
+
+    Failed,
+}
+
+impl From<&UpdatePhase> for Phase {
+    fn from(phase: &UpdatePhase) -> Self {
+        match phase {
+            UpdatePhase::Preparing { .. } => Self::Preparing,
+            UpdatePhase::Starting { .. } => Self::Starting,
+            UpdatePhase::Switching => Self::Switching,
+            UpdatePhase::Draining { .. } => Self::Draining,
+            UpdatePhase::Retiring => Self::Retiring,
+            UpdatePhase::Aborting { .. } => Self::Aborting,
+            UpdatePhase::Succeeded => Self::Succeeded,
+            UpdatePhase::Failed { .. } => Self::Failed,
+        }
+    }
+}
+
+fn bound(replica: &Replica) -> Option<InstanceId> {
+    match replica.state {
+        State::Bound { instance } => Some(instance),
+        _ => None,
+    }
+}
+
+fn rollout_phase(replica: &Replica) -> Option<(RevisionId, Phase)> {
+    replica
+        .rollout
+        .as_ref()
+        .map(|rollout| (rollout.selection.revision, Phase::from(&rollout.phase)))
+}
 
 pub(crate) fn record_changes(
     connection: &Connection,
@@ -25,28 +108,11 @@ pub(crate) fn record_changes(
         return Ok(());
     }
 
-    fn bound(replica: &Replica) -> Option<InstanceId> {
-        match replica.state {
-            State::Bound { instance } => Some(instance),
-            _ => None,
-        }
-    }
-
-    fn phase(replica: &Replica) -> Result<Option<(RevisionId, Value)>, StoreError> {
-        replica
-            .rollout
-            .as_ref()
-            .map(|rollout| {
-                Ok((
-                    rollout.selection.revision,
-                    serde_json::to_value(&rollout.phase)?["kind"].clone(),
-                ))
-            })
-            .transpose()
-    }
     let mut events = Vec::new();
     if old.revision != new.revision {
-        events.push(json!({ "kind": "revision", "revision": new.revision }));
+        events.push(Event::Revision {
+            revision: new.revision,
+        });
     }
 
     for replica in &new.replicas {
@@ -54,35 +120,40 @@ pub(crate) fn record_changes(
         if let Some(instance) = bound(replica)
             && before.and_then(bound) != Some(instance)
         {
-            events.push(json!({
-                "kind": "replica", "replica": replica.id, "ordinal": replica.ordinal,
-                "revision": replica.revision, "instance": instance,
-            }));
+            events.push(Event::Replica {
+                replica: replica.id,
+                ordinal: replica.ordinal,
+                revision: replica.revision,
+                instance,
+            });
         }
 
-        let current = phase(replica)?;
-        if let Some((revision, kind)) = &current
-            && before.map(phase).transpose()?.flatten().as_ref() != current.as_ref()
+        let current = rollout_phase(replica);
+        if let Some((revision, phase)) = current
+            && before.and_then(rollout_phase) != current
         {
-            events.push(json!({
-                "kind": "rollout", "replica": replica.id, "ordinal": replica.ordinal,
-                "revision": revision, "phase": kind,
-            }));
+            events.push(Event::Rollout {
+                replica: replica.id,
+                ordinal: replica.ordinal,
+                revision,
+                phase,
+            });
         }
     }
 
     for replica in &old.replicas {
         if !new.replicas.iter().any(|new| new.id == replica.id) {
-            events.push(json!({
-                "kind": "replica_removed", "replica": replica.id, "ordinal": replica.ordinal,
-            }));
+            events.push(Event::ReplicaRemoved {
+                replica: replica.id,
+                ordinal: replica.ordinal,
+            });
         }
     }
 
     let name = events_name(&new.name);
     let now = UnixMillis::now();
     for event in events {
-        record_event(connection, &name, event, now)?;
+        record_event(connection, &name, serde_json::to_value(event)?, now)?;
     }
     Ok(())
 }

@@ -482,12 +482,12 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
 fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Result {
     use cell_model::VolumeMount;
 
-    use cell_model::volume::{VolumeSpec, VolumeState};
+    use cell_model::volume;
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let workers = [candidate(2), candidate(8)];
-    let volume_spec = VolumeSpec {
+    let volume_spec = volume::Spec {
         runtime: Default::default(),
         filesystem: cell_model::volume::Filesystem::Ext4,
         name: valid_name("data"),
@@ -505,7 +505,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         read_only: false,
     }];
     assert!(select(&connection, RequestId::new(), &spec, &workers).is_err());
-    store.observe_volume(volume.id, VolumeState::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready)?;
     assert_eq!(
         select(&connection, RequestId::new(), &spec, &workers)?,
         workers[0].node
@@ -516,13 +516,13 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     ));
     let second = store.create_volume_on(
         RequestId::new(),
-        VolumeSpec {
+        volume::Spec {
             name: valid_name("other"),
             ..volume_spec.clone()
         },
         Some(workers[1].node),
     )?;
-    store.observe_volume(second.id, VolumeState::Ready)?;
+    store.observe_volume(second.id, volume::State::Ready)?;
     spec.mounts.push(VolumeMount {
         volume: second.id,
         target: "/other".into(),
@@ -534,12 +534,12 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     ));
     let local = store.create_volume(
         RequestId::new(),
-        VolumeSpec {
+        volume::Spec {
             name: valid_name("local"),
             ..volume_spec
         },
     )?;
-    store.observe_volume(local.id, VolumeState::Ready)?;
+    store.observe_volume(local.id, volume::State::Ready)?;
     spec.mounts.truncate(1);
     spec.mounts[0].volume = local.id;
     assert!(matches!(
@@ -819,7 +819,7 @@ fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Resul
 
 #[test]
 fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Result {
-    let blocked = |requested: &InstanceSpec, workers: &[Candidate]| -> Result<&'static str> {
+    let blocked = |requested: &InstanceSpec, workers: &[Candidate]| -> Result<String> {
         let mut store = ControllerStore::open(Path::new(":memory:"))?;
         let (mut run, _) = input("blocked")?;
         run.run.launch.egress = requested.egress;
@@ -828,7 +828,7 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
                 .run(run)
                 .scheduled(workers),
         ) {
-            Err(StoreError::Busy(message)) => Ok(message),
+            Err(StoreError::Busy(message)) => Ok(message.into_owned()),
             other => Err(format!("expected a queued placement: {:?}", other.err()).into()),
         }
     };

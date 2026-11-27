@@ -20,10 +20,42 @@ use crate::{
     diagnostic,
     error::{Error, Result},
     publication, reason,
-    store::ControllerStore,
+    store::{ControllerStore, StoreError},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+// Why demand cannot be evaluated this round: a condition to wait out, or a failure.
+enum Blocked {
+    Waiting(String),
+
+    Failed(Error),
+}
+
+impl Blocked {
+    fn reason(self) -> String {
+        match self {
+            Self::Waiting(reason) => reason,
+            Self::Failed(error) => reason::of(&error),
+        }
+    }
+}
+
+impl From<Error> for Blocked {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<StoreError> for Blocked {
+    fn from(error: StoreError) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+fn waiting(reason: impl Into<String>) -> Blocked {
+    Blocked::Waiting(reason.into())
+}
 
 pub(crate) struct Controller {
     observer: uuid::Uuid,
@@ -102,11 +134,11 @@ impl Controller {
             };
             match result {
                 Ok(target) => target,
-                Err(error) => {
+                Err(blocked) => {
                     control.demand = None;
                     control.window = None;
                     control.progress = Progress::Blocked {
-                        reason: reason::of(&error),
+                        reason: blocked.reason(),
                     };
                     None
                 }
@@ -123,10 +155,10 @@ fn connection_demand(
     workload: &Workload,
     floor: &BootTime,
     now: &BootTime,
-) -> Result<ConnectionDemand> {
+) -> Result<ConnectionDemand, Blocked> {
     let targets = ready_targets(store, workload)?;
     if targets.is_empty() {
-        return Err(Error::internal(
+        return Err(waiting(
             "connection metrics require at least one ready replica",
         ));
     }
@@ -135,7 +167,7 @@ fn connection_demand(
     if sample.targets.len() != targets.len()
         || !sample.targets.iter().all(|target| targets.contains(target))
     {
-        return Err(Error::internal(
+        return Err(waiting(
             "publication sample does not describe current ready replica attempts",
         ));
     }
@@ -155,12 +187,15 @@ fn connection_demand(
         collected_at: sample.collected_at,
         serving_connections: serving,
         draining_connections: draining,
-        ready_replicas: targets.len().try_into()?,
+        ready_replicas: targets.len().try_into().map_err(Error::from)?,
         targets,
     })
 }
 
-fn ready_targets(store: &ControllerStore, workload: &Workload) -> Result<Vec<PublicationTarget>> {
+fn ready_targets(
+    store: &ControllerStore,
+    workload: &Workload,
+) -> Result<Vec<PublicationTarget>, Blocked> {
     let mut targets = Vec::new();
     for replica in &workload.replicas {
         if replica.state == State::Removed {
@@ -172,19 +207,19 @@ fn ready_targets(store: &ControllerStore, workload: &Workload) -> Result<Vec<Pub
             .as_ref()
             .is_some_and(|rollout| !rollout.phase.terminal())
         {
-            return Err(Error::internal("waiting for template rollout to resolve"));
+            return Err(waiting("waiting for template rollout to resolve"));
         }
 
         if replica.revision != workload.revision
             || replica.generation != workload.template_generation
         {
-            return Err(Error::internal(
+            return Err(waiting(
                 "serving replicas have not converged to the desired template",
             ));
         }
 
         let State::Bound { instance } = replica.state else {
-            return Err(Error::internal(format!(
+            return Err(waiting(format!(
                 "waiting for replica startup, admission, or draining{}",
                 replica
                     .blocked
@@ -194,7 +229,7 @@ fn ready_targets(store: &ControllerStore, workload: &Workload) -> Result<Vec<Pub
         };
         let instance = store.find_instance(instance)?;
         if instance.desired != DesiredState::Running {
-            return Err(Error::internal(if store.manually_stopped(&instance)? {
+            return Err(waiting(if store.manually_stopped(&instance)? {
                 "replica is manually suspended; explicit start is required"
             } else {
                 "waiting for replica execution ownership"
@@ -203,7 +238,7 @@ fn ready_targets(store: &ControllerStore, workload: &Workload) -> Result<Vec<Pub
 
         if !matches!(instance.observed, ObservedState::Running { application_ready, .. } if application_ready || instance.spec.process.readiness.is_none())
         {
-            return Err(Error::internal("waiting for replica readiness or capacity"));
+            return Err(waiting("waiting for replica readiness or capacity"));
         }
 
         targets.push(PublicationTarget {
@@ -214,7 +249,7 @@ fn ready_targets(store: &ControllerStore, workload: &Workload) -> Result<Vec<Pub
     }
 
     if targets.len() != usize::from(workload.desired_replicas) {
-        return Err(Error::internal("no complete set of ready serving replicas"));
+        return Err(waiting("no complete set of ready serving replicas"));
     }
     Ok(targets)
 }

@@ -4,24 +4,30 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cell_model::{AttemptId, InstanceId, NodeId, ServiceId, time::UnixMillis};
+use cell_model::{
+    AttemptId, InstanceId, NodeId, ServiceId,
+    cluster::{Role, WorkerSession},
+};
 use cell_protocol::forwarding;
 use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};
-use cell_model::cluster::WorkerSession;
 
 use super::{
-    Availability, backend::Backend, membership::load_membership, p2p, pki,
-    registry::Registry, transport, worker_inventory,
+    backend::Backend,
+    dispatch::{Reply, Worker},
+    membership::load_membership,
+    p2p, pki,
+    registry::Registry,
+    transport,
 };
 use crate::{
     cluster::{PeerDigest, transport::Route},
     error::{Error, Result},
     host::{self, ServiceTask, StateLayout},
     net::{self, Stream, read_frame, write_frame},
-    node::{Ingress, Report},
+    node::{Capability, Ingress, Report},
     private_network::{self, ConnectRequest},
-    store::{Backends, ControllerStore, WorkerJournal},
+    store::{Backends, WorkerJournal},
 };
 
 pub(crate) const ALPN: &[u8] = b"cell-private-service-v1";
@@ -55,125 +61,142 @@ pub(crate) enum PrivateServiceRequest {
 }
 
 pub(crate) fn require(root: &Path, node: NodeId) -> Result<()> {
-    let (_, nodes) = worker_inventory(root)?
-        .ok_or_else(|| Error::denied("private worker requires a cluster"))?;
-    if !nodes.iter().any(|n| {
-        n.id == node
-            && n.availability == Availability::Online
-            && n.report.as_ref().is_some_and(Report::serves_private_networks)
-    }) {
-        return Err(Error::denied(
-            "private worker requires online private-service capability and direct ingress",
-        ));
+    let denied =
+        || Error::denied("private worker requires online private-service capability and direct ingress");
+    let report = super::require_online_worker(root, node, &[Capability::PrivateNetworks])
+        .map_err(|error| denied().with_source(error))?;
+    if !report.serves_private_networks() {
+        return Err(denied());
     }
     Ok(())
 }
 
-pub(crate) fn execute(
-    root: &Path,
-    store: &ControllerStore,
-    registry: &mut Registry<'_>,
-    peer: &PeerDigest,
-    epoch: NonZeroU64,
-    request: PrivateServiceRequest,
-) -> Result<Vec<u8>> {
-    let authenticate = |registry: &mut Registry<'_>, peer: &PeerDigest, session| {
-        registry.with_execution(peer, session, epoch, |report| {
-            if report.serves_private_networks() {
-                Ok(())
-            } else {
-                Err(Error::denied(
-                    "worker has no direct private-service capability",
-                ))
-            }
-        })
-    };
+pub(crate) fn execute(worker: Worker<'_>, request: PrivateServiceRequest) -> Result<Reply> {
     match request {
         PrivateServiceRequest::Connect { session, source } => {
-            authenticate(registry, peer, session)?;
-            let Backends {
-                service,
-                instances: targets,
-            } = store.private_destinations(&source, Some(session.node))?;
-            let (_, nodes) =
-                worker_inventory(root)?.ok_or_else(|| Error::denied("cluster is unavailable"))?;
-            let (target, target_node) = targets
-                .into_iter()
-                .find_map(|target| {
-                    let node = nodes.iter().find(|n| {
-                        Some(n.id) == target.worker
-                            && n.availability == Availability::Online
-                            && n.report.as_ref().is_some_and(Report::serves_private_networks)
-                    })?;
-                    Some((target, node))
-                })
-                .ok_or_else(|| {
-                    Error::denied(
-                        "private service has no ready backend with a connected worker gateway",
-                    )
-                })?;
-            let node = target_node.id;
-            let agent = target_node
-                .agent
-                .ok_or_else(|| Error::denied("private backend has no active worker session"))?;
-            let report = target_node
-                .report
-                .as_ref()
-                .ok_or_else(|| Error::denied("private backend has no capacity report"))?;
-            let ingress = report
-                .ingress
-                .ok_or_else(|| Error::denied("private backend has no ingress"))?;
-            Ok(serde_json::to_vec(&Dial {
-                source_session: session,
-                destination_session: WorkerSession {
-                    cluster: session.cluster,
-                    node,
-                    agent,
-                    controller_epoch: epoch,
-                },
-                source,
-                service,
-                instance: target.id,
-                attempt: target.attempt,
-                ingress,
-                expires_ms: UnixMillis::now().after(PLAN_MS).as_ms(),
-            })?)
+            connect(worker, session, source).map(|dial| Reply::Dial(Box::new(dial)))
         }
         PrivateServiceRequest::Check {
             session,
             source_peer,
             dial,
-        } => {
-            authenticate(registry, peer, session)?;
-            authenticate(registry, &source_peer, dial.source_session)?;
-            if session != dial.destination_session {
-                return Err(Error::denied(
-                    "private route belongs to another destination session",
-                ));
-            }
-
-            let remaining = UnixMillis::now().until(dial.expires_ms);
-            if remaining == 0 || remaining > PLAN_MS {
-                return Err(Error::denied("private connection authorization expired"));
-            }
-
-            let target = store.check_private_destination(
-                &dial.source,
-                dial.source_session.node,
-                dial.service,
-                dial.instance,
-                dial.attempt,
-            )?;
-            if target.worker != Some(session.node) {
-                return Err(Error::denied("private backend belongs to another worker"));
-            }
-            Ok(serde_json::to_vec(&())?)
-        }
+        } => check(worker, session, &source_peer, &dial).map(|()| Reply::Empty),
     }
 }
 
+fn authenticate(
+    registry: &mut Registry,
+    peer: &PeerDigest,
+    session: WorkerSession,
+    epoch: NonZeroU64,
+) -> Result<()> {
+    registry.with_execution(peer, session, epoch, |report| {
+        if report.serves_private_networks() {
+            Ok(())
+        } else {
+            Err(Error::denied(
+                "worker has no direct private-service capability",
+            ))
+        }
+    })
+}
+
+fn connect(worker: Worker<'_>, session: WorkerSession, source: ConnectRequest) -> Result<Dial> {
+    let Worker {
+        registry,
+        store,
+        peer,
+        epoch,
+        now,
+        ..
+    } = worker;
+    authenticate(registry, peer, session, epoch)?;
+    let Backends {
+        service,
+        instances: targets,
+    } = store.private_destinations(&source, Some(session.node))?;
+    let nodes = registry.nodes(epoch, host::boot_time()?.ms)?;
+    let (target, node) = targets
+        .into_iter()
+        .find_map(|target| {
+            let node = nodes.iter().find(|node| {
+                Some(node.id) == target.worker
+                    && node.serves(&[Capability::PrivateNetworks])
+                    && node.report.as_ref().is_some_and(Report::serves_private_networks)
+            })?;
+            Some((target, node))
+        })
+        .ok_or_else(|| {
+            Error::denied("private service has no ready backend with a connected worker gateway")
+        })?;
+    let agent = node
+        .agent
+        .ok_or_else(|| Error::denied("private backend has no active worker session"))?;
+    let ingress = node
+        .report
+        .as_ref()
+        .ok_or_else(|| Error::denied("private backend has no capacity report"))?
+        .ingress
+        .ok_or_else(|| Error::denied("private backend has no ingress"))?;
+    Ok(Dial {
+        source_session: session,
+        destination_session: WorkerSession {
+            cluster: session.cluster,
+            node: node.id,
+            agent,
+            controller_epoch: epoch,
+        },
+        source,
+        service,
+        instance: target.id,
+        attempt: target.attempt,
+        ingress,
+        expires_ms: now.after(PLAN_MS).as_ms(),
+    })
+}
+
+fn check(
+    worker: Worker<'_>,
+    session: WorkerSession,
+    source_peer: &PeerDigest,
+    dial: &Dial,
+) -> Result<()> {
+    let Worker {
+        registry,
+        store,
+        peer,
+        epoch,
+        now,
+        ..
+    } = worker;
+    authenticate(registry, peer, session, epoch)?;
+    authenticate(registry, source_peer, dial.source_session, epoch)?;
+    if session != dial.destination_session {
+        return Err(Error::denied(
+            "private route belongs to another destination session",
+        ));
+    }
+
+    let remaining = now.until(dial.expires_ms);
+    if remaining == 0 || remaining > PLAN_MS {
+        return Err(Error::denied("private connection authorization expired"));
+    }
+
+    let target = store.check_private_destination(
+        &dial.source,
+        dial.source_session.node,
+        dial.service,
+        dial.instance,
+        dial.attempt,
+    )?;
+    if target.worker != Some(session.node) {
+        return Err(Error::denied("private backend belongs to another worker"));
+    }
+    Ok(())
+}
+
 async fn control<T: serde::de::DeserializeOwned>(root: &Path, request: &PrivateServiceRequest) -> Result<T> {
-    let member = load_membership(root)?;
+    let member = load_membership(root, Role::Worker)?;
     tokio::time::timeout(
         forwarding::CONNECT_TIMEOUT,
         transport::request(
@@ -271,7 +294,7 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<WorkerSes
         ));
     }
 
-    let member = load_membership(root)?;
+    let member = load_membership(root, Role::Worker)?;
     let mut remote = host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "private worker connection",

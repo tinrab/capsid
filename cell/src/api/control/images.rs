@@ -1,7 +1,7 @@
 use cell_model::{PreparationId, RequestId, TransferId};
 
-use super::{Owners, Request};
 use crate::{
+    controller::{Context, Request},
     error::Result,
     preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation},
     pruning::{PruneOperation, PruneRequest},
@@ -20,7 +20,7 @@ impl Request for Pull {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { images, pulls, .. }: Owners<'_>) -> Result<PullOperation> {
+    fn run(self, Context { images, pulls, .. }: Context<'_>) -> Result<PullOperation> {
         pulls.start(self.request, images)
     }
 }
@@ -32,8 +32,8 @@ pub(crate) struct PullStatus {
 impl Request for PullStatus {
     type Reply = PullOperation;
 
-    fn run(self, owners: Owners<'_>) -> Result<PullOperation> {
-        owners.pulls.get(self.request_id)
+    fn run(self, context: Context<'_>) -> Result<PullOperation> {
+        context.pulls.get(self.request_id)
     }
 }
 
@@ -48,13 +48,13 @@ impl Request for Prune {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<PruneOperation> {
-        let Owners {
+    fn run(self, context: Context<'_>) -> Result<PruneOperation> {
+        let Context {
             store,
             images,
             pruner,
             ..
-        } = owners;
+        } = context;
         pruner.start(self.request, store, images)
     }
 }
@@ -66,8 +66,8 @@ pub(crate) struct PruneStatus {
 impl Request for PruneStatus {
     type Reply = PruneOperation;
 
-    fn run(self, owners: Owners<'_>) -> Result<PruneOperation> {
-        owners.pruner.get(self.request_id)
+    fn run(self, context: Context<'_>) -> Result<PruneOperation> {
+        context.pruner.get(self.request_id)
     }
 }
 
@@ -84,7 +84,7 @@ impl Request for Import {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { root, images, .. }: Owners<'_>) -> Result<Preparation> {
+    fn run(self, Context { root, images, .. }: Context<'_>) -> Result<Preparation> {
         let mut guard = ArtifactCache::open(root).try_lock()?;
         let job = images.import(self.request)?;
         if let Some(transfer) = self.transfer {
@@ -99,8 +99,8 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<CatalogEntry>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<CatalogEntry>> {
-        owners.images.list()
+    fn run(self, context: Context<'_>) -> Result<Vec<CatalogEntry>> {
+        context.images.list()
     }
 }
 
@@ -111,8 +111,8 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = ImageInspection;
 
-    fn run(self, owners: Owners<'_>) -> Result<ImageInspection> {
-        owners.images.inspection(&self.name)
+    fn run(self, context: Context<'_>) -> Result<ImageInspection> {
+        context.images.inspection(&self.name)
     }
 }
 
@@ -123,7 +123,7 @@ pub(crate) struct GetPreparation {
 impl Request for GetPreparation {
     type Reply = Preparation;
 
-    fn run(self, owners: Owners<'_>) -> Result<Preparation> {
-        owners.images.get(self.id)
+    fn run(self, context: Context<'_>) -> Result<Preparation> {
+        context.images.get(self.id)
     }
 }

@@ -3,8 +3,8 @@ use cell_model::{
     checkpoint::{self, Checkpoint, RestoreReply, State},
 };
 
-use super::{Owners, Request};
 use crate::{
+    controller::{Context, Request},
     checkpoint::{quota, verify_manifest},
     error::{Error, Result},
     host::{self, StateLayout},
@@ -24,10 +24,10 @@ impl Request for Create {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Checkpoint> {
-        let Owners {
+    fn run(self, context: Context<'_>) -> Result<Checkpoint> {
+        let Context {
             store, management, ..
-        } = owners;
+        } = context;
         if let Some(record) = store.replay_create_checkpoint(&self.request)? {
             return Ok(record);
         }
@@ -48,8 +48,8 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<Checkpoint>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Checkpoint>> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<Vec<Checkpoint>> {
+        Ok(context
             .store
             .list_checkpoints()?
             .into_iter()
@@ -65,8 +65,8 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Checkpoint;
 
-    fn run(self, owners: Owners<'_>) -> Result<Checkpoint> {
-        Ok(owners.store.find_checkpoint(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Checkpoint> {
+        Ok(context.store.find_checkpoint(&self.target)?)
     }
 }
 
@@ -85,14 +85,14 @@ impl Request for Restore {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<RestoreReply> {
-        let Owners {
+    fn run(self, context: Context<'_>) -> Result<RestoreReply> {
+        let Context {
             root,
             worker,
             store,
             management,
             ..
-        } = owners;
+        } = context;
         let (target, request) = (self.target, self.request.request_id);
         let checkpoint = store.checkpoint_restore_target(&target, request)?;
         let instance = store.find_instance(checkpoint.instance)?;
@@ -155,8 +155,8 @@ impl Request for Remove {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Checkpoint> {
-        let Owners { worker, store, .. } = owners;
+    fn run(self, context: Context<'_>) -> Result<Checkpoint> {
+        let Context { worker, store, .. } = context;
         let record = store.checkpoint_remove_target(&self.target, self.request.request_id)?;
         if !matches!(record.state, State::Deleted) {
             let instance = store.find_instance(record.instance)?;

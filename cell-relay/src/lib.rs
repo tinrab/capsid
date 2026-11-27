@@ -10,7 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_protocol::forwarding::{CONNECT_TIMEOUT, MAX_CONNECTIONS, MAX_DATA_BYTES, RECEIPT};
+use cell_protocol::{
+    Error,
+    forwarding::{CONNECT_TIMEOUT, MAX_CONNECTIONS, MAX_DATA_BYTES, RECEIPT},
+};
 use socket2::Socket;
 
 pub const WORKER_STACK_BYTES: usize = 256 * 1024;
@@ -243,10 +246,7 @@ fn decode(mut transport: Socket, tcp: &mut Socket, activity: &Activity) -> io::R
         }
 
         if count > MAX_DATA_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "oversized TCP data frame",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, Error::DataFrameSize));
         }
 
         receive_exact(&mut transport, &mut bytes[..count], activity)?;
@@ -296,10 +296,7 @@ pub fn relay(tcp: Socket, mut transport: Socket, stop: StopFlag) -> io::Result<(
     let mut receipt = [0; 4];
     receive_exact(&mut transport, &mut receipt, &activity)?;
     if &receipt != RECEIPT {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid TCP completion receipt",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, Error::Receipt));
     }
     Ok(())
 }

@@ -3,7 +3,7 @@ use std::{path::Path, time::Duration};
 use cell_p2p::PeerId;
 
 use crate::{
-    cluster::{self, PeerDigest, peers},
+    cluster::{self, PeerDigest, peers, pki::ScopedGrant},
     error::{Error, Result},
     host,
 };
@@ -41,7 +41,7 @@ pub(crate) async fn with_authority<F: Future<Output = Result<()>>>(
 }
 
 async fn authorize(root: &Path, role: cluster::Role, remote: PeerId) -> Result<Authority> {
-    let member = cluster::membership::load_membership_as(root, role)?;
+    let member = cluster::membership::load_membership(root, role)?;
     host::with_deadline(AUTHORITY_TIMEOUT, "peer authority check", async {
         let local = peers::local_binding(root, &member).await?;
         let remote = if member.cluster.libp2p == Some(remote) {
@@ -65,24 +65,24 @@ impl Origin {
         Self(Some(binding))
     }
 
-    pub fn attachment(
+    pub(crate) fn attachment(
         &self,
         certificate: &[u8],
     ) -> Result<(cluster::attachments::direct::DirectGrant, i64)> {
-        let (grant, expires) = cluster::attachments::direct::DirectGrant::parse(certificate)?;
+        let (grant, expires) = cluster::attachments::direct::DirectGrant::read(certificate)?;
         self.proxy(Some(grant.proxy))?;
         Ok((grant, expires))
     }
 
-    pub fn worker(&self, fingerprint: &PeerDigest) -> Result<()> {
+    pub(crate) fn worker(&self, fingerprint: &PeerDigest) -> Result<()> {
         self.member(cluster::Role::Worker, None, Some(fingerprint))
     }
 
-    pub fn proxy(&self, node: Option<cell_model::NodeId>) -> Result<()> {
+    pub(crate) fn proxy(&self, node: Option<cell_model::NodeId>) -> Result<()> {
         self.member(cluster::Role::Proxy, node, None)
     }
 
-    pub fn controller(&self) -> Result<()> {
+    pub(crate) fn controller(&self) -> Result<()> {
         if self.0.is_some() {
             return Err(Error::denied(
                 "inner credential differs from the authenticated data peer",

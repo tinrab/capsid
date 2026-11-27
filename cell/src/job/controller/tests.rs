@@ -3,7 +3,6 @@ use cell_model::{
     time::{BootTime, UnixMillis},
 };
 use cell_model::job::RetryPolicy;
-use cell_model::RuntimeMode;
 
 use super::*;
 use crate::{
@@ -11,25 +10,23 @@ use crate::{
         access::{Definition, Destination, Limits, Operation, Permission, Policy},
         grants::{Handle, Issue, Scope, Target},
     },
+    controller::Core,
     host::StateLayout,
     store::{NewInstance, Placement, controller::failure::WorkerPresence},
-    worker::{Worker, WorkerConfig},
 };
 
 #[cfg(feature = "fault-injection")]
 use cell_model::PendingReason;
 #[cfg(feature = "fault-injection")]
 use std::fs;
-use std::{path::PathBuf, slice, time::Instant};
+use std::{path::PathBuf, slice};
 
 use crate::testing::Result;
 
 struct Fixture {
     _root: tempfile::TempDir,
     state: PathBuf,
-    worker: Worker,
-    management: management::Controller,
-    store: ControllerStore,
+    core: Core,
     workload: Workload,
     instance: Instance,
 }
@@ -49,12 +46,8 @@ impl Fixture {
     fn on(node: Option<NodeId>) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let state = root.path().join("node");
-        let paths = crate::testing::driver_paths();
-        let mode = RuntimeMode::DiagnosticUnjailed;
-        let worker = Worker::open(WorkerConfig::new(state.clone(), mode, paths.clone()))?;
-        let management =
-            management::Controller::open(&state, mode, paths, None, management::Disposal::Release)?;
-        let mut store = ControllerStore::open(&state.controller_db())?;
+        let mut core = crate::testing::core(&state)?;
+        let store = &mut core.store;
         let policy = store.put_egress(
             RequestId::new(),
             "agent",
@@ -107,49 +100,35 @@ impl Fixture {
         Ok(Self {
             _root: root,
             state,
-            worker,
-            management,
-            store,
+            core,
             workload,
             instance,
         })
     }
 
-    fn context(&mut self, millis: u64) -> Context<'_> {
-        Context {
-            root: &self.state,
-            store: &mut self.store,
-            worker: &mut self.worker,
-            now: Instant::now(),
-            wall: UnixMillis::from_ms(millis),
-            boot: now(millis),
-        }
+    fn context(&mut self, millis: u64) -> Result<Context<'_>> {
+        let mut context = self.core.context()?;
+        context.wall = UnixMillis::from_ms(millis);
+        context.boot = now(millis);
+        Ok(context)
     }
 
     fn poll(&mut self, millis: u64) -> Result {
         let workload = self.workload.clone();
-        let management = &self.management;
-        let mut context = Context {
-            root: &self.state,
-            store: &mut self.store,
-            worker: &mut self.worker,
-            now: Instant::now(),
-            wall: UnixMillis::from_ms(millis),
-            boot: now(millis),
-        };
-        poll_workload(&mut context, management, &workload)?;
+        poll_workload(&mut self.context(millis)?, &workload)?;
         Ok(())
     }
 
     fn run(&self) -> Result<Run> {
         Ok(self
+            .core
             .store
             .find_job_run("batch", self.workload.job.ok_or("missing job")?)?)
     }
 
     fn observe(&mut self, state: ObservedState) -> Result {
-        let instance = self.store.find_instance(self.instance.id)?;
-        self.store
+        let instance = self.core.store.find_instance(self.instance.id)?;
+        self.core.store
             .observe_instance(instance.id, instance.attempt, state)?;
         Ok(())
     }
@@ -165,7 +144,7 @@ fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating
         code: Some(Category::PermissionDenied),
         reason: "sanitized rejection".into(),
     })?;
-    fixture.worker.reconcile(&mut fixture.store)?;
+    fixture.core.worker.reconcile(&mut fixture.core.store)?;
     fixture.poll(2000)?;
     fixture.poll(3000)?;
     let finished = fixture.run()?;
@@ -182,7 +161,7 @@ fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating
     fixture.poll(61000)?;
     assert_eq!(fixture.run()?, finished);
     assert_eq!(
-        fixture.store.find_instance(fixture.instance.id)?.attempt,
+        fixture.core.store.find_instance(fixture.instance.id)?.attempt,
         fixture.instance.attempt
     );
     Ok(())
@@ -196,7 +175,7 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_s
     fs::create_dir_all(flag.parent().ok_or("missing faults directory")?)?;
     fs::write(&flag, b"busy")?;
     for millis in [1000, 61000, 121000] {
-        fixture.worker.reconcile(&mut fixture.store)?;
+        fixture.core.worker.reconcile(&mut fixture.core.store)?;
         fixture.poll(millis)?;
         let run = fixture.run()?;
         assert_eq!(run.attempts, 0);
@@ -207,7 +186,7 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_s
             }
         );
         assert_eq!(
-            fixture.store.find_instance(fixture.instance.id)?.observed,
+            fixture.core.store.find_instance(fixture.instance.id)?.observed,
             ObservedState::Pending {
                 stage: StartupStage::Admission,
                 reason: Some(PendingReason::ResourceCapacity),
@@ -217,16 +196,17 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_s
     }
     assert!(flag.with_extension("reached").exists());
     fixture
+        .core
         .store
         .request_operation(fixture.instance.id, RequestId::new(), OperationKind::Stop)?;
-    fixture.worker.reconcile(&mut fixture.store)?;
+    fixture.core.worker.reconcile(&mut fixture.core.store)?;
     fixture.poll(122000)?;
     assert_eq!(fixture.run()?.attempts, 0);
-    let stopped = fixture.store.find_instance(fixture.instance.id)?;
+    let stopped = fixture.core.store.find_instance(fixture.instance.id)?;
     assert_eq!(stopped.observed, ObservedState::Stopped { outcome: None });
     fs::remove_file(flag)?;
-    fixture.worker.reconcile(&mut fixture.store)?;
-    let retained = fixture.store.find_instance(fixture.instance.id)?;
+    fixture.core.worker.reconcile(&mut fixture.core.store)?;
+    let retained = fixture.core.store.find_instance(fixture.instance.id)?;
     assert_eq!(retained.attempt, stopped.attempt);
     assert_eq!(retained.observed, stopped.observed);
     Ok(())
@@ -251,8 +231,8 @@ fn test_preparation_survives_controller_reopen_without_spending_attempts_or_time
         }
     );
     let path = fixture.state.controller_db();
-    drop(fixture.store);
-    fixture.store = ControllerStore::open(&path)?;
+    drop(fixture.core.store);
+    fixture.core.store = ControllerStore::open(&path)?;
     fixture.poll(121000)?;
     assert_eq!(fixture.run()?, before);
     fixture.observe(ObservedState::Pending {
@@ -287,6 +267,7 @@ fn test_manual_stop_during_preparation_does_not_spend_an_application_attempt() -
     let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture
+        .core
         .store
         .request_operation(fixture.instance.id, RequestId::new(), OperationKind::Stop)?;
     fixture.poll(61000)?;
@@ -316,7 +297,7 @@ fn test_unknown_preparation_is_charged_once_and_never_automatically_retried() ->
     fixture.poll(121000)?;
     assert_eq!(fixture.run()?, unknown);
     assert_eq!(
-        fixture.store.find_instance(fixture.instance.id)?.attempt,
+        fixture.core.store.find_instance(fixture.instance.id)?.attempt,
         fixture.instance.attempt
     );
     Ok(())
@@ -333,9 +314,11 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
         reported: true,
     };
     fixture
+        .core
         .store
         .observe_worker_availability(1, &now(1000), slice::from_ref(&report))?;
     fixture
+        .core
         .store
         .observe_worker_availability(1, &now(31000), slice::from_ref(&report))?;
     fixture.poll(31000)?;
@@ -345,12 +328,13 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
     assert!(unknown.unavailability.is_some());
     report.online = true;
     fixture
+        .core
         .store
         .observe_worker_availability(1, &now(32000), &[report])?;
     fixture.poll(61000)?;
     assert_eq!(fixture.run()?, unknown);
     assert_eq!(
-        fixture.store.find_instance(fixture.instance.id)?.attempt,
+        fixture.core.store.find_instance(fixture.instance.id)?.attempt,
         fixture.instance.attempt
     );
     Ok(())
@@ -371,7 +355,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         instance: fixture.instance.id,
         attempt: fixture.instance.attempt,
     };
-    let grant = fixture.store.issue_egress_grant(
+    let grant = fixture.core.store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),
             scope: scope.clone(),
@@ -383,7 +367,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         scope: scope.clone(),
     };
     let id = RequestId::new();
-    fixture.store.reserve_egress_operation(
+    fixture.core.store.reserve_egress_operation(
         id,
         &handle,
         Target::Proxy {
@@ -392,19 +376,20 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         },
         1000,
     )?;
-    fixture.store.reserve_egress_bytes(id, &handle, 7, 1000)?;
-    fixture.store.confirm_egress_termination(&scope, 1000)?;
-    let charged = fixture.store.find_egress_grant(grant.id)?;
+    fixture.core.store.reserve_egress_bytes(id, &handle, 7, 1000)?;
+    fixture.core.store.confirm_egress_termination(&scope, 1000)?;
+    let charged = fixture.core.store.find_egress_grant(grant.id)?;
     let Definition::Policy(mut replacement) =
-        fixture.store.find_egress_revision(grant.policy)?.definition
+        fixture.core.store.find_egress_revision(grant.policy)?.definition
     else {
         return Err("missing policy".into());
     };
     replacement.permissions[0].destination = Destination::authority("other.example.com:443", None)?;
     fixture
+        .core
         .store
         .remove_egress(RequestId::new(), grant.policy)?;
-    let reused = fixture.store.put_egress(
+    let reused = fixture.core.store.put_egress(
         RequestId::new(),
         "agent",
         None,
@@ -415,7 +400,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         outcome: Some(cell_protocol::ExitOutcome::Code(1)),
     })?;
     let current = fixture.run()?;
-    let instance = fixture.store.find_instance(fixture.instance.id)?;
+    let instance = fixture.core.store.find_instance(fixture.instance.id)?;
     let settings = Settings {
         retry: RetryPolicy::OnFailure,
         max_attempts: 3,
@@ -428,7 +413,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         settings: &settings,
     };
     step.finish(
-        &mut fixture.context(1000),
+        &mut fixture.context(1000)?,
         Outcome::Exited {
             attempt: instance.attempt,
             outcome: cell_protocol::ExitOutcome::Code(1),
@@ -440,10 +425,11 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     };
     assert!(
         fixture
+            .core
             .store
             .start_job(&retry, instance.id, plan, &now(1100), &[])?
     );
-    let next = fixture.store.find_instance(instance.id)?;
+    let next = fixture.core.store.find_instance(instance.id)?;
     assert_ne!(next.attempt, instance.attempt);
     assert_eq!(next.spec.egress, EgressPolicy::Restricted(grant.policy));
     fixture.poll(121000)?;
@@ -454,7 +440,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
             attempt: next.attempt
         }
     );
-    let allowance = fixture.store.issue_egress_grant(
+    let allowance = fixture.core.store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),
             scope: Scope {
@@ -468,7 +454,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     assert_eq!(allowance.policy, grant.policy);
     assert_eq!(allowance.usage.requests, 0);
     assert_eq!(allowance.usage.bytes, 0);
-    assert_eq!(fixture.store.find_egress_grant(grant.id)?, charged);
+    assert_eq!(fixture.core.store.find_egress_grant(grant.id)?, charged);
     fixture.observe(ObservedState::Pending {
         stage: StartupStage::Boot,
         reason: None,

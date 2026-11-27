@@ -118,13 +118,7 @@ pub enum Error {
     Store(#[from] StoreError),
 
     #[error(transparent)]
-    Image(#[from] cell_image::Error),
-
-    #[error(transparent)]
-    PreparedImage(#[from] ImageError),
-
-    #[error(transparent)]
-    Failure(#[from] ImageFailure),
+    Image(#[from] ImageError),
 
     #[error(transparent)]
     Registry(#[from] cell_registry::Error),
@@ -146,6 +140,18 @@ pub enum Error {
 
     #[error(transparent)]
     Docker(#[from] bollard::errors::Error),
+}
+
+impl From<cell_image::Error> for Error {
+    fn from(error: cell_image::Error) -> Self {
+        Self::Image(error.into())
+    }
+}
+
+impl From<ImageFailure> for Error {
+    fn from(failure: ImageFailure) -> Self {
+        Self::Image(failure.into())
+    }
 }
 
 impl Error {
@@ -231,9 +237,7 @@ impl Error {
             Self::Model(error) => error.category(),
             Self::Io(error) => io_category(error),
             Self::Store(error) => error.category(),
-            Self::Image(error) => Category::from_failure(error.category()),
-            Self::PreparedImage(error) => error.category(),
-            Self::Failure(failure) => Category::from_failure(failure.category),
+            Self::Image(error) => error.category(),
             Self::Registry(error) => Category::from_failure(error.category()),
             Self::Protocol(cell_protocol::Error::Rejected) => Category::Internal,
             Self::Protocol(_) | Self::Digest(_) => Category::InvalidInput,
@@ -259,9 +263,7 @@ impl Error {
             Self::Model(error) => Some(error),
             Self::Io(error) => Some(error),
             Self::Store(error) => Some(error),
-            Self::Image(error) => Some(error),
-            Self::PreparedImage(error) => Some(error),
-            Self::Failure(failure) => Some(failure),
+            Self::Image(error) => Some(error.inner()),
             Self::Registry(error) => Some(error),
             Self::Protocol(error) => Some(error),
             Self::Digest(error) => Some(error),
@@ -404,11 +406,11 @@ mod tests {
 
     #[test]
     fn test_a_wrapped_store_rejection_keeps_its_category() {
-        let wrapped = io::Error::other(StoreError::Conflict("taken".into()));
+        let wrapped = io::Error::other(StoreError::conflict("taken"));
         assert_eq!(io_category(&wrapped), Category::Conflict);
-        let twice = io::Error::other(io::Error::other(StoreError::Busy("full")));
+        let twice = io::Error::other(io::Error::other(StoreError::busy("full")));
         assert_eq!(io_category(&twice), Category::Busy);
-        let converted: io::Error = StoreError::QuotaExceeded("spent").into();
+        let converted: io::Error = StoreError::quota_exceeded("spent").into();
         assert_eq!(io_category(&converted), Category::QuotaExceeded);
         assert_eq!(
             io_category(&io::Error::other("unclassified")),
@@ -447,7 +449,7 @@ mod tests {
     #[test]
     fn test_a_response_body_reports_the_whole_chain() -> Result<(), serde_json::Error> {
         let error = Error::internal("outer")
-            .with_source(io::Error::other(StoreError::Conflict("taken".into())));
+            .with_source(io::Error::other(StoreError::conflict("taken")));
         assert_eq!(error.to_string(), "outer");
         let body = Error::response(500, &serde_json::to_vec(&error)?);
         assert_eq!(body.to_string(), "outer: taken");

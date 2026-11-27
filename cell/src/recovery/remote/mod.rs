@@ -1,15 +1,13 @@
 use std::path::Path;
 
-use cell_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId, VolumeId};
-use rusqlite::{Connection, OpenFlags};
+use cell_model::{AttemptId, DesiredState, InstanceId, NodeId, VolumeId, volume::State};
 use serde::Serialize;
-use cell_model::volume::VolumeState;
 
-use super::{Blocker, RecordKey, records};
+use super::Blocker;
 use crate::{
     error::{Error, Result},
     host::StateLayout,
-    store::{self, ManagementLease},
+    store::{self, OfflineDatabase},
     worker::CleanupState,
 };
 
@@ -32,30 +30,20 @@ pub struct RemoteVolume {
 
     pub attempt: AttemptId,
 
-    pub state: VolumeState,
-}
-
-impl RecordKey for ManagementLease {
-    fn key(&self) -> String {
-        self.intent.id.to_string()
-    }
+    pub state: State,
 }
 
 pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<RemoteInstance>> {
     let path = root.controller_db();
-    let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    store::check_recovery_projection(&connection, &path)?;
-    let instances: Vec<Instance> = records(
-        &path,
-        "SELECT id,record FROM instances WHERE json_extract(record,'$.worker') IS
-            NOT NULL ORDER BY id",
-    )?;
+    let database = OfflineDatabase::open(&path)?;
+    store::check_recovery_projection(database.connection(), &path)?;
+    let instances = database.remote_instances()?;
     let mut dependencies = Vec::new();
     for instance in instances {
         let node = instance
             .worker
             .ok_or_else(|| Error::internal("remote instance has no worker"))?;
-        let recovered = store::recovery_ownership(&connection, &instance)?;
+        let recovered = store::recovery_ownership(database.connection(), &instance)?;
         let cleanup = recovered.ownership.map(|ownership| ownership.cleanup);
         let quiescent = match instance.desired {
             DesiredState::Running => false,
@@ -89,8 +77,7 @@ pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<Re
         }
     }
 
-    let leases: Vec<ManagementLease> =
-        records(&path, "SELECT id,record FROM remote_management ORDER BY id")?;
+    let leases = database.remote_management()?;
     for lease in leases.into_iter().filter(|lease| !lease.state.released()) {
         blockers.push(Blocker::RemoteManagement {
             node: lease.node,

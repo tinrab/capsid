@@ -28,10 +28,10 @@ fn page(
 ) -> Result<OperationPage, StoreError> {
     if let Some(id) = after {
         let cursor = operation(connection, id)?
-            .ok_or_else(|| StoreError::Conflict("network operation cursor not found".into()))?;
+            .ok_or_else(|| StoreError::conflict("network operation cursor not found"))?;
         if cursor.grant != grant {
-            return Err(StoreError::Conflict(
-                "network operation cursor belongs to another grant".into(),
+            return Err(StoreError::conflict(
+                "network operation cursor belongs to another grant",
             ));
         }
     }
@@ -73,14 +73,14 @@ pub(crate) fn operation_query(filter: OperationFilter) -> String {
 }
 
 impl ControllerStore {
-    pub fn inspect_egress_grant(
+    pub(crate) fn inspect_egress_grant(
         &self,
         id: EgressGrantId,
         now_ms: i64,
     ) -> Result<Inspection, StoreError> {
         if now_ms < 0 {
-            return Err(StoreError::Conflict(
-                "invalid network inspection time".into(),
+            return Err(StoreError::conflict(
+                "invalid network inspection time",
             ));
         }
 
@@ -108,7 +108,7 @@ impl ControllerStore {
         let mut brokers = BTreeMap::new();
         for (name, reference) in &policy.brokers {
             let Definition::Broker(route) = resolve(&tx, *reference)?.definition else {
-                return Err(StoreError::Conflict("invalid broker revision".into()));
+                return Err(StoreError::conflict("invalid broker revision"));
             };
             let usage = grant.brokers.get(name).cloned().unwrap_or_default();
             let available = balances(&route.limits, &usage);
@@ -129,8 +129,8 @@ impl ControllerStore {
 
         let open = page(&tx, id, OperationFilter::Open, None)?;
         if open.next.is_some() || usize::from(grant.usage.active) != open.operations.len() {
-            return Err(StoreError::Conflict(
-                "network cleanup accounting is inconsistent".into(),
+            return Err(StoreError::conflict(
+                "network cleanup accounting is inconsistent",
             ));
         }
 
@@ -145,7 +145,7 @@ impl ControllerStore {
         })
     }
 
-    pub fn egress_operations(
+    pub(crate) fn egress_operations(
         &self,
         id: EgressGrantId,
         filter: OperationFilter,

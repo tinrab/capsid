@@ -28,15 +28,15 @@ pub(crate) fn protected_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
         }
     }
 
-    if present(&root.join("worker-connectivity.json"))?
+    if present(&root.worker_connectivity())?
         && let Connectivity::Direct(endpoint) =
-            private_read(&root.join("worker-connectivity.json"))?
+            private_read(&root.worker_connectivity())?
     {
         add(SocketAddr::from(endpoint).ip());
     }
 
-    if present(&root.join("peer/config.json"))? {
-        let config: cell_p2p::Config = private_read(&root.join("peer/config.json"))?;
+    if present(&root.peer_config())? {
+        let config: cell_p2p::Config = private_read(&root.peer_config())?;
         config.validate()?;
         for address in config.ip_addresses() {
             add(address);
@@ -54,7 +54,7 @@ mod tests {
     fn test_derives_configured_peers_and_worker_paths_without_publishing_credentials()
     -> testing::Result {
         let root = tempfile::tempdir()?;
-        std::fs::create_dir(root.path().join("peer"))?;
+        std::fs::create_dir(root.path().peer_directory())?;
         let remote = cell_p2p::Identity::generate().peer_id();
         let config: cell_p2p::Config = serde_json::from_value(serde_json::json!({
             "network":"test", "listen":["/ip4/1.2.3.4/tcp/1234"],
@@ -62,9 +62,9 @@ mod tests {
             "peers":[{"id":remote,"addresses":[format!("/ip4/9.10.11.12/tcp/1234/p2p/{remote}")],"protocols":[],"gossip":false}],
             "protocols":[],"topics":[],"relays":[],"relay_server":null,"limits":{}
         }))?;
-        crate::host::atomic_json(&root.path().join("peer/config.json"), &config)?;
+        crate::host::atomic_json(&root.path().peer_config(), &config)?;
         let connectivity = Connectivity::Direct("192.168.1.1:1234".parse()?);
-        crate::host::atomic_json(&root.path().join("worker-connectivity.json"), &connectivity)?;
+        crate::host::atomic_json(&root.path().worker_connectivity(), &connectivity)?;
         assert_eq!(
             protected_addresses(root.path())?,
             BTreeSet::from([
@@ -75,7 +75,7 @@ mod tests {
             ])
         );
         crate::host::atomic_json(
-            &root.path().join("peer/config.json"),
+            &root.path().peer_config(),
             &serde_json::json!({"invalid":true}),
         )?;
         assert!(protected_addresses(root.path()).is_err());

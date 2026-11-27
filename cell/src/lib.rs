@@ -1,12 +1,14 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("Cell builds for Linux only");
 
+mod acquisition;
 pub mod api;
 mod attachment;
 pub mod checkpoint;
 pub mod client;
 pub mod cluster;
 mod controller;
+pub mod daemon;
 mod diagnostic;
 pub mod disk;
 pub mod doctor;
@@ -15,8 +17,8 @@ pub mod egress;
 pub mod error;
 pub mod execution;
 mod fault;
-pub mod guest;
-pub mod helper_process;
+mod guest;
+mod helper_process;
 pub mod host;
 pub mod image;
 pub mod job;
@@ -31,11 +33,11 @@ pub mod pool;
 pub mod preparation;
 pub mod private_network;
 pub mod pruning;
-pub mod publication;
+pub(crate) mod publication;
 pub mod pull;
 pub mod reason;
 pub mod recovery;
-pub mod restart;
+mod restart;
 pub mod runs;
 pub mod runtime;
 pub mod secrets;
@@ -46,7 +48,7 @@ pub mod template;
 #[cfg(test)]
 mod testing;
 pub mod versions;
-pub mod volume;
+mod volume;
 pub mod worker;
 pub mod workload;
 pub mod workspace;

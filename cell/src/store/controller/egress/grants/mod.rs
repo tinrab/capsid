@@ -68,8 +68,8 @@ fn load(connection: &Connection, id: EgressGrantId) -> Result<Grant, StoreError>
         id,
     )?;
     if grant.id != id {
-        return Err(StoreError::Conflict(
-            "network grant identity mismatch".into(),
+        return Err(StoreError::conflict(
+            "network grant identity mismatch",
         ));
     }
     Ok(grant)
@@ -126,16 +126,11 @@ fn previous(
     id: RequestId,
     change: &Change,
 ) -> Result<Option<Grant>, StoreError> {
-    let Some(receipt) = receipts::get::<Receipt>(connection, RequestKind::EgressGrant, id)? else {
-        return Ok(None);
-    };
-    if receipt.change != *change {
-        return Err(StoreError::Conflict(
-            "network grant request ID was used with different input".into(),
-        ));
-    }
+    let replayed = receipts::replay(connection, RequestKind::EgressGrant, id, |old: Receipt| {
+        (old.change == *change).then_some(old.grant)
+    })?;
     // Return present authority: replaying an old receipt cannot resurrect access.
-    Ok(Some(load(connection, receipt.grant)?))
+    replayed.map(|grant| load(connection, grant)).transpose()
 }
 
 fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreError> {
@@ -144,8 +139,8 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreEr
         "SELECT EXISTS(SELECT 1 FROM egress_terminated WHERE attempt = ?1)",
         [scope.attempt],
     )? {
-        return Err(StoreError::Conflict(
-            "network execution termination was confirmed".into(),
+        return Err(StoreError::conflict(
+            "network execution termination was confirmed",
         ));
     }
 
@@ -160,8 +155,8 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreEr
             .worker
             .is_some_and(|node| node != scope.node || scope.cluster.is_none())
     {
-        return Err(StoreError::Conflict(
-            "network grant execution owner is not current".into(),
+        return Err(StoreError::conflict(
+            "network grant execution owner is not current",
         ));
     }
     Ok(instance)
@@ -169,8 +164,8 @@ fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreEr
 
 fn policy(connection: &Connection, grant: &Grant) -> Result<Policy, StoreError> {
     let Definition::Policy(policy) = resolve(connection, grant.policy)?.definition else {
-        return Err(StoreError::Conflict(
-            "network grant does not reference a policy".into(),
+        return Err(StoreError::conflict(
+            "network grant does not reference a policy",
         ));
     };
     Ok(policy)
@@ -178,8 +173,8 @@ fn policy(connection: &Connection, grant: &Grant) -> Result<Policy, StoreError> 
 
 fn scope(grant: &Grant, handle: &Handle) -> Result<(), StoreError> {
     if grant.id != handle.grant || grant.scope != handle.scope {
-        return Err(StoreError::Conflict(
-            "network grant scope is not current".into(),
+        return Err(StoreError::conflict(
+            "network grant scope is not current",
         ));
     }
     Ok(())
@@ -187,8 +182,8 @@ fn scope(grant: &Grant, handle: &Handle) -> Result<(), StoreError> {
 
 fn clock(grant: &Grant, now_ms: i64) -> Result<(), StoreError> {
     if now_ms < 0 || now_ms < grant.observed_ms {
-        return Err(StoreError::Conflict(
-            "network authority clock moved backwards".into(),
+        return Err(StoreError::conflict(
+            "network authority clock moved backwards",
         ));
     }
     Ok(())
@@ -206,14 +201,14 @@ fn current(
     if grant.state != State::Active
         || (expiry == Expiry::Enforced && now_ms >= grant.deadline_ms)
     {
-        return Err(StoreError::Conflict(
-            "network grant is revoked or expired".into(),
+        return Err(StoreError::conflict(
+            "network grant is revoked or expired",
         ));
     }
 
     if execution(connection, &grant.scope)?.spec.egress.policy() != Some(grant.policy) {
-        return Err(StoreError::Conflict(
-            "network grant policy does not match the execution".into(),
+        return Err(StoreError::conflict(
+            "network grant policy does not match the execution",
         ));
     }
     Ok(())
@@ -221,21 +216,21 @@ fn current(
 
 fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64, StoreError> {
     if now_ms < 0 {
-        return Err(StoreError::Conflict(
-            "invalid network authority time".into(),
+        return Err(StoreError::conflict(
+            "invalid network authority time",
         ));
     }
 
     let mut lifetime = policy.limits.lifetime_seconds;
     for reference in policy.brokers.values() {
         let Definition::Broker(route) = resolve(connection, *reference)?.definition else {
-            return Err(StoreError::Conflict("invalid broker revision".into()));
+            return Err(StoreError::conflict("invalid broker revision"));
         };
         lifetime = lifetime.min(route.limits.lifetime_seconds);
     }
     now_ms
         .checked_add(i64::from(lifetime) * 1000)
-        .ok_or_else(|| StoreError::Conflict("network grant deadline overflow".into()))
+        .ok_or_else(|| StoreError::conflict("network grant deadline overflow"))
 }
 
 fn broker<'a>(target: &'a Target, policy: &Policy) -> Result<Option<&'a str>, StoreError> {
@@ -245,12 +240,12 @@ fn broker<'a>(target: &'a Target, policy: &Policy) -> Result<Option<&'a str>, St
             operation,
         } => {
             if !policy.permits(destination, *operation) {
-                return Err(StoreError::Conflict("restricted destination denied".into()));
+                return Err(StoreError::conflict("restricted destination denied"));
             }
             Ok(None)
         }
         Target::Broker { route, .. } if policy.brokers.contains_key(route) => Ok(Some(route)),
-        Target::Broker { .. } => Err(StoreError::Conflict("broker route denied".into())),
+        Target::Broker { .. } => Err(StoreError::conflict("broker route denied")),
     }
 }
 
@@ -265,15 +260,15 @@ fn target_limits(
     let reference = policy
         .brokers
         .get(name)
-        .ok_or_else(|| StoreError::Conflict("broker route denied".into()))?;
+        .ok_or_else(|| StoreError::conflict("broker route denied"))?;
     let Definition::Broker(route) = resolve(connection, *reference)?.definition else {
-        return Err(StoreError::Conflict("invalid broker revision".into()));
+        return Err(StoreError::conflict("invalid broker revision"));
     };
     let Target::Broker { method, path, .. } = target else {
-        return Err(StoreError::Conflict("invalid broker target".into()));
+        return Err(StoreError::conflict("invalid broker target"));
     };
     if !route.methods.contains(method) || !route.paths.contains(path) {
-        return Err(StoreError::Conflict("broker method or path denied".into()));
+        return Err(StoreError::conflict("broker method or path denied"));
     }
     Ok(Some(route.limits))
 }
@@ -283,7 +278,7 @@ fn admit(usage: &mut Usage, limits: &Limits) -> Result<(), StoreError> {
         || usage.requests >= limits.requests
         || usage.bytes >= limits.bytes
     {
-        return Err(StoreError::QuotaExceeded(
+        return Err(StoreError::quota_exceeded(
             "restricted request or concurrency budget exhausted",
         ));
     }
@@ -298,7 +293,7 @@ fn charge(usage: &mut Usage, limits: &Limits, bytes: u64) -> Result<(), StoreErr
         .bytes
         .checked_add(bytes)
         .filter(|total| *total <= limits.bytes)
-        .ok_or(StoreError::QuotaExceeded(
+        .ok_or(StoreError::quota_exceeded(
             "restricted byte budget exhausted",
         ))?;
     usage.bytes = total;
@@ -309,7 +304,7 @@ fn broker_usage<'a>(grant: &'a mut Grant, route: &str) -> Result<&'a mut Usage, 
     grant
         .brokers
         .get_mut(route)
-        .ok_or_else(|| StoreError::Conflict("missing broker accounting".into()))
+        .ok_or_else(|| StoreError::conflict("missing broker accounting"))
 }
 
 fn release(grant: &mut Grant, target: &Target) -> Result<(), StoreError> {
@@ -317,13 +312,13 @@ fn release(grant: &mut Grant, target: &Target) -> Result<(), StoreError> {
         .usage
         .active
         .checked_sub(1)
-        .ok_or_else(|| StoreError::Conflict("network cleanup accounting underflow".into()))?;
+        .ok_or_else(|| StoreError::conflict("network cleanup accounting underflow"))?;
     if let Target::Broker { route, .. } = target {
         let usage = broker_usage(grant, route)?;
         usage.active = usage
             .active
             .checked_sub(1)
-            .ok_or_else(|| StoreError::Conflict("broker cleanup accounting underflow".into()))?;
+            .ok_or_else(|| StoreError::conflict("broker cleanup accounting underflow"))?;
     }
     Ok(())
 }
@@ -334,10 +329,10 @@ fn owned_operation(
     handle: &Handle,
 ) -> Result<Reservation, StoreError> {
     let reservation = operation(connection, id)?
-        .ok_or_else(|| StoreError::Conflict("network operation unavailable".into()))?;
+        .ok_or_else(|| StoreError::conflict("network operation unavailable"))?;
     if reservation.grant != handle.grant {
-        return Err(StoreError::Conflict(
-            "network operation belongs to another grant".into(),
+        return Err(StoreError::conflict(
+            "network operation belongs to another grant",
         ));
     }
     Ok(reservation)
@@ -353,11 +348,11 @@ impl ControllerStore {
             .transpose()
     }
 
-    pub fn find_egress_grant(&self, id: EgressGrantId) -> Result<Grant, StoreError> {
+    pub(crate) fn find_egress_grant(&self, id: EgressGrantId) -> Result<Grant, StoreError> {
         load(&self.connection, id)
     }
 
-    pub fn egress_request(
+    pub(crate) fn egress_request(
         &mut self,
         handle: &Handle,
         action: Action,

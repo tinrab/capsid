@@ -1,9 +1,9 @@
-use cell_model::{AgentId, Category, RequestId};
+use cell_model::{AgentId, Category, RequestId, time::UnixMillis};
 use rcgen::KeyPair;
 
 use super::*;
 use crate::{
-    cluster::{self, Enrollment, PeerDigest, pki},
+    cluster::{self, Enrollment, PeerDigest, dispatch::Worker, pki},
     error, host,
     host::StateLayout,
     node::NodeAddress,
@@ -33,7 +33,7 @@ impl Fixture {
             endpoint,
             cluster::ControlTransport::Tcp,
         )?;
-        let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
+        let mut registry = Registry::open(root.path(), identity.clone())?;
         let epoch = registry.next_controller_epoch()?;
         let grant = registry.token(Role::Proxy, 900, now()?)?;
         let node = NodeId::new();
@@ -59,14 +59,8 @@ impl Fixture {
             generation: 1,
             targets: Vec::new(),
         };
-        host::private_directory(&root.path().join("publishers").join(workload.to_string()))?;
-        route.write(
-            &root
-                .path()
-                .join("publishers")
-                .join(workload.to_string())
-                .join("route.json"),
-        )?;
+        host::private_directory(&root.path().publisher(workload))?;
+        route.write(&root.path().publisher(workload).route())?;
         Ok(Self {
             root,
             identity,
@@ -96,16 +90,16 @@ impl Fixture {
     }
 
     fn send(&mut self, poll: &RoutePoll) -> error::Result<Snapshot> {
-        let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
-        let bytes = execute(
-            self.root.path(),
-            &self.store,
-            &mut registry,
-            &self.peer,
-            self.epoch,
-            poll.clone(),
-        )?;
-        Ok(serde_json::from_slice(&bytes)?)
+        let mut registry = Registry::open(self.root.path(), self.identity.clone())?;
+        let worker = Worker {
+            root: self.root.path(),
+            registry: &mut registry,
+            store: &mut self.store,
+            peer: &self.peer,
+            epoch: self.epoch,
+            now: UnixMillis::now(),
+        };
+        execute(worker, poll.clone())
     }
 
     fn publication(&self) -> Result<Publication> {
@@ -124,7 +118,7 @@ impl Fixture {
     }
 
     fn close(&mut self, poll: &RoutePoll) -> Result<()> {
-        let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
+        let mut registry = Registry::open(self.root.path(), self.identity.clone())?;
         close(
             &mut registry,
             &self.peer,
@@ -163,12 +157,7 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
     assert_eq!(fixture.publication()?.connections.get(&old), Some(&3));
     fixture.route.generation = 2;
     fixture.route.write(
-        &fixture
-            .root
-            .path()
-            .join("publishers")
-            .join(fixture.workload.to_string())
-            .join("route.json"),
+        &fixture.root.path().publisher(fixture.workload).route(),
     )?;
     assert!(!fixture.publication()?.bound);
     poll.sequence = NonZeroU64::new(3).ok_or("sequence")?;
@@ -199,7 +188,7 @@ fn test_proxy_and_controller_incarnations_reject_stale_messages_without_releasin
     assert!(fixture.close(&first).is_err());
     assert!(!stopped(fixture.root.path(), fixture.workload)?);
     let old_epoch = fixture.epoch;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     fixture.epoch = registry.next_controller_epoch()?;
     drop(registry);
     first = next;
@@ -244,7 +233,7 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
         fixture.root.path(),
         fixture.workload
     )?);
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     registry.revoke(fixture.node)?;
     drop(registry);
     assert_eq!(
@@ -288,7 +277,7 @@ fn test_proxy_bindings_and_guest_ports_cannot_change_an_accepted_assignment() ->
     };
     poll.ports = vec!["127.0.0.1:9001:8080".parse()?];
     assert!(fixture.send(&poll).is_err());
-    let registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     assert_eq!(
         load(&registry.connection, fixture.node)?
             .ok_or("ownership lost")?
@@ -306,7 +295,7 @@ fn test_a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() ->
     let poll = fixture.poll();
     // The server commits ownership; the client never publishes the returned workload ID.
     let _ = fixture.send(&poll)?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     let mut request = Close {
         version: versions::CLUSTER_PROTOCOL,
         agent: AgentTag {
@@ -357,11 +346,11 @@ fn fencing_request(snapshot: &fencing::Ownership) -> fencing::FenceRequest {
 #[test]
 fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_replay() -> Result {
     let mut fixture = Fixture::create()?;
-    let identity: Identity = private_read(&fixture.root.path().join("cluster/identity.json"))?;
+    let identity: Identity = private_read(&fixture.root.path().cluster_identity())?;
     let mut poll = fixture.poll();
     fixture.send(&poll)?;
-    let directory = fixture.root.path().join("cluster");
-    let mut registry = Registry::open(&directory, &identity)?;
+    let directory = fixture.root.path().to_owned();
+    let mut registry = Registry::open(&directory, identity.clone())?;
     let old = fencing::inspect(&mut registry, fixture.node)?;
     poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     fixture.send(&poll)?;
@@ -388,7 +377,7 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
     poll.sequence = NonZeroU64::MIN;
     assert!(fixture.send(&poll).is_err());
     drop(registry);
-    let mut registry = Registry::open(&directory, &identity)?;
+    let mut registry = Registry::open(&directory, identity.clone())?;
     registry.next_controller_epoch()?;
     assert_eq!(
         fencing::fence(&mut registry, fixture.node, fencing_request(&current))?,
@@ -413,10 +402,10 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
 fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_and_ownership_unchanged()
 -> Result {
     let mut fixture = Fixture::create()?;
-    let identity: Identity = private_read(&fixture.root.path().join("cluster/identity.json"))?;
+    let identity: Identity = private_read(&fixture.root.path().cluster_identity())?;
     let poll = fixture.poll();
     fixture.send(&poll)?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &identity)?;
+    let mut registry = Registry::open(fixture.root.path(), identity.clone())?;
     let before = fencing::inspect(&mut registry, fixture.node)?;
     for (sha, evidence) in [
         ("x".repeat(64), "power-off".to_owned()),
@@ -462,8 +451,8 @@ fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_an
 fn test_external_fencing_never_releases_workers_unassigned_proxies_or_already_closed_actors()
 -> Result {
     let mut fixture = Fixture::create()?;
-    let identity: Identity = private_read(&fixture.root.path().join("cluster/identity.json"))?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &identity)?;
+    let identity: Identity = private_read(&fixture.root.path().cluster_identity())?;
+    let mut registry = Registry::open(fixture.root.path(), identity.clone())?;
     assert!(fencing::inspect(&mut registry, fixture.node).is_err());
     let poll = fixture.poll();
     fixture.send(&poll)?;
@@ -489,7 +478,7 @@ fn test_external_fencing_never_releases_workers_unassigned_proxies_or_already_cl
 fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assignments() -> Result
 {
     let mut fixture = Fixture::create()?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     let relay = cluster::proxy::relay::RelayPoll {
         version: versions::CLUSTER_PROTOCOL,
         workers: BTreeMap::new(),
@@ -505,7 +494,7 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
     assert!(fixture.send(&fixture.poll()).is_err());
     let mut fixture = Fixture::create()?;
     fixture.send(&fixture.poll())?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     assert!(
         cluster::proxy::relay::execute(&mut registry, &fixture.peer, fixture.epoch, relay.clone())
             .is_err()

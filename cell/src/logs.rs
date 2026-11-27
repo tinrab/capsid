@@ -1,4 +1,4 @@
-use std::{io, path::Path};
+use std::path::Path;
 
 use cell_model::AttemptId;
 use cell_protocol::GuestResult;
@@ -106,11 +106,7 @@ pub(crate) fn local(
     stream: LogStream,
 ) -> Result<GuestResult> {
     let path = root.attempt(attempt).join(stream.file_name());
-    let log = match host::read_json::<RetainedLog>(&path) {
-        Ok(log) => log,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => RetainedLog::default(),
-        Err(error) => return Err(error.into()),
-    };
+    let log = host::read_json_optional::<RetainedLog>(&path)?.unwrap_or_default();
     log.validate()?;
     Ok(log.chunk(offset))
 }

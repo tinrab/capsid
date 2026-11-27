@@ -1,9 +1,8 @@
-use cell_model::{IdempotentRequest, NodeId, time::UnixMillis};
-use cell_model::failure::Loss;
+use cell_model::{IdempotentRequest, NodeId, failure::Loss};
 
-use super::{Owners, Request};
 use crate::{
     cluster::controllers,
+    controller::{Context, Request},
     drain::{DrainRequest, Inspection as Drain, Policy},
     error::Result,
     node::Report,
@@ -15,8 +14,8 @@ pub(crate) struct Controllers;
 impl Request for Controllers {
     type Reply = ControllerStatus;
 
-    fn run(self, owners: Owners<'_>) -> Result<ControllerStatus> {
-        Ok(owners.store.controllers())
+    fn run(self, context: Context<'_>) -> Result<ControllerStatus> {
+        Ok(context.store.controllers())
     }
 }
 
@@ -27,7 +26,7 @@ pub(crate) struct RemoveController {
 impl Request for RemoveController {
     type Reply = ControllerStatus;
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<ControllerStatus> {
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<ControllerStatus> {
         controllers::remove(root, store, self.member)?;
         Ok(store.controllers())
     }
@@ -38,8 +37,8 @@ pub(crate) struct Get;
 impl Request for Get {
     type Reply = Report;
 
-    fn run(self, owners: Owners<'_>) -> Result<Report> {
-        owners.worker.inspect_node()
+    fn run(self, context: Context<'_>) -> Result<Report> {
+        context.worker.inspect_node()
     }
 }
 
@@ -48,8 +47,8 @@ pub(crate) struct Policies;
 impl Request for Policies {
     type Reply = Vec<Policy>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Policy>> {
-        Ok(owners.store.list_node_policies()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Policy>> {
+        Ok(context.store.list_node_policies()?)
     }
 }
 
@@ -58,8 +57,8 @@ pub(crate) struct Losses;
 impl Request for Losses {
     type Reply = Vec<Loss>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Loss>> {
-        Ok(owners.store.list_worker_losses()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Loss>> {
+        Ok(context.store.list_worker_losses()?)
     }
 }
 
@@ -70,8 +69,8 @@ pub(crate) struct DrainStatus {
 impl Request for DrainStatus {
     type Reply = Drain;
 
-    fn run(self, owners: Owners<'_>) -> Result<Drain> {
-        Ok(owners.store.node_drain(self.node, UnixMillis::now())?)
+    fn run(self, context: Context<'_>) -> Result<Drain> {
+        Ok(context.store.node_drain(self.node, context.wall)?)
     }
 }
 
@@ -84,10 +83,10 @@ pub(crate) struct StartDrain {
 impl Request for StartDrain {
     type Reply = Drain;
 
-    fn run(self, owners: Owners<'_>) -> Result<Drain> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<Drain> {
+        Ok(context
             .store
-            .drain_node(self.node, self.request, UnixMillis::now())?)
+            .drain_node(self.node, self.request, context.wall)?)
     }
 }
 
@@ -100,9 +99,9 @@ pub(crate) struct Resume {
 impl Request for Resume {
     type Reply = Drain;
 
-    fn run(self, owners: Owners<'_>) -> Result<Drain> {
-        Ok(owners
+    fn run(self, context: Context<'_>) -> Result<Drain> {
+        Ok(context
             .store
-            .resume_node(self.node, self.request.request_id, UnixMillis::now())?)
+            .resume_node(self.node, self.request.request_id, context.wall)?)
     }
 }

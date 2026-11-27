@@ -18,7 +18,7 @@ const SERVICE_NETWORK: [u8; 2] = [198, 19];
 
 // Serves 172.30.0.1:1054, where the instance policy redirects guest
 // connections to private service addresses.
-pub fn run_gateway(root: &Path, attempt: AttemptId) -> Result<()> {
+pub(crate) fn run_gateway(root: &Path, attempt: AttemptId) -> Result<()> {
     let lease = netns::owned_lease(root, attempt)?;
     let context = lease
         .private_context

@@ -70,70 +70,19 @@ impl Engine {
             }
 
             let owner = directory.to_string_lossy().into_owned();
-            let stale = client
-                .list_containers(Some(ListContainersOptions {
-                    all: true,
-                    filters: Some(HashMap::from([(
-                        "label".to_owned(),
-                        vec![format!("{LABEL}={owner}")],
-                    )])),
-                    ..Default::default()
-                }))
-                .await?;
-            for container in stale {
-                if let Some(id) = container.id {
-                    remove(&client, &id).await?;
-                }
-            }
-
+            remove_stale(&client, &owner).await?;
             if client.inspect_image(IMAGE).await.is_err() {
                 create_image(&client).await?;
             }
 
             let name = format!("cell-probe-{}", Uuid::new_v4());
-            let bind = |source: &Path, target: &str, read_only: bool| Mount {
-                target: Some(target.to_owned()),
-                source: Some(source.to_string_lossy().into_owned()),
-                typ: Some(MountType::BIND),
-                read_only: Some(read_only),
-                ..Default::default()
-            };
             client
                 .create_container(
                     Some(CreateContainerOptions {
                         name: Some(name.clone()),
                         ..Default::default()
                     }),
-                    ContainerCreateBody {
-                        image: Some(IMAGE.to_owned()),
-                        entrypoint: Some(
-                            [AGENT, "container-probe"]
-                                .into_iter()
-                                .chain(gpu.as_ref().map(|_| "--gpu"))
-                                .map(str::to_owned)
-                                .collect(),
-                        ),
-                        cmd: Some(Vec::new()),
-                        user: Some("0:0".to_owned()),
-                        labels: Some(HashMap::from([(LABEL.to_owned(), owner)])),
-                        host_config: Some(HostConfig {
-                            mounts: Some(vec![
-                                bind(&agent, AGENT, true),
-                                bind(&directory, CONTAINER_CHANNEL, false),
-                            ]),
-                            network_mode: Some("none".to_owned()),
-                            runtime: Some(runtime),
-                            device_requests: gpu.map(|device| {
-                                vec![DeviceRequest {
-                                    driver: Some("cdi".to_owned()),
-                                    device_ids: Some(vec![device]),
-                                    ..Default::default()
-                                }]
-                            }),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
+                    container(owner, &agent, &directory, runtime, gpu),
                 )
                 .await?;
             let listener = UnixListener::bind(host_socket(&directory, PROBE))?;
@@ -148,6 +97,71 @@ impl Engine {
             remove(&client, &name).await?;
             result
         })
+    }
+}
+
+async fn remove_stale(client: &Client, owner: &str) -> Result<()> {
+    let stale = client
+        .list_containers(Some(ListContainersOptions {
+            all: true,
+            filters: Some(HashMap::from([(
+                "label".to_owned(),
+                vec![format!("{LABEL}={owner}")],
+            )])),
+            ..Default::default()
+        }))
+        .await?;
+    for container in stale {
+        if let Some(id) = container.id {
+            remove(client, &id).await?;
+        }
+    }
+    Ok(())
+}
+
+fn container(
+    owner: String,
+    agent: &Path,
+    directory: &Path,
+    runtime: String,
+    gpu: Option<String>,
+) -> ContainerCreateBody {
+    let bind = |source: &Path, target: &str, read_only: bool| Mount {
+        target: Some(target.to_owned()),
+        source: Some(source.to_string_lossy().into_owned()),
+        typ: Some(MountType::BIND),
+        read_only: Some(read_only),
+        ..Default::default()
+    };
+    ContainerCreateBody {
+        image: Some(IMAGE.to_owned()),
+        entrypoint: Some(
+            [AGENT, "container-probe"]
+                .into_iter()
+                .chain(gpu.as_ref().map(|_| "--gpu"))
+                .map(str::to_owned)
+                .collect(),
+        ),
+        cmd: Some(Vec::new()),
+        user: Some("0:0".to_owned()),
+        labels: Some(HashMap::from([(LABEL.to_owned(), owner)])),
+        host_config: Some(HostConfig {
+            mounts: Some(vec![
+                bind(agent, AGENT, true),
+                bind(directory, CONTAINER_CHANNEL, false),
+            ]),
+            network_mode: Some("none".to_owned()),
+            runtime: Some(runtime),
+            device_requests: gpu.map(|device| {
+                vec![DeviceRequest {
+                    driver: Some("cdi".to_owned()),
+                    device_ids: Some(vec![device]),
+                    ..Default::default()
+                }]
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
     }
 }
 

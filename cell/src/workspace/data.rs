@@ -13,8 +13,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use cell_model::workspace::{Attachment, DetachMode, Grant, Intent, MountState};
 
 use crate::{
-    attachment::{Operation, Target},
-    cluster::attachments::{self, Broker},
+    attachment::{Broker, Operation, Target},
+    cluster,
     error::Error,
     net::{Attachment, hop},
     node::Capability,
@@ -66,7 +66,7 @@ pub(crate) fn authorize(
 ) -> io::Result<(Attachment, Instance)> {
     let attachment = store.find_workspace_attachment(source.attachment)?;
     let client = store.find_instance(source.instance)?;
-    let workspace = store.find_workspace(&attachment.workspace.to_string())?;
+    let workspace = store.find_workspace(attachment.workspace)?;
     let storage = store.find_instance(workspace.storage)?;
     let Grant::Active { storage_attempt } = attachment.execution.grant else {
         return Err(denied());
@@ -107,7 +107,11 @@ pub(crate) fn select(
 ) -> io::Result<Plan> {
     let (attachment, storage) = authorize(store, source, node, true)?;
     let destination = if let Some(node) = storage.worker {
-        attachments::require_worker(root, node, &[Capability::WorkspaceData])?;
+        cluster::require_online_worker(
+            root,
+            node,
+            &[Capability::Attachments, Capability::WorkspaceData],
+        )?;
         let target = Target {
             node,
             instance: storage.id,
@@ -275,37 +279,4 @@ pub(crate) fn require_upgrade(headers: &hyper::http::HeaderMap) -> io::Result<()
         ));
     }
     Ok(())
-}
-
-pub(crate) async fn relay<A, B>(left: &mut A, right: &mut B) -> io::Result<()>
-where
-    A: AsyncRead + AsyncWrite + Unpin,
-    B: AsyncRead + AsyncWrite + Unpin,
-{
-    // SFTP has no useful half-close. EOF from either endpoint terminates the
-    // entire owned stream, including a peer that leaves its write half open.
-    let (mut lr, mut lw) = tokio::io::split(left);
-    let (mut rr, mut rw) = tokio::io::split(right);
-    tokio::select! {
-        result = tokio::io::copy(&mut lr, &mut rw) => result.map(|_| ()),
-        result = tokio::io::copy(&mut rr, &mut lw) => result.map(|_| ()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use tokio::io::AsyncWriteExt as _;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn test_storage_eof_ends_a_stream_with_a_peer_write_half_open() -> io::Result<()> {
-        let (_peer, mut source) = tokio::io::duplex(1024);
-        let (mut storage, mut destination) = tokio::io::duplex(1024);
-        storage.shutdown().await?;
-        tokio::time::timeout(Duration::from_secs(1), relay(&mut source, &mut destination))
-            .await
-            .map_err(io::Error::other)??;
-        Ok(())
-    }
 }

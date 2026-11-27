@@ -1,81 +1,30 @@
 use std::fs;
 
 use cell_model::{
-    Category, Launch, NamedCreation, ObservedState, OperationKind, Resources, Runtime, Source,
+    Category, InstanceSpec, Launch, NamedCreation, ObservedState, OperationKind, RequestId,
+    Resources, Runtime, RunSpec, Source,
+    api::{CreateRequest, RunRequest},
 };
 
 use super::*;
 use crate::{
-    api::{
-        control::{
-            Owners, Request, execute,
-            instances::{Create, Run},
-        },
-        pools::Pending,
-    },
+    api::control::instances::{Create, Run},
+    controller::{Core, Request, execute},
     host::StateLayout,
-    preparation::Images,
-    pruning, pull,
     runs::RunResponse,
-    store::{ControllerStore, NewInstance},
+    store::NewInstance,
     testing,
 };
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Mirror the control owners the API actor lends each request."
-)]
-fn dispatch<R: Request>(
-    request: R,
-    root: &std::path::Path,
-    worker: &mut crate::worker::Worker,
-    store: &mut ControllerStore,
-    images: &mut Images,
-    pruner: &mut pruning::Controller,
-    pulls: &mut pull::Controller,
-    management: &mut management::Controller,
-    secret_key: Option<&crate::secrets::HostKey>,
-) -> Result<R::Reply> {
-    execute(
-        request,
-        Owners {
-            root,
-            worker,
-            store,
-            images,
-            pruner,
-            pulls,
-            management,
-            pool_claims: &mut Pending::default(),
-            secret_key,
-        },
-    )
+fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply> {
+    execute(request, core.context()?)
 }
 
 #[test]
 fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let paths = testing::driver_paths();
-    let mut worker = testing::worker(&root)?;
-    let mut images = Images::open(
-        root.clone(),
-        None,
-        RuntimeMode::DiagnosticUnjailed,
-        paths.clone(),
-        BuilderConcurrency::default(),
-    )?;
-    let mut management = management::Controller::open(
-        &root,
-        RuntimeMode::DiagnosticUnjailed,
-        paths,
-        None,
-        Disposal::Release,
-    )?;
-    let mut store = ControllerStore::open(&root.controller_db())?;
-    ArtifactCache::configure(&root, None)?;
-    let mut pruner = pruning::Controller::open(&root)?;
-    let mut pulls = pull::Controller::open(&root, Default::default())?;
+    let mut core = testing::core(&root)?;
     let request_id = RequestId::new();
     let spec = InstanceSpec {
         isolation: Default::default(),
@@ -97,18 +46,18 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
         process: Default::default(),
         resources: Resources::default(),
     };
-    let original = store.create_instance(NewInstance::new(request_id, spec.clone()))?;
-    store.observe_instance(
+    let original = core.store.create_instance(NewInstance::new(request_id, spec.clone()))?;
+    core.store.observe_instance(
         original.instance.id,
         original.instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.request_operation(
+    core.store.request_operation(
         original.instance.id,
         RequestId::new(),
         OperationKind::Remove,
     )?;
-    store.observe_instance(
+    core.store.observe_instance(
         original.instance.id,
         original.instance.attempt,
         ObservedState::Removed,
@@ -122,14 +71,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
             },
             transfer: None,
         },
-        &root,
-        &mut worker,
-        &mut store,
-        &mut images,
-        &mut pruner,
-        &mut pulls,
-        &mut management,
-        None,
+        &mut core,
     )?;
     let retry = result;
     assert_eq!(retry.instance.id, original.instance.id);
@@ -145,18 +87,11 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
                 },
                 transfer: None,
             },
-            &root,
-            &mut worker,
-            &mut store,
-            &mut images,
-            &mut pruner,
-            &mut pulls,
-            &mut management,
-            None,
+            &mut core,
         )
         .is_err()
     );
-    assert!(store.list_instances()?.is_empty());
+    assert!(core.store.list_instances()?.is_empty());
     assert!(fs::read_dir(root.attempts())?.next().is_none());
 
     let request_id = RequestId::new();
@@ -165,7 +100,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
         auto_remove: false,
         launch: Launch::new(Source::Image("alias-no-longer-present".to_owned())),
     };
-    let original = store.create_instance(
+    let original = core.store.create_instance(
         NewInstance::new(
             request_id,
             InstanceSpec {
@@ -194,17 +129,17 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
             manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
         }),
     )?;
-    store.observe_instance(
+    core.store.observe_instance(
         original.instance.id,
         original.instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.request_operation(
+    core.store.request_operation(
         original.instance.id,
         RequestId::new(),
         OperationKind::Remove,
     )?;
-    store.observe_instance(
+    core.store.observe_instance(
         original.instance.id,
         original.instance.attempt,
         ObservedState::Removed,
@@ -219,14 +154,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
                 run: run.clone(),
             },
         },
-        &root,
-        &mut worker,
-        &mut store,
-        &mut images,
-        &mut pruner,
-        &mut pulls,
-        &mut management,
-        None,
+        &mut core,
     )?;
     let RunResponse::Created(retry) = value else {
         panic!("a replayed run answers with its creation");
@@ -242,14 +170,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
                 run: run.clone(),
             },
         },
-        &root,
-        &mut worker,
-        &mut store,
-        &mut images,
-        &mut pruner,
-        &mut pulls,
-        &mut management,
-        None,
+        &mut core,
     );
     assert!(busy.is_err_and(|error| error.category() == Category::Busy));
     let mut changed = run.clone();
@@ -262,16 +183,9 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
                 run: changed,
             },
         },
-        &root,
-        &mut worker,
-        &mut store,
-        &mut images,
-        &mut pruner,
-        &mut pulls,
-        &mut management,
-        None,
+        &mut core,
     );
     assert!(conflict.is_err_and(|error| error.category() == Category::Conflict));
-    assert!(store.list_instances()?.is_empty());
+    assert!(core.store.list_instances()?.is_empty());
     Ok(())
 }

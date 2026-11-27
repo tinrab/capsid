@@ -1,12 +1,13 @@
 use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 
-use cell_protocol::{ContentDigest, ErrorReport};
+use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
-use super::{CatalogEntry, PreparationState};
+use super::{CatalogEntry, State};
 use crate::{
     error::{Error, Result},
-    image,
+    host::StateLayout,
+    image, reason,
 };
 
 const PLATFORM: &str = "linux/amd64";
@@ -106,15 +107,15 @@ pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
         .or_else(|| job.request.reference.clone());
     let mut files = Files::default();
     let source_archive =
-        match files.observe(&root.join("artifacts").join(job.request.archive.hex())) {
+        match files.observe(&root.artifact(&job.request.archive)) {
             Ok(bytes) => CachedSource::Present { bytes },
             Err(error) if error.is_not_found() => CachedSource::Missing,
             Err(error) => CachedSource::Unavailable {
-                reason: error.report().to_string(),
+                reason: reason::of(&error),
             },
         };
     let prepared = match &job.state {
-        PreparationState::Ready { image, .. } => prepared(root, &image.id, &mut files),
+        State::Ready { image, .. } => prepared(root, &image.id, &mut files),
         _ => CachedPreparation::NoResult,
     };
     let complete = !matches!(source_archive, CachedSource::Unavailable { .. })
@@ -122,7 +123,7 @@ pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
     ImageInspection {
         source_reference,
         target_platform: PLATFORM.to_owned(),
-        platform: (job.resolution.is_some() || matches!(job.state, PreparationState::Ready { .. }))
+        platform: (job.resolution.is_some() || matches!(job.state, State::Ready { .. }))
             .then(|| PLATFORM.to_owned()),
         cache: ImageCacheInspection {
             source_archive,
@@ -134,12 +135,12 @@ pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
 }
 
 fn prepared(root: &Path, id: &ContentDigest, files: &mut Files) -> CachedPreparation {
-    let directory = image::directory(root, id);
+    let directory = root.image(id);
     match fs::symlink_metadata(&directory) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return CachedPreparation::Missing,
         Err(error) => {
             return CachedPreparation::Unavailable {
-                reason: error.report().to_string(),
+                reason: reason::of(&error),
             };
         }
         Ok(metadata) if !metadata.is_dir() => {
@@ -152,7 +153,7 @@ fn prepared(root: &Path, id: &ContentDigest, files: &mut Files) -> CachedPrepara
 
     let mut prepared = Files::default();
     let result = (|| -> Result<()> {
-        let manifest = directory.join("prepared.json");
+        let manifest = directory.manifest();
         prepared.observe(&manifest)?;
         for object in image::cache_objects(&manifest)? {
             if prepared.observe(&directory.join(object.digest.hex()))? != object.bytes {
@@ -170,7 +171,7 @@ fn prepared(root: &Path, id: &ContentDigest, files: &mut Files) -> CachedPrepara
             CachedPreparation::Present { footprint }
         }
         Err(error) => CachedPreparation::Unavailable {
-            reason: error.report().to_string(),
+            reason: reason::of(&error),
         },
     }
 }

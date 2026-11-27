@@ -1,13 +1,17 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU16,
+    path::Path,
+    pin::Pin,
     sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard},
 };
 
-use cell_model::{AttemptId, PublishedPort, workload::MAX_REPLICAS};
+use cell_model::{
+    AttemptId, NodeId, PublishedPort, WorkloadId, publication::PublicationTarget,
+    workload::MAX_REPLICAS,
+};
 
 use crate::{
-    cluster::ingress::Remote,
     error::{Error, Result},
     host::lock,
     net::Attachment,
@@ -24,10 +28,29 @@ pub(crate) struct Endpoint {
     pub ports: Vec<PublishedPort>,
 }
 
+pub(crate) type Connecting<'a> = Pin<Box<dyn Future<Output = Result<Attachment>> + Send + 'a>>;
+
+// A route to a published port on another worker.
+pub(crate) trait RemoteUpstream: Send + Sync {
+    fn connect(&self, port: NonZeroU16) -> Connecting<'_>;
+}
+
+// Opens routes to attempts on other workers; the cluster implements it, so the
+// publication data plane does not depend on the cluster.
+pub(crate) trait RemoteConnector {
+    fn open(
+        &self,
+        root: &Path,
+        workload: WorkloadId,
+        target: &PublicationTarget,
+        node: NodeId,
+    ) -> Result<Arc<dyn RemoteUpstream>>;
+}
+
 #[derive(Clone)]
 pub(crate) enum Upstream {
     Local(Channel),
-    Remote(Remote),
+    Remote(Arc<dyn RemoteUpstream>),
 }
 
 impl Endpoint {

@@ -15,7 +15,7 @@ use super::{
 use crate::{
     execution::ACTIVE_CAPACITY,
     placement::Candidate,
-    runs::{RunIntent, RunSource, RunStage, RunState},
+    runs::{RunIntent, RunSource, RunStage, self},
 };
 
 const MAX_PENDING_RUNS: u64 = 128;
@@ -40,12 +40,12 @@ impl<'a> NewInstance<'a> {
         }
     }
 
-    pub fn run(mut self, input: NamedCreation) -> Self {
+    pub(crate) fn run(mut self, input: NamedCreation) -> Self {
         self.run = Some(input);
         self
     }
 
-    pub fn on(mut self, worker: NodeId) -> Self {
+    pub(crate) fn on(mut self, worker: NodeId) -> Self {
         self.placement = Placement::Worker(worker);
         self
     }
@@ -112,11 +112,11 @@ const LOCAL_INSTANCES: &str = "
     )";
 
 impl ControllerStore {
-    pub fn get_run_intent(&self, request: RequestId) -> Result<Option<RunIntent>, StoreError> {
+    pub(crate) fn get_run_intent(&self, request: RequestId) -> Result<Option<RunIntent>, StoreError> {
         find_intent(&self.connection, request)
     }
 
-    pub fn get_creation(&self, request: RequestId) -> Result<Option<Creation>, StoreError> {
+    pub(crate) fn get_creation(&self, request: RequestId) -> Result<Option<Creation>, StoreError> {
         let tx = self.connection.snapshot()?;
         let Some(instance) = records::get(&tx, INSTANCE_BY_CREATION, [request])? else {
             return Ok(None);
@@ -128,7 +128,7 @@ impl ControllerStore {
         }))
     }
 
-    pub fn begin_run(
+    pub(crate) fn begin_run(
         &mut self,
         request: RequestId,
         run: RunSpec,
@@ -147,8 +147,8 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         if let Some(old) = find_intent(&tx, request)? {
             if old.run != run || old.worker != worker {
-                return Err(StoreError::Conflict(
-                    "request ID was already used with different creation input".to_owned(),
+                return Err(StoreError::conflict(
+                    "request ID was already used with different creation input",
                 ));
             }
             return Ok(old);
@@ -157,8 +157,8 @@ impl ControllerStore {
         egress::validate_selection(&tx, run.launch.egress)?;
         if let Some(accepted) = pools::launch_source(&tx, request)? {
             if run != accepted.run || source != accepted.source {
-                return Err(StoreError::Conflict(
-                    "pool launch does not match its pinned environment".into(),
+                return Err(StoreError::conflict(
+                    "pool launch does not match its pinned environment",
                 ));
             }
         } else {
@@ -171,13 +171,13 @@ impl ControllerStore {
         }
 
         if records::exists(&tx, OPERATION_EXISTS, [request])? {
-            return Err(StoreError::Conflict(
-                "request ID was already used for another action".to_owned(),
+            return Err(StoreError::conflict(
+                "request ID was already used for another action",
             ));
         }
 
         if records::exists(&tx, NAME_IN_USE, [&run.name])? {
-            return Err(StoreError::Conflict(format!(
+            return Err(StoreError::conflict(format!(
                 "instance name is already in use: {}",
                 run.name
             )));
@@ -188,7 +188,7 @@ impl ControllerStore {
             "SELECT COUNT(*) FROM run_intents WHERE name IS NOT NULL",
             [],
             MAX_PENDING_RUNS,
-            StoreError::Busy("pending run queue is full"),
+            StoreError::busy("pending run queue is full"),
         )?;
 
         ledgers::check(&tx, &run.launch.ledgers)?;
@@ -199,7 +199,7 @@ impl ControllerStore {
             request_id: request,
             run,
             source,
-            state: RunState::Pending {
+            state: runs::State::Pending {
                 stage: RunStage::Queued,
             },
         };
@@ -211,7 +211,7 @@ impl ControllerStore {
         Ok(intent)
     }
 
-    pub fn list_pending_runs(&self) -> Result<Vec<RunIntent>, StoreError> {
+    pub(crate) fn list_pending_runs(&self) -> Result<Vec<RunIntent>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM run_intents WHERE name IS NOT NULL ORDER BY rowid",
@@ -219,15 +219,15 @@ impl ControllerStore {
         )
     }
 
-    pub fn advance_run(
+    pub(crate) fn advance_run(
         &mut self,
         request: RequestId,
-        state: RunState,
+        state: runs::State,
     ) -> Result<RunIntent, StoreError> {
         let tx = self.connection.write()?;
         let mut intent = find_intent(&tx, request)?
             .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
-        if !matches!(intent.state, RunState::Pending { .. }) {
+        if !matches!(intent.state, runs::State::Pending { .. }) {
             return Ok(intent);
         }
 
@@ -240,23 +240,23 @@ impl ControllerStore {
         Ok(intent)
     }
 
-    pub fn cancel_run(&mut self, request: RequestId) -> Result<RunIntent, StoreError> {
+    pub(crate) fn cancel_run(&mut self, request: RequestId) -> Result<RunIntent, StoreError> {
         let intent = self
             .get_run_intent(request)?
             .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
         match intent.state {
-            RunState::Pending { .. } => self.advance_run(request, RunState::Cancelled),
-            RunState::Cancelled => Ok(intent),
-            RunState::Created { instance } => Err(StoreError::Conflict(format!(
+            runs::State::Pending { .. } => self.advance_run(request, runs::State::Cancelled),
+            runs::State::Cancelled => Ok(intent),
+            runs::State::Created { instance } => Err(StoreError::conflict(format!(
                 "run request already created instance {instance}; use stop on that instance"
             ))),
-            RunState::Failed { .. } => Err(StoreError::Conflict(
-                "run request already failed".to_owned(),
+            runs::State::Failed { .. } => Err(StoreError::conflict(
+                "run request already failed",
             )),
         }
     }
 
-    pub fn replay_create_instance(
+    pub(crate) fn replay_create_instance(
         &self,
         request: RequestId,
         spec: &InstanceSpec,
@@ -264,7 +264,7 @@ impl ControllerStore {
         find_creation(&self.connection, request, CreationLookup::Resolved(spec))
     }
 
-    pub fn replay_create_run(
+    pub(crate) fn replay_create_run(
         &self,
         request: RequestId,
         input: &RunSpec,
@@ -292,8 +292,8 @@ impl ControllerStore {
             if (placement.candidates().is_none() || target.is_some())
                 && creation.instance.worker != target
             {
-                return Err(StoreError::Conflict(
-                    "request ID was already used for another worker".into(),
+                return Err(StoreError::conflict(
+                    "request ID was already used for another worker",
                 ));
             }
             return Ok(creation);
@@ -303,8 +303,8 @@ impl ControllerStore {
             .as_ref()
             .is_some_and(|input| input.run.launch.egress != spec.egress)
         {
-            return Err(StoreError::Conflict(
-                "resolved egress differs from its creation input".into(),
+            return Err(StoreError::conflict(
+                "resolved egress differs from its creation input",
             ));
         }
 
@@ -345,7 +345,7 @@ impl ControllerStore {
         workspaces::declarations::create(&tx, &mut instance)?;
         put_instance(&tx, &instance)?;
         if let Some(mut intent) = intent {
-            intent.state = RunState::Created {
+            intent.state = runs::State::Created {
                 instance: instance.id,
             };
             save_intent(&tx, &intent)?;
@@ -385,9 +385,9 @@ fn place(
     // Local execution belongs to one controller's host, which a new
     // leader cannot reach; it would launch the instance a second time.
     if worker.is_none() && several {
-        return Err(StoreError::Conflict(
+        return Err(StoreError::conflict(
             "local execution needs a single controller; place the workload on an enrolled worker"
-                .into(),
+                ,
         ));
     }
 
@@ -399,7 +399,7 @@ fn place(
             ACTIVE_ON_WORKER,
             [node],
             ACTIVE_CAPACITY as u64,
-            StoreError::Busy(
+            StoreError::busy(
                 "worker accepted-instance capacity reached; remove stopped instances before adding work",
             ),
         )?;
@@ -415,8 +415,8 @@ fn admit_creation(
     worker: Option<NodeId>,
 ) -> Result<Option<RunIntent>, StoreError> {
     if !workloads::launch_allowed(tx, request)? {
-        return Err(StoreError::Conflict(
-            "replica launch was cancelled or superseded".into(),
+        return Err(StoreError::conflict(
+            "replica launch was cancelled or superseded",
         ));
     }
 
@@ -433,17 +433,17 @@ fn admit_creation(
             || intent.workspaces != spec.workspaces
             || intent.worker != worker
     }) {
-        return Err(StoreError::Conflict(
-            "instance storage differs from its pinned run request".into(),
+        return Err(StoreError::conflict(
+            "instance storage differs from its pinned run request",
         ));
     }
 
     if intent
         .as_ref()
-        .is_some_and(|intent| !matches!(intent.state, RunState::Pending { .. }))
+        .is_some_and(|intent| !matches!(intent.state, runs::State::Pending { .. }))
     {
-        return Err(StoreError::Conflict(
-            "run request is already terminal".to_owned(),
+        return Err(StoreError::conflict(
+            "run request is already terminal",
         ));
     }
 
@@ -461,15 +461,15 @@ fn admit_creation(
             [&spec.name],
         )?
     {
-        return Err(StoreError::Conflict(format!(
+        return Err(StoreError::conflict(format!(
             "instance name is already in use: {}",
             spec.name
         )));
     }
 
     if records::exists(tx, OPERATION_EXISTS, [request])? {
-        return Err(StoreError::Conflict(
-            "request ID was already used for another action".to_owned(),
+        return Err(StoreError::conflict(
+            "request ID was already used for another action",
         ));
     }
     Ok(intent)

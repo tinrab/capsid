@@ -1,24 +1,20 @@
 use std::path::Path;
 
 use cell_model::{
-    Category, InstanceId, InstanceSpec, NamedCreation, NodeId, PreparationId, PullPolicy,
+    Category, InstanceId, InstanceSpec, NamedCreation, NodeId, PreparationId,
     RequestId, RunSpec, Source, TemplateId, VolumeMount, WorkspaceMount,
 };
-use cell_protocol::{ErrorReport, image::ImageFailure};
 use serde::{Deserialize, Serialize};
 use cell_model::api::Creation;
 
 use crate::{
+    acquisition::{self, Progress, Selection},
     cluster::{self, private_services},
     controller::Context,
     error::{Error, Result},
-    fault,
-    host::IgnoreNotFound,
-    image,
-    preparation::{Availability, Images, PreparationState},
-    pull::{self, PullRequest, PullState},
+    fault, image, netns, preparation, pull, reason,
     storage::{ArtifactCache, Roots},
-    store::{ControllerStore, NewInstance, StoreError},
+    store::{ControllerStore, NewInstance, PullJournal, StoreError},
     template::files,
     worker::{Worker, admission::Footprint},
 };
@@ -61,7 +57,7 @@ pub enum RunStage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum RunState {
+pub enum State {
     Pending { stage: RunStage },
 
     Created { instance: InstanceId },
@@ -89,7 +85,7 @@ pub struct RunIntent {
 
     pub source: RunSource,
 
-    pub state: RunState,
+    pub state: State,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -179,7 +175,7 @@ pub(crate) fn start(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
-    images: &Images,
+    images: &preparation::Controller,
     request: RequestId,
     run: RunSpec,
     target: Option<NodeId>,
@@ -213,51 +209,19 @@ pub(crate) fn start(
             )));
         }
     };
-    let entry = match images.lookup(&image, Some(run.launch.runtime)) {
-        Ok(entry) => entry,
-        Err(error) if error.is_not_found() => {
-            if run.launch.pull_policy == PullPolicy::Never {
-                return Err(Error::not_found(
-                    "image is not cached and pull policy is never; use cell pull or --pull missing",
-                ));
-            }
-
-            images.require_assets()?;
-            let source = RunSource::Registry {
-                reference: image.parse()?,
-                pull_request: RequestId::new(),
-            };
+    let selection = acquisition::select(
+        images,
+        &image,
+        run.launch.runtime,
+        run.launch.pull_policy,
+        RequestId::new(),
+    )?;
+    let (image, preparation) = match selection {
+        Selection::Ready { preparation, image } => (image, preparation),
+        Selection::Pending(source) => {
             return Ok(RunResponse::Pending(Box::new(
                 store.begin_run_on(request, run, source, target)?,
             )));
-        }
-        Err(error) => return Err(error),
-    };
-    let preparation = entry.preparation.id;
-    let image = match entry.preparation.state {
-        PreparationState::Ready { image, .. }
-            if entry.preparation.availability == Availability::Available =>
-        {
-            image
-        }
-        PreparationState::Queued | PreparationState::Preparing { .. } => {
-            let source = RunSource::Preparation { preparation };
-            return Ok(RunResponse::Pending(Box::new(
-                store.begin_run_on(request, run, source, target)?,
-            )));
-        }
-        PreparationState::Failed { reason, category } => {
-            return Err(Error::from(ImageFailure { reason, category }));
-        }
-        PreparationState::Unknown { reason } => {
-            return Err(Error::internal(format!(
-                "selected image preparation is unavailable: {reason}"
-            )));
-        }
-        PreparationState::Ready { .. } => {
-            return Err(Error::conflict(
-                "selected image cache was evicted; use a fresh pull or import request",
-            ));
         }
     };
     let mut spec = image::resolve_run(&run, &image.id, &image.defaults)?;
@@ -271,7 +235,7 @@ pub(crate) fn start(
     }
 
     store.begin_run_on(request, run, RunSource::Preparation { preparation }, target)?;
-    let capacity = RunState::Pending {
+    let capacity = State::Pending {
         stage: RunStage::Capacity,
     };
     let intent = store.advance_run(request, capacity)?;
@@ -323,21 +287,19 @@ fn admit(
     if target.is_none() {
         worker.validate_egress(run.launch.egress)?;
         if run.launch.private_network.is_some() {
-            crate::netns::preflight_private()?;
+            netns::preflight_private()?;
         }
     }
     Ok((mounts, workspaces))
 }
 
-pub(crate) fn poll(
-    context: &mut Context<'_>,
-    images: &Images,
-    pulls: &mut pull::Controller,
-) -> Result<(), Error> {
+pub(crate) fn poll(context: &mut Context<'_>) -> Result<(), Error> {
     let Context {
         root,
         store,
         worker,
+        images,
+        pulls,
         ..
     } = context;
     let root = *root;
@@ -347,20 +309,17 @@ pub(crate) fn poll(
         }
         match advance(root, worker, store, images, pulls, &intent) {
             Ok(Some(stage)) => {
-                store.advance_run(intent.request_id, RunState::Pending { stage })?;
+                store.advance_run(intent.request_id, State::Pending { stage })?;
             }
             Ok(None) => {}
             Err(error)
                 if !matches!(error, Error::Store(_)) && error.category() == Category::Busy => {}
-            Err(Error::Store(error @ StoreError::Sqlite(_)))
-            | Err(Error::Store(error @ StoreError::Json(_)))
-            | Err(Error::Store(error @ StoreError::Io(_)))
-            | Err(Error::Store(error @ StoreError::Authority(_))) => return Err(error.into()),
+            Err(Error::Store(error)) if error.is_infrastructure() => return Err(error.into()),
             Err(error) => {
                 store.advance_run(
                     intent.request_id,
-                    RunState::Failed {
-                        reason: error.report().to_string(),
+                    State::Failed {
+                        reason: reason::of(&error),
                     },
                 )?;
             }
@@ -373,7 +332,7 @@ fn advance(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
-    images: &Images,
+    images: &preparation::Controller,
     pulls: &mut pull::Controller,
     intent: &RunIntent,
 ) -> Result<Option<RunStage>, Error> {
@@ -381,78 +340,30 @@ fn advance(
         return Ok(Some(RunStage::Queued));
     }
 
-    let preparation = match &intent.source {
-        RunSource::Template { manifest, spec, .. } => {
-            let created = try_create(
-                root,
-                worker,
-                store,
-                intent.request_id,
-                NamedCreation {
-                    run: intent.run.clone(),
-                    manifest: manifest.clone(),
-                },
-                *spec.clone(),
-                None,
-            )?;
-            return Ok(created.is_none().then_some(RunStage::Capacity));
-        }
-        RunSource::Preparation { preparation } => *preparation,
-        RunSource::Registry {
-            reference,
-            pull_request,
-        } => {
-            let pull = pulls.start(
-                PullRequest {
-                    request_id: *pull_request,
-                    reference: reference.clone(),
-                    runtime: intent.run.launch.runtime,
-                },
-                images,
-            )?;
-            match pull.state {
-                PullState::Queued { .. } => return Ok(Some(RunStage::Queued)),
-                PullState::Resolving => return Ok(Some(RunStage::Resolving)),
-                PullState::Transferring => return Ok(Some(RunStage::Transferring)),
-                PullState::Preparing => return Ok(Some(RunStage::Preparing)),
-                PullState::Failed { reason, category } => {
-                    return Err(Error::new(
-                        Category::from_failure(category),
-                        category.diagnostic("image acquisition", &reason),
-                    ));
-                }
-                PullState::Ready => pull
-                    .preparation
-                    .ok_or_else(|| Error::internal("completed pull has no preparation identity"))?,
-            }
-        }
+    if let RunSource::Template { manifest, spec, .. } = &intent.source {
+        let created = try_create(
+            root,
+            worker,
+            store,
+            intent.request_id,
+            NamedCreation {
+                run: intent.run.clone(),
+                manifest: manifest.clone(),
+            },
+            *spec.clone(),
+            None,
+        )?;
+        return Ok(created.is_none().then_some(RunStage::Capacity));
+    }
+
+    let runtime = intent.run.launch.runtime;
+    let preparation = match acquisition::preparation(images, pulls, &intent.source, runtime)? {
+        Progress::Ready(preparation) => preparation,
+        Progress::Waiting(stage) => return Ok(Some(stage)),
     };
-    let prepared = images.get(preparation)?;
-    let image = match prepared.state {
-        PreparationState::Ready { image, .. }
-            if prepared.availability == Availability::Available =>
-        {
-            image
-        }
-        PreparationState::Queued | PreparationState::Preparing { .. } => {
-            return Ok(Some(RunStage::Preparing));
-        }
-        PreparationState::Failed { reason, category } => {
-            return Err(Error::new(
-                Category::from_failure(category),
-                category.diagnostic("image preparation", &reason),
-            ));
-        }
-        PreparationState::Unknown { reason } => {
-            return Err(Error::internal(format!(
-                "image preparation is unavailable: {reason}"
-            )));
-        }
-        PreparationState::Ready { .. } => {
-            return Err(Error::internal(
-                "pinned image was evicted before instance creation",
-            ));
-        }
+    let image = match acquisition::prepared(images.get(preparation)?)? {
+        Progress::Ready(image) => image,
+        Progress::Waiting(stage) => return Ok(Some(stage)),
     };
     if fault::run_blocked(root, "run_prepared", intent.request_id)? {
         return Ok(Some(RunStage::Preparing));
@@ -480,43 +391,12 @@ fn advance(
 pub(crate) fn cache_roots(
     root: &Path,
     intents: &[RunIntent],
-    images: &Images,
+    images: &preparation::Controller,
     roots: &mut Roots,
 ) -> Result<()> {
-    let connection = if intents
-        .iter()
-        .any(|intent| matches!(intent.source, RunSource::Registry { .. }))
-    {
-        Some(rusqlite::Connection::open_with_flags(
-            root.join("pulls.db"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?)
-    } else {
-        None
-    };
+    let journal = PullJournal::open_existing(root)?;
     for intent in intents {
-        let preparation = match &intent.source {
-            RunSource::Template { spec, .. } => {
-                roots.images.insert(spec.image.clone());
-                None
-            }
-            RunSource::Preparation { preparation } => Some(*preparation),
-            RunSource::Registry { pull_request, .. } => {
-                let connection = connection
-                    .as_ref()
-                    .ok_or_else(|| Error::internal("registry state connection is missing"))?;
-                pull::get(connection, *pull_request)
-                    .ignore_not_found()?
-                    .and_then(|pull| pull.preparation)
-            }
-        };
-        if let Some(id) = preparation {
-            let prepared = images.get(id)?;
-            roots.preparations.push((prepared.id, prepared.attempt));
-            if let PreparationState::Ready { image, .. } = prepared.state {
-                roots.images.insert(image.id);
-            }
-        }
+        acquisition::protect(journal.as_ref(), images, &intent.source, roots)?;
     }
     Ok(())
 }

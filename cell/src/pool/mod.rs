@@ -1,4 +1,5 @@
 pub(crate) mod controller;
+mod pending;
 
 use std::path::Path;
 
@@ -7,6 +8,8 @@ use cell_model::{
     pool::{Claim, Counts, Member, Pool, Spec},
 };
 use serde::{Deserialize, Serialize};
+
+pub(crate) use pending::Pending;
 
 use crate::{error::Result, host, runs::RunIntent};
 

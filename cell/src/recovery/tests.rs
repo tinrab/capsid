@@ -1,7 +1,10 @@
+use rusqlite::Connection;
+
 use super::*;
 use crate::{
     host::StateLayout,
     store::{self, NewInstance},
+    worker::WorkerRecord,
 };
 
 #[test]
@@ -96,7 +99,7 @@ fn test_inventory_never_terminates_a_worker_after_its_guard_dies() -> io::Result
     let mut worker = process::Command::new("sleep").arg("60").spawn()?;
     let result = (|| {
         let id = PreparationId::new();
-        let directory = root.path().join("preparations").join(id.to_string());
+        let directory = root.path().preparation(id);
         fs::create_dir_all(&directory)?;
         let mut dead_owner = host::process_identity(process::id())?;
         dead_owner.start_ticks += 1;

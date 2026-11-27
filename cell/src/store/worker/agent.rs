@@ -32,8 +32,8 @@ pub(crate) fn check_session(
         || state.agent != Some(session.agent)
         || state.controller_epoch != session.controller_epoch.get()
     {
-        return Err(StoreError::Conflict(
-            "message does not belong to the current enrolled worker session".into(),
+        return Err(StoreError::conflict(
+            "message does not belong to the current enrolled worker session",
         ));
     }
     Ok(())
@@ -56,18 +56,18 @@ pub(crate) fn read(connection: &Connection) -> Result<AgentState, StoreError> {
             agent: Some(AgentTag {
                 id: id
                     .parse()
-                    .map_err(|_| StoreError::Corrupt("worker agent identity"))?,
+                    .map_err(|_| StoreError::corrupt("worker agent identity"))?,
                 generation: NonZeroU64::new(
                     u64::try_from(generation)
-                        .map_err(|_| StoreError::Corrupt("worker agent generation"))?,
+                        .map_err(|_| StoreError::corrupt("worker agent generation"))?,
                 )
-                .ok_or_else(|| StoreError::Corrupt("worker agent generation"))?,
+                .ok_or_else(|| StoreError::corrupt("worker agent generation"))?,
             }),
             controller_epoch: u64::try_from(epoch)
-                .map_err(|_| StoreError::Corrupt("controller epoch"))?,
+                .map_err(|_| StoreError::corrupt("controller epoch"))?,
         }),
-        _ => Err(StoreError::Conflict(
-            "worker agent history is missing or invalid".into(),
+        _ => Err(StoreError::conflict(
+            "worker agent history is missing or invalid",
         )),
     }
 }
@@ -84,14 +84,14 @@ impl WorkerJournal {
     fn begin_node_agent(&mut self, role: Role) -> Result<StartedAgent, StoreError> {
         let tx = self.connection.write()?;
         if super::node::read_role(&tx)? != role {
-            return Err(StoreError::Conflict(
-                "node role cannot run the requested agent".into(),
+            return Err(StoreError::conflict(
+                "node role cannot run the requested agent",
             ));
         }
 
         if super::node::read_cluster(&tx)?.is_none() {
-            return Err(StoreError::Conflict(
-                "worker agent requires enrolled cluster ownership".into(),
+            return Err(StoreError::conflict(
+                "worker agent requires enrolled cluster ownership",
             ));
         }
 
@@ -102,7 +102,7 @@ impl WorkerJournal {
             .checked_add(1)
             .filter(|v| *v <= i64::MAX as u64)
             .and_then(NonZeroU64::new)
-            .ok_or_else(|| StoreError::Conflict("worker agent generation exhausted".into()))?;
+            .ok_or_else(|| StoreError::conflict("worker agent generation exhausted"))?;
         let tag = AgentTag {
             id: AgentId::new(),
             generation,
@@ -111,8 +111,8 @@ impl WorkerJournal {
             "UPDATE agent_state SET agent = ?1, generation = ?2 WHERE id = 1",
             params![
                 tag.id,
-                i64::try_from(generation.get()).map_err(|_| StoreError::Conflict(
-                    "worker agent generation exhausted".into()
+                i64::try_from(generation.get()).map_err(|_| StoreError::conflict(
+                    "worker agent generation exhausted"
                 ))?
             ],
         )?;
@@ -130,12 +130,12 @@ impl WorkerJournal {
             || epoch.get() < state.controller_epoch
             || epoch.get() > i64::MAX as u64
         {
-            return Err(StoreError::Conflict("controller epoch moved backwards or is invalid; restore accepted controller history".into()));
+            return Err(StoreError::conflict("controller epoch moved backwards or is invalid; restore accepted controller history"));
         }
 
         tx.execute(
             "UPDATE agent_state SET controller_epoch = ?1 WHERE id = 1",
-            [i64::try_from(epoch.get()).map_err(|_| StoreError::Corrupt("controller epoch"))?],
+            [i64::try_from(epoch.get()).map_err(|_| StoreError::corrupt("controller epoch"))?],
         )?;
         tx.commit()?;
         Ok(())

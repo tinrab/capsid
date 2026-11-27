@@ -7,63 +7,29 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, time::UnixMillis};
+use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId};
 use serde::Deserialize;
 use cell_model::api::route;
 
-use super::{ApiState, Message, control::egress as control};
+use super::{ApiState, control::egress as control};
 use crate::{
     egress::{
         access::{Entry, PutRequest, RemoveRequest},
         grants::{
-            CredentialRequest, Grant, Handle, Inspection, OperationFilter, OperationPage, Request,
+            CredentialRequest, Grant, Inspection, OperationFilter, OperationPage, Request,
             Response as Granted,
         },
     },
     error::{Error, Result},
-    secrets::HostKey,
-    store::ControllerStore,
-    versions,
-    worker::Worker,
+    secrets,
 };
 
 const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub(crate) fn local_owner(
-    worker: &Worker,
-    store: &ControllerStore,
-    handle: &Handle,
-) -> Result<(), Error> {
-    let node = worker.inspect_node()?.id;
-    let grant = store.find_egress_grant(handle.grant)?;
-    if handle.scope != grant.scope || grant.scope.node != node || grant.scope.cluster.is_some() {
-        return Err(Error::denied("local gateway owner denied"));
-    }
-    Ok(())
-}
-
-pub(crate) fn credential_value(
-    worker: &Worker,
-    store: &ControllerStore,
-    key: Option<&HostKey>,
-    request: &CredentialRequest,
-) -> Result<crate::secrets::Value, Error> {
-    if request.version != versions::CLUSTER_PROTOCOL {
-        return Err(Error::invalid("unsupported broker credential contract"));
-    }
-
-    local_owner(worker, store, &request.handle)?;
-    let key = key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
-    let now = i64::try_from(UnixMillis::now().as_ms())?;
-    store
-        .egress_credential(&request.handle, request.operation, key, now)
-        .map_err(Error::from)
-}
-
 async fn input<T: serde::de::DeserializeOwned + Send>(
     state: &ApiState,
     request: axum::extract::Request,
-) -> Result<(tokio::sync::OwnedSemaphorePermit, T), Error> {
+) -> Result<(tokio::sync::OwnedSemaphorePermit, T)> {
     let slot = Arc::clone(&state.egress_calls)
         .try_acquire_owned()
         .map_err(|_| Error::busy("gateway authority capacity exhausted"))?;
@@ -79,7 +45,7 @@ async fn input<T: serde::de::DeserializeOwned + Send>(
 }
 
 struct CredentialBody {
-    value: crate::secrets::Value,
+    value: secrets::Value,
     _slot: tokio::sync::OwnedSemaphorePermit,
 }
 
@@ -92,11 +58,9 @@ impl AsRef<[u8]> for CredentialBody {
 pub(crate) async fn credential(
     State(state): State<ApiState>,
     request: axum::extract::Request,
-) -> Result<Response, Error> {
+) -> Result<Response> {
     let (slot, request) = input::<CredentialRequest>(&state, request).await?;
-    let value = state
-        .control(|reply| Message::EgressCredential { request, reply })
-        .await?;
+    let value = state.call(control::Credential { request }).await?;
     use axum::response::IntoResponse as _;
     Ok((
         [
@@ -112,7 +76,7 @@ pub(crate) async fn credential(
 pub(crate) async fn local(
     State(state): State<ApiState>,
     request: axum::extract::Request,
-) -> Result<Json<Granted>, Error> {
+) -> Result<Json<Granted>> {
     let (_slot, request) = input::<Request>(&state, request).await?;
     state.call(control::Local { request }).await.map(Json)
 }
@@ -120,7 +84,7 @@ pub(crate) async fn local(
 pub(crate) async fn grant(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
-) -> Result<Json<Grant>, Error> {
+) -> Result<Json<Grant>> {
     state.call(control::GetGrant { id }).await.map(Json)
 }
 
@@ -128,21 +92,21 @@ pub(crate) async fn revoke(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Grant>, Error> {
+) -> Result<Json<Grant>> {
     state.call(control::Revoke { id, request }).await.map(Json)
 }
 
 pub(crate) async fn inspection(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
-) -> Result<Json<Inspection>, Error> {
+) -> Result<Json<Inspection>> {
     state.call(control::InspectGrant { id }).await.map(Json)
 }
 
 pub(crate) async fn status(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Inspection>, Error> {
+) -> Result<Json<Inspection>> {
     state.call(control::Status { target }).await.map(Json)
 }
 
@@ -157,7 +121,7 @@ pub(crate) async fn operations(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
     Query(page): Query<OperationsPage>,
-) -> Result<Json<OperationPage>, Error> {
+) -> Result<Json<OperationPage>> {
     state
         .call(control::Operations {
             id,
@@ -177,7 +141,7 @@ pub(crate) struct Page {
 pub(crate) async fn list(
     State(state): State<ApiState>,
     Query(page): Query<Page>,
-) -> Result<Json<Vec<Entry>>, Error> {
+) -> Result<Json<Vec<Entry>>> {
     if page.after.as_ref().is_some_and(|value| value.len() > 64) {
         return Err(Error::invalid("invalid network catalogue cursor"));
     }
@@ -190,7 +154,7 @@ pub(crate) async fn list(
 pub(crate) async fn put(
     State(state): State<ApiState>,
     Json(request): Json<PutRequest>,
-) -> Result<Json<Entry>, Error> {
+) -> Result<Json<Entry>> {
     request.definition.validate()?;
     state.call(control::Put { request }).await.map(Json)
 }
@@ -198,21 +162,21 @@ pub(crate) async fn put(
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Json(request): Json<RemoveRequest>,
-) -> Result<Json<Entry>, Error> {
+) -> Result<Json<Entry>> {
     state.call(control::Remove { request }).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
-) -> Result<Json<Entry>, Error> {
+) -> Result<Json<Entry>> {
     state.call(control::Named { name }).await.map(Json)
 }
 
 pub(crate) async fn revision(
     State(state): State<ApiState>,
     Path((id, revision)): Path<(uuid::Uuid, NonZeroU64)>,
-) -> Result<Json<Entry>, Error> {
+) -> Result<Json<Entry>> {
     state
         .call(control::Revision {
             reference: PolicyReference { id, revision },

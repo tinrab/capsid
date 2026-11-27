@@ -26,7 +26,7 @@ use crate::{
         transport::{self, HttpError, Route, Traffic},
     },
     error::{Error, Result},
-    host,
+    host::{self, StateLayout},
 };
 
 type Sender = SendRequest<Full<Bytes>>;
@@ -72,7 +72,7 @@ impl ControllerConnections {
 
     pub(crate) async fn raft(&self, address: &str, request: RaftRequest) -> Result<RaftResponse> {
         let address = controller_address(address)?;
-        let identity: Identity = private_read(&self.root.join("cluster/identity.json"))?;
+        let identity = Identity::load(&self.root)?;
         let bytes = self
             .request(&identity, address, Route::Raft, &request)
             .await?;

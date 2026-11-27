@@ -24,12 +24,12 @@ use crate::{
     host::StateLayout,
     image::PreparedImage,
     node::Capability,
-    runtime::{Channel, Firecracker},
+    runtime::{Channel, Drivers, Firecracker},
     store::{ControllerStore, NewInstance, StoreError},
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     testing::Result,
     versions,
-    worker::{CleanupState, DriverPaths, Runtime, WorkerConfig},
+    worker::{CleanupState, Enrolled, WorkerConfig},
 };
 
 struct Owned {
@@ -146,7 +146,7 @@ fn sync(
 fn install(root: &Path, prepared: &PreparedImage) -> Result<ContentDigest> {
     let manifest = prepared.transfer_manifest()?;
     let id = ContentDigest::of(&manifest);
-    let directory = image::directory(root, &id);
+    let directory = root.image(&id);
     fs::create_dir_all(&directory)?;
     for artifact in [&prepared.kernel, &prepared.runtime, &prepared.application] {
         let target = directory.join(artifact.digest.hex());
@@ -154,7 +154,7 @@ fn install(root: &Path, prepared: &PreparedImage) -> Result<ContentDigest> {
             link_or_copy(&artifact.path, &target)?;
         }
     }
-    fs::write(image::manifest_path(root, &id), manifest)?;
+    fs::write(root.image(&id).manifest(), manifest)?;
     Ok(id)
 }
 
@@ -206,7 +206,7 @@ fn begin(
     source: &mut ControllerStore,
     journal: &mut WorkerJournal,
     delivery: &mut Delivery,
-    runtime: &Runtime,
+    runtime: &Enrolled,
     image: &ContentDigest,
     action: cell_protocol::copy::Action,
 ) -> Result<Intent> {
@@ -261,8 +261,8 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
             .find(|path| path.is_file())
             .ok_or("native VMM binary missing")
     };
-    let paths = DriverPaths {
-        cell: fs::canonicalize(cell)?,
+    let drivers = Drivers {
+        executable: fs::canonicalize(cell)?,
         firecracker: Some(Firecracker {
             firecracker: find("firecracker")?,
             jailer: find("jailer")?,
@@ -272,7 +272,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     drop(Worker::open(WorkerConfig::new(
         worker_root.clone(),
         RuntimeMode::DiagnosticUnjailed,
-        paths.clone(),
+        drivers.clone(),
     ))?);
     let original = PreparedImage::load(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/hello/prepared.json"),
@@ -307,11 +307,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         command,
     };
     journal.accept_execution(&delivery)?;
-    let mut runtime = Runtime::start(
+    let mut runtime = Enrolled::start(
         Worker::open(WorkerConfig::new(
             worker_root.clone(),
             RuntimeMode::DiagnosticUnjailed,
-            paths.clone(),
+            drivers.clone(),
         ))?,
         Default::default(),
     )?;
@@ -557,11 +557,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let saved = root.join("saved-job");
     fs::rename(&job, &saved)?;
     assert!(
-        Runtime::start(
+        Enrolled::start(
             Worker::open(WorkerConfig::new(
                 worker_root.clone(),
                 RuntimeMode::DiagnosticUnjailed,
-                paths.clone()
+                drivers.clone()
             ))?,
             Default::default(),
         )
@@ -571,11 +571,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     assert!(journal.management_busy(parent.id)?);
     fs::rename(saved, &job)?;
     drop(session);
-    runtime = Runtime::start(
+    runtime = Enrolled::start(
         Worker::open(WorkerConfig::new(
             worker_root.clone(),
             RuntimeMode::DiagnosticUnjailed,
-            paths.clone(),
+            drivers.clone(),
         ))?,
         Default::default(),
     )?;
@@ -670,11 +670,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     assert!(!host::process_is_live(process)?);
     assert!(Coordinator::fact(&journal, &intent)?.terminated());
     drop(session);
-    runtime = Runtime::start(
+    runtime = Enrolled::start(
         Worker::open(WorkerConfig::new(
             worker_root.clone(),
             RuntimeMode::DiagnosticUnjailed,
-            paths,
+            drivers,
         ))?,
         Default::default(),
     )?;

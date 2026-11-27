@@ -1,3 +1,5 @@
+pub(crate) mod controller;
+
 use std::num::NonZeroU16;
 
 use cell_model::{AttemptId, InstanceId, JobGroupId, Name, NodeId, RequestId, WorkloadId};
@@ -131,8 +133,6 @@ pub struct Inspection {
 
     pub members: Vec<Member>,
 }
-
-pub(crate) mod controller;
 
 #[cfg(test)]
 mod tests {

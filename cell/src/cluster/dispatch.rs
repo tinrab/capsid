@@ -6,27 +6,33 @@ use std::{
     sync::Arc,
 };
 
-use cell_model::{AttemptId, DesiredState, InstanceId, NodeId, time::UnixMillis};
+use cell_model::{
+    AttemptId, ClusterId, DesiredState, InstanceId, NodeId,
+    cluster::{Labels, Role, WorkerSession},
+    private_network::Network,
+    time::UnixMillis,
+};
 use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
-use cell_model::cluster::{Labels, Role, WorkerSession};
-use cell_model::private_network::Network;
 
 use super::{
     Identity,
-    attachments::{self, Broker, direct},
+    attachments::direct,
     egress_authority, guest_calls, private_services,
     proxy::routes as proxy_routes,
-    registry::Registry,
-    secret_environment,
-    workspaces,
+    registry::{self, Registry},
+    secret_environment, workspaces,
 };
 use crate::{
-    attachment::{Access, Target},
+    attachment::{self, Access, Broker, Target},
     cluster::PeerDigest,
+    controller::{Context, Request},
+    egress::grants::{self, Handle},
     error::{Error, Result},
     execution::{Delivery, Observation, Receipt},
-    guest, host, image,
+    guest::{self, GuestReply},
+    host::{self, StateLayout},
+    image,
     management::remote::Desired,
     node::{Capability, Report},
     placement::{self, Candidate},
@@ -133,30 +139,114 @@ impl Call {
     }
 }
 
-pub(crate) enum ControlRequest {
-    Worker {
-        caller: Caller,
-        call: Call,
-    },
-    WorkspaceDataCheck {
-        peer: PeerDigest,
-        source: Source,
-        node: NodeId,
-    },
-    AttachmentCheck {
-        target: Target,
-        access: Access,
-    },
+// What a worker call answers; the cluster listener serializes it at the edge.
+pub(crate) enum Reply {
+    Empty,
+    Bytes(Vec<u8>),
+    Polled(Box<Polled>),
+    Plan(data::Plan),
+    Dial(Box<private_services::Dial>),
+    Guest(GuestReply),
+    Direct(direct::Reply),
+    Grant(Handle),
+    Account(grants::Response),
+    Routes(Box<proxy_routes::Snapshot>),
+    Released(proxy_routes::Released),
 }
 
-pub(crate) fn require_worker(root: &Path, node: NodeId) -> Result<()> {
-    require_capability(root, node)
+impl Reply {
+    pub(crate) fn encode(self) -> Result<Vec<u8>> {
+        let bytes = match self {
+            Self::Empty => serde_json::to_vec(&())?,
+            Self::Bytes(bytes) => bytes,
+            Self::Polled(polled) => serde_json::to_vec(&polled)?,
+            Self::Plan(plan) => serde_json::to_vec(&plan)?,
+            Self::Dial(dial) => serde_json::to_vec(&dial)?,
+            Self::Guest(reply) => serde_json::to_vec(&reply)?,
+            Self::Direct(reply) => serde_json::to_vec(&reply)?,
+            Self::Grant(handle) => serde_json::to_vec(&handle)?,
+            Self::Account(response) => serde_json::to_vec(&response)?,
+            Self::Routes(snapshot) => serde_json::to_vec(&snapshot)?,
+            Self::Released(released) => serde_json::to_vec(&released)?,
+        };
+        Ok(bytes)
+    }
+}
+
+pub(crate) struct WorkerRequest {
+    pub(crate) caller: Caller,
+    pub(crate) call: Call,
+}
+
+impl Request for WorkerRequest {
+    type Reply = Reply;
+
+    fn run(self, context: Context<'_>) -> Result<Reply> {
+        let mut registry = Registry::load(context.root)?;
+        let worker = Worker {
+            root: context.root,
+            registry: &mut registry,
+            store: context.store,
+            peer: &self.caller.peer,
+            epoch: self.caller.epoch,
+            now: context.wall,
+        };
+        worker.execute(self.call, context.secret_key)
+    }
+}
+
+pub(crate) struct WorkspaceDataCheck {
+    pub(crate) peer: PeerDigest,
+    pub(crate) source: Source,
+    pub(crate) node: NodeId,
+}
+
+impl Request for WorkspaceDataCheck {
+    type Reply = ();
+
+    fn run(self, context: Context<'_>) -> Result<()> {
+        let registry = Registry::load(context.root)?;
+        if registry.authenticate(&self.peer, super::now()?, Role::Worker)?.node != self.node {
+            return Err(Error::denied(
+                "workspace source credential changed its node",
+            ));
+        }
+
+        data::authorize(context.store, self.source, Some(self.node), false)?;
+        Ok(())
+    }
+}
+
+pub(crate) struct AttachmentCheck {
+    pub(crate) target: Target,
+    pub(crate) access: Access,
+}
+
+impl Request for AttachmentCheck {
+    type Reply = ();
+
+    fn run(self, context: Context<'_>) -> Result<()> {
+        attachment::check(context.store, &self.target, self.access)
+    }
+}
+
+pub(crate) struct ConfigurePeer(pub(crate) Box<cell_p2p::Config>);
+
+impl Request for ConfigurePeer {
+    type Reply = ();
+
+    fn run(self, mut context: Context<'_>) -> Result<()> {
+        context.refresh_admission()?;
+        let all = context.store.list_instances()?;
+        context.worker.configure_peer_profile(&self.0, &all)
+    }
 }
 
 fn management_grant(
     store: &ControllerStore,
     node: NodeId,
     id: AttemptId,
+    now: UnixMillis,
 ) -> Result<ManagementLease> {
     let lease = store.find_management_lease(id).map_err(|error| {
         if matches!(error, StoreError::NotFound { .. }) {
@@ -167,7 +257,7 @@ fn management_grant(
     })?;
     if lease.node != node
         || lease.intent.desired != Desired::Open
-        || UnixMillis::now().reached(lease.intent.expires_ms)
+        || now.reached(lease.intent.expires_ms)
         || lease.state.terminated()
         || !store.management_accepted(id)?
     {
@@ -178,68 +268,28 @@ fn management_grant(
     Ok(lease)
 }
 
-pub(crate) fn require_secret_worker(root: &Path, node: NodeId) -> Result<()> {
-    require_worker(root, node)?;
-    let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
-    let registry = Registry::open(&root.join("cluster"), &identity)?;
-    let capable: bool = registry.connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND
-            EXISTS(SELECT 1 FROM
-            json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE
-            value='secret_environment'))",
-        [node.to_string()],
-        |row| row.get(0),
-    )?;
-    if !capable {
-        return Err(Error::unsupported(
-            "target worker does not support managed secret environments",
-        ));
-    }
-    Ok(())
+// The capability gate for work aimed at one worker; it may be offline.
+pub(crate) fn require_worker(root: &Path, node: NodeId, required: &[Capability]) -> Result<Report> {
+    Registry::load(root)?.require_worker(node, required)
 }
 
-fn require_capability(root: &Path, node: NodeId) -> Result<()> {
-    let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
-    let registry = Registry::open(&root.join("cluster"), &identity)?;
-    let allowed: bool = registry.connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1 AND role='worker' AND revoked=0)",
-        [node.to_string()],
-        |r| r.get(0),
-    )?;
-    let capable: bool = registry.connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND
-        EXISTS(SELECT 1 FROM
-        json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE
-        value='execution'))",
-        [node.to_string()],
-        |r| r.get(0),
-    )?;
-    if !allowed || !capable {
-        return Err(Error::denied(
-            "target requires an enrolled active worker running the execution-capable agent",
-        ));
-    }
-    Ok(())
+// The capability gate for work that needs the worker online now.
+pub(crate) fn require_online_worker(
+    root: &Path,
+    node: NodeId,
+    required: &[Capability],
+) -> Result<Report> {
+    Registry::load(root)?.require_online_worker(node, required)
 }
 
 pub(crate) fn worker_inventory(root: &Path) -> Result<Option<(u64, Vec<super::Node>)>> {
-    let path = root.join("cluster/identity.json");
-    if !path.try_exists()? {
+    let Some(identity) = Identity::load_if_present(root)? else {
         return Ok(None);
-    }
-
-    let identity: Identity = super::private_read(&path)?;
-    let registry = Registry::open(&root.join("cluster"), &identity)?;
-    let generation: i64 = registry.connection.query_row(
-        "SELECT generation FROM controller_epoch WHERE id=1",
-        [],
-        |r| r.get(0),
-    )?;
-    let generation = u64::try_from(generation)?;
-    let epoch = NonZeroU64::new(generation)
-        .ok_or_else(|| Error::internal("cluster listener has no accepted incarnation"))?;
+    };
+    let registry = Registry::open(root, identity)?;
+    let epoch = registry::accepted_epoch(&registry.connection)?;
     let nodes = registry.nodes(epoch, host::boot_time()?.ms)?;
-    Ok(Some((generation, nodes)))
+    Ok(Some((epoch.get(), nodes)))
 }
 
 pub(crate) fn placement_candidates(
@@ -252,8 +302,7 @@ pub(crate) fn placement_candidates(
     Ok(nodes
         .into_iter()
         .filter_map(|node| {
-            if node.role != Role::Worker || node.availability != super::Availability::Online
-            {
+            if !node.serves(&[]) {
                 return None;
             }
 
@@ -266,112 +315,53 @@ pub(crate) fn placement_candidates(
         .collect())
 }
 
-pub(crate) fn execute_control(
-    root: &Path,
-    store: &mut ControllerStore,
-    request: ControlRequest,
-    secret_key: Option<&HostKey>,
-) -> Result<Vec<u8>> {
-    let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
-    let mut registry = Registry::open(&root.join("cluster"), &identity)?;
-    match request {
-        ControlRequest::Worker { caller, call } => {
-            let worker = Worker {
-                root,
-                identity: &identity,
-                registry: &mut registry,
-                store,
-                caller: &caller,
-            };
-            worker.execute(call, secret_key)
-        }
-        ControlRequest::WorkspaceDataCheck { peer, source, node } => {
-            if registry.authenticate(&peer, super::now()?)?.node != node {
-                return Err(Error::denied(
-                    "workspace source credential changed its node",
-                ));
-            }
-
-            data::authorize(store, source, Some(node), false)?;
-            Ok(Vec::new())
-        }
-        ControlRequest::AttachmentCheck { target, access } => {
-            attachments::check(store, &target, access)?;
-            Ok(Vec::new())
-        }
-    }
+pub(crate) struct Worker<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) registry: &'a mut Registry,
+    pub(crate) store: &'a mut ControllerStore,
+    pub(crate) peer: &'a PeerDigest,
+    pub(crate) epoch: NonZeroU64,
+    pub(crate) now: UnixMillis,
 }
 
-struct Worker<'a, 'r> {
-    root: &'a Path,
-    identity: &'a Identity,
-    registry: &'a mut Registry<'r>,
-    store: &'a mut ControllerStore,
-    caller: &'a Caller,
-}
-
-impl Worker<'_, '_> {
-    fn execute(self, call: Call, secret_key: Option<&HostKey>) -> Result<Vec<u8>> {
-        let Caller { peer, epoch } = self.caller;
-        let epoch = *epoch;
+impl Worker<'_> {
+    fn execute(self, call: Call, secret_key: Option<&HostKey>) -> Result<Reply> {
         match call {
-            Call::Egress { request, channel } => egress_authority::execute(
-                self.store,
-                self.registry,
-                peer,
-                epoch,
-                *request,
-                channel,
-                secret_key,
-            ),
-            Call::WorkspaceData(request) => {
-                let (plan, _, _) = workspaces::execute(
-                    self.root,
-                    self.store,
-                    self.registry,
-                    peer,
-                    epoch,
-                    request,
-                )?;
-                Ok(plan)
+            Call::Egress { request, channel } => {
+                egress_authority::execute(self, *request, channel, secret_key)
             }
-            Call::PrivateServices(request) => private_services::execute(
-                self.root,
-                self.store,
-                self.registry,
-                peer,
-                epoch,
-                request,
-            ),
-            Call::Guest(request) => self.guest(request),
-            Call::SecretEnvironment(request) => self.secret_environment(request, secret_key),
-            Call::DirectAttachment { request, broker } => self.direct_attachment(&request, &broker),
+            Call::WorkspaceData(request) => workspaces::execute(self, request).map(Reply::Plan),
+            Call::PrivateServices(request) => private_services::execute(self, request),
+            Call::Guest(request) => self.guest(request).map(Reply::Guest),
+            Call::SecretEnvironment(request) => self
+                .secret_environment(request, secret_key)
+                .map(Reply::Bytes),
+            Call::DirectAttachment { request, broker } => self
+                .direct_attachment(&request, &broker)
+                .map(Reply::Direct),
             Call::ProxyRoutes(request) => {
-                proxy_routes::execute(self.root, self.store, self.registry, peer, epoch, request)
+                proxy_routes::execute(self, request).map(|snapshot| Reply::Routes(Box::new(snapshot)))
             }
-            Call::ProxyClose(request) => proxy_routes::close(self.registry, peer, request),
-            Call::Poll(request) => self.poll(*request),
-            Call::Asset(request) => self.asset(&request),
+            Call::ProxyClose(request) => {
+                proxy_routes::close(self.registry, self.peer, request).map(Reply::Released)
+            }
+            Call::Poll(request) => self.poll(*request).map(|polled| Reply::Polled(Box::new(polled))),
+            Call::Asset(request) => self.asset(&request).map(Reply::Bytes),
         }
     }
 
-    fn guest(self, request: guest_calls::GuestCallRequest) -> Result<Vec<u8>> {
-        let (root, store) = (self.root, self.store);
-        self.registry.with_execution(
-            &self.caller.peer,
-            request.session,
-            self.caller.epoch,
-            |_| {
-                let reply = guest::execute(
-                    root,
-                    store,
-                    Some(request.session.node),
-                    &request.call,
-                    UnixMillis::now(),
-                )?;
-                Ok(serde_json::to_vec(&reply)?)
-            },
-        )
+    fn guest(self, request: guest_calls::GuestCallRequest) -> Result<GuestReply> {
+        let Self {
+            root,
+            registry,
+            store,
+            peer,
+            epoch,
+            now,
+        } = self;
+        registry.with_execution(peer, request.session, epoch, |_| {
+            guest::execute(root, store, Some(request.session.node), &request.call, now)
+        })
     }
 
     fn secret_environment(
@@ -379,49 +369,56 @@ impl Worker<'_, '_> {
         request: secret_environment::SecretEnvironmentRequest,
         secret_key: Option<&HostKey>,
     ) -> Result<Vec<u8>> {
-        let store = self.store;
-        self.registry.with_execution(
-            &self.caller.peer,
-            request.session,
-            self.caller.epoch,
-            |report| {
-                if !report.has(Capability::SecretEnvironment) {
-                    return Err(Error::denied(
-                        "worker has no managed environment capability",
-                    ));
-                }
+        let Self {
+            registry,
+            store,
+            peer,
+            epoch,
+            ..
+        } = self;
+        registry.with_execution(peer, request.session, epoch, |report| {
+            if !report.has(Capability::SecretEnvironment) {
+                return Err(Error::denied(
+                    "worker has no managed environment capability",
+                ));
+            }
 
-                let instance = store.secret_execution_instance(
-                    request.session.node,
-                    request.instance,
-                    request.attempt,
-                    request.command,
-                )?;
-                let environment = store.resolve_secret_environment(
-                    secret_key,
-                    &instance.spec.secret_environment,
-                    &instance.spec.environment,
-                    &instance.spec.argv,
-                    &instance.spec.process,
-                )?;
-                secrets::encode_launch_environment(instance.id, instance.attempt, &environment)
-            },
-        )
+            let instance = store.secret_execution_instance(
+                request.session.node,
+                request.instance,
+                request.attempt,
+                request.command,
+            )?;
+            let environment = store.resolve_secret_environment(
+                secret_key,
+                &instance.spec.secret_environment,
+                &instance.spec.environment,
+                &instance.spec.argv,
+                &instance.spec.process,
+            )?;
+            secrets::encode_launch_environment(instance.id, instance.attempt, &environment)
+        })
     }
 
-    fn direct_attachment(self, request: &direct::DirectRequest, broker: &Broker) -> Result<Vec<u8>> {
-        let Caller { peer, epoch } = self.caller;
-        let (target, access, plan) =
-            self.registry
-                .with_execution(peer, request.session, *epoch, |_| {
-                    broker.direct_target(request)
-                })?;
+    fn direct_attachment(
+        self,
+        request: &direct::DirectRequest,
+        broker: &Broker,
+    ) -> Result<direct::Reply> {
+        let Self {
+            registry,
+            store,
+            peer,
+            epoch,
+            ..
+        } = self;
+        let (target, access, plan) = registry
+            .with_execution(peer, request.session, epoch, |_| broker.direct_target(request))?;
         let closing = matches!(request.action, direct::Action::Close);
-        let store = self.store;
-        self.registry.with_attachment_execution(
+        registry.with_attachment_execution(
             peer,
             request.session,
-            *epoch,
+            epoch,
             (!closing).then_some(&plan),
             |report| {
                 if !report.has(Capability::DirectAttachments) {
@@ -430,24 +427,26 @@ impl Worker<'_, '_> {
                     ));
                 }
 
-                let ready = closing || attachments::ready(store, &target, access)?;
-                Ok(serde_json::to_vec(&broker.direct_apply(request, ready)?)?)
+                let ready = closing || attachment::ready(store, &target, access)?;
+                broker.direct_apply(request, ready)
             },
         )
     }
 
-    fn poll(self, request: WorkerPoll) -> Result<Vec<u8>> {
+    fn poll(self, request: WorkerPoll) -> Result<Polled> {
         let Self {
             root,
-            identity,
             registry,
             store,
-            caller,
+            peer,
+            epoch,
+            now,
         } = self;
         let node = request.session.node;
-        registry.with_execution(&caller.peer, request.session, caller.epoch, |report| {
+        let cluster = registry.identity.info.id;
+        registry.with_execution(peer, request.session, epoch, |report| {
             let volumes = match &request.volumes {
-                Some(facts) => volume_snapshot(store, identity, node, report, facts)?,
+                Some(facts) => volume_snapshot(store, cluster, node, report, facts)?,
                 None => None,
             };
             let delivery = store.worker_command(node, request.receipt.as_ref())?;
@@ -472,16 +471,16 @@ impl Worker<'_, '_> {
                 (Some(_), _) if request.image.is_some() => {
                     return Err(Error::invalid("image poll selects two roles"));
                 }
-                (Some(id), _) => Some(management_image(root, store, node, report, id)?),
+                (Some(id), _) => Some(management_image(root, store, node, report, id, now)?),
                 (None, Some(id)) => instance_image(root, store, node, id)?,
                 (None, None) => None,
             };
             let delivery = delivery.map(|command| Delivery {
                 session: WorkerSession {
-                    cluster: identity.info.id,
+                    cluster,
                     node,
                     agent: request.session.agent,
-                    controller_epoch: caller.epoch,
+                    controller_epoch: epoch,
                 },
                 command,
             });
@@ -490,14 +489,14 @@ impl Worker<'_, '_> {
             } else {
                 None
             };
-            Ok(serde_json::to_vec(&Polled {
+            Ok(Polled {
                 private_networks,
                 volumes,
                 session: request.session,
                 acknowledged,
                 delivery,
                 image,
-            })?)
+            })
         })
     }
 
@@ -506,10 +505,11 @@ impl Worker<'_, '_> {
             root,
             registry,
             store,
-            caller,
-            ..
+            peer,
+            epoch,
+            now,
         } = self;
-        registry.with_execution(&caller.peer, request.session, caller.epoch, |report| {
+        registry.with_execution(peer, request.session, epoch, |report| {
             let allowed_image = match request.management {
                 Some(id) => {
                     if !report.has(Capability::Management) {
@@ -518,7 +518,7 @@ impl Worker<'_, '_> {
                         ));
                     }
 
-                    let lease = management_grant(store, request.session.node, id)?;
+                    let lease = management_grant(store, request.session.node, id, now)?;
                     if lease.intent.instance != request.instance {
                         return Err(Error::denied(
                             "management artifact belongs to another instance",
@@ -543,7 +543,7 @@ impl Worker<'_, '_> {
 
 fn volume_snapshot(
     store: &mut ControllerStore,
-    identity: &Identity,
+    cluster: ClusterId,
     node: NodeId,
     report: &Report,
     facts: &remote::Report,
@@ -552,15 +552,15 @@ fn volume_snapshot(
         return Err(Error::denied("worker has no volume capability"));
     }
 
-    let snapshot = store.volume_snapshot(identity.info.id, node)?;
+    let snapshot = store.volume_snapshot(cluster, node)?;
     store.observe_volumes(&snapshot, facts)?;
-    let snapshot = store.volume_snapshot(identity.info.id, node)?;
+    let snapshot = store.volume_snapshot(cluster, node)?;
     let current = remote::digest(&snapshot)?;
     Ok((facts.digest.as_deref() != Some(current.as_str())).then_some(snapshot))
 }
 
 fn prepared_manifest(root: &Path, id: &ContentDigest) -> Result<Vec<u8>> {
-    Ok(fs::read(image::manifest_path(root, id))?)
+    Ok(fs::read(root.image(id).manifest())?)
 }
 
 fn management_image(
@@ -569,12 +569,13 @@ fn management_image(
     node: NodeId,
     report: &Report,
     id: AttemptId,
+    now: UnixMillis,
 ) -> Result<Image> {
     if !report.has(Capability::Management) {
         return Err(Error::denied("worker has no management image capability"));
     }
 
-    let lease = management_grant(store, node, id)?;
+    let lease = management_grant(store, node, id, now)?;
     let image = lease
         .intent
         .runtime_image
@@ -610,8 +611,8 @@ fn instance_image(
 }
 
 fn read_chunk(root: &Path, request: &Asset) -> Result<Vec<u8>> {
-    let directory = image::directory(root, &request.image);
-    let manifest = fs::read(directory.join("prepared.json"))?;
+    let directory = root.image(&request.image);
+    let manifest = fs::read(directory.manifest())?;
     let objects = image::transfer_objects(&request.image, &manifest)?;
     let object = objects
         .iter()

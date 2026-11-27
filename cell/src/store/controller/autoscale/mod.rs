@@ -38,7 +38,7 @@ pub(crate) fn put(connection: &Connection, control: &Control) -> Result<(), Stor
 fn increment(value: u64) -> Result<u64, StoreError> {
     value
         .checked_add(1)
-        .ok_or_else(|| StoreError::Conflict("autoscale generation exhausted".into()))
+        .ok_or_else(|| StoreError::conflict("autoscale generation exhausted"))
 }
 
 pub(crate) fn configured_count(
@@ -81,8 +81,8 @@ pub(crate) fn configure(
         Source::Connections { .. } | Source::Http { .. }
     ) && !workload.managed_publications()
     {
-        return Err(StoreError::Conflict(
-            "autoscaling requires service-owned publications".into(),
+        return Err(StoreError::conflict(
+            "autoscaling requires service-owned publications",
         ));
     }
 
@@ -137,7 +137,7 @@ pub(crate) fn pause(
 }
 
 impl ControllerStore {
-    pub fn get_autoscale(&self, workload: WorkloadId) -> Result<Option<Control>, StoreError> {
+    pub(crate) fn get_autoscale(&self, workload: WorkloadId) -> Result<Option<Control>, StoreError> {
         get(&self.connection, workload)
     }
 
@@ -145,16 +145,14 @@ impl ControllerStore {
         records::list(&self.connection, ACTIVE, [])
     }
 
-    pub fn put_autoscale(
+    pub(crate) fn put_autoscale(
         &mut self,
         target: &str,
         mutation: &Mutation,
     ) -> Result<Workload, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(old) =
-            receipts::get::<workloads::Request>(&tx, RequestKind::Workload, mutation.request_id)?
-        {
-            return match old {
+        let replayed = receipts::replay(&tx, RequestKind::Workload, mutation.request_id, |old: workloads::Request| {
+            match old {
                 workloads::Request::Autoscale {
                     target: original,
                     workload,
@@ -162,23 +160,24 @@ impl ControllerStore {
                 } if mutation.action == action
                     && (target == original || target == workload.to_string()) =>
                 {
-                    workloads::find_by_id(&tx, workload)
+                    Some(workload)
                 }
-                _ => Err(StoreError::Conflict(
-                    "workload request ID already belongs to another mutation or target".into(),
-                )),
-            };
+                _ => None,
+            }
+        })?;
+        if let Some(workload) = replayed {
+            return workloads::find_by_id(&tx, workload);
         }
 
         let workload = workloads::find(&tx, target)?;
         if workload.state != Lifecycle::Active {
-            return Err(StoreError::Conflict(
-                "autoscale ownership requires an active service".into(),
+            return Err(StoreError::conflict(
+                "autoscale ownership requires an active service",
             ));
         }
 
         let mut control = get(&tx, workload.id)?
-            .ok_or_else(|| StoreError::Conflict("service has no autoscale policy".into()))?;
+            .ok_or_else(|| StoreError::conflict("service has no autoscale policy"))?;
         match mutation.action {
             Action::Pause => pause(&tx, workload.id, "operator pause")?,
             Action::Resume => {
@@ -187,9 +186,9 @@ impl ControllerStore {
                 if workload.desired_replicas < control.policy.min_replicas
                     || workload.desired_replicas > control.policy.max_replicas
                 {
-                    return Err(StoreError::Conflict(
+                    return Err(StoreError::conflict(
                         "scale the service within autoscale bounds before resuming the policy"
-                            .into(),
+                            ,
                     ));
                 }
 
@@ -246,13 +245,13 @@ impl ControllerStore {
                 || target > current.policy.max_replicas
                 || workload.desired_replicas.abs_diff(target) != 1
             {
-                return Err(StoreError::Conflict(
-                    "automatic count change no longer satisfies policy ownership or bounds".into(),
+                return Err(StoreError::conflict(
+                    "automatic count change no longer satisfies policy ownership or bounds",
                 ));
             }
 
             let demand = next.demand.clone().ok_or_else(|| {
-                StoreError::Conflict("automatic decision has no complete demand sample".into())
+                StoreError::conflict("automatic decision has no complete demand sample")
             })?;
             let decision = Decision {
                 request_id: RequestId::new(),

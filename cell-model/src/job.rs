@@ -4,8 +4,10 @@ use crate::{
     AttemptId, Category, JobRunId, ObservedState, OperationId, RequestId, RevisionId, WorkloadId,
     error::{Error, Result},
     failure::Uncertainty,
-    time::BootTime,
+    time::{Backoff, BootTime},
 };
+
+const MAX_RETRY_DELAY_MS: u64 = 60_000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,9 +65,11 @@ impl Settings {
     }
 
     pub fn delay_ms(&self, attempts: u16) -> u64 {
-        self.backoff_ms
-            .saturating_mul(1u64 << attempts.saturating_sub(1).min(16))
-            .min(60000)
+        Backoff {
+            initial_ms: self.backoff_ms,
+            max_ms: MAX_RETRY_DELAY_MS,
+        }
+        .delay_ms(u32::from(attempts))
     }
 }
 

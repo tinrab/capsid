@@ -1,16 +1,18 @@
 pub(crate) mod artifacts;
 mod connections;
 
-use std::{net::SocketAddr, path::Path};
+use std::{net::SocketAddr, path::Path, sync::Arc};
 
-use cell_model::NodeId;
+use cell_model::{
+    NodeId,
+    cluster::{Endpoint, Role},
+};
 use cell_raft::Request;
 pub(crate) use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
 use x509_parser::extensions::GeneralName;
-use cell_model::cluster::{Endpoint, Role};
 
-use super::{ControlTransport, Identity, now, private_read, registry::Registry, transport};
+use super::{ControlTransport, Identity, now, present, private_read, registry::Registry, transport};
 use crate::{
     cluster::transport::Route,
     error::{Error, Result},
@@ -69,8 +71,8 @@ pub(crate) fn authorize(identity: &Identity, der: &[u8]) -> Result<NodeId> {
         .ok_or_else(denied)
 }
 
-pub(crate) fn check_removed(root: &Path, identity: &Identity, node: NodeId) -> Result<()> {
-    let Ok(registry) = Registry::open(&root.join("cluster"), identity) else {
+pub(crate) fn check_removed(root: &Path, identity: &Arc<Identity>, node: NodeId) -> Result<()> {
+    let Ok(registry) = Registry::open(root, Arc::clone(identity)) else {
         return Ok(());
     };
     if registry.controller_revoked(node)? {
@@ -81,8 +83,7 @@ pub(crate) fn check_removed(root: &Path, identity: &Identity, node: NodeId) -> R
 
 pub(crate) fn remove(root: &Path, store: &ControllerStore, member: u64) -> Result<()> {
     store.remove_controller(member)?;
-    let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
-    Registry::open(&root.join("cluster"), &identity)?.remove_controller(member)
+    Registry::load(root)?.remove_controller(member)
 }
 
 pub(crate) async fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
@@ -92,7 +93,7 @@ pub(crate) async fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&response)?)
 }
 
-pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn join(root: &Path, identity: &Arc<Identity>, body: &[u8]) -> Result<Vec<u8>> {
     let request: JoinRequest =
         serde_json::from_slice(body).map_err(|_| Error::invalid("invalid join request"))?;
     Endpoint::try_from(request.address)?;
@@ -116,12 +117,12 @@ pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> Result<Vec<
         ));
     }
 
-    let mut registry = Registry::open(&root.join("cluster"), identity)?;
+    let mut registry = Registry::open(root, Arc::clone(identity))?;
     let member = registry.join_controller(&request.token, request.node, request.address, now()?)?;
     registry
         .connection
         .add_learner(member, &request.address.to_string())?;
-    let mut joined = identity.clone();
+    let mut joined = Identity::clone(identity);
     joined.node = request.node;
     joined.endpoint = Endpoint::try_from(request.address)?;
     Ok(serde_json::to_vec(&JoinReply {
@@ -149,12 +150,11 @@ async fn join_cluster(
     address: SocketAddr,
 ) -> Result<u64> {
     if grant.role != Role::Controller {
-        return Err(Error::internal("joining requires a controller credential"));
+        return Err(Error::invalid("joining requires a controller credential"));
     }
 
-    let directory = root.join("cluster");
-    if super::present(&directory.join("identity.json"))? {
-        return Err(Error::internal("this node already belongs to a cluster"));
+    if present(&root.cluster_identity())? {
+        return Err(Error::conflict("this node already belongs to a cluster"));
     }
 
     let bytes = transport::request_bytes(
@@ -172,12 +172,12 @@ async fn join_cluster(
     if reply.identity.info.id != grant.cluster.id
         || reply.identity.info.ca_certificate != grant.cluster.ca_certificate
     {
-        return Err(Error::internal("join reply belongs to another cluster"));
+        return Err(Error::conflict("join reply belongs to another cluster"));
     }
 
-    host::private_directory(&directory)?;
+    host::private_directory(&root.cluster_directory())?;
     prepare_join(&root.controller_db(), reply.member, &reply.epoch.parse()?)?;
-    host::atomic_json(&directory.join("identity.json"), &reply.identity)?;
+    host::atomic_json(&root.cluster_identity(), &reply.identity)?;
     Ok(reply.member)
 }
 

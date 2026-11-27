@@ -11,17 +11,16 @@ use cell_image::MAX_SOURCE_BYTES;
 use cell_model::{PendingReason, PreparationId, RequestId, Runtime};
 use cell_protocol::{ContentDigest, image::FailureCategory, read_bounded};
 use cell_registry::{Credentials, RegistryOptions, RegistryReference};
-pub(crate) use controller::Controller;
-use rusqlite::{Connection, OptionalExtension};
+pub(crate) use controller::{Controller, poll};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
     error::{Error, Result},
-    preparation::{Images, PreparationState},
+    preparation,
     secrets::HostKey,
     storage::{ObjectSpec, Roots},
-    store::ControllerStore,
+    store::{ControllerStore, PullJournal},
     worker::admission::Reservations,
 };
 
@@ -51,7 +50,7 @@ pub struct PullRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PullState {
+pub enum State {
     Queued {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<PendingReason>,
@@ -124,7 +123,7 @@ pub struct Selection {
 pub struct PullOperation {
     pub request: PullRequest,
 
-    pub state: PullState,
+    pub state: State,
 
     pub selection: Option<Selection>,
 
@@ -135,41 +134,22 @@ pub struct PullOperation {
 
 impl PullOperation {
     pub(crate) fn pending(&self) -> bool {
-        !matches!(self.state, PullState::Ready | PullState::Failed { .. })
+        !matches!(self.state, State::Ready | State::Failed { .. })
     }
 }
 
-pub(crate) fn get(connection: &Connection, id: RequestId) -> Result<PullOperation> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT record FROM pulls WHERE request=?1",
-            [id.to_string()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let record = record.ok_or_else(|| Error::not_found("registry pull not found"))?;
-    Ok(serde_json::from_str(&record)?)
+pub(crate) fn get(journal: &PullJournal, id: RequestId) -> Result<PullOperation> {
+    journal
+        .get(id)?
+        .ok_or_else(|| Error::not_found("registry pull not found"))
 }
 
-pub(crate) fn pending_jobs(connection: &Connection) -> Result<Vec<PullOperation>> {
-    let mut query = connection.prepare(
-        "SELECT record FROM pulls WHERE json_extract(record,'$.state.kind') NOT
-            IN ('ready','failed') ORDER BY rowid",
-    )?;
-    query
-        .query_map([], |row| row.get::<_, String>(0))?
-        .map(|row| Ok(serde_json::from_str(&row?)?))
-        .collect()
-}
-
-pub(crate) fn cache_roots(root: &Path, images: &Images, roots: &mut Roots) -> Result<()> {
-    let path = root.join("pulls.db");
-    if !path.exists() {
+pub(crate) fn cache_roots(root: &Path, images: &preparation::Controller, roots: &mut Roots) -> Result<()> {
+    let Some(journal) = PullJournal::open_existing(root)? else {
         return Ok(());
-    }
-
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    for job in pending_jobs(&connection)?
+    };
+    for job in journal
+        .pending::<PullOperation>()?
         .into_iter()
         .filter(PullOperation::pending)
     {
@@ -187,7 +167,7 @@ pub(crate) fn cache_roots(root: &Path, images: &Images, roots: &mut Roots) -> Re
             roots.objects.insert(archive.digest);
         }
         if let Some(preparation) = job.preparation
-            && let PreparationState::Ready { image, .. } = images.get(preparation)?.state
+            && let preparation::State::Ready { image, .. } = images.get(preparation)?.state
         {
             roots.images.insert(image.id);
         }

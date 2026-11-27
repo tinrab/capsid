@@ -94,18 +94,6 @@ pub enum State {
 }
 
 impl State {
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Creating => "creating",
-            Self::Captured => "captured",
-            Self::Ready => "ready",
-            Self::Restoring { .. } => "restoring",
-            Self::Failed { .. } => "failed",
-            Self::Deleting => "deleting",
-            Self::Deleted => "deleted",
-        }
-    }
-
     pub fn busy(&self) -> bool {
         matches!(
             self,

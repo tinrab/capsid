@@ -34,8 +34,8 @@ fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Resul
         ],
     )?;
     if changed != 1 {
-        return Err(StoreError::Conflict(
-            "pool member observation was superseded".into(),
+        return Err(StoreError::conflict(
+            "pool member observation was superseded",
         ));
     }
     Ok(())
@@ -127,7 +127,7 @@ impl ControllerStore {
             "SELECT COUNT(*) FROM pool_members",
             [],
             u64::from(pool::MAX_HISTORY),
-            StoreError::Busy("pool member history is full"),
+            StoreError::busy("pool member history is full"),
         )?;
 
         let member = Member {

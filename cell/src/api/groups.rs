@@ -6,7 +6,7 @@ use axum::{
 use cell_model::IdempotentRequest;
 use cell_model::api::route;
 
-use super::{ApiState, Error, control::groups as control};
+use super::{ApiState, control::groups as control};
 use crate::{
     error::Result,
     job::group::{CreateRequest, Group, Inspection, SubmitRequest},
@@ -16,19 +16,19 @@ use crate::{
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Inspection>, Error> {
+) -> Result<Json<Inspection>> {
     request.spec.validate()?;
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Group>>, Error> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Group>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Inspection>, Error> {
+) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
@@ -36,7 +36,7 @@ pub(crate) async fn submit(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<SubmitRequest>,
-) -> Result<Json<workload::Inspection>, Error> {
+) -> Result<Json<workload::Inspection>> {
     request.spec.validate()?;
     state
         .call(control::Submit { target, request })
@@ -48,7 +48,7 @@ pub(crate) async fn cancel(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Inspection>, Error> {
+) -> Result<Json<Inspection>> {
     state
         .call(control::Cancel { target, request })
         .await
@@ -59,7 +59,7 @@ pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Inspection>, Error> {
+) -> Result<Json<Inspection>> {
     state
         .call(control::Remove { target, request })
         .await

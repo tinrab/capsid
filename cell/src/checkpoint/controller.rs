@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path};
+use std::{fs, path::Path};
 
 use cell_model::{
     ObservedState,
@@ -10,7 +10,8 @@ use super::{CaptureFailure, CaptureIntent, directory, verify_manifest};
 use crate::{
     controller::Context,
     error::{Error, Result},
-    host::{self, IgnoreNotFound, StateLayout},
+    host::{self, AttemptDir, IgnoreNotFound, StateLayout},
+    reason,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
 };
@@ -93,12 +94,8 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
 
 fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
     let attempt = root.attempt(record.source_attempt);
-    let failure = match host::read_json::<CaptureFailure>(&attempt.checkpoint_failure()) {
-        Ok(failure) if failure.checkpoint == record.id => Some(failure),
-        Ok(_) => None,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let failure = host::read_json_optional::<CaptureFailure>(&attempt.checkpoint_failure())?
+        .filter(|failure| failure.checkpoint == record.id);
     if let Some(failure) = failure {
         if failure.version != versions::STATE_RECORD {
             return Err(Error::invalid("unsupported checkpoint failure receipt"));
@@ -119,7 +116,6 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
         ));
     }
 
-    let manifest_file = directory(root, record.id).join("manifest.json");
     let old_boot = snapshot.host_boot_id != host::boot_id()?;
     let terminated = old_boot
         || match &snapshot.runtime {
@@ -129,38 +125,17 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
             ProcessState::Starting => false,
         };
     if terminated {
-        let result = (|| {
-            let manifest: Manifest = host::read_json(&manifest_file)?;
-            if manifest.id != record.id
-                || manifest.instance != record.instance
-                || manifest.source_attempt != record.source_attempt
-            {
-                return Err(Error::invalid(
-                    "checkpoint manifest changed its accepted owner",
-                ));
-            }
-
-            let config: SupervisorConfig = host::read_json(&attempt.supervisor())?;
-            if manifest.spec != config.spec {
-                return Err(Error::invalid(
-                    "checkpoint manifest changed instance configuration",
-                ));
-            }
-
-            verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
-            Ok(manifest)
-        })();
-        match result {
+        match verified_manifest(root, record, &attempt) {
             Ok(manifest) => {
                 record.manifest = Some(manifest);
                 record.state = State::Captured;
                 record.last_error = None;
             }
             Err(error) => {
-                let error = format!(
+                let error = reason::truncate(&format!(
                     "source terminated without a verified complete checkpoint: {}",
                     error.report()
-                );
+                ));
                 record.last_error = Some(error.clone());
                 record.state = State::Failed {
                     error,
@@ -191,4 +166,26 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+fn verified_manifest(root: &Path, record: &Checkpoint, attempt: &AttemptDir) -> Result<Manifest> {
+    let manifest: Manifest = host::read_json(&directory(root, record.id).join("manifest.json"))?;
+    if manifest.id != record.id
+        || manifest.instance != record.instance
+        || manifest.source_attempt != record.source_attempt
+    {
+        return Err(Error::invalid(
+            "checkpoint manifest changed its accepted owner",
+        ));
+    }
+
+    let config: SupervisorConfig = host::read_json(&attempt.supervisor())?;
+    if manifest.spec != config.spec {
+        return Err(Error::invalid(
+            "checkpoint manifest changed instance configuration",
+        ));
+    }
+
+    verify_manifest(&manifest, root, &config.runtime.firecracker()?.firecracker)?;
+    Ok(manifest)
 }

@@ -9,7 +9,7 @@ const PUT_LOGIN: &str = "
     ON CONFLICT(registry) DO UPDATE SET username = excluded.username, secret = excluded.secret";
 
 impl ControllerStore {
-    pub fn put_registry_login(&mut self, login: &RegistryLogin) -> Result<(), StoreError> {
+    pub(crate) fn put_registry_login(&mut self, login: &RegistryLogin) -> Result<(), StoreError> {
         if login.username.is_empty()
             || login.username.len() > 256
             || login.username.contains([':', '\0', '\n'])
@@ -18,7 +18,7 @@ impl ControllerStore {
         }
 
         if self.get_secret(&login.secret)?.is_none() {
-            return Err(StoreError::Conflict(format!(
+            return Err(StoreError::conflict(format!(
                 "secret {} does not exist",
                 login.secret
             )));
@@ -33,7 +33,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn remove_registry_login(&mut self, registry: &str) -> Result<bool, StoreError> {
+    pub(crate) fn remove_registry_login(&mut self, registry: &str) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
         let removed = tx.execute(
             "DELETE FROM registry_logins WHERE registry = ?1",
@@ -43,7 +43,7 @@ impl ControllerStore {
         Ok(removed > 0)
     }
 
-    pub fn list_registry_logins(&self) -> Result<Vec<RegistryLogin>, StoreError> {
+    pub(crate) fn list_registry_logins(&self) -> Result<Vec<RegistryLogin>, StoreError> {
         let mut statement = self
             .connection
             .prepare("SELECT registry, username, secret FROM registry_logins ORDER BY registry")?;
@@ -57,7 +57,7 @@ impl ControllerStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn resolve_registry_login(
+    pub(crate) fn resolve_registry_login(
         &self,
         key: &HostKey,
         registry: &str,
@@ -75,7 +75,7 @@ impl ControllerStore {
         };
         let reference = self
             .get_secret(&secret)?
-            .ok_or_else(|| StoreError::Conflict(format!("secret {secret} does not exist")))?
+            .ok_or_else(|| StoreError::conflict(format!("secret {secret} does not exist")))?
             .reference;
         Ok(Some((username, self.resolve_secret(key, reference)?)))
     }

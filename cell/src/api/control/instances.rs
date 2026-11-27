@@ -2,22 +2,22 @@ use std::{num::NonZeroU16, path::PathBuf};
 
 use cell_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation,
-    OperationId, OperationKind, RequestId, TransferId,
-    time::UnixMillis,
+    OperationId, OperationKind, PublishedPort, RequestId, TransferId,
 };
 use cell_protocol::copy;
 use cell_model::api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest};
 
-use super::{InstanceUse, Owners, Request, remote_attachment_guard, require_unpublished};
 use crate::{
-    api::{GuestEndpoint, attachments},
-    attachment::{Access, Target},
+    controller::{Context, InstanceUse, Request},
+    api::{GuestEndpoint, Purpose, Selection, attachments},
+    attachment::{self, Access, Target},
     cluster::{self, private_services},
     error::{Error, Result},
     host::{self, StateLayout},
     management::{
-        preparation,
+        self, Disposal,
         remote::{self, Desired},
+        staging,
     },
     node::Capability,
     runs::{self, RunIntent, RunResponse},
@@ -27,6 +27,24 @@ use crate::{
     supervisor::SupervisorConfig,
     worker::{self, admission::UploadAllocation},
 };
+
+fn remote_attachment_guard(instance: &Instance) -> Result<()> {
+    if instance.worker.is_some() {
+        return Err(Error::unsupported(
+            "remote attachment routing is not available yet",
+        ));
+    }
+    Ok(())
+}
+
+fn require_unpublished(published_ports: &[PublishedPort]) -> Result<()> {
+    if !published_ports.is_empty() {
+        return Err(Error::unsupported(
+            "remote runs require no publications; use a cluster service declaration to publish ports",
+        ));
+    }
+    Ok(())
+}
 
 pub(crate) enum StartReply {
     Waiting { instance: InstanceId },
@@ -71,7 +89,7 @@ impl Request for ReserveUpload {
     const ADMITS_RESOURCES: bool = true;
 
     // Dropping a disconnected receiver also drops its reservation.
-    fn run(self, Owners { worker, store, .. }: Owners<'_>) -> Result<UploadAllocation> {
+    fn run(self, Context { worker, store, .. }: Context<'_>) -> Result<UploadAllocation> {
         worker.reserve_upload(self.bytes, &store.list_instances()?)
     }
 }
@@ -89,8 +107,8 @@ impl Request for TcpAttach {
         Some(InstanceUse::Lease(&self.target))
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<TcpTarget> {
-        tcp_attach(owners, &self.target, self.port)
+    fn run(self, context: Context<'_>) -> Result<TcpTarget> {
+        tcp_attach(context, &self.target, self.port)
     }
 }
 
@@ -107,8 +125,8 @@ impl Request for Run {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<RunResponse> {
-        run(owners, self.request)
+    fn run(self, context: Context<'_>) -> Result<RunResponse> {
+        run(context, self.request)
     }
 }
 
@@ -119,8 +137,8 @@ pub(crate) struct RunStatus {
 impl Request for RunStatus {
     type Reply = RunResponse;
 
-    fn run(self, owners: Owners<'_>) -> Result<RunResponse> {
-        runs::status(owners.store, self.request_id)
+    fn run(self, context: Context<'_>) -> Result<RunResponse> {
+        runs::status(context.store, self.request_id)
     }
 }
 
@@ -135,8 +153,8 @@ impl Request for CancelRun {
         Some(self.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<RunIntent> {
-        runs::cancel(owners.store, self.request_id)
+    fn run(self, context: Context<'_>) -> Result<RunIntent> {
+        runs::cancel(context.store, self.request_id)
     }
 }
 
@@ -155,8 +173,8 @@ impl Request for Create {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Creation> {
-        create(owners, self.request, self.transfer)
+    fn run(self, context: Context<'_>) -> Result<Creation> {
+        create(context, self.request, self.transfer)
     }
 }
 
@@ -165,8 +183,8 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<Instance>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Instance>> {
-        Ok(owners.store.list_instances()?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Instance>> {
+        Ok(context.store.list_instances()?)
     }
 }
 
@@ -177,8 +195,8 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Instance;
 
-    fn run(self, owners: Owners<'_>) -> Result<Instance> {
-        Ok(owners.store.find_instance(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Instance> {
+        Ok(context.store.find_instance(&self.target)?)
     }
 }
 
@@ -189,8 +207,8 @@ pub(crate) struct GetOperation {
 impl Request for GetOperation {
     type Reply = Operation;
 
-    fn run(self, owners: Owners<'_>) -> Result<Operation> {
-        Ok(owners.store.find_operation(self.id)?)
+    fn run(self, context: Context<'_>) -> Result<Operation> {
+        Ok(context.store.find_operation(self.id)?)
     }
 }
 
@@ -201,8 +219,8 @@ pub(crate) struct Attempts {
 impl Request for Attempts {
     type Reply = Vec<Attempt>;
 
-    fn run(self, owners: Owners<'_>) -> Result<Vec<Attempt>> {
-        Ok(owners.store.list_attempts(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Vec<Attempt>> {
+        Ok(context.store.list_attempts(&self.target)?)
     }
 }
 
@@ -215,8 +233,8 @@ pub(crate) struct GetAttempt {
 impl Request for GetAttempt {
     type Reply = Attempt;
 
-    fn run(self, owners: Owners<'_>) -> Result<Attempt> {
-        Ok(owners.store.find_attempt(&self.target, self.attempt)?)
+    fn run(self, context: Context<'_>) -> Result<Attempt> {
+        Ok(context.store.find_attempt(&self.target, self.attempt)?)
     }
 }
 
@@ -239,8 +257,8 @@ impl Request for Start {
         Some(InstanceUse::Lifecycle(&self.target))
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<StartReply> {
-        start(owners, &self.target, &self.request)
+    fn run(self, context: Context<'_>) -> Result<StartReply> {
+        start(context, &self.target, &self.request)
     }
 }
 
@@ -263,8 +281,8 @@ impl Request for Mutate {
         Some(InstanceUse::Lifecycle(&self.target))
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Operation> {
-        mutate(owners, &self.target, &self.request, self.kind)
+    fn run(self, context: Context<'_>) -> Result<Operation> {
+        mutate(context, &self.target, &self.request, self.kind)
     }
 }
 
@@ -287,12 +305,12 @@ impl Request for CopyEndpoint {
         Some(InstanceUse::Lease(&self.target))
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<CopyTarget> {
-        let instance = owners.store.find_instance(&self.target)?;
+    fn run(self, context: Context<'_>) -> Result<CopyTarget> {
+        let instance = context.store.find_instance(&self.target)?;
         attachments::check_expected(&instance, self.request.expected_attempt)?;
         match instance.worker {
-            Some(node) => remote_copy_target(owners, node, &instance, &self.request),
-            None => local_copy_target(owners, &instance, &self.request),
+            Some(node) => remote_copy_target(context, node, &instance, &self.request),
+            None => local_copy_target(context, &instance, &self.request),
         }
     }
 }
@@ -304,11 +322,11 @@ pub(crate) struct ManagementAccepted {
 impl Request for ManagementAccepted {
     type Reply = bool;
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<bool> {
+    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<bool> {
         let lease = store.find_management_lease(self.attempt)?;
         if lease.intent.desired != Desired::Open
             || lease.state.terminated()
-            || UnixMillis::now().reached(lease.intent.expires_ms)
+            || wall.reached(lease.intent.expires_ms)
         {
             return Err(Error::conflict(
                 "management request closed before copy; retry the original copy identity to inspect its outcome",
@@ -318,21 +336,63 @@ impl Request for ManagementAccepted {
     }
 }
 
-pub(crate) struct ManagementClose {
+pub(crate) struct CloseRemoteManagement {
     pub(crate) attempt: AttemptId,
 }
 
-impl Request for ManagementClose {
+impl Request for CloseRemoteManagement {
     type Reply = ();
 
-    fn run(self, owners: Owners<'_>) -> Result<()> {
-        owners.store.close_management(self.attempt)?;
+    fn run(self, context: Context<'_>) -> Result<()> {
+        context.store.close_management(self.attempt)?;
         Ok(())
     }
 }
 
+pub(crate) struct InspectManagement {
+    pub(crate) attempt: AttemptId,
+}
+
+impl Request for InspectManagement {
+    type Reply = management::State;
+
+    fn run(self, context: Context<'_>) -> Result<management::State> {
+        context.management.state(self.attempt)
+    }
+}
+
+pub(crate) struct DisposeManagement {
+    pub(crate) attempt: AttemptId,
+
+    pub(crate) disposal: Disposal,
+}
+
+impl Request for DisposeManagement {
+    type Reply = ();
+
+    fn run(self, context: Context<'_>) -> Result<()> {
+        context.management.close(self.attempt, self.disposal)
+    }
+}
+
+pub(crate) struct Select {
+    pub(crate) target: String,
+
+    pub(crate) attempt: Option<AttemptId>,
+
+    pub(crate) purpose: Purpose,
+}
+
+impl Request for Select {
+    type Reply = Selection;
+
+    fn run(self, Context { root, store, .. }: Context<'_>) -> Result<Selection> {
+        attachments::select(store, root, &self.target, self.attempt, self.purpose)
+    }
+}
+
 fn tcp_attach(
-    Owners { root, store, .. }: Owners<'_>,
+    Context { root, store, .. }: Context<'_>,
     target: &str,
     port: NonZeroU16,
 ) -> Result<TcpTarget> {
@@ -380,14 +440,14 @@ fn tcp_attach(
 }
 
 fn run(
-    Owners {
+    Context {
         root,
         worker,
         store,
         images,
         secret_key,
         ..
-    }: Owners<'_>,
+    }: Context<'_>,
     request: RunRequest,
 ) -> Result<RunResponse> {
     if store.get_creation(request.request_id)?.is_none()
@@ -404,10 +464,14 @@ fn run(
         && store.get_creation(request.request_id)?.is_none()
         && store.get_run_intent(request.request_id)?.is_none()
     {
-        cluster::require_worker(root, node)?;
+        cluster::require_worker(root, node, &[Capability::Execution])?;
         cluster::egress_authority::require(root, node, request.run.launch.egress)?;
         if !request.run.launch.secret_environment.is_empty() {
-            cluster::require_secret_worker(root, node)?;
+            cluster::require_worker(
+                root,
+                node,
+                &[Capability::Execution, Capability::SecretEnvironment],
+            )?;
         }
 
         require_unpublished(&request.run.launch.published_ports)?;
@@ -424,13 +488,13 @@ fn run(
 }
 
 fn create(
-    Owners {
+    Context {
         root,
         worker,
         store,
         secret_key,
         ..
-    }: Owners<'_>,
+    }: Context<'_>,
     request: CreateRequest,
     transfer: Option<TransferId>,
 ) -> Result<Creation> {
@@ -443,14 +507,18 @@ fn create(
 
     store.validate_private_attachment(request.spec.private_network.as_ref())?;
     if let Some(node) = request.worker {
-        cluster::require_worker(root, node)?;
+        cluster::require_worker(root, node, &[Capability::Execution])?;
         cluster::egress_authority::require(root, node, request.spec.egress)?;
         if request.spec.private_network.is_some() {
             private_services::require(root, node)?;
         }
 
         if !request.spec.secret_environment.is_empty() {
-            cluster::require_secret_worker(root, node)?;
+            cluster::require_worker(
+                root,
+                node,
+                &[Capability::Execution, Capability::SecretEnvironment],
+            )?;
         }
 
         require_unpublished(&request.spec.published_ports)?;
@@ -479,14 +547,14 @@ fn create(
 }
 
 fn start(
-    Owners {
+    Context {
         root,
         worker,
         store,
         management,
         secret_key,
         ..
-    }: Owners<'_>,
+    }: Context<'_>,
     target: &str,
     request: &InstanceRequest,
 ) -> Result<StartReply> {
@@ -533,13 +601,17 @@ fn start(
     }
 
     if let Some(node) = instance.worker {
-        cluster::require_worker(root, node)?;
+        cluster::require_worker(root, node, &[Capability::Execution])?;
         cluster::egress_authority::require(root, node, instance.spec.egress)?;
         if instance.spec.private_network.is_some() {
             private_services::require(root, node)?;
         }
         if !instance.spec.secret_environment.is_empty() {
-            cluster::require_secret_worker(root, node)?;
+            cluster::require_worker(
+                root,
+                node,
+                &[Capability::Execution, Capability::SecretEnvironment],
+            )?;
         }
     }
 
@@ -559,9 +631,9 @@ fn start(
 }
 
 fn mutate(
-    Owners {
+    Context {
         store, management, ..
-    }: Owners<'_>,
+    }: Context<'_>,
     target: &str,
     request: &InstanceRequest,
     action: OperationKind,
@@ -589,7 +661,7 @@ fn mutate(
 }
 
 fn remote_copy_target(
-    owners: Owners<'_>,
+    context: Context<'_>,
     node: NodeId,
     instance: &Instance,
     request: &CopyRequest,
@@ -602,7 +674,7 @@ fn remote_copy_target(
 
     if instance.desired != DesiredState::Absent
         && instance.observed != ObservedState::Removed
-        && let Some(receipt) = owners.store.cached_management_upload(
+        && let Some(receipt) = context.store.cached_management_upload(
             instance.id,
             request.request_id,
             &request.action,
@@ -612,18 +684,22 @@ fn remote_copy_target(
     }
 
     if !matches!(instance.observed, ObservedState::Running { .. }) {
-        return stopped_remote_copy_target(owners, node, instance, request);
+        return stopped_remote_copy_target(context, node, instance, request);
     }
 
-    cluster::attachments::require_worker(owners.root, node, &[Capability::RemoteCopy])?;
+    cluster::require_online_worker(
+        context.root,
+        node,
+        &[Capability::Attachments, Capability::RemoteCopy],
+    )?;
     let target = Target {
         node,
         instance: instance.id,
         attempt: instance.attempt,
     };
-    cluster::attachments::check(owners.store, &target, Access::Application)?;
+    attachment::check(context.store, &target, Access::Application)?;
     if matches!(request.action, copy::Action::Upload { .. }) {
-        owners
+        context
             .store
             .bind_copy(request.request_id, instance.id, &request.action)?;
     }
@@ -632,12 +708,13 @@ fn remote_copy_target(
 
 // A stopped remote instance is copied through a management boot on its worker.
 fn stopped_remote_copy_target(
-    Owners {
+    Context {
         root,
         store,
         images,
+        wall,
         ..
-    }: Owners<'_>,
+    }: Context<'_>,
     node: NodeId,
     instance: &Instance,
     request: &CopyRequest,
@@ -666,7 +743,7 @@ fn stopped_remote_copy_target(
         });
     }
 
-    let prepared = preparation::prepare(root, &instance.spec.image, images.management_runtime())?;
+    let prepared = staging::prepare(root, &instance.spec.image, images.management_runtime())?;
     let lease = store.begin_management(
         &remote::Request {
             instance: instance.id,
@@ -675,7 +752,7 @@ fn stopped_remote_copy_target(
             action: request.action.clone(),
             runtime_image: prepared.image.clone(),
             temporary_bytes: prepared.temporary_bytes,
-            now_ms: UnixMillis::now(),
+            now_ms: wall,
         },
         &report,
     )?;
@@ -689,13 +766,13 @@ fn stopped_remote_copy_target(
 }
 
 fn local_copy_target(
-    Owners {
+    Context {
         root,
         worker,
         store,
         management,
         ..
-    }: Owners<'_>,
+    }: Context<'_>,
     instance: &Instance,
     request: &CopyRequest,
 ) -> Result<CopyTarget> {

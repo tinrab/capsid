@@ -1,6 +1,6 @@
 use cell_model::{
     Instance, InstanceId, InstanceSpec, NodeId, ObservedState, RequestId, WorkloadId,
-    volume::VolumeState,
+    volume,
 };
 use rusqlite::Connection;
 
@@ -56,7 +56,7 @@ fn select_for<'a>(
         workload,
         restarting,
     };
-    placement::score(&inputs, &request).map_err(|rejected| StoreError::Busy(rejected.explain()))
+    placement::score(&inputs, &request).map_err(|rejected| StoreError::busy(rejected.explain()))
 }
 
 fn gather<'a>(
@@ -111,21 +111,21 @@ fn storage_node(
 ) -> Result<Option<NodeId>, StoreError> {
     let mut storage_node = None;
     for mount in &spec.mounts {
-        let volume = find_volume(connection, &mount.volume.to_string())?;
-        if volume.state != VolumeState::Ready {
-            return Err(StoreError::Conflict(
-                "placement requires ready volume storage".into(),
+        let volume = find_volume(connection, mount.volume)?;
+        if volume.state != volume::State::Ready {
+            return Err(StoreError::conflict(
+                "placement requires ready volume storage",
             ));
         }
 
         let owner = volume.worker.ok_or_else(|| {
-            StoreError::Conflict(
-                "controller-local volumes cannot be placed on enrolled workers".into(),
+            StoreError::conflict(
+                "controller-local volumes cannot be placed on enrolled workers",
             )
         })?;
         if storage_node.is_some_and(|node| node != owner) {
-            return Err(StoreError::Conflict(
-                "all mounted local volumes must belong to the same worker".into(),
+            return Err(StoreError::conflict(
+                "all mounted local volumes must belong to the same worker",
             ));
         }
 

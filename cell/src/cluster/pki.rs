@@ -312,6 +312,32 @@ pub(crate) fn issue_grant(
     })
 }
 
+// A short-lived client certificate whose single SAN URI names a cluster, a
+// scope, and the fields that scope binds; the URI must round-trip exactly.
+pub(crate) trait ScopedGrant: Sized {
+    const SCOPE: &'static str;
+
+    fn cluster(&self) -> ClusterId;
+
+    fn fields(&self) -> Vec<&dyn Display>;
+
+    fn from_fields(cluster: ClusterId, fields: &[&str]) -> Result<Self>;
+
+    fn uri(&self) -> String {
+        grant_uri(self.cluster(), Self::SCOPE, &self.fields())
+    }
+
+    fn read(der: &[u8]) -> Result<(Self, i64)> {
+        let certificate = CertificateGrant::read(der)?;
+        let (cluster, fields) = certificate.fields(Self::SCOPE)?;
+        let grant = Self::from_fields(cluster, &fields)?;
+        if grant.uri() != certificate.uri {
+            return Err(Error::denied(format!("noncanonical {} grant", Self::SCOPE)));
+        }
+        Ok((grant, certificate.expires_at))
+    }
+}
+
 pub(crate) struct CertificateGrant {
     pub(crate) uri: String,
     pub(crate) expires_at: i64,

@@ -20,7 +20,7 @@ use crate::{
     error::{Error, Result},
     fault,
     host::{self, IgnoreNotFound},
-    image::PreparedImage,
+    image::{self, PreparedImage},
     storage::ArtifactCache,
     store::ControllerStore,
     versions,
@@ -93,7 +93,7 @@ impl Drop for Lock {
     }
 }
 
-fn artifact(image: &crate::image::Artifact) -> Result<Artifact> {
+fn artifact(image: &image::Artifact) -> Result<Artifact> {
     Ok(Artifact {
         size_bytes: open_file(&image.path)?.metadata()?.len(),
         digest: image.digest.clone(),
@@ -134,13 +134,12 @@ pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> Result<Reser
 
         let mut allocated = 0_u64;
         for name in ["disk.tmp", "private.ext4"] {
-            match fs::symlink_metadata(directory(root, record.id).join(name)) {
-                Ok(metadata) if metadata.is_file() => {
+            match fs::symlink_metadata(directory(root, record.id).join(name)).ignore_not_found()? {
+                Some(metadata) if metadata.is_file() => {
                     allocated = allocated.saturating_add(metadata.blocks().saturating_mul(512))
                 }
-                Ok(_) => return Err(Error::internal("template staging is not a regular file")),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+                Some(_) => return Err(Error::internal("template staging is not a regular file")),
+                None => {}
             }
         }
 

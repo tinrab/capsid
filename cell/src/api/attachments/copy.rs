@@ -10,17 +10,16 @@ use cell_protocol::{ErrorReport, copy};
 use hyper::upgrade::Upgraded;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::{OwnedSemaphorePermit, oneshot},
+    sync::OwnedSemaphorePermit,
 };
 use cell_model::api::{CopyRequest, FILES_PROTOCOL};
 
 use super::{Client, UPGRADE_TIMEOUT};
 use crate::{
     api::{
-        ApiState, GuestEndpoint, Message, client_disconnected,
-        control::{
-            self,
-            instances::{CopyEndpoint, CopyTarget, ManagementAccepted, ManagementClose},
+        ApiState, GuestEndpoint, client_disconnected,
+        control::instances::{
+            CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted,
         },
         files, proxy_session, switching_protocols,
     },
@@ -212,31 +211,20 @@ struct ManagementScope {
 
 impl Drop for ManagementScope {
     fn drop(&mut self) {
-        let (reply, _) = oneshot::channel();
         if self
             .state
-            .sender
-            .try_send(Message::Api(control::job(
-                ManagementClose { attempt: self.id },
-                reply,
-            )))
+            .controller
+            .send(CloseRemoteManagement { attempt: self.id })
             .is_err()
         {
             diagnostic::warning!("remote management close remains pending until grant expiry");
         }
-        if let Ok(mut active) = self.state.management_attachments.lock() {
-            active.remove(&self.id);
-        }
+        host::lock(&self.state.management_attachments).remove(&self.id);
     }
 }
 
 fn management_scope(state: ApiState, id: AttemptId) -> Result<ManagementScope> {
-    if !state
-        .management_attachments
-        .lock()
-        .map_err(|_| Error::internal("management attachment ownership is unavailable"))?
-        .insert(id)
-    {
+    if !host::lock(&state.management_attachments).insert(id) {
         return Err(Error::busy(
             "copy request already has an active attachment; retry its original identity after it ends",
         ));

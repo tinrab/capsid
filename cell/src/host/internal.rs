@@ -1,18 +1,27 @@
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
+    fs, io,
     path::PathBuf,
     process::Command,
     str::FromStr,
 };
 
-use thiserror::Error;
-
 use cell_model::{
     AttemptId, DiskStagingId, InstanceId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
 };
 
+use crate::{
+    disk,
+    error::{Error, Result},
+    helper_process, preparation, supervisor, volume,
+};
+
 pub const SUBCOMMAND: &str = "internal";
+
+// A helper re-executes through this link, which keeps the exact executable
+// inode even while a developer rebuild replaces the file.
+const SELF_EXECUTABLE: &str = "/proc/self/exe";
 
 const STATE_DIR: &str = "state-dir";
 const ID: &str = "id";
@@ -73,7 +82,7 @@ pub enum Task {
     },
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum ParseError {
     #[error("missing internal command name")]
     MissingName,
@@ -209,6 +218,10 @@ impl Invocation {
         command
     }
 
+    pub(crate) fn reexec(&self) -> Command {
+        self.command(SELF_EXECUTABLE)
+    }
+
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, ParseError> {
         let mut args = args.into_iter();
         let name = args.next().ok_or(ParseError::MissingName)?;
@@ -219,6 +232,32 @@ impl Invocation {
             return Err(ParseError::Unexpected(OsString::from(format!("--{flag}"))));
         }
         Ok(Self { state_dir, task })
+    }
+}
+
+pub(crate) fn executable() -> io::Result<PathBuf> {
+    fs::read_link(SELF_EXECUTABLE)
+}
+
+pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
+    let Invocation { state_dir, task } = Invocation::parse(args)
+        .map_err(|error| Error::invalid("invalid internal task").with_source(error))?;
+    let state = state_dir.as_path();
+    match task {
+        Task::PrepareImage { id } => preparation::run_guard(state, id),
+        Task::PrepareImageWorker { id, owner } => preparation::run_executor(state, id, owner),
+        Task::FormatPrivateDisk {
+            instance,
+            attempt,
+            staging,
+            owner,
+        } => disk::run_formatter(state, instance, attempt, staging, owner),
+        Task::PrepareVolume { id } => volume::run_provisioner(state, id),
+        Task::PublishService { workload } => helper_process::run_publisher(state, workload),
+        Task::Supervise { attempt } => supervisor::run_supervisor(state, attempt),
+        Task::NetworkGateway { attempt } => helper_process::run_gateway(state, attempt),
+        Task::NetworkProxy { attempt } => helper_process::run_proxy(state, attempt),
+        Task::NetworkDns { attempt } => helper_process::run_dns(state, attempt),
     }
 }
 

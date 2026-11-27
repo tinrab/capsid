@@ -6,14 +6,13 @@ use std::{
 };
 
 use cell::{
-    api,
-    cluster::connectivity::Connectivity,
+    cluster::{self, connectivity::Connectivity},
+    daemon::{self, Host},
     error::{Error, Result},
     netns::{DEFAULT_DNS_UPSTREAM, NetworkOptions},
     preparation::{self, BuilderConcurrency},
     pull,
-    runtime::Docker,
-    worker::DriverPaths,
+    runtime::{Docker, Drivers},
 };
 use cell_model::{
     Isolation, RuntimeMode,
@@ -101,14 +100,12 @@ pub(crate) struct WorkerArgs {
 }
 
 struct Runtime {
-    mode: RuntimeMode,
-    paths: DriverPaths,
+    host: Host,
     guest_assets: Option<PathBuf>,
-    network: NetworkOptions,
 }
 
 impl RuntimeArgs {
-    fn resolve(self) -> Result<Runtime> {
+    fn resolve(self, root: PathBuf) -> Result<Runtime> {
         if self.diagnostic_unjailed {
             eprintln!(
                 "DIAGNOSTIC ONLY: trusted fixtures run without jailer or host cgroup containment"
@@ -137,19 +134,22 @@ impl RuntimeArgs {
             .transpose()?;
         let bundled = installed.map(|installed| installed.release.join("bin"));
         Ok(Runtime {
-            mode: RuntimeMode::selected(self.diagnostic_unjailed),
-            paths: DriverPaths::discover(bundled.as_deref(), docker)?,
-            guest_assets,
-            network: NetworkOptions {
-                dns_upstream: self.dns_upstream,
-                protected_addresses: self.egress_deny,
+            host: Host {
+                root,
+                mode: RuntimeMode::selected(self.diagnostic_unjailed),
+                drivers: Drivers::discover(bundled.as_deref(), docker)?,
+                network: NetworkOptions {
+                    dns_upstream: self.dns_upstream,
+                    protected_addresses: self.egress_deny,
+                },
             },
+            guest_assets,
         })
     }
 }
 
 pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitCode> {
-    let runtime = args.runtime.resolve()?;
+    let runtime = args.runtime.resolve(args.state_dir)?;
     let cache_limit_bytes = args
         .cache_limit_mib
         .map(|mib| {
@@ -158,26 +158,20 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
                 .ok_or_else(|| Error::invalid("invalid cache limit"))
         })
         .transpose()?;
-    api::serve(
-        args.state_dir,
-        socket.map_or_else(|| context::DEFAULT_SOCKET.into(), Path::to_owned),
-        runtime.mode,
-        runtime.paths,
-        api::DaemonOptions {
-            secret_key_file: args.secret_key_file,
-            guest_assets: runtime.guest_assets,
-            cache_limit_bytes,
-            builder_concurrency: args.builder_concurrency,
-            registry: pull::registry_options(args.registry_http_loopback, &args.registry_ca)?,
-            network: runtime.network,
-        },
-    )
+    daemon::serve(daemon::Config {
+        host: runtime.host,
+        socket: socket.map_or_else(|| context::DEFAULT_SOCKET.into(), Path::to_owned),
+        secret_key_file: args.secret_key_file,
+        guest_assets: runtime.guest_assets,
+        cache_limit_bytes,
+        builder_concurrency: args.builder_concurrency,
+        registry: pull::registry_options(args.registry_http_loopback, &args.registry_ca)?,
+    })
     .await?;
     Ok(ExitCode::SUCCESS)
 }
 
 pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
-    let runtime = args.runtime.resolve()?;
     let mut labels = BTreeMap::new();
     for (key, value) in args.labels {
         if labels.insert(key.clone(), value).is_some() {
@@ -192,15 +186,8 @@ pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
         None if args.control_only => Connectivity::ControlOnly,
         None => Connectivity::load(&args.state_dir)?,
     };
-    cell::cluster::agent::serve_with_connectivity(
-        args.state_dir,
-        runtime.mode,
-        runtime.paths,
-        labels,
-        connectivity,
-        runtime.network,
-    )
-    .await?;
+    let runtime = args.runtime.resolve(args.state_dir)?;
+    cluster::agent::serve(runtime.host, labels, connectivity).await?;
     Ok(ExitCode::SUCCESS)
 }
 

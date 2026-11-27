@@ -109,7 +109,7 @@ impl ControllerStore {
         message: String,
     ) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, &id.to_string())?;
+        let mut value = find(&tx, id)?;
         if value.state != *expected || find_instance(&tx, value.storage)?.attempt != attempt {
             return Ok(());
         }
@@ -124,13 +124,13 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn observe_workspace_ready(
+    pub(crate) fn observe_workspace_ready(
         &mut self,
         id: WorkspaceId,
         attempt: AttemptId,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, &id.to_string())?;
+        let mut value = find(&tx, id)?;
         if value.state != State::Creating || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
         }
@@ -142,14 +142,14 @@ impl ControllerStore {
         Ok(true)
     }
 
-    pub fn observe_workspace_removed(
+    pub(crate) fn observe_workspace_removed(
         &mut self,
         id: WorkspaceId,
         request: RequestId,
         attempt: AttemptId,
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = find(&tx, &id.to_string())?;
+        let mut value = find(&tx, id)?;
         if value.state != (State::Deleting { request }) || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
         }
@@ -158,7 +158,7 @@ impl ControllerStore {
             .iter()
             .any(Attachment::protects_files)
         {
-            return Err(StoreError::Busy(
+            return Err(StoreError::busy(
                 "workspace deletion still has protected references",
             ));
         }
@@ -170,7 +170,7 @@ impl ControllerStore {
         Ok(true)
     }
 
-    pub fn begin_workspace_grant(
+    pub(crate) fn begin_workspace_grant(
         &mut self,
         id: WorkspaceAttachmentId,
         grant: WorkspaceGrantId,
@@ -178,7 +178,7 @@ impl ControllerStore {
     ) -> Result<bool, StoreError> {
         let tx = self.connection.write()?;
         let mut value = attachment(&tx, id)?;
-        let workspace = find(&tx, &value.workspace.to_string())?;
+        let workspace = find(&tx, value.workspace)?;
         if value.execution.id != grant
             || value.execution.grant != Grant::Reserved
             || value.intent != Intent::Attached
@@ -216,7 +216,7 @@ impl ControllerStore {
                 value.execution.mount = MountState::Detached;
             }
         } else {
-            let workspace = find(&tx, &value.workspace.to_string())?;
+            let workspace = find(&tx, value.workspace)?;
             if value.execution.grant
                 != (Grant::Granting {
                     storage_attempt: attempt,
@@ -241,7 +241,7 @@ impl ControllerStore {
         Ok(true)
     }
 
-    pub fn begin_workspace_mount(
+    pub(crate) fn begin_workspace_mount(
         &mut self,
         id: WorkspaceAttachmentId,
         grant: WorkspaceGrantId,
@@ -259,7 +259,7 @@ impl ControllerStore {
         let Grant::Active { storage_attempt } = value.execution.grant else {
             return Ok(false);
         };
-        let workspace = find(&tx, &value.workspace.to_string())?;
+        let workspace = find(&tx, value.workspace)?;
         if !current_storage(&tx, &workspace, storage_attempt)? {
             return Ok(false);
         }
@@ -271,7 +271,7 @@ impl ControllerStore {
         Ok(true)
     }
 
-    pub fn observe_workspace_mount(
+    pub(crate) fn observe_workspace_mount(
         &mut self,
         id: WorkspaceAttachmentId,
         grant: WorkspaceGrantId,
@@ -280,8 +280,8 @@ impl ControllerStore {
         blocked: Option<String>,
     ) -> Result<bool, StoreError> {
         if blocked.as_ref().is_some_and(|value| value.len() > 1024) {
-            return Err(StoreError::Conflict(
-                "workspace diagnostic exceeds its bound".into(),
+            return Err(StoreError::conflict(
+                "workspace diagnostic exceeds its bound",
             ));
         }
 
@@ -325,7 +325,7 @@ impl ControllerStore {
         Ok(true)
     }
 
-    pub fn begin_workspace_revocation(
+    pub(crate) fn begin_workspace_revocation(
         &mut self,
         id: WorkspaceAttachmentId,
         grant: WorkspaceGrantId,
@@ -353,7 +353,7 @@ impl ControllerStore {
         Ok(true)
     }
 
-    pub fn renew_workspace_execution(
+    pub(crate) fn renew_workspace_execution(
         &mut self,
         id: WorkspaceAttachmentId,
         previous: WorkspaceGrantId,
@@ -391,7 +391,7 @@ impl ControllerStore {
                 .execution
                 .generation
                 .checked_add(1)
-                .ok_or(StoreError::Busy(
+                .ok_or(StoreError::busy(
                     "workspace grant generations are exhausted",
                 ))?,
             attempt,

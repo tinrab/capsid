@@ -1,3 +1,6 @@
+mod grants;
+mod mounts;
+
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -5,21 +8,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{AttemptId, Instance, WorkspaceId};
+use cell_model::{
+    AttemptId, Instance, WorkspaceId,
+    workspace::{State, Workspace},
+};
 use cell_protocol::{
-    ErrorReport, VERSION,
+    VERSION,
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
 };
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
-use cell_model::workspace::{State, Workspace};
 
 use crate::{
-    attachment::{Access, Operation, Target},
-    cluster::attachments::{self, Broker},
+    attachment::{self, Access, Broker, Operation, Target},
+    cluster,
     controller::Context,
     error::{Error, Result},
     fault,
     node::Capability,
+    reason,
     runtime::Channel,
     store::ControllerStore,
 };
@@ -27,9 +33,6 @@ use crate::{
 const CAPACITY: usize = 2;
 const RETRY_DELAY: Duration = Duration::from_millis(500);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(9);
-
-mod grants;
-mod mounts;
 
 pub(crate) use grants::spec as grant_spec;
 
@@ -122,7 +125,7 @@ impl Controller {
                     id,
                     &job.work.workspace.state,
                     job.work.attempt,
-                    error.report().to_string(),
+                    reason::of(&error),
                 )?;
                 self.retry.insert(id, context.now + RETRY_DELAY);
             }
@@ -152,7 +155,7 @@ impl Controller {
                     workspace.id,
                     &workspace.state,
                     instance.attempt,
-                    error.report().to_string(),
+                    reason::of(&error),
                 )?;
                 self.retry.insert(workspace.id, context.now + RETRY_DELAY);
                 return Ok(());
@@ -213,8 +216,12 @@ fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> Re
             instance: instance.id,
             attempt: instance.attempt,
         };
-        attachments::check(store, &target, Access::WorkspaceStorage)?;
-        attachments::require_worker(root, node, &[Capability::WorkspaceStorage])?;
+        attachment::check(store, &target, Access::WorkspaceStorage)?;
+        cluster::require_online_worker(
+            root,
+            node,
+            &[Capability::Attachments, Capability::WorkspaceStorage],
+        )?;
         Ok(Route::Remote(target))
     } else {
         Ok(Route::Local(super::storage::endpoint(root, instance)?))
@@ -273,7 +280,7 @@ async fn exchange(
                     },
                 )
                 .await?;
-            attachments::read(&mut channel).await?
+            attachment::read(&mut channel).await?
         }
     };
     super::storage::validate_response(&request, &response)?;

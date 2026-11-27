@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    fs, io,
+    fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Child, Stdio},
@@ -9,33 +9,35 @@ use std::{
 
 use cell_model::{
     Category, ObservedState, Runtime, VolumeId,
-    volume::{Volume, VolumeState},
+    volume::{Volume, State},
 };
 use cell_model::RuntimeMode;
 
 use super::{
     check_backend, directory,
-    provision::{self, Config, PROCESS_MEMORY_MIB, Publication},
+    provision::{self, Config, Publication},
 };
 use crate::{
     controller::Context,
     disk::{Disk, DiskLease},
     error::{Error, Result},
-    fault, host,
-    host::internal::{Invocation, Task},
+    fault,
+    host::{
+        self, IgnoreNotFound,
+        internal::{Invocation, Task},
+    },
     reason,
-    runtime::{Docker, docker::Engine},
+    runtime::Drivers,
     store::{ControllerStore, WorkerJournal},
-    worker::admission::Reservations,
+    worker::admission::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},
 };
 
-pub(crate) const RESERVATION_MIB: u64 = 2 * PROCESS_MEMORY_MIB;
 const RELAUNCH_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) trait Catalogue {
     fn volumes(&self) -> Result<Vec<Volume>>;
 
-    fn observe(&mut self, id: VolumeId, state: VolumeState) -> Result<bool>;
+    fn observe(&mut self, id: VolumeId, state: State) -> Result<bool>;
 
     fn removable(&self, _id: VolumeId) -> Result<bool> {
         Ok(true)
@@ -47,7 +49,7 @@ impl Catalogue for ControllerStore {
         local_volumes(self)
     }
 
-    fn observe(&mut self, id: VolumeId, state: VolumeState) -> Result<bool> {
+    fn observe(&mut self, id: VolumeId, state: State) -> Result<bool> {
         Ok(self.observe_volume(id, state)?)
     }
 }
@@ -57,7 +59,7 @@ impl Catalogue for WorkerJournal {
         Ok(self.list_worker_volumes()?)
     }
 
-    fn observe(&mut self, id: VolumeId, state: VolumeState) -> Result<bool> {
+    fn observe(&mut self, id: VolumeId, state: State) -> Result<bool> {
         Ok(self.observe_worker_volume(id, state)?)
     }
 
@@ -74,9 +76,9 @@ pub(crate) fn reserves_resources(root: &Path, volume: &Volume) -> Result<bool> {
         return Ok(false);
     }
     match volume.state {
-        VolumeState::Creating => Ok(true),
-        VolumeState::Ready | VolumeState::Removed => Ok(false),
-        VolumeState::Failed { .. } | VolumeState::Deleting => {
+        State::Creating => Ok(true),
+        State::Ready | State::Removed => Ok(false),
+        State::Failed { .. } | State::Deleting => {
             // Failure or deletion intent cannot release a surviving worker's
             // budget. A dead worker can also leave its formatter child alive.
             Ok(!provision::dead(root, volume)?
@@ -110,43 +112,33 @@ pub(crate) fn reservation(root: &Path, volume: &Volume) -> Result<Reservations> 
     let path = directory(root, volume.id);
     let mut allocated = 0;
     for name in ["data.ext4", "staging.ext4"] {
-        match fs::symlink_metadata(path.join(name)) {
-            Ok(metadata) if metadata.is_file() => allocated += metadata.blocks() * 512,
-            Ok(_) => return Err(Error::internal("volume staging is not a regular file")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        match fs::symlink_metadata(path.join(name)).ignore_not_found()? {
+            Some(metadata) if metadata.is_file() => allocated += metadata.blocks() * 512,
+            Some(_) => return Err(Error::internal("volume staging is not a regular file")),
+            None => {}
         }
     }
     Ok(Reservations {
-        memory_mib: RESERVATION_MIB,
+        memory_mib: VOLUME_PROVISIONING_MEMORY_MIB,
         disk_bytes: (volume.spec.size_mib * 1024 * 1024).saturating_sub(allocated),
     })
 }
 
 pub(crate) struct Controller {
     root: PathBuf,
-    cell: PathBuf,
+    drivers: Drivers,
     mode: RuntimeMode,
-    docker: Option<Engine>,
     children: Vec<Child>,
     launches: HashMap<VolumeId, Instant>,
 }
 
 impl Controller {
-    pub fn open(
-        root: &Path,
-        cell: PathBuf,
-        mode: RuntimeMode,
-        docker: Option<&Docker>,
-    ) -> Result<Self> {
+    pub fn open(root: &Path, drivers: Drivers, mode: RuntimeMode) -> Result<Self> {
         host::private_directory(&root.join("volumes"))?;
         Ok(Self {
             root: root.to_owned(),
-            cell,
+            drivers,
             mode,
-            docker: docker
-                .map(|docker| Engine::connect(&docker.socket))
-                .transpose()?,
             children: Vec::new(),
             launches: HashMap::new(),
         })
@@ -167,9 +159,9 @@ impl Controller {
         for volume in &volumes {
             match (&volume.state, volume.spec.runtime) {
                 (_, Runtime::Docker) => self.poll_docker(store, volume)?,
-                (VolumeState::Deleting, _) => self.delete(store, volume)?,
-                (VolumeState::Creating, _) => self.create(store, volume, &volumes, &mut admit)?,
-                (VolumeState::Ready | VolumeState::Failed { .. } | VolumeState::Removed, _) => {}
+                (State::Deleting, _) => self.delete(store, volume)?,
+                (State::Creating, _) => self.create(store, volume, &volumes, &mut admit)?,
+                (State::Ready | State::Failed { .. } | State::Removed, _) => {}
             }
         }
         Ok(())
@@ -201,7 +193,7 @@ impl Controller {
         }
 
         host::sync_directory(self.root.join("volumes"))?;
-        store.observe(volume.id, VolumeState::Removed)?;
+        store.observe(volume.id, State::Removed)?;
         self.launches.remove(&volume.id);
         Ok(())
     }
@@ -255,7 +247,7 @@ impl Controller {
 
         self.launches.insert(volume.id, Instant::now());
         let child = Invocation::new(&self.root, Task::PrepareVolume { id: volume.id })
-            .command(&self.cell)
+            .command(&self.drivers.executable)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -264,7 +256,7 @@ impl Controller {
         Ok(())
     }
 
-    fn outcome(&self, volume: &Volume) -> Result<Option<VolumeState>> {
+    fn outcome(&self, volume: &Volume) -> Result<Option<State>> {
         let path = directory(&self.root, volume.id);
         if let Some(publication) =
             host::read_json_optional::<Publication>(&path.join("ready.json"))?
@@ -277,45 +269,39 @@ impl Controller {
                 &publication,
             );
             return Ok(Some(match verified {
-                Ok(()) => VolumeState::Ready,
-                Err(error) => VolumeState::Failed {
+                Ok(()) => State::Ready,
+                Err(error) => State::Failed {
                     reason: reason::of(&error),
                 },
             }));
         }
 
         let failure: Option<String> = host::read_json_optional(&path.join("failed.json"))?;
-        Ok(failure.map(|reason| VolumeState::Failed {
+        Ok(failure.map(|reason| State::Failed {
             reason: reason::truncate(&reason),
         }))
     }
 
     fn poll_docker(&mut self, store: &mut impl Catalogue, volume: &Volume) -> Result<()> {
         let state = match &volume.state {
-            VolumeState::Creating => match self.docker()?.create_volume(&self.root, volume.id) {
-                Ok(()) => VolumeState::Ready,
-                Err(error) => VolumeState::Failed {
+            State::Creating => match self.drivers.engine()?.create_volume(&self.root, volume.id) {
+                Ok(()) => State::Ready,
+                Err(error) => State::Failed {
                     reason: reason::of(&error),
                 },
             },
-            VolumeState::Deleting => {
-                if !store.removable(volume.id)? || !self.docker()?.remove_volume(volume.id)? {
+            State::Deleting => {
+                if !store.removable(volume.id)? || !self.drivers.engine()?.remove_volume(volume.id)? {
                     return Ok(());
                 }
-                VolumeState::Removed
+                State::Removed
             }
-            VolumeState::Ready | VolumeState::Failed { .. } | VolumeState::Removed => {
+            State::Ready | State::Failed { .. } | State::Removed => {
                 return Ok(());
             }
         };
         store.observe(volume.id, state)?;
         Ok(())
-    }
-
-    fn docker(&self) -> Result<&Engine> {
-        self.docker.as_ref().ok_or_else(|| {
-            Error::unsupported("this worker is not configured for the docker runtime")
-        })
     }
 }
 
@@ -325,7 +311,7 @@ mod tests {
 
     use cell_model::{
         AttemptId, NodeId, ProcessIdentity, RequestId,
-        volume::{Filesystem, VolumeSpec},
+        volume::{Filesystem, Spec},
     };
 
     use super::*;
@@ -342,7 +328,7 @@ mod tests {
         let mut store = ControllerStore::open(&root.path().controller_db())?;
         let volume = store.create_volume_on(
             RequestId::new(),
-            VolumeSpec {
+            Spec {
                 runtime: Default::default(),
                 filesystem: Filesystem::Ext4,
                 name: valid_name("remote"),
@@ -381,7 +367,7 @@ mod tests {
             id: VolumeId::new(),
             attempt: AttemptId::new(),
             request_id: RequestId::new(),
-            spec: VolumeSpec {
+            spec: Spec {
                 runtime: Default::default(),
                 filesystem: Filesystem::Ext4,
                 name: valid_name("reservation"),
@@ -389,7 +375,7 @@ mod tests {
                 uid: 0,
                 gid: 0,
             },
-            state: VolumeState::Creating,
+            state: State::Creating,
         };
         let path = directory(root.path(), volume.id);
         host::private_directory(&path)?;
@@ -414,8 +400,8 @@ mod tests {
         let mut formatter = ChildGuard(claims.spawn(&mut command)?);
         assert!(provision::dead(root.path(), &volume)?);
         for state in [
-            VolumeState::Deleting,
-            VolumeState::Failed {
+            State::Deleting,
+            State::Failed {
                 reason: "worker lost".into(),
             },
         ] {
@@ -426,7 +412,7 @@ mod tests {
         formatter.0.wait()?;
         claims.release()?;
         assert!(!reserves_resources(root.path(), &volume)?);
-        volume.state = VolumeState::Deleting;
+        volume.state = State::Deleting;
         assert!(!reserves_resources(root.path(), &volume)?);
         Ok(())
     }

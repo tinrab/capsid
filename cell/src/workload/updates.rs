@@ -12,8 +12,8 @@ use crate::{
     fault, host,
     host::StateLayout,
     logs::{LogStream, RetainedLog},
-    management, reason,
-    runs::RunState,
+    reason,
+    runs,
     worker::admission::Footprint,
 };
 
@@ -41,7 +41,7 @@ pub(crate) fn remove_launch(
     }
 
     if let Some(intent) = context.store.get_run_intent(request)?
-        && matches!(intent.state, RunState::Pending { .. })
+        && matches!(intent.state, runs::State::Pending { .. })
     {
         context.store.cancel_run(request)?;
     }
@@ -64,11 +64,7 @@ fn remove_stopped(context: &mut Context<'_>, instance: &Instance, remove: Reques
 
     let directory = context.root.attempt(instance.attempt);
     let read = |stream: LogStream| -> io::Result<RetainedLog> {
-        match host::read_json(&directory.join(stream.file_name())) {
-            Ok(value) => Ok(value),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(RetainedLog::default()),
-            Err(error) => Err(error),
-        }
+        Ok(host::read_json_optional(&directory.join(stream.file_name()))?.unwrap_or_default())
     };
     context.store.capture_service_completion(
         instance.id,
@@ -117,7 +113,6 @@ impl Update<'_> {
 
 pub(crate) fn poll(
     context: &mut Context<'_>,
-    management: &management::Controller,
     workload: &Workload,
     replica: &Replica,
 ) -> Result<()> {
@@ -129,7 +124,7 @@ pub(crate) fn poll(
         replica,
         rollout,
     };
-    let Err(error) = advance(context, management, &update) else {
+    let Err(error) = advance(context, &update) else {
         return Ok(());
     };
     if infrastructure(&error) {
@@ -151,7 +146,6 @@ pub(crate) fn poll(
 
 fn advance(
     context: &mut Context<'_>,
-    management: &management::Controller,
     update: &Update<'_>,
 ) -> Result<()> {
     let rollout = update.rollout;
@@ -171,7 +165,7 @@ fn advance(
     }
 
     match &rollout.phase {
-        UpdatePhase::Preparing { .. } => prepare(context, management, update, candidate, &old),
+        UpdatePhase::Preparing { .. } => prepare(context, update, candidate, &old),
         UpdatePhase::Starting { deadline } => {
             if update.blocked(context, "rollout_created")? {
                 return Ok(());
@@ -244,7 +238,6 @@ fn advance(
 
 fn prepare(
     context: &mut Context<'_>,
-    management: &management::Controller,
     update: &Update<'_>,
     candidate: Option<Instance>,
     old: &Instance,
@@ -274,7 +267,7 @@ fn prepare(
         } else {
             context.worker.instance_terminated(old)?
         };
-        if !terminated || management.busy(old.id) {
+        if !terminated || context.management.busy(old.id) {
             return Err(Error::busy(
                 "previous execution or management VM still owns exclusive storage",
             ));

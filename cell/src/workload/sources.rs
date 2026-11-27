@@ -1,26 +1,23 @@
 use std::{collections::BTreeMap, path::Path};
 
 use cell_model::{
-    Category, Name, NamedCreation, PreparationId, PullPolicy, RequestId, RevisionId, Source,
-    VolumeMountRequest,
+    Category, Name, NamedCreation, RequestId, RevisionId, Source, VolumeMountRequest,
     api::Creation,
     workload::{Lifecycle, Placement, Revision, Spec},
 };
 
 use super::{Acquisition, AcquisitionState, infrastructure};
 use crate::{
+    acquisition::{self, Progress, Selection},
     cluster,
     controller::Context,
     error::{Error, Result},
-    fault,
-    host::IgnoreNotFound,
-    image,
-    preparation::{Availability, Images, PreparationState, PreparedRecord},
-    pull::{self, PullOperation, PullRequest, PullState},
-    reason,
+    fault, image,
+    preparation::{self, PreparedRecord},
+    pull, reason,
     runs::{RunSource, RunStage},
     storage::{ArtifactCache, Roots},
-    store::{ControllerStore, NewInstance},
+    store::{ControllerStore, NewInstance, PullJournal},
     template::files,
     worker::{Worker, admission::Footprint},
 };
@@ -49,13 +46,11 @@ pub(crate) fn select_template(
     }))
 }
 
-pub(crate) fn poll(
-    context: &mut Context<'_>,
-    images: &Images,
-    pulls: &mut pull::Controller,
-) -> Result<()> {
+pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     let root = context.root;
     let store = &mut *context.store;
+    let images = &*context.images;
+    let pulls = &mut *context.pulls;
     for source in store.list_revision_sources()? {
         if !matches!(
             source.state,
@@ -111,7 +106,7 @@ fn pin(
 fn advance(
     root: &Path,
     store: &mut ControllerStore,
-    images: &Images,
+    images: &preparation::Controller,
     pulls: &mut pull::Controller,
     revision: &Revision,
     source: &Acquisition,
@@ -121,87 +116,25 @@ fn advance(
         AcquisitionState::Acquiring { source, .. } => source,
         _ => return Ok(()),
     };
-    let preparation = match selected {
-        RunSource::Template { .. } => {
-            return Err(Error::internal(
-                "template workload is missing its acceptance-time source pin",
-            ));
+    let runtime = revision.spec.launch.runtime;
+    let stage = match acquisition::preparation(images, pulls, selected, runtime)? {
+        Progress::Ready(preparation) => {
+            let _guard = ArtifactCache::open(root).try_lock()?;
+            match acquisition::prepared(images.get(preparation)?)? {
+                Progress::Ready(image) => return pin(store, revision, source, *image),
+                Progress::Waiting(stage) => stage,
+            }
         }
-        RunSource::Preparation { preparation } => *preparation,
-        RunSource::Registry {
-            reference,
-            pull_request,
-        } => {
-            let request = PullRequest {
-                request_id: *pull_request,
-                reference: reference.clone(),
-                runtime: revision.spec.launch.runtime,
-            };
-            let pull = pulls.start(request, images)?;
-            let Some(preparation) = pulled(&pull)? else {
-                let stage = pull_stage(&pull.state).unwrap_or(RunStage::Preparing);
-                let acquiring = AcquisitionState::Acquiring {
-                    source: selected.clone(),
-                    stage,
-                };
-                store.observe_revision_source(source, acquiring)?;
-                return Ok(());
-            };
-            preparation
-        }
+        Progress::Waiting(stage) => stage,
     };
-    let _guard = ArtifactCache::open(root).try_lock()?;
-    let prepared = images.get(preparation)?;
-    match prepared.state {
-        PreparationState::Ready { image, .. }
-            if prepared.availability == Availability::Available =>
-        {
-            pin(store, revision, source, *image)
-        }
-        PreparationState::Queued | PreparationState::Preparing { .. } => {
-            store.observe_revision_source(
-                source,
-                AcquisitionState::Acquiring {
-                    source: selected.clone(),
-                    stage: RunStage::Preparing,
-                },
-            )?;
-            Ok(())
-        }
-        PreparationState::Failed { reason, category } => Err(Error::internal(
-            category.diagnostic("image preparation", &reason),
-        )),
-        PreparationState::Unknown { reason } => Err(Error::internal(format!(
-            "image preparation is unavailable: {reason}"
-        ))),
-        PreparationState::Ready { .. } => {
-            Err(Error::conflict("pinned revision preparation was evicted"))
-        }
-    }
-}
-
-fn pull_stage(state: &PullState) -> Option<RunStage> {
-    match state {
-        PullState::Queued { .. } => Some(RunStage::Queued),
-        PullState::Resolving => Some(RunStage::Resolving),
-        PullState::Transferring => Some(RunStage::Transferring),
-        PullState::Preparing => Some(RunStage::Preparing),
-        PullState::Ready | PullState::Failed { .. } => None,
-    }
-}
-
-// Returns the preparation of a completed pull, or None while it runs.
-fn pulled(pull: &PullOperation) -> Result<Option<PreparationId>> {
-    match &pull.state {
-        PullState::Ready => pull
-            .preparation
-            .map(Some)
-            .ok_or_else(|| Error::internal("completed revision pull has no preparation identity")),
-        PullState::Failed { reason, category } => Err(Error::internal(
-            category.diagnostic("image acquisition", reason),
-        )),
-        _ => Ok(None),
-    }
+    store.observe_revision_source(
+        source,
+        AcquisitionState::Acquiring {
+            source: selected.clone(),
+            stage,
+        },
+    )?;
+    Ok(())
 }
 
 // Picks where a queued revision's image comes from: the local cache, a running
@@ -209,7 +142,7 @@ fn pulled(pull: &PullOperation) -> Result<Option<PreparationId>> {
 fn select(
     root: &Path,
     store: &mut ControllerStore,
-    images: &Images,
+    images: &preparation::Controller,
     revision: &Revision,
     source: &Acquisition,
 ) -> Result<()> {
@@ -219,48 +152,16 @@ fn select(
             "template workload was accepted without its pinned source",
         ));
     };
-    let selection = match images.lookup(image, Some(revision.spec.launch.runtime)) {
-        Ok(entry) => match entry.preparation.state {
-            PreparationState::Ready { image, .. }
-                if entry.preparation.availability == Availability::Available =>
-            {
-                return pin(store, revision, source, *image);
-            }
-            PreparationState::Queued | PreparationState::Preparing { .. } => {
-                RunSource::Preparation {
-                    preparation: entry.preparation.id,
-                }
-            }
-            PreparationState::Failed { reason, category } => {
-                return Err(Error::internal(
-                    category.diagnostic("image preparation", &reason),
-                ));
-            }
-            PreparationState::Unknown { reason } => {
-                return Err(Error::internal(format!(
-                    "selected image preparation is unavailable: {reason}"
-                )));
-            }
-            PreparationState::Ready { .. } => {
-                return Err(Error::conflict(
-                    "selected image cache was evicted; use a fresh pull or import request",
-                ));
-            }
-        },
-        Err(error) if error.is_not_found() => {
-            if revision.spec.launch.pull_policy == PullPolicy::Never {
-                return Err(Error::conflict(
-                    "image is not cached and pull policy is never; use cell pull or --pull missing",
-                ));
-            }
-
-            images.require_assets()?;
-            RunSource::Registry {
-                reference: image.parse()?,
-                pull_request: source.request_id,
-            }
-        }
-        Err(error) => return Err(error),
+    let launch = &revision.spec.launch;
+    let selection = match acquisition::select(
+        images,
+        image,
+        launch.runtime,
+        launch.pull_policy,
+        source.request_id,
+    )? {
+        Selection::Ready { image, .. } => return pin(store, revision, source, *image),
+        Selection::Pending(selection) => selection,
     };
     store.observe_revision_source(
         source,
@@ -353,41 +254,13 @@ pub(crate) fn launch(
 pub(crate) fn cache_roots(
     root: &Path,
     store: &ControllerStore,
-    images: &Images,
+    images: &preparation::Controller,
     roots: &mut Roots,
 ) -> Result<()> {
+    let journal = PullJournal::open_existing(root)?;
     for source in store.list_revision_sources()? {
-        let AcquisitionState::Acquiring { source, .. } = source.state else {
-            continue;
-        };
-        let preparation = match source {
-            RunSource::Template { .. } => {
-                return Err(Error::internal(
-                    "template workload is missing its acceptance-time source pin",
-                ));
-            }
-            RunSource::Preparation { preparation } => Some(preparation),
-            RunSource::Registry { pull_request, .. } => {
-                let path = root.join("pulls.db");
-                if !path.exists() {
-                    continue;
-                }
-
-                let connection = rusqlite::Connection::open_with_flags(
-                    path,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )?;
-                pull::get(&connection, pull_request)
-                    .ignore_not_found()?
-                    .and_then(|pull| pull.preparation)
-            }
-        };
-        if let Some(id) = preparation {
-            let prepared = images.get(id)?;
-            roots.preparations.push((prepared.id, prepared.attempt));
-            if let PreparationState::Ready { image, .. } = prepared.state {
-                roots.images.insert(image.id);
-            }
+        if let AcquisitionState::Acquiring { source, .. } = source.state {
+            acquisition::protect(journal.as_ref(), images, &source, roots)?;
         }
     }
     Ok(())

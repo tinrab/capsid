@@ -89,7 +89,7 @@ fn record_sha(tx: &Transaction<'_>, node: NodeId) -> Result<String> {
         .ok_or_else(|| Error::not_found("proxy has no retained route ownership"))
 }
 
-pub(crate) fn inspect(registry: &mut Registry<'_>, node: NodeId) -> Result<Ownership> {
+pub(crate) fn inspect(registry: &mut Registry, node: NodeId) -> Result<Ownership> {
     let tx = registry.connection.snapshot()?;
     let revoked = proxy(&tx, node)?;
     let sha256 = record_sha(&tx, node)?;
@@ -109,7 +109,7 @@ pub(crate) fn inspect(registry: &mut Registry<'_>, node: NodeId) -> Result<Owner
 }
 
 pub(crate) fn fence(
-    registry: &mut Registry<'_>,
+    registry: &mut Registry,
     node: NodeId,
     request: FenceRequest,
 ) -> Result<FenceReceipt> {

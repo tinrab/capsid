@@ -22,8 +22,8 @@ pub(crate) const COLLECTION_BATCH: usize = 8;
 pub(crate) const METADATA_HEADROOM: u64 = 16 * 1024 * 1024;
 
 pub(crate) fn admit_metadata(root: &Path) -> Result<()> {
-    for name in ["controller.db", "worker.db"] {
-        let space = rustix::fs::statvfs(root.join(name).as_path())?;
+    for path in [root.controller_db(), root.worker_db()] {
+        let space = rustix::fs::statvfs(path.as_path())?;
         if space.f_bavail.saturating_mul(space.f_frsize) < METADATA_HEADROOM {
             return Err(Error::busy(
                 "insufficient metadata disk headroom; free storage before starting another attempt",
@@ -98,27 +98,23 @@ impl Worker {
         }
 
         let directory = self.root.attempt(attempt.id);
-        match host::read_json::<Snapshot>(&directory.status()) {
-            Ok(snapshot) => {
-                if snapshot.attempt != attempt.id
-                    || snapshot.schema_version != versions::STATE_RECORD
-                {
-                    return Err(Error::internal(
-                        "historical snapshot identity or version mismatch",
-                    ));
-                }
-                if snapshot.host_boot_id == self.boot {
-                    let vmm_live = match &snapshot.runtime {
-                        ProcessState::Running { process } => host::process_is_live(process)?,
-                        _ => false,
-                    };
-                    if host::process_is_live(&snapshot.supervisor)? || vmm_live {
-                        return Err(Error::busy("historical execution is still live"));
-                    }
+        if let Some(snapshot) = host::read_json_optional::<Snapshot>(&directory.status())? {
+            if snapshot.attempt != attempt.id
+                || snapshot.schema_version != versions::STATE_RECORD
+            {
+                return Err(Error::internal(
+                    "historical snapshot identity or version mismatch",
+                ));
+            }
+            if snapshot.host_boot_id == self.boot {
+                let vmm_live = match &snapshot.runtime {
+                    ProcessState::Running { process } => host::process_is_live(process)?,
+                    _ => false,
+                };
+                if host::process_is_live(&snapshot.supervisor)? || vmm_live {
+                    return Err(Error::busy("historical execution is still live"));
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
         }
 
         fault::point(&self.root, "history_collecting", attempt.id)?;
@@ -154,11 +150,11 @@ mod tests {
 
     use super::*;
     use crate::{
-        runtime::Firecracker,
+        runtime::{Drivers, Firecracker},
         store::NewInstance,
         supervisor,
         testing::Result,
-        worker::{DriverPaths, WorkerConfig},
+        worker::WorkerConfig,
     };
 
     #[test]
@@ -172,8 +168,8 @@ mod tests {
         let mut worker = Worker::open(WorkerConfig::new(
             root.to_owned(),
             RuntimeMode::DiagnosticUnjailed,
-            DriverPaths {
-                cell: "unused".into(),
+            Drivers {
+                executable: "unused".into(),
                 firecracker: Some(Firecracker {
                     firecracker: "unused".into(),
                     jailer: "unused".into(),

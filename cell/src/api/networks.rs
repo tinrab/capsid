@@ -9,7 +9,7 @@ use cell_model::{
     private_network::{CreateRequest, Inspection, Network},
 };
 
-use super::{ApiState, Error, control::networks as control};
+use super::{ApiState, control::networks as control};
 use crate::{
     error::Result,
     private_network::{ConnectRequest, Route},
@@ -18,26 +18,26 @@ use crate::{
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Network>, Error> {
+) -> Result<Json<Network>> {
     request.spec.validate()?;
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Network>>, Error> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Network>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Network>, Error> {
+) -> Result<Json<Network>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn status(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Inspection>, Error> {
+) -> Result<Json<Inspection>> {
     state.call(control::Status { target }).await.map(Json)
 }
 
@@ -45,7 +45,7 @@ pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Network>, Error> {
+) -> Result<Json<Network>> {
     state
         .call(control::Remove {
             target,
@@ -58,7 +58,7 @@ pub(crate) async fn remove(
 pub(crate) async fn connect(
     State(state): State<ApiState>,
     Json(request): Json<ConnectRequest>,
-) -> Result<Json<Route>, Error> {
+) -> Result<Json<Route>> {
     state.call(control::Connect { request }).await.map(Json)
 }
 

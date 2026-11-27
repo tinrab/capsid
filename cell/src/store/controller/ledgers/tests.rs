@@ -254,7 +254,7 @@ fn execute(
         UnixMillis::from_ms(now),
     ) {
         Ok(GuestReply::Ledger(reply)) => Ok(reply),
-        Ok(_) => Err(StoreError::Conflict("unexpected reply".into())),
+        Ok(_) => Err(StoreError::conflict("unexpected reply")),
         Err(error) => Err(error.into()),
     }
 }

@@ -3,10 +3,10 @@ use std::{fmt::Display, str::FromStr};
 use rusqlite::{Connection, OptionalExtension, Params, ToSql};
 use serde::{Serialize, de::DeserializeOwned};
 
-use super::{Resource, StoreError};
+use super::{Resource, StoreError, Target};
 
 pub(crate) trait Named: DeserializeOwned {
-    type Id: FromStr + ToSql;
+    type Id: FromStr + ToSql + Display;
 
     const RESOURCE: Resource;
 
@@ -77,7 +77,7 @@ pub(crate) fn count(
     let count: i64 = connection
         .prepare_cached(sql)?
         .query_row(params, |row| row.get(0))?;
-    u64::try_from(count).map_err(|_| StoreError::Corrupt("negative row count"))
+    u64::try_from(count).map_err(|_| StoreError::corrupt("negative row count"))
 }
 
 pub(crate) fn exists(
@@ -105,14 +105,19 @@ pub(crate) fn ensure_capacity(
 
 pub(crate) fn get_named<T: Named>(
     connection: &Connection,
-    target: &str,
+    target: &Target<T::Id>,
 ) -> Result<Option<T>, StoreError> {
-    match target.parse::<T::Id>() {
-        Ok(id) => get(connection, T::BY_ID, [id]),
-        Err(_) => get(connection, T::BY_NAME, [target]),
+    match target {
+        Target::Id(id) => get(connection, T::BY_ID, [id]),
+        Target::Name(name) => get(connection, T::BY_NAME, [name]),
     }
 }
 
-pub(crate) fn find_named<T: Named>(connection: &Connection, target: &str) -> Result<T, StoreError> {
-    get_named(connection, target)?.ok_or_else(|| StoreError::not_found(T::RESOURCE, target))
+pub(crate) fn find_named<T: Named>(
+    connection: &Connection,
+    target: impl Into<Target<T::Id>>,
+) -> Result<T, StoreError> {
+    let target = target.into();
+    get_named(connection, &target)?
+        .ok_or_else(|| StoreError::not_found(T::RESOURCE, target.to_string()))
 }

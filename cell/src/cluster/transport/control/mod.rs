@@ -11,14 +11,13 @@ use tokio_util::sync::CancellationToken;
 use super::{Context, REQUEST_TIMEOUT, listener::serve_connection};
 use crate::{
     cluster::{
-        connectivity::{DRAIN_TIMEOUT, splice},
         now,
         peers::Binding,
         registry::Registry,
     },
     error::{Error, Result},
     host,
-    net::Stream,
+    net::{DRAIN_TIMEOUT, Stream, splice},
 };
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
@@ -58,7 +57,7 @@ impl Peer {
                 AUTHORITY_INTERVAL,
                 "management peer authority check",
                 context.operations.run(move || {
-                    Registry::open(&root.join("cluster"), &identity)?.authorize_transport_peer(
+                    Registry::open(&root, identity)?.authorize_transport_peer(
                         peer,
                         &certificate,
                         now()?,

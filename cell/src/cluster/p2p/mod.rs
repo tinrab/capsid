@@ -32,7 +32,7 @@ use crate::{
 };
 
 pub(crate) fn configured(root: &Path) -> Result<bool> {
-    present(&root.join("peer/config.json"))
+    present(&root.peer_config())
 }
 
 pub(crate) async fn connect(directory: &Path, peer: PeerId, protocol: &str) -> Result<Attachment> {
@@ -175,7 +175,7 @@ pub(crate) fn install_prepared(
     identity: &Identity,
     profile: &PreparedProfile,
 ) -> Result<()> {
-    let directory = root.join("peer");
+    let directory = root.peer_directory();
     if !present(&directory.join("identity.json"))? {
         identity.persist_new(&directory)?;
     }
@@ -195,7 +195,7 @@ fn require_memory(memory: cell_p2p::MemoryReservation) -> Result<()> {
 
 pub(crate) fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     let config = normalize_peer_profile(config)?;
-    let directory = root.join("peer");
+    let directory = root.peer_directory();
     let retained = configured(root)?;
     let identity = if retained || present(&directory.join("identity.json"))? {
         Identity::load(&directory)?
@@ -209,8 +209,8 @@ pub(crate) fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     }
 
     let trust = [
-        root.join("cluster/identity.json"),
-        root.join("cluster/bootstrap.json"),
+        root.cluster_identity(),
+        root.cluster_bootstrap(),
     ]
     .into_iter()
     .find_map(|path| match present(&path) {
@@ -254,8 +254,8 @@ pub(crate) fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
         return Ok(());
     }
 
-    if present(&root.join("cluster/identity.json"))?
-        || present(&root.join("cluster/bootstrap.json"))?
+    if present(&root.cluster_identity())?
+        || present(&root.cluster_bootstrap())?
         || present(&root.membership())?
     {
         return Err(Error::internal(
@@ -275,7 +275,7 @@ pub(crate) fn peer_memory_reservation(root: &Path) -> Result<Option<cell_p2p::Me
         return Ok(None);
     }
 
-    let config: Config = private_read(&root.join("peer/config.json"))?;
+    let config: Config = private_read(&root.peer_config())?;
     Ok(Some(config.memory_reservation()?))
 }
 
@@ -300,7 +300,7 @@ pub(crate) struct Network {
 }
 
 impl Network {
-    pub fn reject_incoming(&mut self) {
+    pub(crate) fn reject_incoming(&mut self) {
         let (_, receiver) = mpsc::channel(1);
         let mut incoming = mem::replace(&mut self.incoming, receiver);
         let stop = self.stop.clone();
@@ -318,12 +318,12 @@ impl Network {
         });
     }
 
-    pub fn require_data(&self) -> Result<usize> {
+    pub(crate) fn require_data(&self) -> Result<usize> {
         self.data_streams
             .ok_or_else(|| Error::invalid(DATA_UNAVAILABLE))
     }
 
-    pub fn peer_id(&self) -> Result<PeerId> {
+    pub(crate) fn peer_id(&self) -> Result<PeerId> {
         Ok(self
             .runtime
             .as_ref()
@@ -333,7 +333,7 @@ impl Network {
             .peer)
     }
 
-    pub async fn client(root: &Path, cluster: &Info) -> Result<Option<Self>> {
+    pub(crate) async fn client(root: &Path, cluster: &Info) -> Result<Option<Self>> {
         if cluster.libp2p.is_none() {
             return Ok(None);
         }
@@ -378,7 +378,7 @@ impl Network {
         }
     }
 
-    pub async fn finish<T>(network: Option<Self>, result: Result<T>) -> Result<T> {
+    pub(crate) async fn finish<T>(network: Option<Self>, result: Result<T>) -> Result<T> {
         let cleanup = match network {
             Some(network) => network.shutdown().await,
             None => Ok(()),
@@ -394,12 +394,12 @@ impl Network {
         }
     }
 
-    pub fn start(root: &Path, cluster: &Info, traffic: PeerTraffic) -> Result<Option<Self>> {
+    pub(crate) fn start(root: &Path, cluster: &Info, traffic: PeerTraffic) -> Result<Option<Self>> {
         if cluster.libp2p.is_none() {
             return Ok(None);
         }
 
-        let directory = root.join("peer");
+        let directory = root.peer_directory();
         let mut config: Config = private_read(&directory.join("config.json"))?;
         let identity = Identity::load(&directory)?;
         super::peers::check_activation(root, cluster.id, identity.peer_id())?;
@@ -433,7 +433,7 @@ impl Network {
         }))
     }
 
-    pub async fn shutdown(mut self) -> Result<()> {
+    pub(crate) async fn shutdown(mut self) -> Result<()> {
         self.stop.cancel();
         let mut result = Ok(());
         while let Some(joined) = self.api.join_next().await {
@@ -527,7 +527,7 @@ pub(crate) fn resolve_peer_profile(
 }
 
 pub(crate) fn local_directory(root: &Path) -> PathBuf {
-    root.join("peer")
+    root.peer_directory()
 }
 
 #[cfg(test)]

@@ -17,11 +17,11 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ControllerStore, Resource, Selector, StoreError,
+    ControllerStore, Resource, Target, StoreError,
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::{restart::Origin, workload::AcquisitionState};
+use crate::{restart::Origin, worker::admission::PUBLISHER_MEMORY_MIB, workload::AcquisitionState};
 
 const OWNER: &str = "
     SELECT w.record FROM workloads w
@@ -45,10 +45,11 @@ const PUBLISHED_REVISIONS: &str = "
 
 const INSERT: &str = "
     INSERT INTO workloads (id, name, state, revision, job, record)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+    VALUES (?1, ?2, json_extract(?5, '$.state.kind'), ?3, ?4, ?5)";
 
 const UPDATE: &str = "
-    UPDATE workloads SET name = ?2, state = ?3, revision = ?4, job = ?5, record = ?6
+    UPDATE workloads SET name = ?2, state = json_extract(?5, '$.state.kind'), revision = ?3,
+        job = ?4, record = ?5
     WHERE id = ?1";
 
 const INSTANCES: &str = "
@@ -122,7 +123,10 @@ pub(crate) enum Request {
     },
 }
 
-pub(crate) fn find(connection: &Connection, target: &str) -> Result<Workload, StoreError> {
+pub(crate) fn find(
+    connection: &Connection,
+    target: impl Into<Target<WorkloadId>>,
+) -> Result<Workload, StoreError> {
     records::find_named(connection, target)
 }
 
@@ -140,19 +144,10 @@ pub(crate) fn revision(connection: &Connection, id: RevisionId) -> Result<Revisi
     )
 }
 
-fn lifecycle(state: Lifecycle) -> &'static str {
-    match state {
-        Lifecycle::Active => "active",
-        Lifecycle::Deleting => "deleting",
-        Lifecycle::Removed => "removed",
-    }
-}
-
 fn write(connection: &Connection, sql: &str, workload: &Workload) -> Result<(), StoreError> {
     connection.prepare_cached(sql)?.execute(params![
         workload.id,
         (workload.state != Lifecycle::Removed).then_some(&workload.name),
-        lifecycle(workload.state),
         workload.revision,
         workload.job,
         records::encode(workload)?,
@@ -274,7 +269,7 @@ impl ControllerStore {
             .iter()
             .map(|revision| revision.spec.http.as_ref().map_or(0, Http::memory_mib))
             .sum();
-        Ok(revisions.len() as u64 * crate::publication::RESERVATION_MIB + additional)
+        Ok(revisions.len() as u64 * PUBLISHER_MEMORY_MIB + additional)
     }
 
     pub(crate) fn get_workload_selection(
@@ -294,7 +289,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn list_workload_revisions(&self, target: &str) -> Result<Vec<Revision>, StoreError> {
+    pub(crate) fn list_workload_revisions(&self, target: &str) -> Result<Vec<Revision>, StoreError> {
         let workload = find(&self.connection, target)?;
         records::list(
             &self.connection,
@@ -318,7 +313,7 @@ impl ControllerStore {
             .into_iter()
             .map(|image| image.parse())
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| StoreError::Corrupt("instance image identity"))?;
+            .map_err(|_| StoreError::corrupt("instance image identity"))?;
         for source in self.list_revision_sources()? {
             if let AcquisitionState::Ready { resolved, .. } = source.state {
                 images.push(resolved.image);
@@ -335,16 +330,18 @@ impl ControllerStore {
         )
     }
 
-    pub fn find_workload(&self, target: impl Selector) -> Result<Workload, StoreError> {
-        let target = &*target.selector();
+    pub(crate) fn find_workload(
+        &self,
+        target: impl Into<Target<WorkloadId>>,
+    ) -> Result<Workload, StoreError> {
         find(&self.connection, target)
     }
 
-    pub fn find_workload_revision(&self, id: RevisionId) -> Result<Revision, StoreError> {
+    pub(crate) fn find_workload_revision(&self, id: RevisionId) -> Result<Revision, StoreError> {
         revision(&self.connection, id)
     }
 
-    pub fn list_workloads(&self) -> Result<Vec<Workload>, StoreError> {
+    pub(crate) fn list_workloads(&self) -> Result<Vec<Workload>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM workloads WHERE name IS NOT NULL ORDER BY rowid",
@@ -352,7 +349,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn list_volume_workloads(&self, volume: VolumeId) -> Result<Vec<WorkloadId>, StoreError> {
+    pub(crate) fn list_volume_workloads(&self, volume: VolumeId) -> Result<Vec<WorkloadId>, StoreError> {
         self.list_workloads()?
             .into_iter()
             .map(|workload| {

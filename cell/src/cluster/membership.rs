@@ -1,17 +1,20 @@
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
-use cell_model::{NodeId, RequestId};
+use cell_model::{
+    Category, NodeId, RequestId,
+    cluster::{Endpoint, Role},
+};
 use cell_p2p::{Config, Identity, PeerId};
 use cell_protocol::ErrorReport;
 use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
-use cell_model::cluster::{Endpoint, Role};
 
 use super::{
-    Certificate, Enrollment, Grant, Info, MemberInfo, Renewal, digest,
+    Certificate, Enrollment, Grant, Info, MemberInfo, Renewal, digest, now,
     p2p::{Network, PeerTraffic},
     pki, present, private_read, transport,
 };
@@ -20,8 +23,13 @@ use crate::{
     diagnostic,
     error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
+    reason,
     store::WorkerJournal,
 };
+
+pub(crate) const RENEW_BEFORE: Duration = Duration::from_secs(3600);
+
+const RENEW_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
@@ -65,14 +73,8 @@ pub(crate) fn pending_authority(root: &Path) -> Result<Option<(Info, Role)>> {
     Ok(Some((pending.grant.cluster, pending.grant.role)))
 }
 
-pub(crate) fn load_membership(root: &Path) -> Result<Membership> {
-    load_membership_as(root, Role::Worker)
-}
-
-const CONTROLLERS: &str = "controllers.json";
-
 pub(crate) fn save_controllers(root: &Path, controllers: &[Endpoint]) -> Result<()> {
-    let path = root.join(CONTROLLERS);
+    let path = root.controller_endpoints();
     if private_read::<Vec<Endpoint>>(&path)
         .ignore_not_found()?
         .as_deref()
@@ -83,9 +85,84 @@ pub(crate) fn save_controllers(root: &Path, controllers: &[Endpoint]) -> Result<
     Ok(host::atomic_json(&path, &controllers)?)
 }
 
-pub(crate) fn load_membership_as(root: &Path, role: Role) -> Result<Membership> {
+// A running node's membership. It renews the certificate an hour before expiry,
+// or sooner when an earlier renewal is still pending. An expired certificate or
+// a rejected renewal is fatal; other failures are kept in `error` and retried.
+pub(crate) struct Renewer {
+    root: PathBuf,
+    role: Role,
+    membership: Membership,
+    retry_at: Instant,
+    error: Option<String>,
+}
+
+impl Renewer {
+    pub(crate) fn load(root: &Path, role: Role) -> Result<Self> {
+        Ok(Self {
+            root: root.to_owned(),
+            role,
+            membership: load_membership(root, role)?,
+            retry_at: Instant::now(),
+            error: None,
+        })
+    }
+
+    pub(crate) fn membership(&self) -> &Membership {
+        &self.membership
+    }
+
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub(crate) async fn renew(&mut self) -> Result<&Membership> {
+        let expires_at = self.membership.certificate.member.expires_at;
+        let remaining = expires_at.saturating_sub(now()?);
+        if remaining <= 0 {
+            return Err(Error::denied(
+                "node certificate expired; recover credentials with the operator before restarting",
+            ));
+        }
+
+        let due = remaining.unsigned_abs() <= RENEW_BEFORE.as_secs()
+            || present(&self.root.renewal_pending())?;
+        if !due || Instant::now() < self.retry_at {
+            return Ok(&self.membership);
+        }
+
+        match renew_locked(&self.root, self.role).await {
+            Ok(_) => {
+                self.membership = load_membership(&self.root, self.role)?;
+                self.error = None;
+            }
+            Err(error)
+                if matches!(
+                    error.category(),
+                    Category::PermissionDenied | Category::InvalidInput
+                ) =>
+            {
+                return Err(error);
+            }
+            Err(error) => {
+                self.error = Some(reason::of(&error));
+                self.retry_at = Instant::now() + RENEW_RETRY;
+            }
+        }
+        Ok(&self.membership)
+    }
+
+    pub(crate) fn save_controllers(&mut self, controllers: &[Endpoint]) -> Result<()> {
+        save_controllers(&self.root, controllers)?;
+        if !controllers.is_empty() {
+            controllers.clone_into(&mut self.membership.cluster.controllers);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn load_membership(root: &Path, role: Role) -> Result<Membership> {
     let mut member: Membership = private_read(&root.membership())?;
-    if let Some(controllers) = private_read::<Vec<Endpoint>>(&root.join(CONTROLLERS))
+    if let Some(controllers) = private_read::<Vec<Endpoint>>(&root.controller_endpoints())
         .ignore_not_found()?
         .filter(|controllers| !controllers.is_empty())
     {
@@ -94,7 +171,7 @@ pub(crate) fn load_membership_as(root: &Path, role: Role) -> Result<Membership> 
 
     member.cluster = member.cluster.with_local_peer(root)?;
     if member.certificate.member.role != role {
-        return Err(Error::internal("node credentials have a different role"));
+        return Err(Error::invalid("node credentials have a different role"));
     }
 
     crate::store::check_worker_cluster(
@@ -130,7 +207,7 @@ pub(crate) fn lock(root: &Path) -> Result<EnrollmentLock> {
         .truncate(false)
         .open(root.join("daemon.lock"))?;
     lock.try_lock().map_err(|_| {
-        Error::internal("stop the daemon before changing worker enrollment credentials")
+        Error::busy("stop the daemon before changing worker enrollment credentials")
     })?;
     Ok(EnrollmentLock { file: lock })
 }
@@ -154,11 +231,11 @@ pub(crate) async fn start_peer(
     role: Role,
     traffic: PeerTraffic,
 ) -> Result<Option<Network>> {
-    let member = load_membership_as(root, role)?;
+    let member = load_membership(root, role)?;
     let network = Network::start(root, &member.cluster, traffic)?;
     let current = async {
         if present(&root.renewal_pending())? {
-            renew_as_locked(root, role).await?;
+            renew_locked(root, role).await?;
         }
 
         if network.is_some() {
@@ -178,11 +255,11 @@ pub(crate) fn remove_synced(path: &Path) -> Result<()> {
     Ok(host::sync_parent(path)?)
 }
 
-pub(crate) async fn verify_as(membership: &Membership, role: Role) -> Result<MemberInfo> {
+pub(crate) async fn verify(membership: &Membership, role: Role) -> Result<MemberInfo> {
     let actual: MemberInfo = transport::request(
         &membership.cluster,
         Some(membership.credentials()),
-        Route::identity(role)?,
+        Route::Identity(node_role(role)?),
         &(),
     )
     .await?;
@@ -192,18 +269,14 @@ pub(crate) async fn verify_as(membership: &Membership, role: Role) -> Result<Mem
         || actual.role != role
         || actual.certificate_sha256 != expected.certificate_sha256
     {
-        return Err(Error::internal(
+        return Err(Error::conflict(
             "controller returned a different worker certificate identity",
         ));
     }
     Ok(actual)
 }
 
-pub async fn join(root: &Path, grant_file: &Path, profile: Option<&Config>) -> Result<MemberInfo> {
-    join_as(root, grant_file, profile, Role::Worker).await
-}
-
-pub(crate) async fn join_as(
+pub async fn join(
     root: &Path,
     grant_file: &Path,
     profile: Option<&Config>,
@@ -212,7 +285,7 @@ pub(crate) async fn join_as(
     let grant: Grant = private_read(grant_file)?;
     grant.cluster.validate()?;
     if grant.role != role || grant.token.len() != 64 {
-        return Err(Error::internal(
+        return Err(Error::invalid(
             "enrollment requires a valid credential for the selected node role",
         ));
     }
@@ -249,7 +322,7 @@ fn prepare_enrollment(
     match grant.cluster.libp2p {
         Some(controller) => install_enrolled_profile(root, grant, supplied, controller),
         None => {
-            if supplied.is_some() || present(&root.join("peer"))? {
+            if supplied.is_some() || present(&root.peer_directory())? {
                 return Err(Error::invalid("enrollment grant does not enable libp2p"));
             }
             Ok(())
@@ -258,17 +331,17 @@ fn prepare_enrollment(
 }
 
 fn check_enrolled(root: &Path, grant: &Grant, supplied: Option<&Config>, role: Role) -> Result<()> {
-    let membership = load_membership_as(root, role)?;
+    let membership = load_membership(root, role)?;
     if !membership.cluster.same_authority(&grant.cluster) {
-        return Err(Error::internal(
+        return Err(Error::conflict(
             "node already belongs to a different cluster authority",
         ));
     }
 
     match grant.cluster.libp2p {
         Some(_) => {
-            let identity = Identity::load(&root.join("peer"))?;
-            let retained: Config = private_read(&root.join("peer/config.json"))?;
+            let identity = Identity::load(&root.peer_directory())?;
+            let retained: Config = private_read(&root.peer_config())?;
             let retained = super::p2p::prepare_profile(
                 &retained,
                 &grant.cluster,
@@ -279,14 +352,14 @@ fn check_enrolled(root: &Path, grant: &Grant, supplied: Option<&Config>, role: R
                 && serde_json::to_vec(&super::p2p::normalize_peer_profile(supplied)?)?
                     != serde_json::to_vec(&retained.config)?
             {
-                return Err(Error::internal(
+                return Err(Error::invalid(
                     "enrolled peer profile changes require configure-peer",
                 ));
             }
             Ok(())
         }
         None if supplied.is_some() => {
-            Err(Error::internal("enrollment grant does not enable libp2p"))
+            Err(Error::invalid("enrollment grant does not enable libp2p"))
         }
         None => Ok(()),
     }
@@ -309,7 +382,7 @@ fn check_empty_state(root: &Path, grant: &Grant) -> Result<()> {
                 )
             )
         {
-            return Err(Error::internal(
+            return Err(Error::conflict(
                 "node enrollment requires empty state; unrelated standalone state cannot be merged",
             ));
         }
@@ -321,7 +394,7 @@ fn check_pending(root: &Path, grant: &Grant) -> Result<()> {
     let pending_path = root.enrollment_pending();
     if !present(&pending_path)? {
         if grant.expires_at <= super::now()? {
-            return Err(Error::internal("enrollment credential has expired"));
+            return Err(Error::denied("enrollment credential has expired"));
         }
         return Ok(());
     }
@@ -332,7 +405,7 @@ fn check_pending(root: &Path, grant: &Grant) -> Result<()> {
         || pending.grant.expires_at != grant.expires_at
         || pending.grant.token != grant.token
     {
-        return Err(Error::internal(
+        return Err(Error::conflict(
             "resume enrollment with its original node state and credential",
         ));
     }
@@ -345,7 +418,7 @@ fn install_enrolled_profile(
     supplied: Option<&Config>,
     controller: PeerId,
 ) -> Result<()> {
-    let directory = root.join("peer");
+    let directory = root.peer_directory();
     let identity_path = directory.join("identity.json");
     let identity = if present(&identity_path)? {
         Identity::load(&directory)?
@@ -374,50 +447,14 @@ fn install_enrolled_profile(
 
 async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberInfo> {
     if present(&root.membership())? {
-        let member = load_membership_as(&root, role)?;
-        if !member.cluster.same_authority(&grant.cluster) {
-            return Err(Error::internal(
-                "worker already belongs to a different cluster",
-            ));
-        }
-
-        if member.cluster.libp2p.is_some() {
-            super::peers::bind_locked(&root, role).await?;
-        }
-
-        let result = verify_as(&member, role).await?;
-        if present(&root.enrollment_pending())? {
-            remove_synced(&root.enrollment_pending())?;
-        }
-        return Ok(result);
+        return resume_enrolled(&root, &grant, role).await;
     }
 
-    for entry in fs::read_dir(&root)? {
-        let name = entry?.file_name();
-        if !(name == "peer" && grant.cluster.libp2p.is_some())
-            && !matches!(
-                name.to_str(),
-                Some(
-                    "daemon.lock"
-                        | "network-protected.json"
-                        | "network-protected.lock"
-                        | "worker.db"
-                        | "worker.db-wal"
-                        | "worker.db-shm"
-                        | "enrollment.pending.json"
-                )
-            )
-        {
-            return Err(Error::internal(
-                "worker enrollment requires empty state; unrelated standalone state cannot be merged",
-            ));
-        }
-    }
-
+    check_empty_state(&root, &grant)?;
     crate::store::check_controller_binding(&root)?;
     let mut journal = WorkerJournal::open(&root.worker_db())?;
     if !journal.list()?.is_empty() {
-        return Err(Error::internal("worker execution journal is not empty"));
+        return Err(Error::conflict("worker execution journal is not empty"));
     }
 
     let node = journal.node_id()?;
@@ -427,28 +464,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
         role,
     )?;
     drop(journal);
-    let pending_path = root.enrollment_pending();
-    let mut pending = if present(&pending_path)? {
-        let pending: Pending = private_read(&pending_path)?;
-        if pending.node != node
-            || digest(&serde_json::to_vec(&pending.grant)?) != digest(&serde_json::to_vec(&grant)?)
-        {
-            return Err(Error::internal(
-                "resume enrollment with its original worker state and credential",
-            ));
-        }
-        pending
-    } else {
-        let key = KeyPair::generate()?;
-        let pending = Pending {
-            grant,
-            node,
-            csr: pki::csr(&key)?,
-            key: key.serialize_pem(),
-        };
-        host::atomic_json(&pending_path, &pending)?;
-        pending
-    };
+    let mut pending = pending_enrollment(&root, grant, node)?;
     pending.grant.cluster = pending.grant.cluster.with_local_peer(&root)?;
     let request = Enrollment {
         cluster: pending.grant.cluster.id,
@@ -463,7 +479,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
         || certificate.member.node != node
         || certificate.member.role != role
     {
-        return Err(Error::internal(
+        return Err(Error::conflict(
             "enrollment certificate does not match the worker request",
         ));
     }
@@ -473,26 +489,72 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
         key: pending.key,
         certificate,
     };
-    if membership.cluster.libp2p.is_some() {
-        host::atomic_json(&root.membership(), &membership)?;
-        super::peers::bind_locked(&root, role).await?;
-    }
-
-    let result = verify_as(&membership, role).await?;
+    publish(&root, &membership, role).await?;
+    let result = verify(&membership, role).await?;
     host::atomic_json(&root.membership(), &membership)?;
-    remove_synced(&pending_path)?;
+    remove_synced(&root.enrollment_pending())?;
     Ok(result)
 }
 
-pub async fn probe(root: &Path) -> Result<MemberInfo> {
-    probe_as(root, Role::Worker).await
+async fn resume_enrolled(root: &Path, grant: &Grant, role: Role) -> Result<MemberInfo> {
+    let member = load_membership(root, role)?;
+    if !member.cluster.same_authority(&grant.cluster) {
+        return Err(Error::conflict(
+            "worker already belongs to a different cluster",
+        ));
+    }
+
+    if member.cluster.libp2p.is_some() {
+        super::peers::bind_locked(root, role).await?;
+    }
+
+    let result = verify(&member, role).await?;
+    if present(&root.enrollment_pending())? {
+        remove_synced(&root.enrollment_pending())?;
+    }
+    Ok(result)
 }
 
-pub(crate) async fn probe_as(root: &Path, role: Role) -> Result<MemberInfo> {
-    let membership = load_membership_as(root, role)?;
+fn pending_enrollment(root: &Path, grant: Grant, node: NodeId) -> Result<Pending> {
+    let path = root.enrollment_pending();
+    if present(&path)? {
+        let pending: Pending = private_read(&path)?;
+        if pending.node != node
+            || digest(&serde_json::to_vec(&pending.grant)?) != digest(&serde_json::to_vec(&grant)?)
+        {
+            return Err(Error::conflict(
+                "resume enrollment with its original worker state and credential",
+            ));
+        }
+        return Ok(pending);
+    }
+
+    let key = KeyPair::generate()?;
+    let pending = Pending {
+        grant,
+        node,
+        csr: pki::csr(&key)?,
+        key: key.serialize_pem(),
+    };
+    host::atomic_json(&path, &pending)?;
+    Ok(pending)
+}
+
+// A libp2p node binds its peer key with the new credentials before the
+// identity check, which travels over that binding.
+async fn publish(root: &Path, membership: &Membership, role: Role) -> Result<()> {
+    if membership.cluster.libp2p.is_some() {
+        host::atomic_json(&root.membership(), membership)?;
+        super::peers::bind_locked(root, role).await?;
+    }
+    Ok(())
+}
+
+pub async fn probe(root: &Path, role: Role) -> Result<MemberInfo> {
+    let membership = load_membership(root, role)?;
     let network = Network::client(root, &membership.cluster).await?;
     let result = async {
-        let info = verify_as(&membership, role).await?;
+        let info = verify(&membership, role).await?;
         if membership.cluster.libp2p.is_some() {
             super::peers::local_binding(root, &membership).await?;
         }
@@ -502,26 +564,22 @@ pub(crate) async fn probe_as(root: &Path, role: Role) -> Result<MemberInfo> {
     Network::finish(network, result).await
 }
 
-pub async fn renew(root: &Path) -> Result<MemberInfo> {
+pub async fn renew(root: &Path, role: Role) -> Result<MemberInfo> {
     let _lock = lock(root)?;
-    let membership = load_membership(root)?;
+    let membership = load_membership(root, role)?;
     let network = Network::client(root, &membership.cluster).await?;
-    let result = renew_locked(root).await;
+    let result = renew_locked(root, role).await;
     Network::finish(network, result).await
 }
 
-pub(crate) async fn renew_locked(root: &Path) -> Result<MemberInfo> {
-    renew_as_locked(root, Role::Worker).await
-}
-
-pub(crate) async fn renew_as_locked(root: &Path, role: Role) -> Result<MemberInfo> {
+pub(crate) async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> {
     if present(&root.recovery_pending())? {
-        return Err(Error::internal(
+        return Err(Error::conflict(
             "finish pending credential recovery before renewing",
         ));
     }
 
-    let mut membership = load_membership_as(root, role)?;
+    let mut membership = load_membership(root, role)?;
     let path = root.renewal_pending();
     let pending = if present(&path)? {
         private_read::<PendingRenewal>(&path)?
@@ -540,7 +598,7 @@ pub(crate) async fn renew_as_locked(root: &Path, role: Role) -> Result<MemberInf
     let certificate: Certificate = transport::request(
         &membership.cluster,
         Some(membership.credentials()),
-        Route::renew(role)?,
+        Route::Renew(node_role(role)?),
         &pending.request,
     )
     .await?;
@@ -548,22 +606,28 @@ pub(crate) async fn renew_as_locked(root: &Path, role: Role) -> Result<MemberInf
         || certificate.member.cluster != membership.cluster.id
         || certificate.member.role != role
     {
-        return Err(Error::internal(
+        return Err(Error::conflict(
             "renewal certificate does not match the enrolled worker",
         ));
     }
 
     membership.key = pending.key;
     membership.certificate = certificate;
-    if membership.cluster.libp2p.is_some() {
-        host::atomic_json(&root.membership(), &membership)?;
-        super::peers::bind_locked(root, role).await?;
-    }
-
-    let result = verify_as(&membership, role).await?;
+    publish(root, &membership, role).await?;
+    let result = verify(&membership, role).await?;
     host::atomic_json(&root.membership(), &membership)?;
     remove_synced(&path)?;
     Ok(result)
+}
+
+// Workers and proxies hold node credentials; controllers sign them.
+pub(crate) fn node_role(role: Role) -> Result<Role> {
+    if role == Role::Controller {
+        return Err(Error::invalid(
+            "controllers do not use worker credential flows",
+        ));
+    }
+    Ok(role)
 }
 
 #[cfg(test)]

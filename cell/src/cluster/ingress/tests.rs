@@ -12,7 +12,12 @@ use super::{
     *,
 };
 use crate::{
-    cluster::{ControlTransport, Identity, initialize, now, pki, private_read},
+    cluster::{
+        ControlTransport, Identity, initialize, now,
+        pki::{self, ScopedGrant},
+        private_read,
+    },
+    host::StateLayout,
     node::Ingress,
     testing::Result,
     versions,
@@ -133,7 +138,7 @@ fn test_changing_any_cached_route_identity_cannot_reuse_a_certificate_for_a_diff
 fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped_certificates_are_not_servers()
 -> Result {
     let (root, config) = fixture()?;
-    let identity: Identity = private_read(&root.path().join("cluster/identity.json"))?;
+    let identity: Identity = private_read(&root.path().cluster_identity())?;
     let key = KeyPair::generate()?;
     let ordinary = pki::sign(
         &identity,
@@ -143,7 +148,7 @@ fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped
         now()?,
     )?;
     let der = pki::certificates(&ordinary.certificate)?;
-    assert!(IngressGrant::from_certificate(der[0].as_ref()).is_err());
+    assert!(IngressGrant::read(der[0].as_ref()).is_err());
     let credential = config
         .ports
         .values()
@@ -154,7 +159,7 @@ fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped
     let usage = parsed.extended_key_usage()?.ok_or("missing usage")?;
     assert!(usage.value.client_auth && !usage.value.server_auth);
     assert!(!parsed.is_ca());
-    let (grant, expires) = IngressGrant::from_certificate(der[0].as_ref())?;
+    let (grant, expires) = IngressGrant::read(der[0].as_ref())?;
     assert_eq!(expires, config.expires);
     assert_eq!(grant.node, config.node);
     Ok(())

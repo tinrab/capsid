@@ -43,7 +43,7 @@ pub use credential_recovery::{
     PendingRequest, RecoveryCertificate, RecoveryRequest, recover, recovery_request,
 };
 pub(crate) use dispatch::{
-    ControlRequest, execute_control, placement_candidates, require_secret_worker, require_worker,
+    ConfigurePeer, placement_candidates, require_online_worker, require_worker,
     worker_inventory,
 };
 pub use membership::{join, probe, renew};
@@ -209,6 +209,21 @@ pub(crate) struct Identity {
     endpoint: Endpoint,
 }
 
+impl Identity {
+    pub(crate) fn load(root: &Path) -> Result<Self> {
+        let identity: Self = private_read(&root.cluster_identity())?;
+        identity.info.validate()?;
+        Ok(identity)
+    }
+
+    pub(crate) fn load_if_present(root: &Path) -> Result<Option<Self>> {
+        if !present(&root.cluster_identity())? {
+            return Ok(None);
+        }
+        Self::load(root).map(Some)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Enrollment {
@@ -297,22 +312,21 @@ fn initialize(
         return Err(Error::invalid("libp2p control requires a peer profile"));
     }
 
-    let directory = root.join("cluster");
+    let directory = root.cluster_directory();
     host::private_directory(&directory)?;
     let lock = File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(directory.join("bootstrap.lock"))?;
+        .open(root.cluster_bootstrap_lock())?;
     lock.try_lock().map_err(|_| {
         Error::busy("cluster bootstrap is already in progress; retry its original endpoint")
     })?;
-    let committed = directory.join("identity.json");
-    let pending = directory.join("bootstrap.json");
+    let committed = root.cluster_identity();
+    let pending = root.cluster_bootstrap();
     if present(&committed)? {
-        let identity: Identity = private_read(&committed)?;
-        identity.info.validate()?;
+        let identity = Identity::load(root)?;
         if identity.node != node
             || identity.endpoint != endpoint
             || identity.info.control_transport != control_transport
@@ -323,14 +337,14 @@ fn initialize(
         }
 
         // A joining controller has no registry until the leader sends it.
-        registry::Registry::initialize(&directory, &identity)?;
+        registry::Registry::initialize(root, &identity)?;
         return Ok(identity);
     }
 
     let identity = if present(&pending)? {
         private_read::<Identity>(&pending)?
     } else {
-        if registry::Registry::initialized(&directory)? {
+        if registry::Registry::initialized(root)? {
             return Err(Error::conflict(
                 "cluster registry exists without its retained signing identity",
             ));
@@ -339,7 +353,7 @@ fn initialize(
         let mut identity = pki::bootstrap(node, endpoint, now()?)?;
         identity.info.control_transport = control_transport;
         if p2p::configured(root)? {
-            identity.info.libp2p = Some(cell_p2p::Identity::load(&root.join("peer"))?.peer_id());
+            identity.info.libp2p = Some(cell_p2p::Identity::load(&root.peer_directory())?.peer_id());
         }
 
         host::atomic_json(&pending, &identity)?;
@@ -355,7 +369,7 @@ fn initialize(
         ));
     }
 
-    registry::Registry::initialize(&directory, &identity)?;
+    registry::Registry::initialize(root, &identity)?;
     host::atomic_json(&committed, &identity)?;
     fs::remove_file(pending)?;
     host::sync_directory(directory)?;
@@ -363,7 +377,7 @@ fn initialize(
 }
 
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 #[cfg(test)]
 mod tests;

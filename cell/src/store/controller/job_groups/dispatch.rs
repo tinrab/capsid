@@ -77,7 +77,7 @@ fn observe_member(
     }
 
     let replica = workload.job_replica().ok_or_else(|| {
-        StoreError::Conflict("group member lost its finite-job allocation".into())
+        StoreError::conflict("group member lost its finite-job allocation")
     })?;
     let instance = workloads::created(tx, replica.run_request)?;
     if !same_instance(instance.as_ref(), observation.instance.as_ref()) {
@@ -174,8 +174,8 @@ fn dispatch(
         last = last
             .checked_add(1)
             .filter(|value| *value <= i64::MAX as u64)
-            .ok_or_else(|| StoreError::Conflict("group dispatch order exhausted".into()))?;
-        let order = i64::try_from(last).map_err(|_| StoreError::Corrupt("group dispatch order"))?;
+            .ok_or_else(|| StoreError::conflict("group dispatch order exhausted"))?;
+        let order = i64::try_from(last).map_err(|_| StoreError::corrupt("group dispatch order"))?;
         tx.execute(ADMIT, params![run, order, member.workload])?;
         groups[group].last_dispatch = last;
         save(tx, &groups[group])?;
@@ -192,7 +192,7 @@ fn settle(tx: &Transaction<'_>, group: &mut Group) -> Result<(), StoreError> {
             tx,
             workload
                 .job
-                .ok_or_else(|| StoreError::Conflict("group member is not a finite job".into()))?,
+                .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?,
         )?;
         all_finished &= member.slot.is_none() && matches!(run.state, JobState::Finished { .. });
         all_removed &= workload.state == Lifecycle::Removed;

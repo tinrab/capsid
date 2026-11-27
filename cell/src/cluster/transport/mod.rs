@@ -18,15 +18,14 @@ use tokio::sync::Semaphore;
 pub(crate) use client::{any_controller, attachment_connect, request, request_bytes};
 pub(crate) use route::{Route, Traffic};
 pub use service::Service;
-#[cfg(test)]
-pub(crate) use service::identity;
 
 use cell_model::Category;
 use cell_model::cluster::Endpoint;
 
-use super::{Identity, Info, attachments::Broker, p2p, peers};
+use super::{Identity, Info, p2p, peers};
 use crate::{
-    api::ExecutionHandle,
+    attachment::Broker,
+    controller::ExecutionHandle,
     error::{Error, Result},
     net::Attachment,
 };

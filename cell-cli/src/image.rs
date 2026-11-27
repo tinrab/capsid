@@ -4,13 +4,15 @@ use cell::{
     client::Client,
     error::{Error, Result},
     preparation::{
-        Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, PreparationState,
+        Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, self,
     },
-    pruning::{PruneOperation, PruneRequest, PruneState},
-    pull::{PullOperation, PullRequest, PullState},
-    storage::CacheUsage,
+    pruning::{PruneOperation, PruneRequest, self},
+    pull::{PullOperation, PullRequest, self},
 };
-use cell_model::{Category, IMAGE_ALIAS, RequestId, Runtime, api::route};
+use cell_model::{
+    Category, IMAGE_ALIAS, RequestId, Runtime,
+    api::{CacheUsage, route},
+};
 use cell_registry::RegistryReference;
 use clap::{Args, Subcommand};
 
@@ -107,8 +109,8 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
             }
 
             match &operation.state {
-                PullState::Ready => Ok(Some(operation)),
-                PullState::Failed { reason, category } => Err(Error::new(
+                pull::State::Ready => Ok(Some(operation)),
+                pull::State::Failed { reason, category } => Err(Error::new(
                     Category::from_failure(*category),
                     category.diagnostic("image acquisition", reason),
                 )),
@@ -141,17 +143,17 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn pull_stage(state: &PullState) -> String {
+fn pull_stage(state: &pull::State) -> String {
     match state {
-        PullState::Queued {
+        pull::State::Queued {
             reason: Some(reason),
         } => format!("queued: {reason}"),
-        PullState::Queued { reason: None } => "queued".into(),
-        PullState::Resolving => "resolving".into(),
-        PullState::Transferring => "transferring".into(),
-        PullState::Preparing => "preparing".into(),
-        PullState::Ready => "ready".into(),
-        PullState::Failed { .. } => "failed".into(),
+        pull::State::Queued { reason: None } => "queued".into(),
+        pull::State::Resolving => "resolving".into(),
+        pull::State::Transferring => "transferring".into(),
+        pull::State::Preparing => "preparing".into(),
+        pull::State::Ready => "ready".into(),
+        pull::State::Failed { .. } => "failed".into(),
     }
 }
 
@@ -222,7 +224,7 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
             };
             let operation: PruneOperation = client.post(route::CACHE_PRUNES, &request).await?;
             let operation = wait_prune(client, operation, request.request_id).await?;
-            let PruneState::Complete {
+            let pruning::State::Complete {
                 images,
                 artifacts,
                 reclaimed_bytes,
@@ -253,9 +255,9 @@ async fn wait_prune(
         async || {
             let operation = observed.next().await?;
             match &operation.state {
-                PruneState::Complete { .. } => Ok(Some(operation)),
-                PruneState::Failed { reason } => Err(Error::internal(reason.clone())),
-                PruneState::Running { .. } => Ok(None),
+                pruning::State::Complete { .. } => Ok(Some(operation)),
+                pruning::State::Failed { reason } => Err(Error::internal(reason.clone())),
+                pruning::State::Running { .. } => Ok(None),
             }
         },
         || format!("cache prune {request} is still pending; retry with the same --request-id"),
@@ -263,13 +265,13 @@ async fn wait_prune(
     .await
 }
 
-fn preparation_name(state: &PreparationState) -> &'static str {
+fn preparation_name(state: &preparation::State) -> &'static str {
     match state {
-        PreparationState::Queued => "queued",
-        PreparationState::Preparing { .. } => "preparing",
-        PreparationState::Ready { .. } => "ready",
-        PreparationState::Failed { .. } => "failed",
-        PreparationState::Unknown { .. } => "unknown",
+        preparation::State::Queued => "queued",
+        preparation::State::Preparing { .. } => "preparing",
+        preparation::State::Ready { .. } => "ready",
+        preparation::State::Failed { .. } => "failed",
+        preparation::State::Unknown { .. } => "unknown",
     }
 }
 
@@ -283,7 +285,7 @@ async fn wait_preparation(client: &Client, preparation: Preparation) -> Result<P
         async || {
             let preparation = observed.next().await?;
             let progress = match &preparation.state {
-                PreparationState::Preparing { stage } => stage.as_str(),
+                preparation::State::Preparing { stage } => stage.as_str(),
                 state => preparation_name(state),
             };
             if progress != previous {
@@ -292,17 +294,17 @@ async fn wait_preparation(client: &Client, preparation: Preparation) -> Result<P
             }
 
             match &preparation.state {
-                PreparationState::Ready { .. } if preparation.availability == Availability::Evicted => {
+                preparation::State::Ready { .. } if preparation.availability == Availability::Evicted => {
                     Err(Error::conflict(
                         "this import completed but its cache was evicted; use a new request ID to prepare it again",
                     ))
                 }
-                PreparationState::Ready { .. } => Ok(Some(preparation)),
-                PreparationState::Failed { reason, category } => Err(Error::new(
+                preparation::State::Ready { .. } => Ok(Some(preparation)),
+                preparation::State::Failed { reason, category } => Err(Error::new(
                     Category::from_failure(*category),
                     category.diagnostic("image preparation", reason),
                 )),
-                PreparationState::Unknown { reason } => Err(Error::internal(reason.clone())),
+                preparation::State::Unknown { reason } => Err(Error::internal(reason.clone())),
                 _ => Ok(None),
             }
         },

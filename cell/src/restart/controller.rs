@@ -12,17 +12,19 @@ use crate::{
     controller::Context,
     error::{Error, Result},
     fault, management,
+    node::Capability,
     placement::Candidate,
     reason,
     store::{ControllerStore, StoreError},
     worker::Worker,
 };
 
-pub(crate) fn poll(context: &mut Context<'_>, management: &management::Controller) -> Result<()> {
+pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     let Context {
         root,
         store,
         worker,
+        management,
         boot: now,
         ..
     } = context;
@@ -60,7 +62,7 @@ fn admit(
 ) -> Result<Vec<Candidate>> {
     match instance.worker {
         Some(node) => {
-            require_worker(root, node)?;
+            require_worker(root, node, &[Capability::Execution])?;
             let candidates = placement_candidates(root, &BTreeMap::new())?;
             if !candidates.iter().any(|candidate| candidate.node == node) {
                 return Err(Error::busy("the instance's worker is not available"));

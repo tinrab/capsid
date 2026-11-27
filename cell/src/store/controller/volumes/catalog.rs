@@ -1,19 +1,19 @@
 use cell_model::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, VolumeMount, VolumeMountRequest};
 use rusqlite::Connection;
-use cell_model::volume::{Volume, VolumeSpec, VolumeState};
+use cell_model::volume::{Volume, Spec, State};
 
 use super::{
-    ControllerStore, Selector, StoreError, drain, failure, find_volume, insert_volume, put_volume,
+    ControllerStore, Target, StoreError, drain, failure, find_volume, insert_volume, put_volume,
     receipts::{self, RequestKind},
     records, resolve_mounts,
 };
-use crate::volume::{remote::CAPACITY};
+use crate::volume::{MAX_PROVISIONING_JOBS, remote::CAPACITY};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Receipt {
     Create {
-        spec: VolumeSpec,
+        spec: Spec,
         volume: VolumeId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worker: Option<NodeId>,
@@ -28,28 +28,22 @@ const PROVISIONING: &str = "SELECT COUNT(*) FROM volumes WHERE state = 'creating
 
 const RETAINED_ON_WORKER: &str = "SELECT COUNT(*) FROM volumes WHERE worker = ?1";
 
-fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt>, StoreError> {
-    receipts::get(connection, RequestKind::Volume, request)
-}
-
 fn created(
     connection: &Connection,
     request: RequestId,
-    spec: &VolumeSpec,
+    spec: &Spec,
     worker: Option<NodeId>,
 ) -> Result<Option<Volume>, StoreError> {
-    receipt(connection, request)?
-        .map(|receipt| match receipt {
-            Receipt::Create {
-                spec: old,
-                volume,
-                worker: original,
-            } if old == *spec && original == worker => find_volume(connection, &volume.to_string()),
-            _ => Err(StoreError::Conflict(
-                "volume request ID was already used with different input".into(),
-            )),
-        })
-        .transpose()
+    receipts::replay(connection, RequestKind::Volume, request, |old: Receipt| match old {
+        Receipt::Create {
+            spec: old,
+            volume,
+            worker: original,
+        } if old == *spec && original == worker => Some(volume),
+        _ => None,
+    })?
+    .map(|volume| find_volume(connection, volume))
+    .transpose()
 }
 
 pub struct VolumeReferences {
@@ -59,12 +53,11 @@ pub struct VolumeReferences {
 }
 
 impl ControllerStore {
-    pub fn find_volume(&self, target: impl Selector) -> Result<Volume, StoreError> {
-        let target = &*target.selector();
+    pub(crate) fn find_volume(&self, target: impl Into<Target<VolumeId>>) -> Result<Volume, StoreError> {
         find_volume(&self.connection, target)
     }
 
-    pub fn list_volumes(&self) -> Result<Vec<Volume>, StoreError> {
+    pub(crate) fn list_volumes(&self) -> Result<Vec<Volume>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM volumes WHERE name IS NOT NULL ORDER BY name",
@@ -75,16 +68,16 @@ impl ControllerStore {
     pub(crate) fn replay_create_volume(
         &self,
         request: RequestId,
-        spec: &VolumeSpec,
+        spec: &Spec,
         worker: Option<NodeId>,
     ) -> Result<Option<Volume>, StoreError> {
         created(&self.connection, request, spec, worker)
     }
 
-    pub fn create_volume(
+    pub(crate) fn create_volume(
         &mut self,
         request: RequestId,
-        spec: VolumeSpec,
+        spec: Spec,
     ) -> Result<Volume, StoreError> {
         self.create_volume_on(request, spec, None)
     }
@@ -92,7 +85,7 @@ impl ControllerStore {
     pub(crate) fn create_volume_on(
         &mut self,
         request: RequestId,
-        spec: VolumeSpec,
+        spec: Spec,
         worker: Option<NodeId>,
     ) -> Result<Volume, StoreError> {
         spec.validate()?;
@@ -106,15 +99,15 @@ impl ControllerStore {
             "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1)",
             [&spec.name],
         )? {
-            return Err(StoreError::Conflict("volume name is already in use".into()));
+            return Err(StoreError::conflict("volume name is already in use"));
         }
 
         records::ensure_capacity(
             &tx,
             PROVISIONING,
             [worker],
-            crate::volume::MAX_PROVISIONING_JOBS as u64,
-            StoreError::Busy("volume provisioning capacity is busy"),
+            MAX_PROVISIONING_JOBS as u64,
+            StoreError::busy("volume provisioning capacity is busy"),
         )?;
         if let Some(node) = worker {
             drain::admit(&tx, node)?;
@@ -124,7 +117,7 @@ impl ControllerStore {
                 RETAINED_ON_WORKER,
                 [node],
                 CAPACITY as u64,
-                StoreError::Busy(
+                StoreError::busy(
                     "worker volume catalogue is full, including retained removal records",
                 ),
             )?;
@@ -136,7 +129,7 @@ impl ControllerStore {
             attempt: AttemptId::new(),
             request_id: request,
             spec,
-            state: VolumeState::Creating,
+            state: State::Creating,
         };
         insert_volume(&tx, &volume)?;
         receipts::insert(
@@ -160,7 +153,7 @@ impl ControllerStore {
         resolve_mounts(&self.connection, mounts)
     }
 
-    pub fn volume_references(&self, volume: VolumeId) -> Result<VolumeReferences, StoreError> {
+    pub(crate) fn volume_references(&self, volume: VolumeId) -> Result<VolumeReferences, StoreError> {
         let instances = self
             .list_instances()?
             .into_iter()
@@ -187,23 +180,18 @@ impl ControllerStore {
         target: &str,
         request: RequestId,
     ) -> Result<Option<Volume>, StoreError> {
-        if let Some(receipt) = receipt(&self.connection, request)? {
-            return match receipt {
-                Receipt::Remove {
-                    volume,
-                    target: original,
-                } if target == original || target == volume.to_string() => {
-                    self.find_volume(volume).map(Some)
-                }
-                _ => Err(StoreError::Conflict(
-                    "volume request ID was already used for another action or volume".into(),
-                )),
-            };
-        }
-        Ok(None)
+        receipts::replay(&self.connection, RequestKind::Volume, request, |old: Receipt| match old {
+            Receipt::Remove {
+                volume,
+                target: original,
+            } if target == original || target == volume.to_string() => Some(volume),
+            _ => None,
+        })?
+        .map(|volume| self.find_volume(volume))
+        .transpose()
     }
 
-    pub fn remove_volume(
+    pub(crate) fn remove_volume(
         &mut self,
         target: &str,
         request: RequestId,
@@ -214,23 +202,23 @@ impl ControllerStore {
 
         let mut volume = self.find_volume(target)?;
         if !self.list_volume_workspaces(volume.id)?.is_empty() {
-            return Err(StoreError::Busy("volume retains shared workspaces"));
+            return Err(StoreError::busy("volume retains shared workspaces"));
         }
 
         if !self.list_volume_workloads(volume.id)?.is_empty() {
-            return Err(StoreError::Conflict(
+            return Err(StoreError::conflict(
                 "volume is referenced by a declarative workload; remove that declaration first"
-                    .into(),
+                    ,
             ));
         }
 
         let references = self.volume_references(volume.id)?;
         if !references.instances.is_empty() || !references.runs.is_empty() {
-            return Err(StoreError::Conflict("volume is referenced by a retained instance or pending run; remove those references first".into()));
+            return Err(StoreError::conflict("volume is referenced by a retained instance or pending run; remove those references first"));
         }
 
-        if volume.state != VolumeState::Removed {
-            volume.state = VolumeState::Deleting;
+        if volume.state != State::Removed {
+            volume.state = State::Deleting;
         }
 
         let tx = self.connection.write()?;
@@ -251,15 +239,15 @@ impl ControllerStore {
     pub(crate) fn observe_volume(
         &mut self,
         id: VolumeId,
-        state: VolumeState,
+        state: State,
     ) -> Result<bool, StoreError> {
         let mut volume = self.find_volume(id)?;
         if !matches!(
             (&volume.state, &state),
             (
-                VolumeState::Creating,
-                VolumeState::Ready | VolumeState::Failed { .. }
-            ) | (VolumeState::Deleting, VolumeState::Removed)
+                State::Creating,
+                State::Ready | State::Failed { .. }
+            ) | (State::Deleting, State::Removed)
         ) {
             return Ok(false);
         }

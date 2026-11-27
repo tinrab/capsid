@@ -141,3 +141,18 @@ pub struct Revocation {
 pub struct ClaimRelease {
     pub expected_attempt: AttemptId,
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CacheUsage {
+    pub limit_bytes: u64,
+
+    pub used_bytes: u64,
+
+    pub reserved_bytes: u64,
+
+    pub leases: usize,
+
+    pub objects: usize,
+
+    pub reserved_objects: usize,
+}

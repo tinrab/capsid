@@ -1,0 +1,319 @@
+use std::{
+    env,
+    fs::{self, File},
+    future,
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread,
+};
+
+use cell_model::RuntimeMode;
+use cell_registry::RegistryOptions;
+use tokio::{signal::unix::SignalKind, sync::Semaphore};
+
+use crate::{
+    api,
+    cluster::{
+        self, Service,
+        controllers::{ControllerConnections, RaftPeers},
+    },
+    controller::{Actor, Channel, Core},
+    error::{Error, Result},
+    guest,
+    host::{self, StateLayout},
+    management::{self, Disposal},
+    netns::NetworkOptions,
+    pool,
+    preparation::{self, BuilderConcurrency},
+    private_network::GatewayKind,
+    pruning, pull, recovery,
+    runtime::Drivers,
+    secrets::HostKey,
+    storage::ArtifactCache,
+    store::{self, Authority, ControllerStore},
+    template, volume,
+    worker::{PrivateGateway, Worker, WorkerConfig},
+    workload, workspace,
+};
+
+// What every host process, controller daemon or enrolled worker, starts from.
+pub struct Host {
+    pub root: PathBuf,
+
+    pub mode: RuntimeMode,
+
+    pub drivers: Drivers,
+
+    pub network: NetworkOptions,
+}
+
+pub struct Config {
+    pub host: Host,
+
+    pub socket: PathBuf,
+
+    pub secret_key_file: Option<PathBuf>,
+
+    pub guest_assets: Option<PathBuf>,
+
+    pub cache_limit_bytes: Option<u64>,
+
+    pub builder_concurrency: BuilderConcurrency,
+
+    pub registry: RegistryOptions,
+}
+
+pub async fn serve(config: Config) -> Result<()> {
+    let Config {
+        host:
+            Host {
+                root,
+                mode,
+                drivers,
+                network,
+            },
+        socket,
+        secret_key_file,
+        guest_assets,
+        cache_limit_bytes,
+        builder_concurrency,
+        registry,
+    } = config;
+    let lock = lock_state(&root)?;
+    let root = fs::canonicalize(root)?;
+    let secret_key = load_secret_key(secret_key_file.as_deref(), &root)?;
+    let secret_key_configured = secret_key.is_some();
+    check_state(&root)?;
+    // Preserve the existing formatter upgrade fence before either DB migrates.
+    let authority = Authority::start(
+        &root.controller_db(),
+        RaftPeers(Arc::new(ControllerConnections::new(&root))),
+    )?;
+    let store = ControllerStore::open(&root.controller_db())?;
+    let leadership = authority.leadership();
+    let key_checked = match &secret_key {
+        Some(key) => store.check_secret_key(key)?,
+        None => true,
+    };
+    let workspace_gateway = workspace::gateway::Service::start(
+        root.clone(),
+        mode,
+        workspace::gateway::Endpoint::Local(socket.clone()),
+    );
+    let guest_gateway = guest::gateway::Service::start(
+        root.clone(),
+        mode,
+        guest::gateway::Endpoint::Local(socket.clone()),
+    );
+    let mut worker = Worker::open(WorkerConfig {
+        network,
+        workspace_gateway: Some(workspace_gateway.handle()),
+        guest_gateway: Some(guest_gateway.handle()),
+        private_gateway: Some(PrivateGateway {
+            kind: GatewayKind::ControllerApi,
+            socket: absolute(&socket)?,
+        }),
+        private_networks: store.list_private_networks()?,
+        secret_key: secret_key.clone(),
+        ..WorkerConfig::new(root.clone(), mode, drivers.clone())
+    })?;
+    worker.bind_controller(&store)?;
+    worker.admission_mut().publication_memory_mib = store.publication_memory_mib()?;
+    let cluster = Arc::new(Service::new(root.clone()));
+    recovery::check_worker_history(&root)?;
+    let cache = ArtifactCache::configure(&root, cache_limit_bytes)?;
+    let mut controllers = Controllers::open(
+        &root,
+        mode,
+        drivers,
+        guest_assets.as_deref(),
+        builder_concurrency,
+        registry,
+    )?;
+    controllers.pruner.recover(&store, &mut controllers.images)?;
+    let listener = api::bind(&socket).await?;
+    cluster.resume(worker.inspect_node()?.id).await?;
+    let (controller, receiver) = Channel::create();
+    let commits = store.ledger_commits();
+    cluster.attach_execution(controller.execution(Arc::clone(&commits)));
+    let workspaces = workspace::Controller::new(
+        tokio::runtime::Handle::current(),
+        Arc::clone(&cluster.attachments),
+    );
+    let actor = controllers.into_actor(
+        root.clone(),
+        store,
+        worker,
+        secret_key,
+        workspaces,
+        key_checked,
+    );
+    let actor = thread::spawn(move || actor.run(receiver));
+    let uploads = Arc::new(Semaphore::new(api::UPLOAD_CONCURRENCY as usize));
+    let result = api::serve(
+        listener,
+        api::Config {
+            root,
+            mode,
+            cluster: Arc::clone(&cluster),
+            controller,
+            cache,
+            commits,
+            uploads: Arc::clone(&uploads),
+            secret_key_configured,
+            leadership,
+        },
+        shutdown_signal(),
+    )
+    .await;
+    cluster.shutdown().await;
+    workspace_gateway.shutdown().await;
+    guest_gateway.shutdown().await;
+    drain(&uploads, &socket, actor).await?;
+    drop(authority);
+    drop(lock);
+    result
+}
+
+struct Controllers {
+    images: preparation::Controller,
+    management: management::Controller,
+    publishers: workload::Publishers,
+    volumes: volume::Controller,
+    pulls: pull::Controller,
+    pruner: pruning::Controller,
+}
+
+impl Controllers {
+    fn open(
+        root: &Path,
+        mode: RuntimeMode,
+        drivers: Drivers,
+        guest_assets: Option<&Path>,
+        builder_concurrency: BuilderConcurrency,
+        registry: RegistryOptions,
+    ) -> Result<Self> {
+        let images = preparation::Controller::open(
+            root.to_owned(),
+            guest_assets,
+            mode,
+            drivers.clone(),
+            builder_concurrency,
+        )?;
+        let management = management::Controller::open(
+            root,
+            mode,
+            drivers.clone(),
+            images.management_runtime(),
+            Disposal::Release,
+        )?;
+        let publishers = workload::Publishers::open(root, drivers.executable.clone())?;
+        let volumes = volume::Controller::open(root, drivers, mode)?;
+        let pulls = pull::Controller::open(root, registry)?;
+        let pruner = pruning::Controller::open(root)?;
+        Ok(Self {
+            images,
+            management,
+            publishers,
+            volumes,
+            pulls,
+            pruner,
+        })
+    }
+
+    fn into_actor(
+        self,
+        root: PathBuf,
+        store: ControllerStore,
+        worker: Worker,
+        secret_key: Option<Arc<HostKey>>,
+        workspaces: workspace::Controller,
+        key_checked: bool,
+    ) -> Actor {
+        Actor {
+            core: Core {
+                root,
+                store,
+                worker,
+                images: self.images,
+                pulls: self.pulls,
+                pruner: self.pruner,
+                management: self.management,
+                pool_claims: pool::Pending::default(),
+                secret_key,
+            },
+            publishers: self.publishers,
+            volumes: self.volumes,
+            workspaces,
+            autoscale: workload::autoscale::Controller::new(),
+            templates: template::Controller::new(),
+            key_checked,
+            leading: false,
+        }
+    }
+}
+
+fn check_state(root: &Path) -> Result<()> {
+    recovery::check(root)?;
+    cluster::check_standalone(root)?;
+    Ok(store::check_controller_binding(root)?)
+}
+
+fn absolute(socket: &Path) -> Result<PathBuf> {
+    if socket.is_absolute() {
+        return Ok(socket.to_owned());
+    }
+    Ok(env::current_dir()?.join(socket))
+}
+
+async fn drain(
+    uploads: &Arc<Semaphore>,
+    socket: &Path,
+    actor: thread::JoinHandle<()>,
+) -> Result<()> {
+    // A cancelled handler can leave a blocking cache reservation or fallocate
+    // task running. Keep the daemon lock until those tasks relinquish their
+    // permits, so a replacement daemon cannot forget their future disk budget.
+    let _uploads_drained = Arc::clone(uploads)
+        .acquire_many_owned(api::UPLOAD_CONCURRENCY)
+        .await
+        .map_err(|_| Error::internal("upload admission stopped before shutdown drain"))?;
+    let _ = fs::remove_file(socket);
+    actor
+        .join()
+        .map_err(|_| Error::internal("control worker panicked"))
+}
+
+fn lock_state(root: &Path) -> Result<File> {
+    host::private_directory(root)?;
+    host::try_lock_file(&root.join("daemon.lock"))?
+        .ok_or_else(|| Error::busy("another daemon owns this state directory"))
+}
+
+fn load_secret_key(path: Option<&Path>, root: &Path) -> Result<Option<Arc<HostKey>>> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    if fs::canonicalize(path)?.starts_with(root) {
+        return Err(Error::invalid(
+            "managed secret key must be outside the node state directory",
+        ));
+    }
+    Ok(Some(Arc::new(HostKey::load(path)?)))
+}
+
+async fn shutdown_signal() {
+    let mut terminate = tokio::signal::unix::signal(SignalKind::terminate()).ok();
+    let terminated = async {
+        match &mut terminate {
+            Some(signal) => {
+                signal.recv().await;
+            }
+            None => future::pending::<()>().await,
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = terminated => {}
+    }
+}

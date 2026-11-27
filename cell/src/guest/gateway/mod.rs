@@ -312,7 +312,5 @@ async fn authority(context: &Context, operation: GuestOperation) -> Result<Guest
             }
         }
     };
-    tokio::time::timeout(timeout, decided)
-        .await
-        .map_err(|_| Error::timed_out("guest authority timed out"))?
+    host::with_deadline(timeout, "guest authority", decided).await?
 }

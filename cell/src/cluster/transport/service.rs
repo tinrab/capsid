@@ -1,10 +1,13 @@
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, OnceLock},
     time::Duration,
 };
 
-use cell_model::NodeId;
+use cell_model::{
+    NodeId,
+    cluster::{Endpoint, Role},
+};
 use cell_p2p::PeerId;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
@@ -13,22 +16,22 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
-use cell_model::cluster::{Endpoint, Role};
 
 use super::{Operations, listener::Listener};
 use crate::{
-    api::ExecutionHandle,
-    attachment::{Operation, Target},
+    attachment::{Broker, Operation, Target},
     cluster::{
-        ControlTransport, Grant, Identity, Info, Node, RecoveryCertificate,
-        RecoveryRequest, attachments::{Broker, direct::Delegation},
+        ConfigurePeer, ControlTransport, Grant, Identity, Info, Node, RecoveryCertificate,
+        RecoveryRequest,
+        attachments::direct::Delegation,
         initialize, now, p2p, peers, present, private_read,
         proxy::{self, FenceReceipt, FenceRequest, Ownership, relay},
         registry::Registry,
     },
     error::{Error, Result},
-    host,
-    net::ErrorLog,
+    host::{self, StateLayout},
+    controller::ExecutionHandle,
+    net::{self, ErrorLog},
     node::NodeAddress,
 };
 
@@ -41,6 +44,8 @@ const PEER_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 static PEER_ERRORS: ErrorLog = ErrorLog::new("peer attachment");
 
 pub struct Service {
+    root: PathBuf,
+    identity: OnceLock<Arc<Identity>>,
     pub(crate) attachments: Arc<Broker>,
     listener: Mutex<Option<Listener>>,
     operations: Operations,
@@ -49,9 +54,11 @@ pub struct Service {
     peer_stop: CancellationToken,
 }
 
-impl Default for Service {
-    fn default() -> Self {
+impl Service {
+    pub fn new(root: PathBuf) -> Self {
         Self {
+            root,
+            identity: OnceLock::new(),
             attachments: Arc::default(),
             listener: Mutex::new(None),
             operations: Operations::default(),
@@ -60,41 +67,40 @@ impl Default for Service {
             peer_stop: CancellationToken::new(),
         }
     }
-}
 
-pub(crate) fn identity(root: &Path) -> Result<Identity> {
-    let value: Identity = private_read(&root.join("cluster/identity.json"))?;
-    value.info.validate()?;
-    Registry::open(&root.join("cluster"), &value)?;
-    Ok(value)
-}
+    // The committed identity never changes, so it is read once and kept.
+    fn identity(&self) -> Result<Arc<Identity>> {
+        if let Some(identity) = self.identity.get() {
+            return Ok(Arc::clone(identity));
+        }
 
-impl Service {
+        let identity = Arc::new(Identity::load(&self.root)?);
+        Ok(Arc::clone(self.identity.get_or_init(|| identity)))
+    }
+
     async fn registry<T: Send + 'static>(
         &self,
-        root: PathBuf,
-        operation: impl FnOnce(&mut Registry<'_>) -> Result<T> + Send + 'static,
+        operation: impl FnOnce(&mut Registry) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        let identity = self.identity()?;
+        let root = self.root.clone();
         self.operations
-            .run(move || {
-                let identity = identity(&root)?;
-                operation(&mut Registry::open(&root.join("cluster"), &identity)?)
-            })
+            .run(move || operation(&mut Registry::open(&root, identity)?))
             .await
     }
 
     pub(crate) async fn peer_data(
         &self,
-        root: PathBuf,
         proxy: NodeId,
         peer: PeerId,
         upgrade: OnUpgrade,
         permit: OwnedSemaphorePermit,
     ) -> Result<()> {
-        let lookup = move |root: PathBuf| {
+        let (root, identity) = (self.root.clone(), self.identity()?);
+        let lookup = move || {
+            let (root, identity) = (root.clone(), Arc::clone(&identity));
             move || {
-                let identity = identity(&root)?;
-                let registry = Registry::open(&root.join("cluster"), &identity)?;
+                let registry = Registry::open(&root, identity)?;
                 let binding = registry.binding_for_peer(peer, now()?)?;
                 if binding.role != Role::Proxy || binding.node != proxy {
                     return Err(Error::denied(
@@ -106,9 +112,9 @@ impl Service {
                 Ok((binding, actor))
             }
         };
-        let bound = self.operations.run(lookup(root.clone())).await?;
+        let bound = self.operations.run(lookup()).await?;
         let mut remote = p2p::connect_destination(
-            Some(&p2p::local_directory(&root)),
+            Some(&self.root.peer_directory()),
             NodeAddress::Libp2p { peer },
             peers::DATA_PROTOCOL,
         )
@@ -133,13 +139,13 @@ impl Service {
                     .await?
                     .map_err(super::HttpError::from)?;
                 let mut local = TokioIo::new(upgraded);
-                tokio::io::copy_bidirectional(&mut local, &mut remote).await?;
+                net::copy(&mut local, &mut remote).await?;
                 Ok(())
             };
             let checking = async {
                 loop {
                     tokio::time::sleep(PEER_CHECK_INTERVAL).await;
-                    let current = operations.run(lookup(root.clone())).await?;
+                    let current = operations.run(lookup()).await?;
                     if current.0.generation != bound.0.generation || current.1 != bound.1 {
                         return Err(Error::denied("proxy peer binding or process changed"));
                     }
@@ -154,42 +160,36 @@ impl Service {
         Ok(())
     }
 
-    pub async fn configure_peer(&self, root: PathBuf, config: cell_p2p::Config) -> Result<()> {
+    pub async fn configure_peer(&self, config: cell_p2p::Config) -> Result<()> {
         let owner = self.execution.get().cloned();
+        let root = self.root.clone();
         self.operations
             .run(move || match owner {
-                Some(owner) => Ok(owner.configure_peer(config)?),
+                Some(owner) => owner.call_blocking(ConfigurePeer(Box::new(config))),
                 None => p2p::install_peer_profile(&root, &config),
             })
             .await
     }
 
-    pub async fn peer_bindings(&self, root: PathBuf) -> Result<Vec<peers::Binding>> {
-        self.registry(root, |registry| registry.peer_bindings())
-            .await
+    pub async fn peer_bindings(&self) -> Result<Vec<peers::Binding>> {
+        self.registry(|registry| registry.peer_bindings()).await
     }
 
     pub async fn replace_peer(
         &self,
-        root: PathBuf,
         expected: PeerId,
         request: peers::BindRequest,
     ) -> Result<peers::Binding> {
-        self.registry(root, move |registry| {
-            registry.replace_peer(expected, &request, now()?)
-        })
-        .await
+        self.registry(move |registry| registry.replace_peer(expected, &request, now()?))
+            .await
     }
 
     pub async fn recover_credentials(
         &self,
-        root: PathBuf,
         request: RecoveryRequest,
     ) -> Result<RecoveryCertificate> {
-        self.registry(root, move |registry| {
-            registry.recover_credentials(&request, now()?)
-        })
-        .await
+        self.registry(move |registry| registry.recover_credentials(&request, now()?))
+            .await
     }
 
     pub(crate) fn attach_execution(&self, owner: ExecutionHandle) {
@@ -209,22 +209,22 @@ impl Service {
 
     pub async fn initialize(
         &self,
-        root: &Path,
         node: NodeId,
         endpoint: Endpoint,
         control_transport: ControlTransport,
     ) -> Result<Info> {
         let mut guard = self.listener.lock().await;
-        let directory = root.to_owned();
+        let root = self.root.clone();
         let identity = self
             .operations
-            .run(move || initialize(&directory, node, endpoint, control_transport))
+            .run(move || initialize(&root, node, endpoint, control_transport))
             .await?;
+        let identity = Arc::clone(self.identity.get_or_init(|| Arc::new(identity)));
         let info = identity.info.clone();
         if guard.is_none() {
             *guard = Some(
                 Listener::start(
-                    root.to_owned(),
+                    self.root.clone(),
                     identity,
                     self.operations.clone(),
                     Arc::clone(&self.execution),
@@ -236,23 +236,17 @@ impl Service {
         Ok(info)
     }
 
-    pub async fn resume(&self, root: &Path, node: NodeId) -> Result<()> {
-        let directory = root.join("cluster");
-        for name in ["identity.json", "bootstrap.json"] {
-            if present(&directory.join(name))? {
-                let identity: Identity = private_read(&directory.join(name))?;
-                self.initialize(
-                    root,
-                    node,
-                    identity.endpoint,
-                    identity.info.control_transport,
-                )
-                .await?;
+    pub async fn resume(&self, node: NodeId) -> Result<()> {
+        for path in [self.root.cluster_identity(), self.root.cluster_bootstrap()] {
+            if present(&path)? {
+                let identity: Identity = private_read(&path)?;
+                self.initialize(node, identity.endpoint, identity.info.control_transport)
+                    .await?;
                 return Ok(());
             }
         }
 
-        if Registry::initialized(&directory)? {
+        if Registry::initialized(&self.root)? {
             return Err(Error::conflict(
                 "cluster signing identity is missing; restore it before restarting this controller",
             ));
@@ -260,74 +254,58 @@ impl Service {
         Ok(())
     }
 
-    pub async fn info(&self, root: PathBuf) -> Result<Info> {
-        self.operations
-            .run(move || identity(&root).map(|value| value.info))
+    pub async fn info(&self) -> Result<Info> {
+        self.registry(|registry| Ok(registry.identity.info.clone()))
             .await
     }
 
-    pub async fn token(&self, root: PathBuf, role: Role, ttl: u32) -> Result<Grant> {
-        self.registry(root, move |registry| registry.token(role, ttl, now()?))
+    pub async fn token(&self, role: Role, ttl: u32) -> Result<Grant> {
+        self.registry(move |registry| registry.token(role, ttl, now()?))
             .await
     }
 
-    pub async fn revoke(&self, root: PathBuf, node: NodeId) -> Result<()> {
-        self.registry(root, move |registry| registry.revoke(node))
-            .await
+    pub async fn revoke(&self, node: NodeId) -> Result<()> {
+        self.registry(move |registry| registry.revoke(node)).await
     }
 
-    pub(crate) async fn attachment_plan(
-        &self,
-        root: PathBuf,
-        worker: NodeId,
-    ) -> Result<Option<relay::Plan>> {
-        self.registry(root, move |registry| relay::select(registry, worker))
+    pub(crate) async fn attachment_plan(&self, worker: NodeId) -> Result<Option<relay::Plan>> {
+        self.registry(move |registry| relay::select(registry, worker))
             .await
     }
 
     pub(crate) async fn delegate_attachment(
         &self,
-        root: PathBuf,
         plan: relay::Plan,
         target: Target,
         operation: Operation,
         scope: Box<dyn Send>,
     ) -> Result<Delegation> {
         let broker = Arc::clone(&self.attachments);
+        let identity = self.identity()?;
         self.operations
-            .run(move || broker.delegate(&identity(&root)?, plan, target, operation, scope))
+            .run(move || broker.delegate(&identity, plan, target, operation, scope))
             .await
     }
 
-    pub async fn relays(&self, root: PathBuf) -> Result<Vec<relay::Inspection>> {
-        self.registry(root, |registry| relay::inspect(registry))
+    pub async fn relays(&self) -> Result<Vec<relay::Inspection>> {
+        self.registry(|registry| relay::inspect(registry)).await
+    }
+
+    pub async fn proxy_ownership(&self, node: NodeId) -> Result<Ownership> {
+        self.registry(move |registry| proxy::routes::fencing::inspect(registry, node))
             .await
     }
 
-    pub async fn proxy_ownership(&self, root: PathBuf, node: NodeId) -> Result<Ownership> {
-        self.registry(root, move |registry| {
-            proxy::routes::fencing::inspect(registry, node)
-        })
-        .await
+    pub async fn fence_proxy(&self, node: NodeId, request: FenceRequest) -> Result<FenceReceipt> {
+        self.registry(move |registry| proxy::routes::fencing::fence(registry, node, request))
+            .await
     }
 
-    pub async fn fence_proxy(
-        &self,
-        root: PathBuf,
-        node: NodeId,
-        request: FenceRequest,
-    ) -> Result<FenceReceipt> {
-        self.registry(root, move |registry| {
-            proxy::routes::fencing::fence(registry, node, request)
-        })
-        .await
-    }
-
-    pub async fn nodes(&self, root: PathBuf) -> Result<Vec<Node>> {
+    pub async fn nodes(&self) -> Result<Vec<Node>> {
         if self.listener.lock().await.is_none() {
             return Err(Error::busy("cluster listener is not active"));
         }
-        self.registry(root, |registry| registry.listing(host::boot_time()?.ms))
+        self.registry(|registry| registry.listing(host::boot_time()?.ms))
             .await
     }
 }
@@ -342,16 +320,15 @@ mod tests {
     -> testing::Result {
         let root = tempfile::tempdir()?;
         let endpoint = Endpoint::try_from(free_address()?)?;
-        let service = Arc::new(Service::default());
+        let service = Arc::new(Service::new(root.path().to_owned()));
         service
-            .initialize(root.path(), NodeId::new(), endpoint, ControlTransport::Tcp)
+            .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
             .await?;
         let path = root.path().join("controller.db.registry");
         let connection = rusqlite::Connection::open(&path)?;
         connection.execute_batch("BEGIN IMMEDIATE")?;
-        let directory = root.path().to_owned();
         let issuing = Arc::clone(&service);
-        let issuer = tokio::spawn(async move { issuing.token(directory, Role::Worker, 900).await });
+        let issuer = tokio::spawn(async move { issuing.token(Role::Worker, 900).await });
         // SQLite shares file descriptors within a process, so the writer cannot
         // be observed directly; it is blocked behind the held write lock.
         tokio::time::sleep(Duration::from_millis(500)).await;

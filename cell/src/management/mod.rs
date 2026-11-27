@@ -1,11 +1,10 @@
-pub(crate) mod preparation;
 pub(crate) mod remote;
+pub(crate) mod staging;
 pub(crate) mod transfer;
 
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io,
     ops::ControlFlow,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -19,17 +18,26 @@ use serde::{Deserialize, Serialize};
 use cell_model::RuntimeMode;
 
 use crate::{
+    controller::Context,
     disk::{Disk, DiskLease},
     error::{Error, Result},
-    fault, host,
-    host::{StateLayout, systemd},
-    management::remote::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
+    fault,
+    host::{self, IgnoreNotFound, StateLayout, systemd},
     image::ManagementRuntime,
-    runtime::{Channel, Purpose},
+    management::remote::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
+    recovery,
+    runtime::{Channel, Drivers, Purpose},
     supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
     versions,
-    worker::{DriverPaths, Worker, admission::Reservations},
+    worker::{
+        Worker,
+        admission::{Reservations, reserved_memory_mib},
+    },
 };
+
+pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
+    context.management.poll(context.worker)
+}
 
 fn staging_bytes(runtime: Option<&ManagementRuntime>) -> u64 {
     cell_files::MAX_BYTES
@@ -116,7 +124,7 @@ pub(crate) enum State {
 pub(crate) struct Controller {
     root: PathBuf,
     mode: RuntimeMode,
-    paths: DriverPaths,
+    drivers: Drivers,
     assets: Option<ManagementRuntime>,
     jobs: HashMap<AttemptId, Job>,
     launches: HashMap<AttemptId, Instant>,
@@ -126,7 +134,7 @@ impl Controller {
     pub fn open(
         root: &Path,
         mode: RuntimeMode,
-        paths: DriverPaths,
+        drivers: Drivers,
         assets: Option<ManagementRuntime>,
         disposal: Disposal,
     ) -> Result<Self> {
@@ -159,9 +167,9 @@ impl Controller {
             let path = entry.path().join("job.json");
             // Metadata is published before any supervisor launch. A crash before
             // publication owns only this empty staging directory.
-            let mut job: Job = match host::read_json(&path) {
-                Ok(job) => job,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut job: Job = match host::read_json_optional(&path)? {
+                Some(job) => job,
+                None => {
                     for temporary in fs::read_dir(entry.path())? {
                         let temporary = temporary?;
                         let metadata = fs::symlink_metadata(temporary.path())?;
@@ -184,7 +192,6 @@ impl Controller {
                     fs::remove_dir(entry.path())?;
                     continue;
                 }
-                Err(error) => return Err(error.into()),
             };
             if !job.belongs_to(attempt) || jobs.len() >= MAX_JOBS {
                 return Err(Error::internal(
@@ -202,7 +209,7 @@ impl Controller {
         Ok(Self {
             root: root.to_owned(),
             mode,
-            paths,
+            drivers,
             assets,
             jobs,
             launches: HashMap::new(),
@@ -239,7 +246,7 @@ impl Controller {
                         memory_mib: if job.terminated() {
                             0
                         } else {
-                            crate::worker::admission::reserved_memory_mib(&job.config.spec)?
+                            reserved_memory_mib(&job.config.spec)?
                         },
                         disk_bytes: staging_bytes(runtime),
                     })
@@ -332,7 +339,7 @@ impl Controller {
                 .join(instance.id.to_string())
                 .join("private.ext4")
                 .try_exists()?,
-            Runtime::Docker => self.paths.engine()?.exists(instance.id)?,
+            Runtime::Docker => self.drivers.engine()?.exists(instance.id)?,
         };
         if !retained {
             return Err(Error::not_found(
@@ -380,7 +387,7 @@ impl Controller {
                 attempt,
                 spec,
                 mode: self.mode,
-                runtime: self.paths.runtime(instance.spec.runtime)?,
+                runtime: self.drivers.runtime(instance.spec.runtime)?,
             },
             phase: Phase::Open,
             disposal: Disposal::Retain,
@@ -434,15 +441,14 @@ impl Controller {
     }
 
     fn snapshot(&self, id: AttemptId) -> Result<Option<Snapshot>> {
-        match host::read_json::<Snapshot>(&self.root.attempt(id).status()) {
-            Ok(snapshot)
+        match host::read_json_optional::<Snapshot>(&self.root.attempt(id).status())? {
+            Some(snapshot)
                 if snapshot.attempt == id && snapshot.schema_version == versions::STATE_RECORD =>
             {
                 Ok(Some(snapshot))
             }
-            Ok(_) => Err(Error::internal("invalid file-management snapshot")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
+            Some(_) => Err(Error::internal("invalid file-management snapshot")),
+            None => Ok(None),
         }
     }
 
@@ -690,24 +696,21 @@ fn service_stopped(mode: RuntimeMode, attempt: AttemptId) -> Result<bool> {
 
 pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
     let mut blocked = Vec::new();
-    for directory in crate::recovery::entries(&root.join("management"))? {
+    for directory in recovery::entries(&root.join("management"))? {
         let attempt = directory
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| Error::internal("invalid management directory"))?
             .parse::<AttemptId>()?;
         let path = directory.join("job.json");
-        match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if !crate::recovery::entries(&directory)?.is_empty() {
-                    blocked.push(attempt);
-                }
-
-                continue;
+        if fs::symlink_metadata(&path).ignore_not_found()?.is_none() {
+            if !recovery::entries(&directory)?.is_empty() {
+                blocked.push(attempt);
             }
-            Err(error) => return Err(error.into()),
-            Ok(_) => crate::recovery::regular(&path)?,
+
+            continue;
         }
+        recovery::regular(&path)?;
 
         let job: Job = host::read_json(&path)?;
         if !job.belongs_to(attempt) {

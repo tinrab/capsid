@@ -1,6 +1,6 @@
 use std::{
     error::Error as StdError,
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{self, File},
     io,
     os::{
         fd::AsFd,
@@ -13,7 +13,6 @@ use std::{
 
 use cell_model::{AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage};
 use cell_protocol::ErrorReport;
-use rustix::fs::MetadataExt as _;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -23,7 +22,7 @@ use super::{
 };
 use crate::{
     checkpoint,
-    disk::{Disk, DiskClaims},
+    disk::{self, Disk, DiskClaims},
     egress::gateway::{self, Proxied},
     error::{Error, Result},
     fault,
@@ -37,7 +36,9 @@ use crate::{
     publication::TcpPorts,
     reason,
     runtime::{
-        self, BootFiles, Channel, Process, Purpose, RuntimeConfig, docker::Engine, firecracker,
+        self, BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
+        docker::Engine,
+        firecracker::{self, VmmFiles},
     },
     secrets::{self, LaunchEnvironment},
     template::files,
@@ -52,7 +53,7 @@ struct NetworkCleanupFailure {
     error: String,
 }
 
-pub fn supervise_attempt(state: &Path, attempt: AttemptId) -> Result<()> {
+pub(crate) fn run(state: &Path, attempt: AttemptId) -> Result<()> {
     let directory = state.attempt(attempt);
     let lock = lock(&directory)?;
     let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
@@ -69,6 +70,7 @@ pub fn supervise_attempt(state: &Path, attempt: AttemptId) -> Result<()> {
         directory: &directory,
         config: &config,
         status,
+        engine: None,
     }
     .run();
     // Keep the lock until child termination and final publication are confirmed.
@@ -77,17 +79,8 @@ pub fn supervise_attempt(state: &Path, attempt: AttemptId) -> Result<()> {
 }
 
 fn lock(directory: &AttemptDir) -> Result<File> {
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(directory.lock())?;
-    lock.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => Error::busy("another supervisor owns this attempt"),
-        TryLockError::Error(error) => error.into(),
-    })?;
-    Ok(lock)
+    host::try_lock_file(&directory.lock())?
+        .ok_or_else(|| Error::busy("another supervisor owns this attempt"))
 }
 
 fn validate(config: &SupervisorConfig, attempt: AttemptId) -> Result<()> {
@@ -179,20 +172,13 @@ fn format_private_disk(
     config: &SupervisorConfig,
     claims: &mut DiskClaims,
     private: &Path,
-    disk: &Path,
+    backing: &Path,
 ) -> Result<()> {
-    let size = u64::from(config.spec.resources.writable_mib) * 1024 * 1024;
+    let size = disk::mib(u64::from(config.spec.resources.writable_mib));
     let staging_id = DiskStagingId::new();
     let staging = private.join(format!("private-{staging_id}.ext4.tmp"));
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&staging)?;
-    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, size)?;
-    file.sync_all()?;
+    let file = disk::allocate(&staging, size)?;
     let owner = host::process_identity(process::id())?;
-    // Preserve the exact executable inode even during a developer rebuild.
     let mut command = Invocation::new(
         state,
         Task::FormatPrivateDisk {
@@ -202,22 +188,16 @@ fn format_private_disk(
             owner,
         },
     )
-    .command("/proc/self/exe");
+    .reexec();
     claims.format(state, &mut command)?;
-    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, size)?;
-    if file.metadata()?.blocks().saturating_mul(512) < size {
-        return Err(Error::internal(
-            "private backing did not retain its full physical allocation",
-        ));
-    }
-
+    disk::reserve(&file, size, "private backing")?;
     if config.mode == RuntimeMode::Jailed {
         host::chown_nobody(&staging)?;
     }
 
     fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))?;
     File::open(&staging)?.sync_all()?;
-    host::rename_durable(&staging, disk)?;
+    host::rename_durable(&staging, backing)?;
     Ok(())
 }
 
@@ -275,7 +255,7 @@ impl Status {
         self.finish(ObservedState::Failed {
             code: None,
             stage,
-            reason: error.report().to_string(),
+            reason: reason::of(error),
         })
     }
 
@@ -296,6 +276,7 @@ pub(crate) struct Attempt<'a> {
     pub(crate) directory: &'a AttemptDir,
     pub(crate) config: &'a SupervisorConfig,
     pub(crate) status: Status,
+    engine: Option<Engine>,
 }
 
 struct Launched {
@@ -315,6 +296,12 @@ impl Attempt<'_> {
         self.directory.stop().exists()
     }
 
+    fn engine(&self) -> Result<&Engine> {
+        self.engine
+            .as_ref()
+            .ok_or_else(|| Error::internal("docker attempt has no engine"))
+    }
+
     fn run(mut self) -> Result<()> {
         if self.stop_requested() {
             return self.status.stopped();
@@ -330,6 +317,13 @@ impl Attempt<'_> {
             Err(error) => return self.status.fail(StartupStage::Application, &error),
         };
         let environment = proxy_environment(self.config, environment)?;
+        if let RuntimeConfig::Docker(settings) = &self.config.runtime {
+            match Engine::connect(&settings.socket) {
+                Ok(engine) => self.engine = Some(engine),
+                Err(error) => return self.status.fail(StartupStage::Preparation, &error),
+            }
+        }
+
         let mut disk = match claim_disks(self.state, self.config) {
             Ok(disk) => disk,
             Err(error) => return self.status.fail(StartupStage::Preparation, &error),
@@ -413,7 +407,7 @@ impl Attempt<'_> {
             },
             RuntimeConfig::Docker(settings) => {
                 let image = image::container_image(self.state, &self.config.spec.image)?;
-                Engine::connect(&settings.socket)?.prepare(
+                self.engine()?.prepare(
                     self.state,
                     &self.config.launch(),
                     settings,
@@ -515,16 +509,22 @@ impl Attempt<'_> {
                 let Some(disk) = disk else {
                     return Err(Error::internal("firecracker attempts claim their disks"));
                 };
+                let launch = self.config.launch();
+                let files = VmmFiles {
+                    api_socket: true,
+                    config_file: launch.disk != DiskSource::Checkpoint,
+                };
                 let child = disk.spawn(
-                    firecracker::command(self.state, &self.config.launch(), settings, root)
+                    settings
+                        .command(self.state, launch.mode, launch.attempt, root, files)
                         .stdin(Stdio::null())
                         .stdout(Stdio::piped())
                         .stderr(Stdio::piped()),
                 )?;
                 Ok(Process::Child(child))
             }
-            RuntimeConfig::Docker(settings) => Ok(Process::Container(
-                Engine::connect(&settings.socket)?.start(self.config.instance)?,
+            RuntimeConfig::Docker(_) => Ok(Process::Container(
+                self.engine()?.start(self.config.instance)?,
             )),
         }
     }
@@ -540,7 +540,7 @@ impl Attempt<'_> {
         self.status.finish(ObservedState::Failed {
             code: None,
             stage: StartupStage::Boot,
-            reason: format!("runtime launch: {}", error.report()),
+            reason: reason::truncate(&format!("runtime launch: {}", error.report())),
         })
     }
 
@@ -601,7 +601,7 @@ impl Attempt<'_> {
         };
         if let Err(error) = &result {
             self.status.observe(ObservedState::Unknown {
-                reason: format!("supervisor failed: {}", error.report()),
+                reason: reason::truncate(&format!("supervisor failed: {}", error.report())),
             });
         }
 

@@ -22,20 +22,19 @@ fn submitted(
     id: RequestId,
     spec: &Spec,
 ) -> Result<Option<Workload>, StoreError> {
-    match receipts::get::<Request>(connection, RequestKind::JobGroup, id)? {
-        Some(Request::Submit {
+    receipts::replay(connection, RequestKind::JobGroup, id, |old: Request| match old {
+        Request::Submit {
             target: accepted,
             group,
             spec: original,
             workload,
-        }) if (target == accepted || target == group.to_string()) && *original == *spec => {
-            Ok(Some(workloads::find_by_id(connection, workload)?))
+        } if (target == accepted || target == group.to_string()) && *original == *spec => {
+            Some(workload)
         }
-        Some(_) => Err(StoreError::Conflict(
-            "group request ID already used with different input".into(),
-        )),
-        None => Ok(None),
-    }
+        _ => None,
+    })?
+    .map(|workload| workloads::find_by_id(connection, workload))
+    .transpose()
 }
 
 impl ControllerStore {
@@ -48,23 +47,21 @@ impl ControllerStore {
         submitted(&self.connection, target, id, spec)
     }
 
-    pub fn create_job_group(
+    pub(crate) fn create_job_group(
         &mut self,
         id: RequestId,
         spec: group::Spec,
     ) -> Result<Group, StoreError> {
         spec.validate()?;
         let tx = self.connection.write()?;
-        if let Some(old) = receipts::get::<Request>(&tx, RequestKind::JobGroup, id)? {
-            return match old {
-                Request::Create {
-                    spec: accepted,
-                    group,
-                } if accepted == spec => find_by_id(&tx, group),
-                _ => Err(StoreError::Conflict(
-                    "group request ID already used with different input".into(),
-                )),
-            };
+        if let Some(group) = receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
+            Request::Create {
+                spec: accepted,
+                group,
+            } if accepted == spec => Some(group),
+            _ => None,
+        })? {
+            return find_by_id(&tx, group);
         }
 
         records::ensure_capacity(
@@ -72,15 +69,15 @@ impl ControllerStore {
             "SELECT COUNT(*) FROM job_groups",
             [],
             group::MAX_GROUPS as u64,
-            StoreError::Busy("retained job-group history is full"),
+            StoreError::busy("retained job-group history is full"),
         )?;
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM job_groups WHERE name = ?1)",
             [&spec.name],
         )? {
-            return Err(StoreError::Conflict(
-                "job-group name is already in use".into(),
+            return Err(StoreError::conflict(
+                "job-group name is already in use",
             ));
         }
 
@@ -125,14 +122,14 @@ impl ControllerStore {
     ) -> Result<Workload, StoreError> {
         spec.validate()?;
         if spec.template.kind != Kind::Job {
-            return Err(StoreError::Conflict(
-                "job groups accept finite jobs only".into(),
+            return Err(StoreError::conflict(
+                "job groups accept finite jobs only",
             ));
         }
 
         if serde_json::to_vec(&spec)?.len() > MAX_SUBMISSION_BYTES {
-            return Err(StoreError::Conflict(
-                "group job definition exceeds 64 KiB".into(),
+            return Err(StoreError::invalid(
+                "group job definition exceeds 64 KiB",
             ));
         }
 
@@ -143,8 +140,8 @@ impl ControllerStore {
 
         let group = find(&tx, target)?;
         if group.state != State::Active {
-            return Err(StoreError::Conflict(
-                "job group no longer accepts submissions".into(),
+            return Err(StoreError::conflict(
+                "job group no longer accepts submissions",
             ));
         }
 
@@ -153,21 +150,21 @@ impl ControllerStore {
             "SELECT COUNT(*) FROM job_group_members WHERE group_id = ?1",
             [group.id],
             group::MAX_MEMBERS as u64,
-            StoreError::Busy("retained job-group membership is full"),
+            StoreError::busy("retained job-group membership is full"),
         )?;
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM workloads WHERE name = ?1)",
             [&spec.template.name],
         )? {
-            return Err(StoreError::Conflict(
-                "group submission requires a new job name".into(),
+            return Err(StoreError::conflict(
+                "group submission requires a new job name",
             ));
         }
 
         if receipts::get::<workloads::Request>(&tx, RequestKind::Workload, id)?.is_some() {
-            return Err(StoreError::Conflict(
-                "submission ID already belongs to an ordinary workload request".into(),
+            return Err(StoreError::conflict(
+                "submission ID already belongs to an ordinary workload request",
             ));
         }
 

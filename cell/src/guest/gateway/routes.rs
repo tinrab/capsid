@@ -1,9 +1,9 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::HeaderMap,
     routing::{get, post},
 };
@@ -16,8 +16,7 @@ use cell_protocol::{
     ErrorReport,
     guest::{REQUEST_HEADER, VERSION},
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::time::Instant;
 
 use super::{
@@ -26,18 +25,77 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
+    guest::{Broker, Child, ChildCommand, ChildLogs},
     ledger::{
-        AppendRequest, LeaseRequest, LeaseToken, LedgerOperation, LedgerReply, MAX_ENTRY_BYTES,
-        MAX_READ_ENTRIES, MAX_READ_WAIT, MAX_SNAPSHOT_BYTES, Query as LedgerQuery, SnapshotRequest,
+        AppendRequest, Lease, LeaseRequest, LeaseToken, LedgerOperation, LedgerReply,
+        MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_READ_WAIT, MAX_SNAPSHOT_BYTES, Page,
+        Query as LedgerQuery, SnapshotRequest,
     },
     logs::LogStream,
 };
 
 const DEFAULT_LEASE_TTL_MS: u64 = 30_000;
 
-type Parameters = Query<BTreeMap<String, String>>;
+type Parameters<T> = Result<Query<T>, QueryRejection>;
 
-type Reply<T = Value> = Result<Json<T>, Error>;
+type Reply<T> = Result<Json<T>, Error>;
+
+#[derive(Deserialize)]
+struct Wait {
+    wait_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct LogParameters {
+    #[serde(default)]
+    replica: u16,
+    attempt: Option<AttemptId>,
+    #[serde(default)]
+    serial: bool,
+    #[serde(default)]
+    offset: u64,
+    wait_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct CommandParameters {
+    #[serde(default)]
+    replica: u16,
+    attempt: Option<AttemptId>,
+    wait_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct AppendParameters {
+    expect_next: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SnapshotParameters {
+    index: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct LeaseParameters {
+    ttl_ms: Option<u64>,
+    #[serde(default)]
+    release: bool,
+}
+
+#[derive(Deserialize)]
+struct ReadParameters {
+    from: Option<u64>,
+    limit: Option<usize>,
+    wait_ms: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct CommandStatus {
+    request: RequestId,
+
+    #[serde(flatten)]
+    command: ChildCommand,
+}
 
 pub(crate) fn router(context: Arc<Context>) -> Router {
     let routes = Router::new()
@@ -64,138 +122,148 @@ async fn unknown() -> Error {
 }
 
 #[derive(Serialize)]
-struct LedgerBinding<'a> {
-    name: &'a str,
-    access: &'a Access,
+struct LedgerBinding {
+    name: String,
+    access: Access,
 }
 
 #[derive(Serialize)]
-struct Identity<'a> {
+struct Identity {
     instance: InstanceId,
     attempt: AttemptId,
-    name: &'a str,
-    workload: Option<&'a String>,
-    replica: Option<&'a String>,
+    name: String,
+    workload: Option<String>,
+    replica: Option<String>,
     ordinal: Option<u16>,
     node: Option<NodeId>,
-    resources: &'a Resources,
-    egress: &'a EgressPolicy,
-    ledgers: Vec<LedgerBinding<'a>>,
-    children: Option<&'a ChildBudget>,
+    resources: Resources,
+    egress: EgressPolicy,
+    ledgers: Vec<LedgerBinding>,
+    children: Option<ChildBudget>,
 }
 
-async fn identity(State(context): State<Arc<Context>>) -> Json<Value> {
+async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {
     let instance = &context.instance;
     let environment = &instance.spec.environment;
-    let identity = Identity {
+    Json(Identity {
         instance: instance.id,
         attempt: instance.attempt,
-        name: instance.spec.name.as_str(),
-        workload: environment.get("CELL_WORKLOAD"),
-        replica: environment.get("CELL_REPLICA"),
+        name: instance.spec.name.as_str().to_owned(),
+        workload: environment.get("CELL_WORKLOAD").cloned(),
+        replica: environment.get("CELL_REPLICA").cloned(),
         ordinal: environment
             .get("CELL_REPLICA_ORDINAL")
             .and_then(|ordinal| ordinal.parse::<u16>().ok()),
         node: instance.worker,
-        resources: &instance.spec.resources,
-        egress: &instance.spec.egress,
+        resources: instance.spec.resources.clone(),
+        egress: instance.spec.egress.clone(),
         ledgers: bindings(&context),
-        children: instance.spec.children.as_ref(),
-    };
-    Json(json!(identity))
+        children: instance.spec.children.clone(),
+    })
 }
 
-async fn brokers(State(context): State<Arc<Context>>) -> Reply {
-    value(authority(&context, GuestOperation::Brokers).await?)
+async fn brokers(State(context): State<Arc<Context>>) -> Reply<Vec<Broker>> {
+    match authority(&context, GuestOperation::Brokers).await? {
+        GuestReply::Brokers(brokers) => Ok(Json(brokers)),
+        _ => Err(unexpected()),
+    }
 }
 
-async fn ledgers(State(context): State<Arc<Context>>) -> Json<Value> {
-    Json(json!(bindings(&context)))
+async fn ledgers(State(context): State<Arc<Context>>) -> Json<Vec<LedgerBinding>> {
+    Json(bindings(&context))
 }
 
-async fn list_children(State(context): State<Arc<Context>>) -> Reply {
-    child(&context, ChildOperation::List).await
+async fn list_children(State(context): State<Arc<Context>>) -> Reply<Vec<Child>> {
+    match child(&context, ChildOperation::List).await? {
+        GuestReply::Children(children) => Ok(Json(children)),
+        _ => Err(unexpected()),
+    }
 }
 
-async fn spawn_child(State(context): State<Arc<Context>>, headers: HeaderMap, body: Body) -> Reply {
+async fn spawn_child(
+    State(context): State<Arc<Context>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Reply<Child> {
     let request = request_id(&headers)?;
-    let spec: Spec = serde_json::from_value(json_body(body, MAX_DEFINITION_BYTES).await?)
-        .map_err(|error| Error::invalid(format!("invalid child definition: {}", error.report())))?;
-    child(
-        &context,
-        ChildOperation::Spawn {
-            request,
-            spec: Box::new(spec),
-        },
-    )
-    .await
+    let spec: Spec = json_body(body, MAX_DEFINITION_BYTES, "invalid child definition").await?;
+    let operation = ChildOperation::Spawn {
+        request,
+        spec: Box::new(spec),
+    };
+    described(&context, operation).await.map(Json)
 }
 
 async fn inspect_child(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
-    Query(query): Parameters,
-) -> Reply {
-    let deadline = Instant::now() + wait(&query, Duration::ZERO)?;
-    loop {
-        let Json(value) = child(&context, ChildOperation::Inspect { name: name.clone() }).await?;
-        if finished(&value) || Instant::now() >= deadline {
-            return Ok(Json(value));
-        }
-
-        tokio::time::sleep(ATTACH_INTERVAL).await;
-    }
+    query: Parameters<Wait>,
+) -> Reply<Child> {
+    let deadline = deadline(parameters(query)?.wait_ms, Duration::ZERO);
+    let context = &*context;
+    settle(
+        deadline,
+        move || described(context, ChildOperation::Inspect { name: name.clone() }),
+        Child::finished,
+    )
+    .await
+    .map(Json)
 }
 
 async fn remove_child(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
     headers: HeaderMap,
-) -> Reply {
+) -> Reply<Child> {
     let request = request_id(&headers)?;
-    child(&context, ChildOperation::Remove { request, name }).await
+    described(&context, ChildOperation::Remove { request, name })
+        .await
+        .map(Json)
 }
 
 async fn child_logs(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
-    Query(query): Parameters,
-) -> Reply {
+    query: Parameters<LogParameters>,
+) -> Reply<ChildLogs> {
+    let query = parameters(query)?;
     let operation = ChildOperation::Logs {
         name,
-        replica: replica(&query)?,
-        attempt: attempt(&query)?,
-        stream: LogStream::selected(query.get("serial").is_some_and(|value| value == "true")),
-        offset: number(&query, "offset")?.unwrap_or(0),
+        replica: query.replica,
+        attempt: query.attempt,
+        stream: LogStream::selected(query.serial),
+        offset: query.offset,
     };
     // Follow: wait for output past `offset`, polling the child's VM gently.
-    let deadline = Instant::now() + wait(&query, Duration::ZERO)?;
-    loop {
-        let Json(value) = child(&context, operation.clone()).await?;
-        if value["text"] != "" || Instant::now() >= deadline {
-            return Ok(Json(value));
+    let deadline = deadline(query.wait_ms, Duration::ZERO);
+    let (context, operation) = (&*context, &operation);
+    let logs = move || async move {
+        match child(context, operation.clone()).await? {
+            GuestReply::Logs(logs) => Ok(logs),
+            _ => Err(unexpected()),
         }
-
-        tokio::time::sleep(ATTACH_INTERVAL).await;
-    }
+    };
+    settle(deadline, logs, |logs| !logs.text.is_empty())
+        .await
+        .map(Json)
 }
 
 async fn exec(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
-    Query(query): Parameters,
+    query: Parameters<Wait>,
     headers: HeaderMap,
     body: Body,
-) -> Reply {
+) -> Reply<CommandStatus> {
     let request = request_id(&headers)?;
-    let command: Command = serde_json::from_value(json_body(body, MAX_COMMAND_BYTES).await?)
-        .map_err(|error| Error::invalid(format!("invalid command: {}", error.report())))?;
+    let wait_ms = parameters(query)?.wait_ms;
+    let command: Command = json_body(body, MAX_COMMAND_BYTES, "invalid command").await?;
     if command.argv.is_empty() {
         return Err(Error::invalid("command needs at least an executable"));
     }
 
-    let deadline = Instant::now() + wait(&query, MAX_READ_WAIT)?;
-    let Json(started) = child(
+    let deadline = deadline(wait_ms, MAX_READ_WAIT);
+    let started = command_state(
         &context,
         ChildOperation::Exec {
             name: name.clone(),
@@ -212,90 +280,106 @@ async fn exec(
 async fn exec_status(
     State(context): State<Arc<Context>>,
     Path((name, request)): Path<(String, String)>,
-    Query(query): Parameters,
-) -> Reply {
+    query: Parameters<CommandParameters>,
+) -> Reply<CommandStatus> {
     let request = request
         .parse::<RequestId>()
         .map_err(|_| Error::invalid("command id must be a request id"))?;
-    let replica = replica(&query)?;
-    let deadline = Instant::now() + wait(&query, Duration::ZERO)?;
-    let Json(status) = child(
+    let query = parameters(query)?;
+    let deadline = deadline(query.wait_ms, Duration::ZERO);
+    let status = command_state(
         &context,
         ChildOperation::Exec {
             name: name.clone(),
-            replica,
-            attempt: attempt(&query)?,
+            replica: query.replica,
+            attempt: query.attempt,
             request,
             argv: None,
         },
     )
     .await?;
-    command_result(&context, &name, replica, request, status, deadline).await
+    command_result(&context, &name, query.replica, request, status, deadline).await
 }
 
 async fn append(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
-    Query(query): Parameters,
+    query: Parameters<AppendParameters>,
     headers: HeaderMap,
     body: Body,
-) -> Reply {
+) -> Reply<Index> {
     let binding = binding(&context, &name)?;
     let append = AppendRequest {
         request_id: request_id(&headers)?,
         lease: lease_token(&headers)?,
-        expected_next: number(&query, "expect_next")?,
-        data: json_body(body, MAX_ENTRY_BYTES).await?,
+        expected_next: parameters(query)?.expect_next,
+        data: json_body(body, MAX_ENTRY_BYTES, "body is not JSON").await?,
     };
     append.encoded()?;
-    ledger_call(&context, binding, LedgerOperation::Append(append)).await
+    match ledger_reply(&context, binding, LedgerOperation::Append(append)).await? {
+        LedgerReply::Appended(appended) => Ok(Json(Index {
+            index: appended.index,
+        })),
+        _ => Err(unexpected()),
+    }
 }
 
 async fn snapshot(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
-    Query(query): Parameters,
+    query: Parameters<SnapshotParameters>,
     headers: HeaderMap,
     body: Body,
-) -> Reply {
+) -> Reply<Index> {
     let binding = binding(&context, &name)?;
     let snapshot = SnapshotRequest {
         request_id: request_id(&headers)?,
         lease: lease_token(&headers)?,
-        index: number(&query, "index")?
+        index: parameters(query)?
+            .index
             .ok_or_else(|| Error::invalid("snapshot requires ?index=N"))?,
-        data: json_body(body, MAX_SNAPSHOT_BYTES).await?,
+        data: json_body(body, MAX_SNAPSHOT_BYTES, "body is not JSON").await?,
     };
     snapshot.encoded()?;
-    ledger_call(&context, binding, LedgerOperation::Snapshot(snapshot)).await
+    match ledger_reply(&context, binding, LedgerOperation::Snapshot(snapshot)).await? {
+        LedgerReply::Snapshot(snapshot) => Ok(Json(Index {
+            index: snapshot.index,
+        })),
+        _ => Err(unexpected()),
+    }
 }
 
 async fn lease(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
-    Query(query): Parameters,
-) -> Reply {
+    query: Parameters<LeaseParameters>,
+) -> Reply<Option<Lease>> {
     let binding = binding(&context, &name)?;
+    let query = parameters(query)?;
     let operation = LeaseRequest {
-        ttl_ms: number(&query, "ttl_ms")?.unwrap_or(DEFAULT_LEASE_TTL_MS),
-        release: query.get("release").is_some_and(|value| value == "true"),
+        ttl_ms: query.ttl_ms.unwrap_or(DEFAULT_LEASE_TTL_MS),
+        release: query.release,
     };
-    ledger_call(&context, binding, LedgerOperation::Lease(operation)).await
+    match ledger_reply(&context, binding, LedgerOperation::Lease(operation)).await? {
+        LedgerReply::Lease(lease) => Ok(Json(lease)),
+        _ => Err(unexpected()),
+    }
 }
 
 async fn read(
     State(context): State<Arc<Context>>,
     Path(name): Path<String>,
-    Query(query): Parameters,
-) -> Reply {
+    query: Parameters<ReadParameters>,
+) -> Reply<Page> {
     let binding = binding(&context, &name)?;
+    let query = parameters(query)?;
     let range = LedgerQuery {
-        from: number(&query, "from")?.unwrap_or(1),
-        limit: number(&query, "limit")?.map_or(MAX_READ_ENTRIES, |limit| limit as usize),
+        from: query.from.unwrap_or(1),
+        limit: query.limit.unwrap_or(MAX_READ_ENTRIES),
     };
     // Each decision waits for an append where the ledger lives, so an
     // idle reader costs one call per `MAX_DECISION_WAIT`, not a poll.
-    let deadline = Instant::now() + wait(&query, Duration::ZERO)?;
+    let deadline = deadline(query.wait_ms, Duration::ZERO);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let read = LedgerOperation::Read {
@@ -306,7 +390,7 @@ async fn read(
             return Err(Error::internal("ledger authority returned an append"));
         };
         if !page.entries.is_empty() || page.snapshot.is_some() || Instant::now() >= deadline {
-            return Ok(Json(json!(page)));
+            return Ok(Json(page));
         }
     }
 }
@@ -324,98 +408,101 @@ async fn command_result(
     name: &str,
     replica: u16,
     request: RequestId,
-    mut value: Value,
+    first: ChildCommand,
     deadline: Instant,
-) -> Reply {
-    let attempt: AttemptId = serde_json::from_value(value["attempt"].clone())
-        .map_err(|_| Error::internal("child command reply has no attempt"))?;
-    while value["state"] == "running" && Instant::now() < deadline {
+) -> Reply<CommandStatus> {
+    let attempt = first.attempt();
+    let mut first = Some(first);
+    let command = settle(
+        deadline,
+        move || {
+            let known = first.take();
+            async move {
+                match known {
+                    Some(command) => Ok(command),
+                    None => {
+                        let operation = ChildOperation::Exec {
+                            name: name.to_owned(),
+                            replica,
+                            attempt: Some(attempt),
+                            request,
+                            argv: None,
+                        };
+                        command_state(context, operation).await
+                    }
+                }
+            }
+        },
+        |command| !matches!(command, ChildCommand::Running { .. }),
+    )
+    .await?;
+    Ok(Json(CommandStatus { request, command }))
+}
+
+// Polls `probe` until `done` holds or the deadline passes, answering with the last value.
+async fn settle<T, F, P>(deadline: Instant, mut probe: P, done: impl Fn(&T) -> bool) -> Result<T>
+where
+    P: FnMut() -> F,
+    F: Future<Output = Result<T>>,
+{
+    loop {
+        let value = probe().await?;
+        if done(&value) || Instant::now() >= deadline {
+            return Ok(value);
+        }
+
         tokio::time::sleep(ATTACH_INTERVAL).await;
-        Json(value) = child(
-            context,
-            ChildOperation::Exec {
-                name: name.to_owned(),
-                replica,
-                attempt: Some(attempt),
-                request,
-                argv: None,
-            },
-        )
-        .await?;
     }
-
-    value["request"] = json!(request);
-    Ok(Json(value))
 }
 
-fn replica(query: &BTreeMap<String, String>) -> Result<u16> {
-    number(query, "replica")?
-        .map(u16::try_from)
-        .transpose()
-        .map_err(|_| Error::invalid("replica must be a replica ordinal"))
-        .map(Option::unwrap_or_default)
-}
-
-fn attempt(query: &BTreeMap<String, String>) -> Result<Option<AttemptId>> {
+fn parameters<T>(query: Parameters<T>) -> Result<T> {
     query
-        .get("attempt")
-        .map(|value| value.parse::<AttemptId>())
-        .transpose()
-        .map_err(|_| Error::invalid("attempt must be an attempt id"))
+        .map(|Query(value)| value)
+        .map_err(|rejection| Error::invalid(format!("invalid query: {}", rejection.body_text())))
 }
 
-fn wait(query: &BTreeMap<String, String>, default: Duration) -> Result<Duration> {
-    Ok(number(query, "wait_ms")?
-        .map_or(default, Duration::from_millis)
-        .min(MAX_READ_WAIT))
+fn deadline(wait_ms: Option<u64>, default: Duration) -> Instant {
+    Instant::now() + wait_ms.map_or(default, Duration::from_millis).min(MAX_READ_WAIT)
 }
 
-fn bindings(context: &Context) -> Vec<LedgerBinding<'_>> {
+fn bindings(context: &Context) -> Vec<LedgerBinding> {
     context
         .instance
         .spec
         .ledgers
         .iter()
         .map(|binding| LedgerBinding {
-            name: binding.name.as_str(),
-            access: &binding.access,
+            name: binding.name.as_str().to_owned(),
+            access: binding.access,
         })
         .collect()
 }
 
-fn finished(child: &Value) -> bool {
-    child["job"]["state"]["kind"] == "finished"
+fn unexpected() -> Error {
+    Error::internal("guest authority returned an unexpected reply")
 }
 
-async fn child(context: &Context, operation: ChildOperation) -> Reply {
-    value(authority(context, GuestOperation::Child(operation)).await?)
+async fn child(context: &Context, operation: ChildOperation) -> Result<GuestReply> {
+    authority(context, GuestOperation::Child(operation)).await
 }
 
-fn value(reply: GuestReply) -> Reply {
-    match reply {
-        GuestReply::Value(value) => Ok(Json(value)),
-        _ => Err(Error::internal(
-            "guest authority returned an unexpected reply",
-        )),
+async fn described(context: &Context, operation: ChildOperation) -> Result<Child> {
+    match child(context, operation).await? {
+        GuestReply::Child(child) => Ok(*child),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn command_state(context: &Context, operation: ChildOperation) -> Result<ChildCommand> {
+    match child(context, operation).await? {
+        GuestReply::Command(command) => Ok(command),
+        _ => Err(unexpected()),
     }
 }
 
 #[derive(Serialize)]
 struct Index {
     index: u64,
-}
-
-fn reply(reply: LedgerReply) -> Value {
-    match reply {
-        LedgerReply::Appended(appended) => json!(Index {
-            index: appended.index
-        }),
-        LedgerReply::Page(page) => json!(page),
-        LedgerReply::Snapshot(snapshot) => json!(Index {
-            index: snapshot.index
-        }),
-        LedgerReply::Lease(lease) => json!(lease),
-    }
 }
 
 fn request_id(headers: &HeaderMap) -> Result<RequestId> {
@@ -443,12 +530,12 @@ fn lease_token(headers: &HeaderMap) -> Result<Option<LeaseToken>> {
         .transpose()
 }
 
-async fn json_body(body: Body, limit: usize) -> Result<Value> {
+async fn json_body<T: DeserializeOwned>(body: Body, limit: usize, invalid: &str) -> Result<T> {
     let body = axum::body::to_bytes(body, limit)
         .await
         .map_err(|_| Error::invalid("request body exceeds its size limit"))?;
     serde_json::from_slice(&body)
-        .map_err(|error| Error::invalid(format!("body is not JSON: {}", error.report())))
+        .map_err(|error| Error::invalid(format!("{invalid}: {}", error.report())))
 }
 
 fn binding<'a>(context: &'a Context, name: &str) -> Result<&'a Binding> {
@@ -461,23 +548,6 @@ fn binding<'a>(context: &'a Context, name: &str) -> Result<&'a Binding> {
         .ok_or_else(|| Error::not_found("this sandbox binds no such ledger"))
 }
 
-fn number(query: &BTreeMap<String, String>, key: &str) -> Result<Option<u64>> {
-    query
-        .get(key)
-        .map(|value| {
-            value
-                .parse()
-                .map_err(|_| Error::invalid(format!("{key} must be a non-negative integer")))
-        })
-        .transpose()
-}
-
-async fn ledger_call(context: &Context, binding: &Binding, operation: LedgerOperation) -> Reply {
-    Ok(Json(reply(
-        ledger_reply(context, binding, operation).await?,
-    )))
-}
-
 async fn ledger_reply(
     context: &Context,
     binding: &Binding,
@@ -488,8 +558,6 @@ async fn ledger_reply(
         .ok_or_else(|| Error::internal("ledger binding was not pinned"))?;
     match authority(context, GuestOperation::Ledger { ledger, operation }).await? {
         GuestReply::Ledger(reply) => Ok(reply),
-        _ => Err(Error::internal(
-            "ledger authority returned an unexpected reply",
-        )),
+        _ => Err(unexpected()),
     }
 }

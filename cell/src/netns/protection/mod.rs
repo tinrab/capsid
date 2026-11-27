@@ -1,8 +1,7 @@
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{self, File},
     net::Ipv4Addr,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
     time::{Duration, Instant},
 };
@@ -53,25 +52,14 @@ pub(crate) fn read_optional(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
 }
 
 fn lock(root: &Path) -> Result<File> {
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(root.join(LOCK))?;
+    let lock = host::try_lock_file(&root.join(LOCK))?
+        .ok_or_else(|| Error::busy("node protection is being updated"))?;
     if !lock.metadata()?.is_file() {
         return Err(Error::internal(
             "node protection lock must be a regular file",
         ));
     }
-
-    match lock.try_lock() {
-        Ok(()) => Ok(lock),
-        Err(TryLockError::WouldBlock) => Err(Error::busy("node protection is being updated")),
-        Err(TryLockError::Error(error)) => Err(error.into()),
-    }
+    Ok(lock)
 }
 
 fn reject_upstream(addresses: &BTreeSet<Ipv4Addr>, upstream: Ipv4Addr) -> Result<()> {

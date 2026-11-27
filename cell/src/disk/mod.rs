@@ -1,16 +1,19 @@
+mod backing;
 mod formatter;
 
 use std::{
-    fs::{self, File, OpenOptions, TryLockError},
-    io,
-    os::unix::fs::OpenOptionsExt,
+    fs::{self, File},
+    io::Write,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
-use cell_model::{AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId};
-pub use formatter::run as run_formatter;
+use cell_model::{
+    AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId, volume::Ownership,
+};
+pub(crate) use backing::{Ext4, allocate, mib, reserve};
+pub(crate) use formatter::run as run_formatter;
 pub(crate) use formatter::{preparation_terminated, recover_formatter};
 use serde::{Deserialize, Serialize};
 
@@ -149,18 +152,12 @@ impl Drop for DiskLock {
 }
 
 impl DiskLease {
-    pub(crate) fn ownership(root: &Path, disk: Disk) -> Result<cell_model::volume::Ownership> {
-        use cell_model::volume::Ownership;
-
+    pub(crate) fn ownership(root: &Path, disk: Disk) -> Result<Ownership> {
         let path = root
             .join("disk-leases")
             .join(format!("{}.json", disk.stem()));
-        let record: Record = match host::read_json(&path) {
-            Ok(record) => record,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Ownership::Available);
-            }
-            Err(error) => return Err(error.into()),
+        let Some(record) = host::read_json_optional::<Record>(&path)? else {
+            return Ok(Ownership::Available);
         };
         if record.schema_version != versions::DISK_RECORD || record.disk != disk {
             return Err(Error::internal(
@@ -256,32 +253,20 @@ impl DiskLease {
         let directory = root.join("disk-leases");
         host::private_directory(&directory)?;
         let stem = disk.stem();
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(directory.join(format!("{stem}.lock")))?;
-        lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => Error::busy(format!(
-                "writable disk {} has an active ownership lock",
-                disk.stem()
-            )),
-            TryLockError::Error(error) => error.into(),
-        })?;
+        let lock = host::try_lock_file(&directory.join(format!("{stem}.lock")))?
+            .ok_or_else(|| {
+                Error::busy(format!("writable disk {stem} has an active ownership lock"))
+            })?;
         let lock = DiskLock(lock);
         let path = directory.join(format!("{stem}.json"));
-        let record = match host::read_json::<Record>(&path) {
-            Ok(record) if record.schema_version == 1 && record.disk == disk => record,
-            Ok(_) => return Err(Error::internal("disk lease identity or version mismatch")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Record {
+        let record = match host::read_json_optional::<Record>(&path)? {
+            Some(record) if record.schema_version == 1 && record.disk == disk => record,
+            Some(_) => return Err(Error::internal("disk lease identity or version mismatch")),
+            None => Record {
                 schema_version: versions::DISK_RECORD,
                 disk,
                 state: State::Available,
             },
-            Err(error) => return Err(error.into()),
         };
         Ok(Self {
             _lock: lock,
@@ -453,18 +438,16 @@ fn group_path(root: &Path, owner: &Owner) -> PathBuf {
 }
 
 fn read_group(root: &Path, owner: &Owner) -> Result<GroupRecord> {
-    match host::read_json(&group_path(root, owner)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            // Receipts written before process-specific publication remain
-            // valid until all their disks have acquired a subsequent owner.
-            Ok(host::read_json(
-                &root
-                    .join("disk-leases/owners")
-                    .join(format!("{}.json", owner.attempt)),
-            )?)
-        }
-        result => Ok(result?),
+    if let Some(record) = host::read_json_optional(&group_path(root, owner))? {
+        return Ok(record);
     }
+    // Receipts written before process-specific publication remain
+    // valid until all their disks have acquired a subsequent owner.
+    Ok(host::read_json(
+        &root
+            .join("disk-leases/owners")
+            .join(format!("{}.json", owner.attempt)),
+    )?)
 }
 
 pub struct DiskClaims {
@@ -499,7 +482,6 @@ impl DiskClaims {
                 return Err(Error::timed_out("private disk formatting deadline expired"));
             }
 
-            use std::io::Write;
             child
                 .stdin
                 .take()
@@ -576,14 +558,12 @@ impl DiskClaims {
             path.parent()
                 .ok_or_else(|| Error::internal("disk owner has no directory"))?,
         )?;
-        match host::read_json::<GroupRecord>(&path) {
-            Ok(previous)
-                if previous.version == versions::STATE_RECORD
-                    && previous.owner == owner
-                    && previous.disks == disks => {}
-            Ok(_) => return Err(Error::internal("attempt cannot change its owned disk set")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        if let Some(previous) = host::read_json_optional::<GroupRecord>(&path)?
+            && (previous.version != versions::STATE_RECORD
+                || previous.owner != owner
+                || previous.disks != disks)
+        {
+            return Err(Error::internal("attempt cannot change its owned disk set"));
         }
 
         let record = GroupRecord {

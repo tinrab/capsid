@@ -9,8 +9,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{
-    ControllerStore, OPERATION_BY_REQUEST, Resource, StoreError, find_instance, put_instance,
-    put_operation,
+    ControllerStore, OPERATION_BY_REQUEST, Resource, StoreError, Target, find_instance,
+    put_instance, put_operation,
     receipts::{self, RequestKind},
     records::{self, Named},
     request_in_transaction, workloads, workspaces,
@@ -56,7 +56,8 @@ const OPERATION_BUSY: &str = "
     )";
 
 const INSERT_CHECKPOINT: &str =
-    "INSERT INTO checkpoints (id, name, instance, state, record) VALUES (?1, ?2, ?3, ?4, ?5)";
+    "INSERT INTO checkpoints (id, name, instance, state, record)
+    VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
 
 const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
 
@@ -87,13 +88,9 @@ fn save(connection: &Connection, record: &Checkpoint) -> Result<(), StoreError> 
         record.name.as_deref()
     };
     connection.execute(
-        "UPDATE checkpoints SET record = ?1, name = ?3, state = ?4 WHERE id = ?2",
-        params![
-            records::encode(record)?,
-            record.id.to_string(),
-            name,
-            record.state.kind()
-        ],
+        "UPDATE checkpoints SET record = ?1, name = ?3, state = json_extract(?1, '$.state.kind')
+        WHERE id = ?2",
+        params![records::encode(record)?, record.id.to_string(), name],
     )?;
     Ok(())
 }
@@ -118,8 +115,8 @@ fn validate_name(name: Option<&str>) -> Result<(), StoreError> {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
     }) {
-        return Err(StoreError::Conflict(
-            "checkpoint name must contain 1..63 letters, digits, underscores, or hyphens".into(),
+        return Err(StoreError::invalid(
+            "checkpoint name must contain 1..63 letters, digits, underscores, or hyphens",
         ));
     }
     Ok(())
@@ -131,53 +128,53 @@ fn check_source(connection: &Connection, instance: &Instance) -> Result<(), Stor
         || instance.job_group.is_some()
         || instance.publisher.is_some()
     {
-        return Err(StoreError::Conflict(
-            "checkpoints require a standalone local instance".into(),
+        return Err(StoreError::conflict(
+            "checkpoints require a standalone local instance",
         ));
     }
 
     if instance.spec.auto_remove {
-        return Err(StoreError::Conflict(
-            "automatic-removal instances cannot retain checkpoints".into(),
+        return Err(StoreError::conflict(
+            "automatic-removal instances cannot retain checkpoints",
         ));
     }
 
     if workspaces::protects_instance(connection, instance.id)? {
-        return Err(StoreError::Conflict(
+        return Err(StoreError::conflict(
             "checkpoint requires shared workspace attachments and their cleanup to be released"
-                .into(),
+                ,
         ));
     }
 
     if !instance.spec.mounts.is_empty() {
-        return Err(StoreError::Conflict(
-            "checkpoints with named volumes are not supported".into(),
+        return Err(StoreError::conflict(
+            "checkpoints with named volumes are not supported",
         ));
     }
 
     if !instance.spec.workspaces.is_empty() || !instance.startup_workspaces.is_empty() {
-        return Err(StoreError::Conflict(
-            "checkpoints with shared workspaces are not supported".into(),
+        return Err(StoreError::conflict(
+            "checkpoints with shared workspaces are not supported",
         ));
     }
 
     if instance.spec.private_network.is_some() {
-        return Err(StoreError::Conflict(
-            "checkpoints with private-network attachments are not supported".into(),
+        return Err(StoreError::conflict(
+            "checkpoints with private-network attachments are not supported",
         ));
     }
 
     if !instance.spec.secret_environment.is_empty() {
-        return Err(StoreError::Conflict(
-            "checkpoints with managed-secret references are not supported".into(),
+        return Err(StoreError::conflict(
+            "checkpoints with managed-secret references are not supported",
         ));
     }
 
     if instance.desired != DesiredState::Running
         || !matches!(instance.observed, ObservedState::Running { .. })
     {
-        return Err(StoreError::Conflict(
-            "checkpoint requires a running instance".into(),
+        return Err(StoreError::conflict(
+            "checkpoint requires a running instance",
         ));
     }
     Ok(())
@@ -193,30 +190,30 @@ fn mutation_target(
     target: &str,
     request: RequestId,
     kind: MutationKind,
-) -> Result<Checkpoint, StoreError> {
-    match (
-        kind,
-        receipts::get::<Receipt>(connection, RequestKind::Checkpoint, request)?,
-    ) {
-        (_, None) => records::find_named(connection, target),
-        (
-            MutationKind::Restore,
-            Some(Receipt::Restore {
-                checkpoint,
-                selector,
-                ..
-            }),
-        )
-        | (
-            MutationKind::Remove,
-            Some(Receipt::Remove {
-                checkpoint,
-                selector,
-            }),
-        ) if target == selector || target == checkpoint.to_string() => find(connection, checkpoint),
-        _ => Err(StoreError::Conflict(
-            "request ID belongs to another checkpoint operation or target".into(),
-        )),
+) -> Result<(Checkpoint, bool), StoreError> {
+    let replayed = receipts::replay(connection, RequestKind::Checkpoint, request, |old: Receipt| {
+        match (kind, old) {
+            (
+                MutationKind::Restore,
+                Receipt::Restore {
+                    checkpoint,
+                    selector,
+                    ..
+                },
+            )
+            | (
+                MutationKind::Remove,
+                Receipt::Remove {
+                    checkpoint,
+                    selector,
+                },
+            ) if target == selector || target == checkpoint.to_string() => Some(checkpoint),
+            _ => None,
+        }
+    })?;
+    match replayed {
+        Some(checkpoint) => Ok((find(connection, checkpoint)?, true)),
+        None => Ok((records::find_named(connection, target)?, false)),
     }
 }
 
@@ -241,6 +238,7 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Checkpoint, StoreError> {
         mutation_target(&self.connection, target, request, MutationKind::Restore)
+            .map(|(record, _)| record)
     }
 
     pub(crate) fn checkpoint_remove_target(
@@ -249,33 +247,32 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Checkpoint, StoreError> {
         mutation_target(&self.connection, target, request, MutationKind::Remove)
+            .map(|(record, _)| record)
     }
 
     pub(crate) fn replay_create_checkpoint(
         &self,
         request: &CreateRequest,
     ) -> Result<Option<Checkpoint>, StoreError> {
-        match receipts::get::<Receipt>(
+        receipts::replay(
             &self.connection,
             RequestKind::Checkpoint,
             request.request_id,
-        )? {
-            None => Ok(None),
-            Some(Receipt::Create {
-                checkpoint,
-                selector,
-                name,
-                ..
-            }) if selector == request.instance && name == request.name => {
-                find(&self.connection, checkpoint).map(Some)
-            }
-            _ => Err(StoreError::Conflict(
-                "request ID belongs to another checkpoint operation".into(),
-            )),
-        }
+            |old: Receipt| match old {
+                Receipt::Create {
+                    checkpoint,
+                    selector,
+                    name,
+                    ..
+                } if selector == request.instance && name == request.name => Some(checkpoint),
+                _ => None,
+            },
+        )?
+        .map(|checkpoint| find(&self.connection, checkpoint))
+        .transpose()
     }
 
-    pub fn list_checkpoints(&self) -> Result<Vec<Checkpoint>, StoreError> {
+    pub(crate) fn list_checkpoints(&self) -> Result<Vec<Checkpoint>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM checkpoints ORDER BY rowid",
@@ -283,11 +280,14 @@ impl ControllerStore {
         )
     }
 
-    pub fn find_checkpoint(&self, target: &str) -> Result<Checkpoint, StoreError> {
+    pub(crate) fn find_checkpoint(
+        &self,
+        target: impl Into<Target<CheckpointId>>,
+    ) -> Result<Checkpoint, StoreError> {
         records::find_named(&self.connection, target)
     }
 
-    pub fn checkpoint_busy(&self, instance: InstanceId) -> Result<bool, StoreError> {
+    pub(crate) fn checkpoint_busy(&self, instance: InstanceId) -> Result<bool, StoreError> {
         operation_busy(&self.connection, instance)
     }
 
@@ -312,45 +312,29 @@ impl ControllerStore {
             }))
     }
 
-    pub fn create_checkpoint(&mut self, request: &CreateRequest) -> Result<Checkpoint, StoreError> {
+    pub(crate) fn create_checkpoint(&mut self, request: &CreateRequest) -> Result<Checkpoint, StoreError> {
         if let Some(record) = self.replay_create_checkpoint(request)? {
             return Ok(record);
         }
 
         let instance = self.find_instance(&request.instance)?;
         if request.request_id.is_internal() {
-            return Err(StoreError::Conflict(
-                "checkpoint requires an operator request identity".into(),
+            return Err(StoreError::conflict(
+                "checkpoint requires an operator request identity",
             ));
         }
 
         let tx = self.connection.write()?;
-        if let Some(old) =
-            receipts::get::<Receipt>(&tx, RequestKind::Checkpoint, request.request_id)?
-        {
-            return match old {
-                Receipt::Create {
-                    checkpoint,
-                    instance: old_instance,
-                    name,
-                    ..
-                } if old_instance == instance.id && name == request.name => find(&tx, checkpoint),
-                _ => Err(StoreError::Conflict(
-                    "request ID belongs to another checkpoint operation".into(),
-                )),
-            };
-        }
-
         if records::exists(&tx, OPERATION_EXISTS, [request.request_id])? {
-            return Err(StoreError::Conflict(
-                "request ID belongs to an existing instance operation".into(),
+            return Err(StoreError::conflict(
+                "request ID belongs to an existing instance operation",
             ));
         }
 
         validate_name(request.name.as_deref())?;
         check_source(&tx, &instance)?;
         if records::exists(&tx, CATALOG_BUSY, [])? {
-            return Err(StoreError::Busy(
+            return Err(StoreError::busy(
                 "another checkpoint operation is still in progress",
             ));
         }
@@ -379,7 +363,6 @@ impl ControllerStore {
                 record.id.to_string(),
                 record.name,
                 record.instance,
-                record.state.kind(),
                 records::encode(&record)?
             ],
         )?;
@@ -404,30 +387,25 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Checkpoint, StoreError> {
         let tx = self.connection.write()?;
-        let mut record = mutation_target(&tx, target, request, MutationKind::Restore)?;
-        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Checkpoint, request)? {
-            return match old {
-                Receipt::Restore { checkpoint, .. } if checkpoint == record.id => Ok(record),
-                _ => Err(StoreError::Conflict(
-                    "request ID belongs to another checkpoint operation".into(),
-                )),
-            };
+        let (mut record, replayed) = mutation_target(&tx, target, request, MutationKind::Restore)?;
+        if replayed {
+            return Ok(record);
         }
 
         if records::exists(&tx, OPERATION_EXISTS, [request])? {
-            return Err(StoreError::Conflict(
-                "request ID belongs to an existing instance operation".into(),
+            return Err(StoreError::conflict(
+                "request ID belongs to an existing instance operation",
             ));
         }
 
         if !matches!(record.state, State::Ready) {
-            return Err(StoreError::Conflict(
-                "checkpoint is not ready for restore".into(),
+            return Err(StoreError::conflict(
+                "checkpoint is not ready for restore",
             ));
         }
 
         if records::exists(&tx, CATALOG_BUSY, [])? {
-            return Err(StoreError::Busy(
+            return Err(StoreError::busy(
                 "another checkpoint operation is still in progress",
             ));
         }
@@ -441,8 +419,8 @@ impl ControllerStore {
         )?;
         let instance = find_instance(&tx, record.instance)?;
         if operation.instance != instance.id {
-            return Err(StoreError::Conflict(
-                "restore operation belongs to another instance".into(),
+            return Err(StoreError::conflict(
+                "restore operation belongs to another instance",
             ));
         }
 
@@ -472,24 +450,19 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Checkpoint, StoreError> {
         let tx = self.connection.write()?;
-        let mut record = mutation_target(&tx, target, request, MutationKind::Remove)?;
-        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Checkpoint, request)? {
-            return match old {
-                Receipt::Remove { checkpoint, .. } if checkpoint == record.id => Ok(record),
-                _ => Err(StoreError::Conflict(
-                    "request ID belongs to another checkpoint operation".into(),
-                )),
-            };
+        let (mut record, replayed) = mutation_target(&tx, target, request, MutationKind::Remove)?;
+        if replayed {
+            return Ok(record);
         }
 
         if record.state.busy() {
-            return Err(StoreError::Conflict(
-                "checkpoint operation still owns its files".into(),
+            return Err(StoreError::conflict(
+                "checkpoint operation still owns its files",
             ));
         }
 
         if records::exists(&tx, CATALOG_BUSY, [])? {
-            return Err(StoreError::Busy(
+            return Err(StoreError::busy(
                 "another checkpoint operation is still in progress",
             ));
         }
@@ -520,8 +493,8 @@ impl ControllerStore {
             || old.create_request != record.create_request
             || old.restores != record.restores
         {
-            return Err(StoreError::Conflict(
-                "checkpoint observation changed its accepted owner".into(),
+            return Err(StoreError::conflict(
+                "checkpoint observation changed its accepted owner",
             ));
         }
 

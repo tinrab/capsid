@@ -24,16 +24,16 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Context, HttpError, Operations, control, routes::handle};
 use crate::{
-    api::ExecutionHandle,
+    attachment::Broker,
     cluster::{
         ControlTransport, Identity, PeerDigest,
-        attachments::Broker,
         controllers::{self, artifacts},
         now,
         p2p::{self, Network, PeerTraffic},
         peers, pki,
         registry::Registry,
     },
+    controller::ExecutionHandle,
     diagnostic,
     error::{self, Error, Result},
     host::{ServiceTask, StateLayout},
@@ -70,13 +70,13 @@ struct Accepting {
 impl Listener {
     pub(crate) async fn start(
         root: PathBuf,
-        identity: Identity,
+        identity: Arc<Identity>,
         operations: Operations,
         execution: Arc<OnceLock<ExecutionHandle>>,
         attachments: Arc<Broker>,
     ) -> Result<Self> {
         if let Some(expected) = identity.info.libp2p
-            && cell_p2p::Identity::load(&root.join("peer"))?.peer_id() != expected
+            && cell_p2p::Identity::load(&root.peer_directory())?.peer_id() != expected
         {
             return Err(Error::conflict(
                 "controller peer key differs from its retained cluster identity",
@@ -95,7 +95,6 @@ impl Listener {
         } else {
             Some(TcpListener::bind(identity.endpoint.0).await?)
         };
-        let identity = Arc::new(identity);
         let root = Arc::new(root);
         let epoch = {
             let (root, identity) = (Arc::clone(&root), Arc::clone(&identity));
@@ -151,7 +150,7 @@ impl Listener {
     }
 }
 
-fn initial_epoch(root: &Path, identity: &Identity) -> Result<NonZeroU64> {
+fn initial_epoch(root: &Path, identity: &Arc<Identity>) -> Result<NonZeroU64> {
     let controller = ReplicatedConnection::open_registry(&root.controller_db())?;
     if !controller.leader() {
         // Followers serve only controller traffic until they lead.
@@ -164,8 +163,8 @@ fn initial_epoch(root: &Path, identity: &Identity) -> Result<NonZeroU64> {
     }
 }
 
-fn take_leadership(root: &Path, identity: &Identity) -> Result<NonZeroU64> {
-    let mut registry = Registry::open(&root.join("cluster"), identity)?;
+fn take_leadership(root: &Path, identity: &Arc<Identity>) -> Result<NonZeroU64> {
+    let mut registry = Registry::open(root, Arc::clone(identity))?;
     registry
         .connection
         .set_address(&SocketAddr::from(identity.endpoint).to_string())?;

@@ -700,7 +700,6 @@ dependencies = [
  "serde_json",
  "socket2",
  "tempfile",
- "uuid",
 ]
 
 [[package]]
@@ -772,6 +771,7 @@ dependencies = [
  "cell-oci-spec",
  "cell-protocol",
  "flate2",
+ "rustix",
  "serde",
  "serde_json",
  "tar",
@@ -833,17 +833,19 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "cell-oci-spec",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
 name = "cell-raft"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "cell-protocol",
  "openraft",
  "rusqlite",
  "serde",

@@ -9,24 +9,24 @@ use cell_model::{
     template::{CreateRequest, Inspection},
 };
 
-use super::{ApiState, Error, control::templates as control};
+use super::{ApiState, control::templates as control};
 use crate::error::Result;
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Inspection>, Error> {
+) -> Result<Json<Inspection>> {
     state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Inspection>>, Error> {
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Inspection>>> {
     state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Inspection>, Error> {
+) -> Result<Json<Inspection>> {
     state.call(control::Get { target }).await.map(Json)
 }
 
@@ -34,7 +34,7 @@ pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Inspection>, Error> {
+) -> Result<Json<Inspection>> {
     state
         .call(control::Remove { target, request })
         .await

@@ -7,15 +7,17 @@ use super::{
     *,
 };
 use crate::{
-    cluster::{Identity, PeerDigest, peers},
+    cluster::{Identity, PeerDigest, peers, registry::Registry},
     error::Error,
+    host::StateLayout,
+    node::{Capacity, Ingress},
     testing::Result,
 };
 
 #[test]
 fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_report() -> Result {
     let fixture = Fixture::create()?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     let epoch = registry.next_controller_epoch()?;
     let hello = fixture.hello();
     let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
@@ -68,7 +70,7 @@ impl Fixture {
         )?;
         let current = now()?;
         let node = NodeId::new();
-        let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
+        let mut registry = Registry::open(root.path(), identity.clone())?;
         let grant = registry.token(Role::Worker, 900, current)?;
         let certificate = registry.enroll(
             &Enrollment {
@@ -137,11 +139,11 @@ impl Fixture {
 #[test]
 fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
     let fixture = Fixture::create()?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     let epoch = registry.next_controller_epoch()?;
     let hello = fixture.hello();
     let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
-    let identity = cell_p2p::Identity::create(&fixture.root.path().join("peer"))?;
+    let identity = cell_p2p::Identity::create(&fixture.root.path().peer_directory())?;
     let mut report = fixture.report(connected.session, &hello.boot_id, 1)?;
     report.report.peer_network = Some(cell_p2p::MemoryReservation {
         version: cell_p2p::MEMORY_RESERVATION_VERSION,
@@ -157,7 +159,7 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
             .heartbeat(&fixture.peer, &report, epoch, fixture.current, 100)
             .is_err()
     );
-    let member = registry.authenticate(&fixture.peer, fixture.current)?;
+    let member = registry.authenticate(&fixture.peer, fixture.current, Role::Worker)?;
     let proof = peers::BindRequest::sign(&identity, &member, RequestId::new())?;
     registry.bind_peer(&fixture.peer, Role::Worker, &proof, fixture.current)?;
     registry.heartbeat(&fixture.peer, &report, epoch, fixture.current, 100)?;
@@ -179,7 +181,7 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
 fn test_duplicate_reports_do_not_refresh_liveness_and_stale_or_conflicting_reports_are_refused()
 -> Result {
     let fixture = Fixture::create()?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     let epoch = registry.next_controller_epoch()?;
     let hello = fixture.hello();
     let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
@@ -228,7 +230,7 @@ fn test_duplicate_reports_do_not_refresh_liveness_and_stale_or_conflicting_repor
 fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_cannot_revive()
 -> Result {
     let fixture = Fixture::create()?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     let epoch = registry.next_controller_epoch()?;
     let mut hello = fixture.hello();
     let first = registry
@@ -303,7 +305,7 @@ fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_can
 fn test_controller_incarnations_require_reconnection_and_reject_a_worker_with_later_history()
 -> Result {
     let fixture = Fixture::create()?;
-    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let mut registry = Registry::open(fixture.root.path(), fixture.identity.clone())?;
     let first_epoch = registry.next_controller_epoch()?;
     let mut hello = fixture.hello();
     let first = registry

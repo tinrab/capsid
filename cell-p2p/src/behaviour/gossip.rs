@@ -59,10 +59,7 @@ impl DataTransform for Admission {
             || !self.topics.contains(&message.topic)
             || message.data.len() > self.maximum_bytes
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "gossip admission rejected",
-            ));
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, Error::GossipRejected));
         }
 
         let mut rate = self
@@ -75,10 +72,7 @@ impl DataTransform for Admission {
         }
 
         if rate.count >= self.per_second {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "gossip admission rate exhausted",
-            ));
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, Error::GossipRateExhausted));
         }
 
         rate.count += 1;
@@ -92,10 +86,7 @@ impl DataTransform for Admission {
 
     fn outbound_transform(&self, topic: &TopicHash, data: Vec<u8>) -> io::Result<Vec<u8>> {
         if !self.topics.contains(topic) || data.len() > self.maximum_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "gossip publication rejected",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, Error::Protocol("gossip publication rejected")));
         }
         Ok(data)
     }

@@ -26,7 +26,10 @@ use cell_model::api::route;
 use cell_model::RuntimeMode;
 
 use super::data::Source;
-use crate::{diagnostic, host, net::Attachment};
+use crate::{
+    diagnostic, host,
+    net::{self, Attachment},
+};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -361,5 +364,5 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
         )
     })??;
     let mut backend = opened;
-    super::data::relay(&mut guest, &mut backend).await
+    net::relay_until_eof(&mut guest, &mut backend).await
 }

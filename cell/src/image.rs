@@ -1,18 +1,19 @@
 use std::{
     collections::BTreeMap,
+    error::Error as StdError,
     fs::{self, File},
-    io::{self, Read},
+    io,
     os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
 };
 
 use cell_model::{Category, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings};
-use cell_protocol::{ContentDigest, DigestError};
+use cell_protocol::{ContentDigest, DigestError, image::ImageFailure, read_bounded};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    error::{Error, Result, io_category},
-    host,
+    error::io_category,
+    host::{self, IMAGE_MANIFEST, StateLayout},
     storage::{ManifestSpec, ObjectSpec, Writer},
 };
 
@@ -31,8 +32,38 @@ pub enum ImageError {
     #[error("{path}")]
     Io { path: PathBuf, source: io::Error },
 
-    #[error("invalid prepared image: {0}")]
-    Invalid(String),
+    #[error("prepared image artifact paths must stay within the prepared directory")]
+    ArtifactPath,
+
+    #[error("prepared image artifact symlink escapes the prepared directory")]
+    ArtifactEscape,
+
+    #[error("{path}: prepared image artifact size or file type does not match")]
+    ArtifactSize { path: PathBuf },
+
+    #[error("{path}: prepared image artifact checksum mismatch")]
+    Checksum { path: PathBuf },
+
+    #[error("prepared image artifact path must equal its content identity")]
+    Uncached,
+
+    #[error("prepared image manifest exceeds 64 KiB")]
+    TooLarge,
+
+    #[error("prepared image manifest content ID does not match")]
+    ManifestDigest,
+
+    #[error("unsupported prepared image manifest, architecture, runtime, or Firecracker version")]
+    Unsupported,
+
+    #[error("unsupported container manifest or architecture")]
+    UnsupportedContainer,
+
+    #[error("prepared image has an empty application executable")]
+    EmptyExecutable,
+
+    #[error("the prepared image is for the {0} runtime")]
+    Runtime(Runtime),
 
     #[error("invalid prepared image manifest")]
     Json(#[from] serde_json::Error),
@@ -43,30 +74,33 @@ pub enum ImageError {
     #[error("invalid prepared image process")]
     Protocol(#[from] cell_protocol::Error),
 
+    #[error("invalid prepared image process")]
+    Model(#[from] cell_model::Error),
+
     #[error(transparent)]
-    Rejected(Box<Error>),
-}
+    Archive(#[from] cell_image::Error),
 
-impl From<Error> for ImageError {
-    fn from(error: Error) -> Self {
-        Self::Rejected(Box::new(error))
-    }
-}
-
-impl From<cell_model::Error> for ImageError {
-    fn from(error: cell_model::Error) -> Self {
-        Self::Rejected(Box::new(error.into()))
-    }
+    #[error(transparent)]
+    Failure(#[from] ImageFailure),
 }
 
 impl ImageError {
     pub(crate) fn category(&self) -> Category {
         match self {
             Self::Io { source, .. } => io_category(source),
-            Self::Invalid(_) | Self::Json(_) | Self::Digest(_) | Self::Protocol(_) => {
-                Category::InvalidInput
-            }
-            Self::Rejected(error) => error.category(),
+            Self::Model(error) => error.category(),
+            Self::Archive(error) => Category::from_failure(error.category()),
+            Self::Failure(failure) => Category::from_failure(failure.category),
+            _ => Category::InvalidInput,
+        }
+    }
+
+    // The wrapped error of a transparent variant, so error chains reach it.
+    pub(crate) fn inner(&self) -> &(dyn StdError + 'static) {
+        match self {
+            Self::Archive(error) => error,
+            Self::Failure(failure) => failure,
+            error => error,
         }
     }
 }
@@ -76,14 +110,6 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ImageError + '_ {
         path: path.to_owned(),
         source,
     }
-}
-
-pub fn directory(root: &Path, id: &ContentDigest) -> PathBuf {
-    root.join("images").join(id.hex())
-}
-
-pub fn manifest_path(root: &Path, id: &ContentDigest) -> PathBuf {
-    directory(root, id).join("prepared.json")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,25 +156,18 @@ impl Artifact {
                 .components()
                 .any(|part| !matches!(part, Component::Normal(_)))
         {
-            return Err(ImageError::Invalid(
-                "artifact paths must stay within the prepared directory".to_owned(),
-            ));
+            return Err(ImageError::ArtifactPath);
         }
 
         let input = root.join(&self.path);
         let path = fs::canonicalize(&input).map_err(io_error(&input))?;
         if !path.starts_with(root) {
-            return Err(ImageError::Invalid(
-                "artifact symlink escapes the prepared directory".to_owned(),
-            ));
+            return Err(ImageError::ArtifactEscape);
         }
 
         let metadata = fs::metadata(&path).map_err(io_error(&path))?;
         if !metadata.is_file() || self.size_bytes == 0 || metadata.len() != self.size_bytes {
-            return Err(ImageError::Invalid(format!(
-                "{}: artifact size or file type does not match",
-                path.display()
-            )));
+            return Err(ImageError::ArtifactSize { path });
         }
         Ok(Self {
             path,
@@ -161,17 +180,15 @@ impl Artifact {
         let mut source = File::open(&self.path).map_err(io_error(&self.path))?;
         let metadata = source.metadata().map_err(io_error(&self.path))?;
         if !metadata.is_file() || metadata.len() != self.size_bytes {
-            return Err(ImageError::Invalid(format!(
-                "{}: artifact size or file type does not match",
-                self.path.display()
-            )));
+            return Err(ImageError::ArtifactSize {
+                path: self.path.clone(),
+            });
         }
 
         if ContentDigest::read(&mut source).map_err(io_error(&self.path))? != self.digest {
-            return Err(ImageError::Invalid(format!(
-                "{}: checksum mismatch",
-                self.path.display()
-            )));
+            return Err(ImageError::Checksum {
+                path: self.path.clone(),
+            });
         }
         Ok(())
     }
@@ -190,10 +207,7 @@ impl Artifact {
                     .and_then(|file| file.sync_all())
                     .map_err(io_error(target))
             }
-            Err(source) => Err(ImageError::Io {
-                path: target.to_owned(),
-                source,
-            }),
+            Err(source) => Err(io_error(target)(source)),
         }
     }
 }
@@ -301,11 +315,11 @@ impl PreparedImage {
     }
 
     pub fn open(root: &Path, id: &ContentDigest) -> Result<Self, ImageError> {
-        Self::load(&manifest_path(root, id))
+        Self::load(&root.image(id).manifest())
     }
 
     pub fn load(path: &Path) -> Result<Self, ImageError> {
-        let manifest = parse_manifest(&read_bounded(path)?)?;
+        let manifest = parse_manifest(&read_manifest_file(path)?)?;
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -361,9 +375,7 @@ impl Prepared {
             if container.schema_version != CONTAINER_SCHEMA
                 || container.architecture != ARCHITECTURE
             {
-                return Err(ImageError::Invalid(
-                    "unsupported container manifest or architecture".to_owned(),
-                ));
+                return Err(ImageError::UnsupportedContainer);
             }
             return Ok(Self::Container(container));
         }
@@ -385,43 +397,45 @@ impl Prepared {
     }
 }
 
-fn read_bounded(path: &Path) -> Result<Vec<u8>, ImageError> {
-    let input = File::open(path).map_err(io_error(path))?;
-    let mut bytes = Vec::new();
-    input
-        .take(MAX_MANIFEST_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io_error(path))?;
-    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(ImageError::Invalid("manifest exceeds 64 KiB".to_owned()));
-    }
-    Ok(bytes)
+pub(crate) fn read_manifest(path: &Path) -> io::Result<Vec<u8>> {
+    read_bounded(File::open(path)?, MAX_MANIFEST_BYTES)
 }
 
-pub(crate) fn check_prepared(state: &Path, id: &ContentDigest, runtime: Runtime) -> Result<()> {
-    let prepared = Prepared::parse(&read_bounded(&manifest_path(state, id))?)?;
+fn read_manifest_file(path: &Path) -> Result<Vec<u8>, ImageError> {
+    read_manifest(path).map_err(|error| match error.kind() {
+        io::ErrorKind::FileTooLarge => ImageError::TooLarge,
+        _ => io_error(path)(error),
+    })
+}
+
+pub(crate) fn check_prepared(
+    state: &Path,
+    id: &ContentDigest,
+    runtime: Runtime,
+) -> Result<(), ImageError> {
+    let prepared = Prepared::parse(&read_manifest_file(&state.image(id).manifest())?)?;
     if prepared.runtime() != runtime {
-        return Err(Error::invalid(format!(
-            "the prepared image is for the {} runtime",
-            prepared.runtime()
-        )));
+        return Err(ImageError::Runtime(prepared.runtime()));
     }
     Ok(())
 }
 
-pub(crate) fn container_image(state: &Path, id: &ContentDigest) -> Result<ContainerImage> {
-    let directory = directory(state, id);
-    match Prepared::parse(&read_bounded(&directory.join("prepared.json"))?)? {
+pub(crate) fn container_image(
+    state: &Path,
+    id: &ContentDigest,
+) -> Result<ContainerImage, ImageError> {
+    let directory = state.image(id);
+    match Prepared::parse(&read_manifest_file(&directory.manifest())?)? {
         Prepared::Container(container) => Ok(ContainerImage {
             manifest: container.manifest,
             archive: directory.join(container.archive.digest.hex()),
         }),
-        Prepared::Vm(_) => Err(Error::invalid("the prepared image is for firecracker")),
+        Prepared::Vm(_) => Err(ImageError::Runtime(Runtime::Firecracker)),
     }
 }
 
 pub(crate) fn cache_objects(path: &Path) -> Result<Vec<ObjectSpec>, ImageError> {
-    let manifest = parse_manifest(&read_bounded(path)?)?;
+    let manifest = parse_manifest(&read_manifest_file(path)?)?;
     [manifest.kernel, manifest.runtime, manifest.application]
         .iter()
         .map(cache_object)
@@ -430,9 +444,7 @@ pub(crate) fn cache_objects(path: &Path) -> Result<Vec<ObjectSpec>, ImageError> 
 
 fn cache_object(artifact: &Artifact) -> Result<ObjectSpec, ImageError> {
     if !artifact.is_cached() {
-        return Err(ImageError::Invalid(
-            "cached artifact path must equal its content identity".to_owned(),
-        ));
+        return Err(ImageError::Uncached);
     }
     Ok(artifact.object())
 }
@@ -460,15 +472,11 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
         || manifest.architecture != ARCHITECTURE
         || manifest.firecracker_version != FIRECRACKER_VERSION
     {
-        return Err(ImageError::Invalid(
-            "unsupported manifest, architecture, runtime, or Firecracker version".to_owned(),
-        ));
+        return Err(ImageError::Unsupported);
     }
 
     if manifest.argv.first().is_some_and(|value| value.is_empty()) {
-        return Err(ImageError::Invalid(
-            "empty application executable".to_owned(),
-        ));
+        return Err(ImageError::EmptyExecutable);
     }
 
     validate_process_input(&manifest.argv, &manifest.env)?;
@@ -556,34 +564,29 @@ pub fn import_manifest(
     publication: &Writer,
 ) -> Result<(), ImageError> {
     let manifest = transport_manifest(id, bytes)?;
-    let destination = directory(root, id);
+    let destination = root.image(id);
     if destination.exists() {
-        let path = destination.join("prepared.json");
-        if ContentDigest::of(&read_bounded(&path)?) != *id {
-            return Err(ImageError::Invalid(
-                "cached prepared manifest checksum mismatch".to_owned(),
-            ));
+        let path = destination.manifest();
+        if ContentDigest::of(&read_manifest_file(&path)?) != *id {
+            return Err(ImageError::ManifestDigest);
         }
         return verify_prepared(&manifest, &destination);
     }
 
     let staging = publication
         .staging()
-        .map_err(|source| ImageError::Io {
-            path: root.to_owned(),
-            source: source.into(),
-        })?
+        .map_err(|source| io_error(root)(source.into()))?
         .join("image");
     let build = (|| -> io::Result<()> {
         fs::create_dir(&staging)?;
         for artifact in manifest.artifacts() {
             let target = staging.join(&artifact.path);
             if !target.exists() {
-                fs::hard_link(root.join("artifacts").join(artifact.digest.hex()), target)?;
+                fs::hard_link(root.artifact(&artifact.digest), target)?;
             }
         }
 
-        let path = staging.join("prepared.json");
+        let path = staging.join(IMAGE_MANIFEST);
         fs::write(&path, bytes)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
         File::open(&path)?.sync_all()?;
@@ -600,16 +603,13 @@ pub fn import_manifest(
 
     publication
         .publish_manifest(id, &staging)
-        .map_err(|source| ImageError::Io {
-            path: destination.clone(),
-            source: source.into(),
-        })?;
+        .map_err(|source| io_error(&destination)(source.into()))?;
     verify_prepared(&manifest, &destination)
 }
 
 fn verify_prepared(manifest: &Prepared, directory: &Path) -> Result<(), ImageError> {
     match manifest {
-        Prepared::Vm(_) => PreparedImage::load(&directory.join("prepared.json")).map(drop),
+        Prepared::Vm(_) => PreparedImage::load(&directory.join(IMAGE_MANIFEST)).map(drop),
         Prepared::Container(container) => {
             let root = fs::canonicalize(directory).map_err(io_error(directory))?;
             verify_artifact(&root, &container.archive).map(drop)
@@ -619,16 +619,12 @@ fn verify_prepared(manifest: &Prepared, directory: &Path) -> Result<(), ImageErr
 
 fn transport_manifest(id: &ContentDigest, bytes: &[u8]) -> Result<Prepared, ImageError> {
     if bytes.len() as u64 > MAX_MANIFEST_BYTES || ContentDigest::of(bytes) != *id {
-        return Err(ImageError::Invalid(
-            "manifest content ID does not match".to_owned(),
-        ));
+        return Err(ImageError::ManifestDigest);
     }
 
     let manifest = Prepared::parse(bytes)?;
     if manifest.artifacts().iter().any(|artifact| !artifact.is_cached()) {
-        return Err(ImageError::Invalid(
-            "transport artifacts must use their content IDs as paths".to_owned(),
-        ));
+        return Err(ImageError::Uncached);
     }
     Ok(manifest)
 }
@@ -723,12 +719,12 @@ mod tests {
         assert_eq!(objects[0].digest.hex(), "b".repeat(64));
         assert_eq!(objects[0].bytes, 42);
         let root = tempfile::tempdir()?;
-        let directory = directory(root.path(), &id);
+        let directory = root.path().image(&id);
         fs::create_dir_all(&directory)?;
-        fs::write(directory.join("prepared.json"), &bytes)?;
+        fs::write(directory.manifest(), &bytes)?;
         check_prepared(root.path(), &id, Runtime::Docker)?;
         assert!(check_prepared(root.path(), &id, Runtime::Firecracker).is_err());
-        assert!(PreparedImage::load(&directory.join("prepared.json")).is_err());
+        assert!(PreparedImage::load(&directory.manifest()).is_err());
         Ok(())
     }
 
@@ -738,7 +734,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
         fs::remove_file(root.path().join("data"))?;
-        parse_manifest(&read_bounded(&path)?)?;
+        parse_manifest(&read_manifest_file(&path)?)?;
         assert!(matches!(
             PreparedImage::load(&path),
             Err(ImageError::Io { .. })
@@ -783,7 +779,7 @@ mod tests {
         )?;
         assert!(matches!(
             management_runtime(root.path(), &bytes),
-            Err(ImageError::Invalid(_))
+            Err(ImageError::ArtifactEscape)
         ));
         Ok(())
     }
@@ -794,12 +790,12 @@ mod tests {
         let path = fixture(root.path())?;
         let image = PreparedImage::load(&path)?;
         fs::write(&path, image.transfer_manifest()?)?;
-        let mut manifest = parse_manifest(&read_bounded(&path)?)?;
+        let mut manifest = parse_manifest(&read_manifest_file(&path)?)?;
         manifest.kernel.path = "../data".into();
         fs::write(&path, serde_json::to_vec(&manifest)?)?;
         assert!(matches!(
             management_runtime(root.path(), &serde_json::to_vec(&manifest)?),
-            Err(ImageError::Invalid(_))
+            Err(ImageError::Uncached)
         ));
         Ok(())
     }
@@ -811,7 +807,7 @@ mod tests {
         PreparedImage::load(&path)?;
         fs::write(root.path().join("data"), b"changed test fixture")?;
         assert!(
-            matches!(PreparedImage::load(&path), Err(ImageError::Invalid(message)) if message.contains("checksum"))
+            matches!(PreparedImage::load(&path), Err(ImageError::Checksum { .. }))
         );
         Ok(())
     }
@@ -824,7 +820,7 @@ mod tests {
         manifest.kernel.path = "../data".into();
         fs::write(&path, serde_json::to_vec(&manifest)?)?;
         assert!(
-            matches!(PreparedImage::load(&path), Err(ImageError::Invalid(message)) if message.contains("paths"))
+            matches!(PreparedImage::load(&path), Err(ImageError::ArtifactPath))
         );
         Ok(())
     }

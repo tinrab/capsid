@@ -5,20 +5,24 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use cell_model::{IdempotentRequest, NodeId, api::Revocation, cluster::Role};
-use serde_json::Value;
-use cell_model::api::route;
+use cell_model::{
+    ClusterId, IdempotentRequest, NodeId,
+    api::{Revocation, route},
+    cluster::{Endpoint, Role},
+};
+use serde::Serialize;
 
-use super::{ApiState, control::nodes as control, peer};
+use super::{ApiState, control::cluster as control, peer};
 use crate::{
+    host::StateLayout,
     cluster::{
-        Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, TokenRequest,
+        ControlTransport, Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, TokenRequest,
         peers::{Binding, ReplaceRequest},
-        proxy::{FenceReceipt, FenceRequest, Ownership},
+        proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
     drain::{DrainRequest, Inspection as Drain, Mode},
     error::{Error, Result},
-    node,
+    node::{self, NodeAddress},
     store::ControllerStatus,
 };
 
@@ -26,28 +30,48 @@ const RUNTIME_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) async fn cluster_controllers(
     State(state): State<ApiState>,
-) -> Result<Json<ControllerStatus>, Error> {
+) -> Result<Json<ControllerStatus>> {
     state.call(control::Controllers).await.map(Json)
 }
 
 pub(crate) async fn cluster_controller_remove(
     State(state): State<ApiState>,
     Path(member): Path<u64>,
-) -> Result<Json<ControllerStatus>, Error> {
+) -> Result<Json<ControllerStatus>> {
     state
         .call(control::RemoveController { member })
         .await
         .map(Json)
 }
 
+#[derive(Serialize)]
+pub(crate) struct Networking {
+    role: Role,
+    cluster: ClusterId,
+    control_transport: ControlTransport,
+    control_destination: NodeAddress,
+    controllers: Vec<Endpoint>,
+    local_peer: Option<cell_p2p::PeerId>,
+    bindings: Vec<Binding>,
+    runtime: Option<PeerRuntime>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum PeerRuntime {
+    Inspected(Box<cell_p2p::Inspection>),
+
+    Unavailable { available: bool, reason: &'static str },
+}
+
 pub(crate) async fn cluster_networking(
     State(state): State<ApiState>,
-) -> Result<Json<Value>, Error> {
-    let info = state.cluster.info((*state.root).clone()).await?;
-    let bindings = state.cluster.peer_bindings((*state.root).clone()).await?;
+) -> Result<Json<Networking>> {
+    let info = state.cluster.info().await?;
+    let bindings = state.cluster.peer_bindings().await?;
     let query = async {
         let mut socket =
-            cell_p2p::connect_control(&state.root.join("peer"), &cell_p2p::LocalRequest::Inspect)
+            cell_p2p::connect_control(&state.root.peer_directory(), &cell_p2p::LocalRequest::Inspect)
                 .await?;
         cell_p2p::receive_local::<cell_p2p::LocalReply>(&mut socket).await
     };
@@ -61,54 +85,61 @@ pub(crate) async fn cluster_networking(
                         .as_ref()
                         .is_some_and(|management| management.domain == info.id.to_string()) =>
             {
-                serde_json::to_value(inspection)?
+                Some(PeerRuntime::Inspected(Box::new(inspection)))
             }
-            _ => {
-                serde_json::json!({"available": false, "reason": "controller peer runtime unavailable or identity differs"})
-            }
+            _ => Some(PeerRuntime::Unavailable {
+                available: false,
+                reason: "controller peer runtime unavailable or identity differs",
+            }),
         }
     } else {
-        Value::Null
+        None
     };
-    Ok(Json(
-        serde_json::json!({"role": "controller", "cluster": info.id,
-        "control_transport": info.control_transport, "control_destination": info.control_destination(info.primary()?)?, "controllers": info.controllers,
-        "local_peer": info.libp2p, "bindings": bindings, "runtime": runtime}),
-    ))
+    let control_destination = info.control_destination(info.primary()?)?;
+    Ok(Json(Networking {
+        role: Role::Controller,
+        cluster: info.id,
+        control_transport: info.control_transport,
+        control_destination,
+        controllers: info.controllers,
+        local_peer: info.libp2p,
+        bindings,
+        runtime,
+    }))
 }
 
 pub(crate) async fn cluster_peers(
     State(state): State<ApiState>,
-) -> Result<Json<Vec<Binding>>, Error> {
+) -> Result<Json<Vec<Binding>>> {
     Ok(Json(
-        state.cluster.peer_bindings((*state.root).clone()).await?,
+        state.cluster.peer_bindings().await?,
     ))
 }
 
 pub(crate) async fn cluster_replace_peer(
     State(state): State<ApiState>,
     Json(request): Json<ReplaceRequest>,
-) -> Result<Json<Binding>, Error> {
+) -> Result<Json<Binding>> {
     Ok(Json(
         state
             .cluster
-            .replace_peer((*state.root).clone(), request.expected, request.binding)
+            .replace_peer(request.expected, request.binding)
             .await?,
     ))
 }
 
 pub(crate) async fn node_inspect(
     State(state): State<ApiState>,
-) -> Result<Json<node::Report>, Error> {
+) -> Result<Json<node::Report>> {
     state.call(control::Get).await.map(Json)
 }
 
-pub(crate) async fn cluster_info(State(state): State<ApiState>) -> Result<Json<Info>, Error> {
-    Ok(Json(state.cluster.info((*state.root).clone()).await?))
+pub(crate) async fn cluster_info(State(state): State<ApiState>) -> Result<Json<Info>> {
+    Ok(Json(state.cluster.info().await?))
 }
 
-pub(crate) async fn cluster_nodes(State(state): State<ApiState>) -> Result<Json<Vec<Node>>, Error> {
-    let mut nodes = state.cluster.nodes((*state.root).clone()).await?;
+pub(crate) async fn cluster_nodes(State(state): State<ApiState>) -> Result<Json<Vec<Node>>> {
+    let mut nodes = state.cluster.nodes().await?;
     let losses = state.call(control::Losses).await?;
     let policies = state.call(control::Policies).await?;
     for node in &mut nodes {
@@ -120,10 +151,10 @@ pub(crate) async fn cluster_nodes(State(state): State<ApiState>) -> Result<Json<
     Ok(Json(nodes))
 }
 
-pub(crate) async fn require_drain_node(state: &ApiState, node: NodeId) -> Result<(), Error> {
+pub(crate) async fn require_drain_node(state: &ApiState, node: NodeId) -> Result<()> {
     if !state
         .cluster
-        .nodes((*state.root).clone())
+        .nodes()
         .await?
         .iter()
         .any(|n| n.id == node && n.role == Role::Worker)
@@ -138,7 +169,7 @@ pub(crate) async fn require_drain_node(state: &ApiState, node: NodeId) -> Result
 pub(crate) async fn cluster_drain_status(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
-) -> Result<Json<Drain>, Error> {
+) -> Result<Json<Drain>> {
     require_drain_node(&state, node).await?;
     state.call(control::DrainStatus { node }).await.map(Json)
 }
@@ -147,7 +178,7 @@ pub(crate) async fn cluster_drain(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
     Json(request): Json<DrainRequest>,
-) -> Result<Json<Drain>, Error> {
+) -> Result<Json<Drain>> {
     require_drain_node(&state, node).await?;
     state
         .call(control::StartDrain { node, request })
@@ -159,7 +190,7 @@ pub(crate) async fn cluster_resume_node(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Drain>, Error> {
+) -> Result<Json<Drain>> {
     require_drain_node(&state, node).await?;
     state
         .call(control::Resume { node, request })
@@ -170,19 +201,18 @@ pub(crate) async fn cluster_resume_node(
 pub(crate) async fn cluster_initialize(
     State(state): State<ApiState>,
     Json(request): Json<InitRequest>,
-) -> Result<Json<Info>, Error> {
+) -> Result<Json<Info>> {
     let node = state.call(control::Get).await?;
     if let Some(config) = request.libp2p {
         state
             .cluster
-            .configure_peer((*state.root).clone(), config)
+            .configure_peer(config)
             .await?;
     }
     Ok(Json(
         state
             .cluster
             .initialize(
-                &state.root,
                 node.id,
                 request.endpoint,
                 request.control_transport,
@@ -194,11 +224,11 @@ pub(crate) async fn cluster_initialize(
 pub(crate) async fn cluster_token(
     State(state): State<ApiState>,
     Json(request): Json<TokenRequest>,
-) -> Result<Json<Grant>, Error> {
+) -> Result<Json<Grant>> {
     Ok(Json(
         state
             .cluster
-            .token((*state.root).clone(), request.role, request.ttl_seconds)
+            .token(request.role, request.ttl_seconds)
             .await?,
     ))
 }
@@ -206,11 +236,11 @@ pub(crate) async fn cluster_token(
 pub(crate) async fn cluster_proxy_ownership(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
-) -> Result<Json<Ownership>, Error> {
+) -> Result<Json<Ownership>> {
     Ok(Json(
         state
             .cluster
-            .proxy_ownership((*state.root).clone(), node)
+            .proxy_ownership(node)
             .await?,
     ))
 }
@@ -219,37 +249,37 @@ pub(crate) async fn cluster_fence_proxy(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
     Json(request): Json<FenceRequest>,
-) -> Result<Json<FenceReceipt>, Error> {
+) -> Result<Json<FenceReceipt>> {
     Ok(Json(
         state
             .cluster
-            .fence_proxy((*state.root).clone(), node, request)
+            .fence_proxy(node, request)
             .await?,
     ))
 }
 
 pub(crate) async fn cluster_relays(
     State(state): State<ApiState>,
-) -> Result<Json<Vec<crate::cluster::proxy::relay::Inspection>>, Error> {
-    Ok(Json(state.cluster.relays((*state.root).clone()).await?))
+) -> Result<Json<Vec<relay::Inspection>>> {
+    Ok(Json(state.cluster.relays().await?))
 }
 
 pub(crate) async fn cluster_revoke(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
-) -> Result<Json<Revocation>, Error> {
-    state.cluster.revoke((*state.root).clone(), node).await?;
+) -> Result<Json<Revocation>> {
+    state.cluster.revoke(node).await?;
     Ok(Json(Revocation { revoked: node }))
 }
 
 pub(crate) async fn cluster_recover(
     State(state): State<ApiState>,
     Json(request): Json<RecoveryRequest>,
-) -> Result<Json<RecoveryCertificate>, Error> {
+) -> Result<Json<RecoveryCertificate>> {
     Ok(Json(
         state
             .cluster
-            .recover_credentials((*state.root).clone(), request)
+            .recover_credentials(request)
             .await?,
     ))
 }

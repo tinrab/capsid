@@ -3,8 +3,8 @@ use cell_model::{
     template::{self, Inspection, State},
 };
 
-use super::{Owners, Request};
 use crate::{
+    controller::{Context, Request},
     error::{Error, Result},
     storage::ArtifactCache,
     store::PoolAccess,
@@ -25,14 +25,14 @@ impl Request for Create {
         Some(self.request.request_id)
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
-        let Owners {
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        let Context {
             root,
             worker,
             store,
             management,
             ..
-        } = owners;
+        } = context;
         let request = self.request;
         if let Some(record) = store.replay_create_template(&request)? {
             return Ok(store.inspect_template(record.id)?);
@@ -78,7 +78,7 @@ pub(crate) struct List;
 impl Request for List {
     type Reply = Vec<Inspection>;
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Vec<Inspection>> {
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Vec<Inspection>> {
         let mut inspections = Vec::new();
         for record in store.list_templates()? {
             if record.state != State::Deleted {
@@ -96,8 +96,8 @@ pub(crate) struct Get {
 impl Request for Get {
     type Reply = Inspection;
 
-    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
-        Ok(owners.store.inspect_template(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        Ok(context.store.inspect_template(&self.target)?)
     }
 }
 
@@ -114,7 +114,7 @@ impl Request for Remove {
         Some(self.request.request_id)
     }
 
-    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Inspection> {
+    fn run(self, Context { store, .. }: Context<'_>) -> Result<Inspection> {
         let record = store.remove_template(&self.target, self.request.request_id)?;
         Ok(store.inspect_template(record.id)?)
     }

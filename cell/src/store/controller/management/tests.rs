@@ -172,10 +172,7 @@ impl Fixture {
 fn test_offline_recovery_requires_management_release_after_vm_termination() -> Result {
     let mut f = Fixture::create()?;
     fs::write(f.root.path().join("daemon.lock"), b"")?;
-    crate::store::open(
-        &f.root.path().join("images.db"),
-        crate::store::Database::Images,
-    )?;
+    crate::store::ImageCatalog::open(f.root.path())?;
     assert!(crate::recovery::inspect(f.root.path())?.quiescent);
     let (_, lease) = f.grant()?;
     for state in [
@@ -766,10 +763,7 @@ fn test_placement_charges_management_memory_until_termination_and_scratch_until_
 
 #[test]
 fn test_management_channel_requires_a_live_grant_and_never_authorizes_application_exec() -> Result {
-    use crate::{
-        attachment::{Access, Target},
-        cluster::attachments::check,
-    };
+    use crate::attachment::{Access, Target, check};
     let mut f = Fixture::create()?;
     let mut request = f.request();
     request.now_ms = UnixMillis::now();

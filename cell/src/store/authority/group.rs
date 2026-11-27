@@ -17,6 +17,7 @@ use cell_raft::{BasicNode, Command, NodeId, Outcome, Raft, ServerState, Timing, 
 use tokio::sync::watch;
 
 use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, lock_path};
+use crate::host;
 
 const TIMING: Timing = Timing {
     heartbeat: Duration::from_millis(50),
@@ -62,7 +63,7 @@ pub(crate) fn wait<T: Send + 'static>(
     });
     receiver
         .recv()
-        .map_err(|_| StoreError::Authority("controller consensus runtime stopped".into()))
+        .map_err(|_| StoreError::authority("controller consensus runtime stopped"))
 }
 
 impl Group {
@@ -73,14 +74,9 @@ impl Group {
         member: NodeId,
         transport: impl Transport,
     ) -> Result<Self, StoreError> {
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(lock_path(log))?;
-        lock.try_lock().map_err(|_| {
-            StoreError::Authority(
-                "controller state is already open by another controller process".into(),
+        let lock = host::try_lock_file(&lock_path(log))?.ok_or_else(|| {
+            StoreError::authority(
+                "controller state is already open by another controller process",
             )
         })?;
         let runtime = runtime()?;
@@ -150,7 +146,7 @@ impl Group {
         let runtime = self
             .runtime
             .as_ref()
-            .ok_or_else(|| StoreError::Authority("controller consensus runtime stopped".into()))?;
+            .ok_or_else(|| StoreError::authority("controller consensus runtime stopped"))?;
         wait(runtime, future)
     }
 
@@ -172,8 +168,8 @@ impl Group {
             Ok(Ok(Outcome::Rejected)) => Ok(Proposal::Rejected),
             Ok(Err(cell_raft::Error::NotLeader { .. })) => Ok(Proposal::NotLeader),
             Ok(Err(error)) => Err(error.into()),
-            Err(_) => Err(StoreError::Authority(
-                "controller change was not applied in time".into(),
+            Err(_) => Err(StoreError::authority(
+                "controller change was not applied in time",
             )),
         }
     }

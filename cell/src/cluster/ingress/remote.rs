@@ -1,6 +1,7 @@
 use std::{
     num::NonZeroU16,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use cell_model::{NodeId, WorkloadId, publication::PublicationTarget};
@@ -15,7 +16,23 @@ use crate::{
     error::{Error, Result},
     host,
     net::Attachment,
+    publication::routing::{Connecting, RemoteConnector, RemoteUpstream},
 };
+
+// Opens publisher routes to attempts on other workers.
+pub(crate) struct Remotes;
+
+impl RemoteConnector for Remotes {
+    fn open(
+        &self,
+        root: &Path,
+        workload: WorkloadId,
+        target: &PublicationTarget,
+        node: NodeId,
+    ) -> Result<Arc<dyn RemoteUpstream>> {
+        Ok(Arc::new(Remote::create(root, workload, target, node)?))
+    }
+}
 
 // A route to a published port on another worker, carried over the cluster's
 // data path with the per-port credential the controller issued for it.
@@ -61,7 +78,7 @@ impl Remote {
         Ok(config)
     }
 
-    pub(crate) async fn connect(&self, port: NonZeroU16) -> Result<Attachment> {
+    async fn attach(&self, port: NonZeroU16) -> Result<Attachment> {
         let config = self.configuration()?;
         let credential = config
             .ports
@@ -84,5 +101,11 @@ impl Remote {
             },
         )
         .await?
+    }
+}
+
+impl RemoteUpstream for Remote {
+    fn connect(&self, port: NonZeroU16) -> Connecting<'_> {
+        Box::pin(self.attach(port))
     }
 }

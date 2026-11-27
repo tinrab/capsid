@@ -70,7 +70,7 @@ Run Python through `uv`; the justfile does this for every script.
 ## Tests
 
 - Tests that `cargo test` runs by default must not need KVM, root, or a network.
-  A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `cell/src/worker/runtime/management/tests/`.
+  A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `cell/src/worker/enrolled/management/tests/`.
 - Anything that starts a VM, a container, or a daemon is an acceptance test in `scripts/`, run through a `just test-*` recipe.
   `just test` also runs the few Python tests that need neither, such as `scripts/test_scratch.py`.
 - Acceptance suites take a report directory, and write reports and the state of failed runs outside the repository.
@@ -97,8 +97,9 @@ The rules include:
 - modules and types are named for a responsibility, never `utils`, `helpers`, `Manager`, or `Data`;
 - modules load from their conventional files, never through `#[path]`;
 - paths never climb with `super::super::`; name the item from `crate::`;
-- `io::Error::other` never takes a written message (a literal or `format!`) outside tests and examples; return the crate's typed error;
-- literal durations such as `Duration::from_secs(5)` are named constants, not written in function bodies, outside tests.
+- `io::Error::other` and `io::Error::new` never take a written message (a literal or `format!`) outside tests and examples; return the crate's typed error, wrapped in `io::Error::new` where a trait requires `io::Result`;
+- literal durations such as `Duration::from_secs(5)` are named constants, not written in function bodies, outside tests;
+- function bodies name items through imports rather than `crate::a::b` paths (`no-inline-crate-paths`, off until its findings are fixed).
 
 Exceptions take the form `// no-slop-allow: <rule> -- <reason>` on the line before the target.
 

@@ -6,7 +6,7 @@ use cell_model::{
     OperationState, PreparationId, RequestId, RunSpec, Source, StartupStage, VolumeMount,
     VolumeMountRequest,
 };
-use cell_model::volume::{VolumeSpec, VolumeState};
+use cell_model::volume;
 
 use super::*;
 use crate::{
@@ -24,7 +24,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
     let mut store = ControllerStore::open(&path)?;
     let node = NodeId::new();
     let request = RequestId::new();
-    let spec = VolumeSpec {
+    let spec = volume::Spec {
         runtime: Default::default(),
         filesystem: cell_model::volume::Filesystem::Ext4,
         name: valid_name("remote"),
@@ -36,7 +36,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
     for index in 0..crate::volume::MAX_PROVISIONING_JOBS {
         store.create_volume(
             RequestId::new(),
-            VolumeSpec {
+            volume::Spec {
                 name: valid_name(format!("local-{index}")),
                 ..spec.clone()
             },
@@ -45,7 +45,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
     assert!(matches!(
         store.create_volume(
             RequestId::new(),
-            VolumeSpec {
+            volume::Spec {
                 name: valid_name("excess"),
                 ..spec.clone()
             }
@@ -54,7 +54,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
     ));
     store.create_volume_on(
         RequestId::new(),
-        VolumeSpec {
+        volume::Spec {
             name: valid_name("remote-two"),
             ..spec.clone()
         },
@@ -63,7 +63,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
     assert!(matches!(
         store.create_volume_on(
             RequestId::new(),
-            VolumeSpec {
+            volume::Spec {
                 name: valid_name("remote-excess"),
                 ..spec.clone()
             },
@@ -100,7 +100,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
     let node = NodeId::new();
     let volume = store.create_volume_on(
         RequestId::new(),
-        VolumeSpec {
+        volume::Spec {
             runtime: Default::default(),
             filesystem: cell_model::volume::Filesystem::Ext4,
             name: valid_name("data"),
@@ -110,7 +110,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
         },
         Some(node),
     )?;
-    store.observe_volume(volume.id, VolumeState::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready)?;
     let mounts = [VolumeMount {
         volume: volume.id,
         target: "/data".into(),
@@ -125,7 +125,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
     }
     let local = store.create_volume(
         RequestId::new(),
-        VolumeSpec {
+        volume::Spec {
             runtime: Default::default(),
             filesystem: cell_model::volume::Filesystem::Ext4,
             name: valid_name("local"),
@@ -579,7 +579,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
 {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let spec = VolumeSpec {
+    let spec = volume::Spec {
         runtime: Default::default(),
         filesystem: cell_model::volume::Filesystem::Ext4,
         name: valid_name("data"),
@@ -596,7 +596,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
     assert!(store.create_volume(RequestId::new(), spec.clone()).is_err());
     let second = store.create_volume(
         RequestId::new(),
-        VolumeSpec {
+        volume::Spec {
             name: valid_name("second"),
             ..spec.clone()
         },
@@ -604,22 +604,22 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
     assert!(matches!(
         store.create_volume(
             RequestId::new(),
-            VolumeSpec {
+            volume::Spec {
                 name: valid_name("third"),
                 ..spec.clone()
             }
         ),
         Err(StoreError::Busy(_))
     ));
-    store.observe_volume(first.id, VolumeState::Ready)?;
-    store.observe_volume(second.id, VolumeState::Ready)?;
+    store.observe_volume(first.id, volume::State::Ready)?;
+    store.observe_volume(second.id, volume::State::Ready)?;
     let removed_request = RequestId::new();
     assert_eq!(
         store.remove_volume("data", removed_request)?.state,
-        VolumeState::Deleting
+        volume::State::Deleting
     );
-    assert!(!store.observe_volume(first.id, VolumeState::Ready)?);
-    store.observe_volume(first.id, VolumeState::Removed)?;
+    assert!(!store.observe_volume(first.id, volume::State::Ready)?);
+    store.observe_volume(first.id, volume::State::Removed)?;
     assert!(matches!(
         store.find_volume("data"),
         Err(StoreError::NotFound {
@@ -642,11 +642,11 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
     assert_ne!(replacement.id, first.id);
     assert_eq!(
         store.create_volume(request, spec)?.state,
-        VolumeState::Removed
+        volume::State::Removed
     );
     assert_eq!(store.remove_volume("data", removed_request)?.id, first.id);
     assert_eq!(store.find_volume("data")?.id, replacement.id);
-    assert_eq!(store.find_volume("data")?.state, VolumeState::Creating);
+    assert_eq!(store.find_volume("data")?.state, volume::State::Creating);
     Ok(())
 }
 
@@ -655,7 +655,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
-    let allocation = VolumeSpec {
+    let allocation = volume::Spec {
         runtime: Default::default(),
         filesystem: cell_model::volume::Filesystem::Ext4,
         name: valid_name("data"),
@@ -664,7 +664,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
         gid: 0,
     };
     let volume = store.create_volume(RequestId::new(), allocation.clone())?;
-    store.observe_volume(volume.id, VolumeState::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready)?;
     let mut input = named("pending")?.run;
     input.launch.mounts = vec![VolumeMountRequest {
         volume: "data".into(),
@@ -704,9 +704,9 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
     store.remove_volume("data", RequestId::new())?;
-    store.observe_volume(volume.id, VolumeState::Removed)?;
+    store.observe_volume(volume.id, volume::State::Removed)?;
     let replacement = store.create_volume(RequestId::new(), allocation)?;
-    store.observe_volume(replacement.id, VolumeState::Ready)?;
+    store.observe_volume(replacement.id, volume::State::Ready)?;
     assert_eq!(
         store
             .begin_run(request, input.clone(), source.clone())?

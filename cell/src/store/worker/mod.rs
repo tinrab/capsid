@@ -23,6 +23,18 @@ const UPSERT_ATTEMPT: &str = "
     INSERT INTO attempts (id, record) VALUES (?1, ?2)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
+pub(crate) fn validate(connection: &Connection) -> Result<Option<AuthorityEpoch>, StoreError> {
+    let epoch = authority(connection)?;
+    node::read_identity(connection)?;
+    node::read_cluster(connection)?;
+    node::read_role(connection)?;
+    agent::read(connection)?;
+    execution::read(connection)?;
+    management::check_worker_tables(connection)?;
+    volumes::check(connection)?;
+    Ok(epoch)
+}
+
 pub struct WorkerJournal {
     pub(crate) connection: Connection,
 }
@@ -42,29 +54,22 @@ impl WorkerJournal {
         }
 
         tx.commit()?;
-        authority(&connection)?;
-        node::read_identity(&connection)?;
-        node::read_cluster(&connection)?;
-        node::read_role(&connection)?;
-        agent::read(&connection)?;
-        execution::read(&connection)?;
-        management::check_worker_tables(&connection)?;
-        volumes::check(&connection)?;
+        validate(&connection)?;
         Ok(Self { connection })
     }
 
     pub(crate) fn bind_authority(&mut self, epoch: &AuthorityEpoch) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         if node::read_cluster(&tx)?.is_some() {
-            return Err(StoreError::Conflict(
-                "cluster-worker ownership cannot become standalone controller ownership".into(),
+            return Err(StoreError::conflict(
+                "cluster-worker ownership cannot become standalone controller ownership",
             ));
         }
 
         match authority(&tx)? {
             Some(existing) if existing != *epoch => {
-                return Err(StoreError::Authority(
-                    "bound controller authority differs from worker journal".to_owned(),
+                return Err(StoreError::authority(
+                    "bound controller authority differs from worker journal",
                 ));
             }
             Some(_) => {}
@@ -80,7 +85,7 @@ impl WorkerJournal {
         Ok(())
     }
 
-    pub fn put(&mut self, record: &WorkerRecord) -> Result<(), StoreError> {
+    pub(crate) fn put(&mut self, record: &WorkerRecord) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         let bytes = records::encode(record)?;
         let previous: Option<String> = tx
@@ -96,11 +101,11 @@ impl WorkerJournal {
         Ok(())
     }
 
-    pub fn get(&self, id: AttemptId) -> Result<Option<WorkerRecord>, StoreError> {
+    pub(crate) fn get(&self, id: AttemptId) -> Result<Option<WorkerRecord>, StoreError> {
         records::get(&self.connection, ATTEMPT, [id])
     }
 
-    pub fn list(&self) -> Result<Vec<WorkerRecord>, StoreError> {
+    pub(crate) fn list(&self) -> Result<Vec<WorkerRecord>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM attempts ORDER BY id",
@@ -110,7 +115,7 @@ impl WorkerJournal {
 }
 
 pub(crate) fn authority(connection: &Connection) -> Result<Option<AuthorityEpoch>, StoreError> {
-    let missing = || StoreError::Authority("worker authority binding is missing".to_owned());
+    let missing = || StoreError::authority("worker authority binding is missing");
     connection
         .query_row(
             "SELECT epoch FROM controller_authority WHERE id = 1",

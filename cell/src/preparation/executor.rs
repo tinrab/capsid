@@ -29,16 +29,19 @@ use super::{
     cache::{Conversion, ConversionKey},
 };
 use crate::{
+    disk::{self, Ext4},
     error::{Error, Result},
-    fault, host,
-    host::systemd,
+    fault,
+    host::{self, PreparationDir, StateLayout},
     image::{self, Artifact},
     logs::RetainedLog,
-    runtime::{Channel, firecracker::{Drive, VmConfig}},
+    runtime::{
+        Channel, DeadlineStream, Firecracker,
+        firecracker::{Drive, VmConfig, VmmFiles},
+    },
     storage::{ArtifactCache, Writer, WriterKind},
     supervisor::{self, ProcessState},
     versions,
-    worker::DriverPaths,
 };
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -71,7 +74,7 @@ pub(crate) struct Config {
     pub request: ImportRequest,
     pub assets: Assets,
     pub mode: RuntimeMode,
-    pub paths: DriverPaths,
+    pub firecracker: Option<Firecracker>,
     pub host_boot_id: BootId,
     #[serde(default)]
     pub storage_version: u32,
@@ -122,13 +125,9 @@ struct Selection {
     cached: Option<PreparedRecord>,
 }
 
-pub(crate) fn directory(root: &Path, id: PreparationId) -> PathBuf {
-    root.join("preparations").join(id.to_string())
-}
-
 pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
     match config.mode {
-        RuntimeMode::DiagnosticUnjailed => directory(root, config.id).join("vm"),
+        RuntimeMode::DiagnosticUnjailed => root.preparation(config.id).vm(),
         RuntimeMode::Jailed => root
             .join("jails/firecracker")
             .join(config.attempt.to_string())
@@ -136,15 +135,15 @@ pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
     }
 }
 
-pub fn prepare(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
+pub(crate) fn run(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
     let authorized_attempt = super::guard::authorize_worker(root, id, &owner)?;
-    let directory = directory(root, id);
-    let config: Config = host::read_json(&directory.join("config.json"))?;
+    let directory = root.preparation(id);
+    let config: Config = host::read_json(&directory.config())?;
     if config.storage_version != versions::PREPARATION_STORAGE
         || config.id != id
         || config.attempt != authorized_attempt
         || config.host_boot_id != host::boot_id()?
-        || directory.join("status.json").exists()
+        || directory.status().exists()
     {
         return Err(Error::internal(
             "preparation identity is stale or already claimed",
@@ -163,7 +162,7 @@ pub fn prepare(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result
         },
         resolution: None,
     };
-    host::atomic_json(&directory.join("status.json"), &snapshot)?;
+    host::atomic_json(&directory.status(), &snapshot)?;
     fault::point(root, "builder_preparation", config.attempt)?;
     let result = match config.request.runtime {
         Runtime::Firecracker => execute(root, &directory, &config, &mut snapshot),
@@ -197,7 +196,7 @@ pub fn prepare(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result
             (None, None)
         }
     };
-    host::atomic_json(&directory.join("status.json"), &snapshot)?;
+    host::atomic_json(&directory.status(), &snapshot)?;
     if let Some(publication) = publication {
         let receipt = publication.finish()?;
         ArtifactCache::open(root)
@@ -212,7 +211,7 @@ pub fn prepare(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result
 
 fn execute(
     root: &Path,
-    directory: &Path,
+    directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
 ) -> Result<Completed> {
@@ -233,7 +232,7 @@ fn execute(
     snapshot.state = ExecutionState::Preparing {
         stage: "publishing".to_owned(),
     };
-    host::atomic_json(&directory.join("status.json"), snapshot)?;
+    host::atomic_json(&directory.status(), snapshot)?;
     fault::point(root, "builder_publication", config.attempt)?;
     match (result.outcome, selected.cached) {
         (Outcome::Reused, Some(image)) => Ok(Completed {
@@ -259,7 +258,7 @@ fn execute(
 
 fn stage_vm(
     root: &Path,
-    directory: &Path,
+    directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
     vm: &Path,
@@ -275,9 +274,9 @@ fn stage_vm(
         fs::set_permissions(vm.join(name), fs::Permissions::from_mode(0o444))?;
     }
 
-    let input = directory.join("input");
+    let input = directory.input();
     host::private_directory(&input)?;
-    let source = root.join("artifacts").join(config.request.archive.hex());
+    let source = root.artifact(&config.request.archive);
     if ContentDigest::read(File::open(&source)?)? != config.request.archive {
         return Err(Error::from(ImageFailure::new(
             FailureCategory::InvalidInput,
@@ -311,7 +310,7 @@ fn stage_vm(
         disks.work_mib,
         None,
     )?;
-    allocate(&vm.join("application.ext4"), disks.output_mib)?;
+    disk::allocate(&vm.join("application.ext4"), disk::mib(disks.output_mib))?;
     for name in ["input.ext4", "work.ext4", "application.ext4"] {
         if config.mode == RuntimeMode::Jailed {
             host::chown_nobody(&vm.join(name))?;
@@ -347,37 +346,14 @@ fn vmm_config(config: &Config, vm: &Path) -> VmConfig {
 }
 
 fn builder_command(root: &Path, config: &Config, vm: &Path) -> Result<Command> {
-    let firecracker = config.paths.firecracker.as_ref().ok_or_else(|| {
+    let firecracker = config.firecracker.as_ref().ok_or_else(|| {
         Error::unsupported("this worker is not configured for the firecracker runtime")
     })?;
-    let mut command = match config.mode {
-        RuntimeMode::DiagnosticUnjailed => {
-            let mut command = Command::new(&firecracker.firecracker);
-            command
-                .arg("--no-api")
-                .arg("--config-file")
-                .arg(vm.join("config.json"));
-            command
-        }
-        RuntimeMode::Jailed => {
-            let mut command = Command::new(&firecracker.jailer);
-            command
-                .arg("--id")
-                .arg(config.attempt.to_string())
-                .arg("--exec-file")
-                .arg(&firecracker.firecracker)
-                .arg("--uid")
-                .arg(host::NOBODY.to_string())
-                .arg("--gid")
-                .arg(host::NOBODY.to_string())
-                .args(["--cgroup-version", "2", "--parent-cgroup"])
-                .arg(systemd::slice_cgroup(config.attempt))
-                .arg("--chroot-base-dir")
-                .arg(root.join("jails"))
-                .args(["--", "--no-api", "--config-file", "/config.json"]);
-            command
-        }
+    let files = VmmFiles {
+        api_socket: false,
+        config_file: true,
     };
+    let mut command = firecracker.command(root, config.mode, config.attempt, vm, files);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -389,7 +365,7 @@ fn builder_command(root: &Path, config: &Config, vm: &Path) -> Result<Command> {
 // resolution it negotiated.
 fn run_builder(
     root: &Path,
-    directory: &Path,
+    directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
     vm: &Path,
@@ -411,7 +387,7 @@ fn run_builder(
         snapshot.state = ExecutionState::Preparing {
             stage: "validating".to_owned(),
         };
-        host::atomic_json(&directory.join("status.json"), snapshot)?;
+        host::atomic_json(&directory.status(), snapshot)?;
         let stdout = child
             .stdout
             .take()
@@ -423,7 +399,7 @@ fn run_builder(
         capture = Some(supervisor::capture(
             stdout,
             stderr,
-            directory.join("serial.json"),
+            directory.serial(),
         ));
         selection = negotiate(root, directory, config, snapshot, &mut child, deadline)?;
         wait(&mut child, deadline, "image preparation")
@@ -450,8 +426,8 @@ fn run_builder(
     Ok((status, selection))
 }
 
-fn reported_failure(directory: &Path, config: &Config) -> Option<ImageFailure> {
-    let serial = host::read_json::<RetainedLog>(&directory.join("serial.json")).ok()?;
+fn reported_failure(directory: &PreparationDir, config: &Config) -> Option<ImageFailure> {
+    let serial = host::read_json::<RetainedLog>(&directory.serial()).ok()?;
     String::from_utf8_lossy(&serial.bytes)
         .lines()
         .rev()
@@ -465,12 +441,12 @@ fn reported_failure(directory: &Path, config: &Config) -> Option<ImageFailure> {
         .map(|report| report.failure)
 }
 
-fn builder_report(directory: &Path, config: &Config, status: &ExitStatus) -> Result<Report> {
+fn builder_report(directory: &PreparationDir, config: &Config, status: &ExitStatus) -> Result<Report> {
     if !status.success() {
         return Err(Error::internal(format!("builder VMM exited: {status}")));
     }
 
-    let serial = host::read_json::<RetainedLog>(&directory.join("serial.json"))?;
+    let serial = host::read_json::<RetainedLog>(&directory.serial())?;
     let serial = String::from_utf8_lossy(&serial.bytes);
     if serial.contains("Kernel panic")
         || !serial
@@ -570,12 +546,12 @@ fn publish_output(
 
 fn prepare_container(
     root: &Path,
-    directory: &Path,
+    directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
 ) -> Result<Completed> {
     let limits = ImageLimits::default();
-    let archive = root.join("artifacts").join(config.request.archive.hex());
+    let archive = root.artifact(&config.request.archive);
     let size_bytes = fs::metadata(&archive)?.len();
     if size_bytes > limits.source_bytes {
         return Err(Error::from(ImageFailure::new(
@@ -584,7 +560,7 @@ fn prepare_container(
         )));
     }
 
-    let layout = directory.join("layout");
+    let layout = directory.layout();
     let resolved = cell_image::unpack_transport(File::open(&archive)?, &layout, &limits)
         .and_then(|()| VerifiedImage::load(&layout, config.request.reference.as_deref(), &limits));
     fs::remove_dir_all(&layout)?;
@@ -593,7 +569,7 @@ fn prepare_container(
     snapshot.state = ExecutionState::Preparing {
         stage: "publishing".to_owned(),
     };
-    host::atomic_json(&directory.join("status.json"), snapshot)?;
+    host::atomic_json(&directory.status(), snapshot)?;
     let manifest = image::container_manifest(
         &resolved.manifest,
         &Artifact::cached(config.request.archive.clone(), size_bytes),
@@ -627,40 +603,15 @@ fn prepare_container(
 
 fn negotiate(
     root: &Path,
-    directory: &Path,
+    directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
     child: &mut Child,
     deadline: Instant,
 ) -> Result<Option<Selection>> {
     let channel = Channel::in_directory(&runtime_dir(root, config));
-    let mut stream = loop {
-        if child.try_wait()?.is_some() {
-            return Ok(None);
-        }
-
-        if Instant::now() >= deadline {
-            return Err(Error::timed_out("builder resolution deadline expired"));
-        }
-        match channel.connect(
-            ports::BUILDER,
-            CONNECT_TIMEOUT.min(deadline.saturating_duration_since(Instant::now())),
-        ) {
-            Ok(stream) => break stream,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::UnexpectedEof
-                        | io::ErrorKind::BrokenPipe
-                ) =>
-            {
-                thread::sleep(POLL_INTERVAL)
-            }
-            Err(error) => return Err(error.into()),
-        }
+    let Some(mut stream) = connect_builder(&channel, child, deadline)? else {
+        return Ok(None);
     };
     // Resolving a source can take longer than connecting did; the
     // preparation's own deadline bounds it.
@@ -681,22 +632,10 @@ fn negotiate(
     snapshot.state = ExecutionState::Preparing {
         stage: "resolved".to_owned(),
     };
-    host::atomic_json(&directory.join("status.json"), snapshot)?;
+    host::atomic_json(&directory.status(), snapshot)?;
     // The selected digest is durable before the first materialization side effect.
     fault::point(root, "builder_resolved", config.attempt)?;
-    let conversion = loop {
-        match Conversion::claim(root, &key) {
-            Ok(conversion) => break conversion,
-            Err(error)
-                if error.category() == Category::Busy
-                    && Instant::now() < deadline
-                    && child.try_wait()?.is_none() =>
-            {
-                thread::sleep(POLL_INTERVAL)
-            }
-            Err(error) => return Err(error),
-        }
-    };
+    let conversion = claim_conversion(root, &key, child, deadline)?;
     let cached = conversion.load(root, &key)?;
     if cached
         .as_ref()
@@ -715,7 +654,7 @@ fn negotiate(
         }
         .to_owned(),
     };
-    host::atomic_json(&directory.join("status.json"), snapshot)?;
+    host::atomic_json(&directory.status(), snapshot)?;
     write_frame(
         &mut stream,
         &Decision {
@@ -736,6 +675,64 @@ fn negotiate(
     }))
 }
 
+fn connect_builder(
+    channel: &Channel,
+    child: &mut Child,
+    deadline: Instant,
+) -> Result<Option<DeadlineStream>> {
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(None);
+        }
+
+        if Instant::now() >= deadline {
+            return Err(Error::timed_out("builder resolution deadline expired"));
+        }
+        match channel.connect(
+            ports::BUILDER,
+            CONNECT_TIMEOUT.min(deadline.saturating_duration_since(Instant::now())),
+        ) {
+            Ok(stream) => return Ok(Some(stream)),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::BrokenPipe
+                ) =>
+            {
+                thread::sleep(POLL_INTERVAL)
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+// Another builder may hold the conversion for the same source; wait while it
+// works and this builder is still alive.
+fn claim_conversion(
+    root: &Path,
+    key: &ConversionKey,
+    child: &mut Child,
+    deadline: Instant,
+) -> Result<Conversion> {
+    loop {
+        match Conversion::claim(root, key) {
+            Ok(conversion) => return Ok(conversion),
+            Err(error)
+                if error.category() == Category::Busy
+                    && Instant::now() < deadline
+                    && child.try_wait()?.is_none() =>
+            {
+                thread::sleep(POLL_INTERVAL)
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn wait(child: &mut Child, deadline: Instant, what: &str) -> Result<()> {
     host::poll_until(
         deadline.saturating_duration_since(Instant::now()),
@@ -743,22 +740,6 @@ fn wait(child: &mut Child, deadline: Instant, what: &str) -> Result<()> {
         || Ok::<_, io::Error>(child.try_wait()?.map(drop)),
     )?
     .ok_or_else(|| Error::timed_out(format!("{what} timed out")))
-}
-
-fn allocate(path: &Path, mib: u64) -> Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(path)?;
-    rustix::fs::fallocate(
-        &file,
-        rustix::fs::FallocateFlags::empty(),
-        0,
-        mib * 1024 * 1024,
-    )?;
-    file.sync_all()?;
-    Ok(file)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -788,38 +769,32 @@ impl Disks {
 
 fn format_disk(
     root: &Path,
-    directory: &Path,
+    directory: &PreparationDir,
     config: &Config,
     snapshot: &mut Snapshot,
     path: &Path,
     mib: u64,
     source: Option<&Path>,
 ) -> Result<()> {
-    allocate(path, mib)?;
-    let mut command = Command::new("mkfs.ext4");
-    command.args([
-        "-q",
-        "-F",
-        "-E",
-        "root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0",
-    ]);
-    if let Some(source) = source {
-        command.arg("-d").arg(source);
+    disk::allocate(path, disk::mib(mib))?;
+    let mut command = Ext4 {
+        source,
+        ..Ext4::root()
     }
-
-    command.arg(path).stdin(Stdio::null());
+    .mkfs(path);
+    command.stdin(Stdio::null());
     snapshot.state = ExecutionState::Preparing {
         stage: "formatting".to_owned(),
     };
     snapshot.formatter = FormatterState::Starting;
-    host::atomic_json(&directory.join("status.json"), snapshot)?;
+    host::atomic_json(&directory.status(), snapshot)?;
     fault::point(root, "builder_formatter_authorized", config.attempt)?;
     let deadline = Instant::now() + FORMAT_TIMEOUT;
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             snapshot.formatter = FormatterState::Exited { code: None };
-            host::atomic_json(&directory.join("status.json"), snapshot)?;
+            host::atomic_json(&directory.status(), snapshot)?;
             return Err(error.into());
         }
     };
@@ -831,7 +806,7 @@ fn format_disk(
             Err(error) => return Err(error.into()),
         };
         snapshot.formatter = FormatterState::Running { process };
-        host::atomic_json(&directory.join("status.json"), snapshot)?;
+        host::atomic_json(&directory.status(), snapshot)?;
         fault::point(root, "builder_formatter_recorded", config.attempt)?;
         wait(
             &mut child,
@@ -847,7 +822,7 @@ fn format_disk(
     snapshot.formatter = FormatterState::Exited {
         code: status.code(),
     };
-    host::atomic_json(&directory.join("status.json"), snapshot)?;
+    host::atomic_json(&directory.status(), snapshot)?;
     fault::point(root, "builder_formatter_reaped", config.attempt)?;
     execution?;
     if !status.success() {

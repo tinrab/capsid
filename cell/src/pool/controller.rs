@@ -1,16 +1,17 @@
-use std::{io, path::Path};
+use std::path::Path;
 
 use cell_model::{
     DesiredState, Instance, ObservedState,
     pool::{Claim, ClaimState, Deadline, End, Member, MemberState, Pool, Selection, State},
+    time::Backoff,
 };
 
 use crate::{
     controller::Context,
     error::{Error, Result},
-    fault, host,
-    host::StateLayout,
-    runs::RunState,
+    fault,
+    host::{self, StateLayout},
+    runs,
     store::ControllerStore,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
@@ -18,6 +19,11 @@ use crate::{
 };
 
 pub(crate) const DEADLINE_FILE: &str = "pool-lease.json";
+
+const REPLENISH_BACKOFF: Backoff = Backoff {
+    initial_ms: 1_000,
+    max_ms: 30_000,
+};
 
 pub(crate) fn ready(root: &Path, instance: &Instance) -> Result<bool> {
     if instance.desired != DesiredState::Running {
@@ -55,15 +61,12 @@ fn arm(root: &Path, claim: &Claim, selection: &Selection) -> Result<()> {
         selection: selection.clone(),
     };
     let path = directory.join(DEADLINE_FILE);
-    match host::read_json::<Deadline>(&path) {
-        Ok(old) if old == deadline => Ok(()),
-        Ok(_) => Err(Error::internal(
+    match host::read_json_optional::<Deadline>(&path)? {
+        Some(old) if old == deadline => Ok(()),
+        Some(_) => Err(Error::internal(
             "supervisor already owns another pool lease deadline",
         )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Ok(host::atomic_json(&path, &deadline)?)
-        }
-        Err(error) => Err(error.into()),
+        None => Ok(host::atomic_json(&path, &deadline)?),
     }
 }
 
@@ -160,7 +163,7 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, member: &mut Member) ->
     let store = &mut *context.store;
     let Some(creation) = store.get_creation(member.run_request)? else {
         if let Some(intent) = store.get_run_intent(member.run_request)? {
-            if !matches!(intent.state, RunState::Pending { .. }) {
+            if !matches!(intent.state, runs::State::Pending { .. }) {
                 fail_member(context, record, member)?;
             }
         } else if record.state == State::Active {
@@ -284,9 +287,7 @@ fn fail_member(context: &mut Context<'_>, record: &Pool, member: &Member) -> Res
     let current = store.find_pool(record.id)?;
     let mut next = current.clone();
     next.failures = next.failures.saturating_add(1);
-    let delay = 1000_u64
-        .saturating_mul(1_u64 << next.failures.min(5))
-        .min(30_000);
+    let delay = REPLENISH_BACKOFF.delay_ms(next.failures.saturating_add(1));
     next.retry_at = Some(context.boot.after(delay));
     next.blocked = Some(
         if next.failures >= 5 {

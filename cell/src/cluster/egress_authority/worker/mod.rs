@@ -23,7 +23,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
-use cell_model::cluster::WorkerSession;
+use cell_model::cluster::{Role, WorkerSession};
 use cell_model::api::route;
 
 use super::{Action, AuthorityRequest, Termination};
@@ -147,11 +147,11 @@ fn unavailable() -> Error {
 }
 
 impl Source {
-    pub fn socket(&self) -> PathBuf {
+    pub(crate) fn socket(&self) -> PathBuf {
         self.root.join(SOCKET)
     }
 
-    pub fn update(&self, session: Option<WorkerSession>) {
+    pub(crate) fn update(&self, session: Option<WorkerSession>) {
         {
             let mut state = host::lock(&self.shared);
             if state.session != session {
@@ -164,7 +164,7 @@ impl Source {
         }
     }
 
-    pub fn launch(&self, instance: &Instance, command: NonZeroU64) -> Result<Handle> {
+    pub(crate) fn launch(&self, instance: &Instance, command: NonZeroU64) -> Result<Handle> {
         let bytes = self.poll(Work::Launch {
             instance: instance.id,
             attempt: instance.attempt,
@@ -180,7 +180,7 @@ impl Source {
         Ok(handle)
     }
 
-    pub fn finish(&self, owner: Scope, proof: WorkerRecord) -> Result<()> {
+    pub(crate) fn finish(&self, owner: Scope, proof: WorkerRecord) -> Result<()> {
         if proof.instance != owner.instance
             || proof.attempt != owner.attempt
             || proof.cleanup != CleanupState::TerminationConfirmed
@@ -290,7 +290,7 @@ impl Source {
     }
 
     async fn forward(&self, session: WorkerSession, mut action: Action) -> Result<Vec<u8>> {
-        let membership = load_membership(&self.root)?;
+        let membership = load_membership(&self.root, Role::Worker)?;
         if host::lock(&self.shared).session != Some(session) {
             return Err(unavailable());
         }

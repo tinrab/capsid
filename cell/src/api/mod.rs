@@ -1,41 +1,31 @@
+mod attachments;
 mod cache;
 mod checkpoints;
 mod cluster;
 mod control;
+mod egress;
+mod files;
 mod groups;
 mod images;
 mod instances;
+mod ledgers;
 mod networks;
+mod peer;
 mod pools;
+mod registry_logins;
+mod secrets;
 mod server;
+mod tcp;
 mod templates;
 mod volumes;
 mod workloads;
-
-mod actor;
-mod attachments;
-mod egress;
-mod files;
-mod ledgers;
-mod peer;
-mod registry_logins;
-mod secrets;
-mod tcp;
 mod workspaces;
-
-pub(crate) use attachments::{Purpose, Selection, select};
-pub use server::serve;
-
-pub use crate::cluster::attachments::AttachmentUsage;
-
-const UPLOAD_CONCURRENCY: u32 = 2;
 
 use std::{
     collections::HashSet,
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
-    sync::{Arc, Mutex, Weak, mpsc},
-    time::Duration,
+    sync::{Arc, Mutex},
 };
 
 use axum::{
@@ -43,25 +33,24 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use cell_model::{AttemptId, TransferId, api::TRANSFER_HEADER};
+use cell_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Semaphore, oneshot};
-use cell_model::RuntimeMode;
+use tokio::sync::Semaphore;
 
+pub(crate) use attachments::{Purpose, Selection, select};
+pub(crate) use server::{Config, bind, serve};
+pub use crate::attachment::AttachmentUsage;
 use crate::{
-    cluster::{ControlRequest, Service},
-    egress::grants::CredentialRequest,
+    cluster::Service,
+    controller::{self, Request},
     error::{Error, Result},
     ledger::Commits,
-    management::{self, Disposal},
-    net::Stream,
-    netns::NetworkOptions,
-    preparation::BuilderConcurrency,
-    runtime::Channel,
+    net::{self, Stream},
+    runtime,
     storage::ArtifactCache,
 };
 
-const HANGUP_POLL_INTERVAL: Duration = Duration::from_millis(10);
+pub(crate) const UPLOAD_CONCURRENCY: u32 = 2;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Health {
@@ -82,7 +71,7 @@ pub struct Health {
 }
 
 pub(crate) struct GuestEndpoint {
-    pub(crate) channel: Channel,
+    pub(crate) channel: runtime::Channel,
 
     pub(crate) attempt: AttemptId,
 }
@@ -105,7 +94,7 @@ struct ApiState {
     secret_key_configured: bool,
     cluster: Arc<Service>,
     root: Arc<PathBuf>,
-    sender: Arc<mpsc::SyncSender<Message>>,
+    controller: controller::Channel,
     uploads: Arc<Semaphore>,
     sessions: Arc<Semaphore>,
     copies: Arc<Semaphore>,
@@ -115,71 +104,6 @@ struct ApiState {
     cache: ArtifactCache,
 
     commits: Arc<Commits>,
-}
-
-enum Message {
-    EgressCredential {
-        request: CredentialRequest,
-        reply: oneshot::Sender<Result<crate::secrets::Value, Error>>,
-    },
-    Attachment {
-        target: String,
-        attempt: Option<AttemptId>,
-        purpose: Purpose,
-        reply: oneshot::Sender<Result<Selection, Error>>,
-    },
-    ManagementState {
-        id: AttemptId,
-        reply: oneshot::Sender<Result<management::State, Error>>,
-    },
-    ManagementClose {
-        id: AttemptId,
-        disposal: Disposal,
-        reply: oneshot::Sender<Result<(), Error>>,
-    },
-    Api(control::Job),
-    Worker {
-        request: ControlRequest,
-        reply: oneshot::Sender<Result<Vec<u8>>>,
-    },
-    PeerProfile {
-        config: Box<cell_p2p::Config>,
-        reply: oneshot::Sender<Result<()>>,
-    },
-}
-
-#[derive(Clone)]
-pub(crate) struct ExecutionHandle {
-    sender: Weak<mpsc::SyncSender<Message>>,
-
-    pub(crate) commits: Arc<Commits>,
-}
-
-impl ExecutionHandle {
-    pub(crate) fn call(&self, request: ControlRequest) -> Result<Vec<u8>> {
-        self.request(|reply| Message::Worker { request, reply })
-    }
-
-    pub(crate) fn configure_peer(&self, config: cell_p2p::Config) -> Result<()> {
-        self.request(|reply| Message::PeerProfile {
-            config: Box::new(config),
-            reply,
-        })
-    }
-
-    fn request<T>(&self, message: impl FnOnce(oneshot::Sender<Result<T>>) -> Message) -> Result<T> {
-        let sender = self
-            .sender
-            .upgrade()
-            .ok_or_else(|| Error::internal("controller execution owner is unavailable"))?;
-        let (reply, response) = oneshot::channel();
-        sender
-            .try_send(message(reply))
-            .map_err(|_| Error::busy("controller execution queue is full"))?;
-        response
-            .blocking_recv()
-            .map_err(|_| Error::internal("controller execution owner stopped before responding"))?
-    }
 }
 
 fn switching_protocols(protocol: &'static str) -> Response {
@@ -199,55 +123,12 @@ impl IntoResponse for Error {
 }
 
 impl ApiState {
-    async fn control<R>(
-        &self,
-        message: impl FnOnce(oneshot::Sender<Result<R, Error>>) -> Message,
-    ) -> Result<R, Error> {
-        let (reply, response) = oneshot::channel();
-        self.sender
-            .try_send(message(reply))
-            .map_err(|_| Error::busy("control queue is full or worker is unavailable"))?;
-        response.await.map_err(|_| {
-            Error::busy("worker stopped before responding; mutation outcome may be uncertain")
-        })?
-    }
-
-    async fn call<R: control::Request>(&self, request: R) -> Result<R::Reply, Error> {
-        self.control(|reply| Message::Api(control::job(request, reply)))
-            .await
-    }
-
-    async fn management_state(&self, id: AttemptId) -> Result<management::State, Error> {
-        self.control(|reply| Message::ManagementState { id, reply })
-            .await
-    }
-
-    async fn management_close(&self, id: AttemptId, disposal: Disposal) -> Result<(), Error> {
-        self.control(|reply| Message::ManagementClose {
-            id,
-            disposal,
-            reply,
-        })
-        .await
+    async fn call<R: Request>(&self, request: R) -> Result<R::Reply> {
+        self.controller.call(request).await
     }
 }
 
-#[derive(Default)]
-pub struct DaemonOptions {
-    pub secret_key_file: Option<PathBuf>,
-
-    pub guest_assets: Option<PathBuf>,
-
-    pub cache_limit_bytes: Option<u64>,
-
-    pub builder_concurrency: BuilderConcurrency,
-
-    pub registry: cell_registry::RegistryOptions,
-
-    pub network: NetworkOptions,
-}
-
-pub(crate) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>, Error> {
+pub(crate) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>> {
     headers
         .get(TRANSFER_HEADER)
         .map(|value| {
@@ -261,28 +142,7 @@ pub(crate) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>, Error>
 }
 
 pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> {
-    loop {
-        let mut poll = [rustix::event::PollFd::new(
-            descriptor.as_ref(),
-            rustix::event::PollFlags::RDHUP,
-        )];
-        rustix::event::poll(
-            &mut poll,
-            Some(&rustix::event::Timespec {
-                tv_sec: 0,
-                tv_nsec: 0,
-            }),
-        )?;
-        if poll[0].revents().intersects(
-            rustix::event::PollFlags::RDHUP
-                | rustix::event::PollFlags::HUP
-                | rustix::event::PollFlags::ERR,
-        ) {
-            return Ok::<(), Error>(());
-        }
-
-        tokio::time::sleep(HANGUP_POLL_INTERVAL).await;
-    }
+    Ok(net::peer_closed(&*descriptor).await?)
 }
 
 pub(crate) async fn proxy_session(
@@ -292,9 +152,7 @@ pub(crate) async fn proxy_session(
 ) -> Result<()> {
     let mut client = hyper_util::rt::TokioIo::new(upgraded);
     let relay = async {
-        tokio::io::copy_bidirectional_with_sizes(&mut client, &mut guest, 8192, 8192)
-            .await
-            .map(|_| ())
+        net::copy(&mut client, &mut guest).await.map(|_| ())
     };
     tokio::select! {
         result = relay => Ok(result?),

@@ -457,10 +457,7 @@ impl Socket {
                 fs::remove_file(&path)?
             }
             Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "peer socket path is not an owned socket",
-                ));
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, Error::SocketNotOwned));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -492,10 +489,7 @@ impl Socket {
             || metadata.dev() != self.device
             || metadata.ino() != self.inode
         {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "peer socket path changed during its lifetime",
-            ));
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, Error::SocketReplaced));
         }
 
         fs::remove_file(&self.path)?;

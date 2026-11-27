@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Display,
     fs,
     num::NonZeroU16,
     path::{Path, PathBuf},
@@ -12,16 +13,18 @@ use cell_model::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cluster::{Identity, Info, now, pki, private_read},
+    cluster::{
+        Identity, Info, now,
+        pki::{self, ScopedGrant},
+        private_read,
+    },
     error::{Error, Result},
-    host::{self, IgnoreNotFound},
+    host::{self, IgnoreNotFound, StateLayout},
     node::Ingress,
     versions,
 };
 
 pub(crate) const TTL: i64 = 300;
-
-const SCOPE: &str = "ingress";
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct IngressGrant {
@@ -34,31 +37,31 @@ pub(crate) struct IngressGrant {
     pub(crate) port: NonZeroU16,
 }
 
-impl IngressGrant {
-    fn uri(&self) -> String {
-        pki::grant_uri(
-            self.cluster,
-            SCOPE,
-            &[
-                &self.node,
-                &self.workload,
-                &self.revision,
-                &self.instance,
-                &self.attempt,
-                &self.port,
-            ],
-        )
+impl ScopedGrant for IngressGrant {
+    const SCOPE: &'static str = "ingress";
+
+    fn cluster(&self) -> ClusterId {
+        self.cluster
     }
 
-    pub(crate) fn from_certificate(der: &[u8]) -> Result<(Self, i64)> {
-        let certificate = pki::CertificateGrant::read(der)?;
-        let (cluster, fields) = certificate.fields(SCOPE)?;
-        let [node, workload, revision, instance, attempt, port] = fields.as_slice() else {
+    fn fields(&self) -> Vec<&dyn Display> {
+        vec![
+            &self.node,
+            &self.workload,
+            &self.revision,
+            &self.instance,
+            &self.attempt,
+            &self.port,
+        ]
+    }
+
+    fn from_fields(cluster: ClusterId, fields: &[&str]) -> Result<Self> {
+        let [node, workload, revision, instance, attempt, port] = fields else {
             return Err(Error::denied(
                 "certificate does not authorize service ingress",
             ));
         };
-        let grant = Self {
+        Ok(Self {
             cluster,
             node: pki::field(node)?,
             workload: pki::field(workload)?,
@@ -66,11 +69,7 @@ impl IngressGrant {
             instance: pki::field(instance)?,
             attempt: pki::field(attempt)?,
             port: pki::field(port)?,
-        };
-        if grant.uri() != certificate.uri {
-            return Err(Error::denied("noncanonical ingress grant"));
-        }
-        Ok((grant, certificate.expires_at))
+        })
     }
 }
 
@@ -116,7 +115,7 @@ impl Configuration {
             let leaf = der
                 .first()
                 .ok_or_else(|| Error::internal("ingress route has no certificate"))?;
-            let (grant, expires) = IngressGrant::from_certificate(leaf.as_ref())?;
+            let (grant, expires) = IngressGrant::read(leaf.as_ref())?;
             if grant
                 != (IngressGrant {
                     cluster: self.cluster.id,
@@ -167,9 +166,8 @@ pub(crate) fn export(
 }
 
 pub(crate) fn path(root: &Path, workload: WorkloadId, attempt: AttemptId) -> PathBuf {
-    root.join("publishers")
-        .join(workload.to_string())
-        .join("ingress")
+    root.publisher(workload)
+        .ingress()
         .join(format!("{attempt}.json"))
 }
 
@@ -178,10 +176,7 @@ pub(crate) fn retain(
     workload: WorkloadId,
     targets: &[PublicationTarget],
 ) -> Result<()> {
-    let directory = root
-        .join("publishers")
-        .join(workload.to_string())
-        .join("ingress");
+    let directory = root.publisher(workload).ingress();
     let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
         return Ok(());
     };
@@ -225,7 +220,7 @@ pub(crate) fn prepare(
     ingress: Ingress,
     ports: &[PublishedPort],
 ) -> Result<()> {
-    let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
+    let identity = Identity::load(root)?;
     let current = now()?;
     let path = path(root, workload, target.attempt);
     let wanted: BTreeSet<_> = ports.iter().map(|p| p.guest_port).collect();

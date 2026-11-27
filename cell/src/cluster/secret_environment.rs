@@ -9,7 +9,7 @@ use std::{
 use cell_model::{AttemptId, Instance, InstanceId};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
-use cell_model::cluster::WorkerSession;
+use cell_model::cluster::{Role, WorkerSession};
 
 use crate::{
     cluster::transport::Route,
@@ -186,7 +186,7 @@ impl Source {
         let (command, membership) = tokio::task::spawn_blocking(move || {
             let command =
                 WorkerJournal::open(&root.worker_db())?.accepted_execution_command(&selected)?;
-            let membership = super::membership::load_membership(&root)?;
+            let membership = super::membership::load_membership(&root, Role::Worker)?;
             Ok::<_, io::Error>((command, membership))
         })
         .await??;

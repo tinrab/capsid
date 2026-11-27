@@ -3,12 +3,12 @@ use rusqlite::Connection;
 use cell_model::workspace::{Access, AttachRequest, Attachment, DetachMode, DetachRequest, Execution, Grant, Intent, MountState, State, Workspace};
 
 use super::{
-    ControllerStore, Receipt, StoreError, accepts_attachment, attachment, attachments, conflict,
-    find, insert_attachment, insert_receipt, receipt, records, save_attachment,
+    ControllerStore, Receipt, RequestKind, StoreError, accepts_attachment, attachment,
+    attachments, find, insert_attachment, insert_receipt, receipts, records, save_attachment,
 };
 
 impl ControllerStore {
-    pub fn attach_workspace(
+    pub(crate) fn attach_workspace(
         &mut self,
         target: &str,
         input: AttachRequest,
@@ -19,20 +19,23 @@ impl ControllerStore {
         Ok(value)
     }
 
-    pub fn detach_workspace(
+    pub(crate) fn detach_workspace(
         &mut self,
         id: WorkspaceAttachmentId,
         input: DetachRequest,
     ) -> Result<Attachment, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(old) = receipt(&tx, input.request_id)? {
-            return match old {
+        let replayed = receipts::replay(&tx, RequestKind::Workspace, input.request_id, |old: Receipt| {
+            match old {
                 Receipt::Detach {
                     attachment: old,
                     input: previous,
-                } if old == id && previous == input => attachment(&tx, id),
-                _ => Err(conflict()),
-            };
+                } if old == id && previous == input => Some(()),
+                _ => None,
+            }
+        })?;
+        if replayed.is_some() {
+            return attachment(&tx, id);
         }
 
         let mut value = attachment(&tx, id)?;
@@ -43,8 +46,8 @@ impl ControllerStore {
                 ..
             } if input.mode == DetachMode::Revoke => {}
             _ => {
-                return Err(StoreError::Conflict(
-                    "attachment cleanup was already accepted; reuse its receipt".into(),
+                return Err(StoreError::conflict(
+                    "attachment cleanup was already accepted; reuse its receipt",
                 ));
             }
         }
@@ -100,20 +103,23 @@ pub(crate) fn attach(
     input: AttachRequest,
 ) -> Result<Attachment, StoreError> {
     cell_protocol::workspace::validate_target(&input.target)?;
-    if let Some(old) = receipt(connection, input.request_id)? {
-        return match old {
+    let replayed = receipts::replay(connection, RequestKind::Workspace, input.request_id, |old: Receipt| {
+        match old {
             Receipt::Attach {
                 target: previous,
                 input: old,
                 attachment: id,
-            } if previous == target && old == input => attachment(connection, id),
-            _ => Err(conflict()),
-        };
+            } if previous == target && old == input => Some(id),
+            _ => None,
+        }
+    })?;
+    if let Some(id) = replayed {
+        return attachment(connection, id);
     }
 
     let workspace = find(connection, target)?;
     if workspace.state != State::Ready {
-        return Err(StoreError::Conflict("workspace is not ready".into()));
+        return Err(StoreError::conflict("workspace is not ready"));
     }
 
     let client = attaching_client(connection, &workspace, &input)?;
@@ -161,14 +167,14 @@ fn attaching_client(
 ) -> Result<Instance, StoreError> {
     let client: Instance = records::find_named(connection, &input.instance)?;
     if !accepts_attachment(&client) || client.attempt != input.expected_attempt {
-        return Err(StoreError::Conflict(
-            "workspace attachment requires the current running execution attempt".into(),
+        return Err(StoreError::conflict(
+            "workspace attachment requires the current running execution attempt",
         ));
     }
 
     if client.id == workspace.storage {
-        return Err(StoreError::Conflict(
-            "storage instances cannot consume their own exported workspace".into(),
+        return Err(StoreError::conflict(
+            "storage instances cannot consume their own exported workspace",
         ));
     }
     Ok(client)
@@ -189,9 +195,9 @@ fn check_target(
             .iter()
             .any(|value| cell_protocol::path::overlap(&value.target, target))
     {
-        return Err(StoreError::Conflict(
+        return Err(StoreError::conflict(
             "workspace target overlaps an existing attachment or the guest mount limit is reached"
-                .into(),
+                ,
         ));
     }
 
@@ -201,8 +207,8 @@ fn check_target(
         .iter()
         .any(|mount| cell_protocol::path::overlap(&mount.target, target))
     {
-        return Err(StoreError::Conflict(
-            "workspace target overlaps a boot-time block volume".into(),
+        return Err(StoreError::conflict(
+            "workspace target overlaps a boot-time block volume",
         ));
     }
     Ok(())
@@ -213,7 +219,7 @@ fn check_single_writer(connection: &Connection, workspace: WorkspaceId) -> Resul
         .iter()
         .any(|value| value.access == Access::ReadWrite && value.execution.grant != Grant::Revoked)
     {
-        return Err(StoreError::Busy(
+        return Err(StoreError::busy(
             "workspace writer is still reserved or awaiting confirmed revocation",
         ));
     }

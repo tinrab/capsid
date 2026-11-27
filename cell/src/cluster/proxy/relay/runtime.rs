@@ -13,25 +13,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{AgentTag, Category, NodeId, ProcessIdentity, time::BootId};
+use cell_model::{AgentTag, Category, NodeId, ProcessIdentity, cluster::Role, time::BootId};
 use cell_p2p::Incoming;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::{TcpListener, TcpStream},
-    signal::unix::{SignalKind, signal},
     sync::Semaphore,
     task::{JoinError, JoinSet},
     time::MissedTickBehavior,
 };
-use cell_model::cluster::Role;
 
 use super::{RelayPoll, Snapshot};
 use crate::{
     cluster::{
-        attachments, connectivity, ingress,
-        membership::{self, Membership},
-        now,
+        attachments, ingress,
+        membership::{self, Renewer},
         p2p::{self, Network, PeerTraffic},
         peers::DATA_PROTOCOL,
         pki, private_read, private_services,
@@ -39,7 +36,7 @@ use crate::{
     },
     error::{Error, Result},
     host::{self, StateLayout},
-    net::{ErrorLog, SESSION_LIFETIME, Stream},
+    net::{self, ErrorLog, SESSION_LIFETIME, Stream},
     node::{Ingress, NodeAddress},
     reason,
     store::WorkerJournal,
@@ -53,10 +50,6 @@ const MAX_CONNECTIONS: usize = 64;
 const MAX_WORKERS: usize = 1024;
 
 const MAX_HELLO_BYTES: usize = 64 * 1024;
-
-const RELAY_BUFFER_BYTES: usize = 8192;
-
-const RENEW_BEFORE: i64 = 3600;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -110,7 +103,7 @@ pub struct RelayStatus {
 }
 
 pub fn status(root: &Path) -> Result<RelayStatus> {
-    let member = membership::load_membership_as(root, Role::Proxy)?;
+    let member = membership::load_membership(root, Role::Proxy)?;
     let mut value: RelayStatus = private_read(&root.join(STATUS))?;
     if value.node != member.certificate.member.node {
         return Err(Error::internal("relay status belongs to another node"));
@@ -252,12 +245,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     let (sent, received) = host::with_deadline(
         SESSION_LIFETIME,
         "relay session",
-        tokio::io::copy_bidirectional_with_sizes(
-            &mut socket,
-            &mut upstream,
-            RELAY_BUFFER_BYTES,
-            RELAY_BUFFER_BYTES,
-        ),
+        net::copy(&mut socket, &mut upstream),
     )
     .await??;
     context
@@ -281,6 +269,52 @@ pub async fn serve(root: &Path, connectivity: RelayConnectivity) -> Result<()> {
     }
 
     let _lock = membership::lock_node(root)?;
+    claim_definition(root, connectivity)?;
+    let mut endpoint = Endpoint::open(root, connectivity).await?;
+    let mut relay = Relay::start(root, endpoint.destination)?;
+    let mut connections = RelayConnections {
+        set: JoinSet::new(),
+        permits: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+        context: RelayContext {
+            root: root.to_owned(),
+            routes: Arc::clone(&relay.routes),
+            traffic: Arc::clone(&relay.traffic),
+        },
+        active: Arc::clone(&relay.active),
+        data_limit: endpoint.data_limit,
+    };
+    let mut shutdown = host::Shutdown::listen()?;
+    let mut tick = tokio::time::interval(POLL_INTERVAL);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let serving = async {
+        loop {
+            tokio::select! {
+                Some(result) = connections.set.join_next(), if !connections.set.is_empty() => {
+                    report_connection(result);
+                }
+                accepted = accept(endpoint.listener.as_ref()) => connections.serve_tcp(accepted?)?,
+                incoming = p2p::incoming(&mut endpoint.network) => {
+                    let incoming =
+                        incoming.ok_or_else(|| Error::internal("proxy peer runtime stopped"))?;
+                    connections.serve_peer(incoming);
+                }
+                _ = tick.tick() => relay.tick().await?,
+            }
+        }
+    };
+    // Signals must cancel an in-flight poll or renewal, including while the
+    // relay path is unavailable. Retained request state owns any uncertain reply.
+    let result = tokio::select! {
+        () = shutdown.requested() => Ok(()),
+        result = serving => result,
+    };
+    connections.set.shutdown().await;
+    relay.stop(&result)?;
+    Network::finish(endpoint.network, result).await
+}
+
+// A relay identity keeps the bindings it first served with.
+fn claim_definition(root: &Path, connectivity: RelayConnectivity) -> Result<()> {
     if root.join("proxy-definition.json").try_exists()? {
         return Err(Error::conflict(
             "use a separate identity from service proxy state",
@@ -298,85 +332,59 @@ pub async fn serve(root: &Path, connectivity: RelayConnectivity) -> Result<()> {
     } else {
         host::atomic_json(&definition, &connectivity)?;
     }
-
-    let traffic = match connectivity {
-        RelayConnectivity::Libp2p => PeerTraffic::Data,
-        RelayConnectivity::Tcp { .. } => PeerTraffic::Control,
-    };
-    let mut network = membership::start_peer(root, Role::Proxy, traffic).await?;
-    let data_limit = match connectivity {
-        RelayConnectivity::Libp2p => network
-            .as_ref()
-            .ok_or_else(|| Error::invalid("peer proxy requires its enrolled runtime"))?
-            .require_data()?,
-        RelayConnectivity::Tcp { .. } => 0,
-    };
-    let destination = match connectivity {
-        RelayConnectivity::Tcp { advertise, .. } => NodeAddress::Tcp {
-            endpoint: advertise,
-        },
-        RelayConnectivity::Libp2p => NodeAddress::Libp2p {
-            peer: network
-                .as_ref()
-                .ok_or_else(|| Error::internal("missing proxy peer runtime"))?
-                .peer_id()?,
-        },
-    };
-    let listener = match connectivity {
-        RelayConnectivity::Tcp { listen, .. } => Some(TcpListener::bind(listen).await?),
-        RelayConnectivity::Libp2p => None,
-    };
-    let mut relay = Relay::start(root, destination)?;
-    let mut connections = RelayConnections {
-        set: JoinSet::new(),
-        permits: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
-        context: RelayContext {
-            root: root.to_owned(),
-            routes: Arc::clone(&relay.routes),
-            traffic: Arc::clone(&relay.traffic),
-        },
-        active: Arc::clone(&relay.active),
-        data_limit,
-    };
-    let mut term = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut tick = tokio::time::interval(POLL_INTERVAL);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let serving = async {
-        loop {
-            tokio::select! {
-                Some(result) = connections.set.join_next(), if !connections.set.is_empty() => {
-                    report_connection(result);
-                }
-                accepted = accept(listener.as_ref()) => connections.serve_tcp(accepted?)?,
-                incoming = p2p::incoming(&mut network) => {
-                    let incoming =
-                        incoming.ok_or_else(|| Error::internal("proxy peer runtime stopped"))?;
-                    connections.serve_peer(incoming);
-                }
-                _ = tick.tick() => relay.tick().await?,
-            }
-        }
-    };
-    // Signals must cancel an in-flight poll or renewal, including while the
-    // relay path is unavailable. Retained request state owns any uncertain reply.
-    let result = tokio::select! {
-        _ = term.recv() => Ok(()),
-        _ = interrupt.recv() => Ok(()),
-        result = serving => result,
-    };
-    connections.set.shutdown().await;
-    relay.stop(&result)?;
-    Network::finish(network, result).await
+    Ok(())
 }
 
-fn member_of(root: &Path) -> Result<Membership> {
-    membership::load_membership_as(root, Role::Proxy)
+// Where the relay accepts client connections and how workers reach it.
+struct Endpoint {
+    network: Option<Network>,
+    listener: Option<TcpListener>,
+    destination: NodeAddress,
+    data_limit: usize,
+}
+
+impl Endpoint {
+    async fn open(root: &Path, connectivity: RelayConnectivity) -> Result<Self> {
+        match connectivity {
+            RelayConnectivity::Tcp { listen, advertise } => {
+                let network = membership::start_peer(root, Role::Proxy, PeerTraffic::Control).await?;
+                let listener = match TcpListener::bind(listen).await {
+                    Ok(listener) => listener,
+                    Err(error) => return Network::finish(network, Err(error.into())).await,
+                };
+                Ok(Self {
+                    network,
+                    listener: Some(listener),
+                    destination: NodeAddress::Tcp {
+                        endpoint: advertise,
+                    },
+                    data_limit: 0,
+                })
+            }
+            RelayConnectivity::Libp2p => {
+                let network = membership::start_peer(root, Role::Proxy, PeerTraffic::Data).await?;
+                let peer = network
+                    .as_ref()
+                    .ok_or_else(|| Error::invalid("peer proxy requires its enrolled runtime"))
+                    .and_then(|network| Ok((network.require_data()?, network.peer_id()?)));
+                let (data_limit, peer) = match peer {
+                    Ok(peer) => peer,
+                    Err(error) => return Network::finish(network, Err(error)).await,
+                };
+                Ok(Self {
+                    network,
+                    listener: None,
+                    destination: NodeAddress::Libp2p { peer },
+                    data_limit,
+                })
+            }
+        }
+    }
 }
 
 struct Relay<'a> {
     root: &'a Path,
-    member: Membership,
+    renewer: Renewer,
     journal: WorkerJournal,
     agent: AgentTag,
     epoch: u64,
@@ -391,11 +399,11 @@ struct Relay<'a> {
 
 impl<'a> Relay<'a> {
     fn start(root: &'a Path, destination: NodeAddress) -> Result<Self> {
-        let member = member_of(root)?;
+        let renewer = Renewer::load(root, Role::Proxy)?;
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_proxy()?;
         let status = RelayStatus {
-            node: member.certificate.member.node,
+            node: renewer.membership().certificate.member.node,
             agent: started.tag,
             host_boot_id: host::boot_id()?,
             process: host::process_identity(std::process::id())?,
@@ -410,7 +418,7 @@ impl<'a> Relay<'a> {
         };
         let relay = Self {
             root,
-            member,
+            renewer,
             journal,
             agent: started.tag,
             epoch: started.controller_epoch,
@@ -427,11 +435,7 @@ impl<'a> Relay<'a> {
     }
 
     async fn tick(&mut self) -> Result<()> {
-        if self.member.certificate.member.expires_at <= now()? + RENEW_BEFORE {
-            membership::renew_as_locked(self.root, Role::Proxy).await?;
-            self.member = member_of(self.root)?;
-        }
-
+        let member = self.renewer.renew().await?;
         let request = self.pending.get_or_insert_with(|| RelayPoll {
             version: versions::CLUSTER_PROTOCOL,
             agent: self.agent,
@@ -441,8 +445,8 @@ impl<'a> Relay<'a> {
             workers: self.acknowledged.clone(),
         });
         let response = transport::request::<Snapshot>(
-            &self.member.cluster,
-            Some(self.member.credentials()),
+            &member.cluster,
+            Some(member.credentials()),
             Route::ProxyRelay,
             request,
         )
@@ -461,6 +465,9 @@ impl<'a> Relay<'a> {
                 self.status.connected = false;
                 self.status.error = Some(reason::of(&error));
             }
+        }
+        if let Some(error) = self.renewer.error() {
+            self.status.error = Some(error.to_owned());
         }
         self.save()
     }
@@ -539,7 +546,7 @@ impl RelayConnections {
 
     fn serve_tcp(&mut self, socket: TcpStream) -> Result<()> {
         self.collect();
-        connectivity::configure_socket(&socket)?;
+        net::configure_socket(&socket)?;
         let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
             return Ok(());
         };

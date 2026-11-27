@@ -72,8 +72,8 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let instance = super::find_instance(&tx, id)?;
         if decision(instance.spec.restart, &plan.previous) != Decision::Retry {
-            return Err(StoreError::Conflict(
-                "restart policy does not permit this recorded outcome".into(),
+            return Err(StoreError::conflict(
+                "restart policy does not permit this recorded outcome",
             ));
         }
 

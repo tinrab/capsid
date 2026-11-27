@@ -51,11 +51,9 @@ async fn first() -> Result<Controller> {
     let root = tempfile::tempdir()?;
     let (authority, connections) = start(root.path())?;
     let store = ControllerStore::open(&root.path().controller_db())?;
-    let service = Service::default();
+    let service = Service::new(root.path().to_owned());
     service
-        .initialize(
-            root.path(),
-            NodeId::new(),
+        .initialize(NodeId::new(),
             Endpoint::try_from(address()?)?,
             ControlTransport::Tcp,
         )
@@ -72,15 +70,15 @@ async fn first() -> Result<Controller> {
 async fn join(leader: &Controller) -> Result<Controller> {
     let grant = leader
         .service
-        .token(leader.root.path().to_owned(), Role::Controller, 600)
+        .token(Role::Controller, 600)
         .await?;
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
     join_cluster(root.path(), &grant, node, address()?).await?;
     let (authority, connections) = start(root.path())?;
     let store = ControllerStore::open(&root.path().controller_db())?;
-    let service = Service::default();
-    service.resume(root.path(), node).await?;
+    let service = Service::new(root.path().to_owned());
+    service.resume(node).await?;
     Ok(Controller {
         root,
         store: Some(store),
@@ -220,10 +218,10 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     a.connections = connections;
     a.store = Some(ControllerStore::open(&a.root.path().controller_db())?);
     let node = Identity::clone(&private_read::<Identity>(
-        &a.root.path().join("cluster/identity.json"),
+        &a.root.path().cluster_identity(),
     )?)
     .node;
-    a.service.resume(a.root.path(), node).await?;
+    a.service.resume(node).await?;
     // Whether it still claims its old term or already follows, it refuses
     // writes with a certain answer and never leads from its stale state.
     let refused = append_leased(
@@ -243,7 +241,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
 
 fn identity(controller: &Controller) -> Result<Identity> {
     Ok(private_read(
-        &controller.root.path().join("cluster/identity.json"),
+        &controller.root.path().cluster_identity(),
     )?)
 }
 
@@ -259,9 +257,9 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
     .await?;
     let removed = identity(&c)?.node;
     let leader = identity(&a)?;
-    let directory = a.root.path().join("cluster");
+    let directory = a.root.path().to_owned();
     assert_eq!(
-        Registry::open(&directory, &leader)?
+        Registry::open(&directory, leader.clone())?
             .controller_endpoints()?
             .len(),
         3
@@ -272,7 +270,7 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
     remove(a.root.path(), a.store()?, 3)?;
     assert_eq!(a.store()?.controllers().voters, [1, 2]);
     assert_eq!(
-        Registry::open(&directory, &leader)?
+        Registry::open(&directory, leader.clone())?
             .controller_endpoints()?
             .len(),
         2

@@ -48,6 +48,31 @@ impl RequestKind {
             Self::Workspace => "workspace",
         }
     }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Checkpoint => "checkpoint",
+            Self::Egress => "network",
+            Self::EgressGrant => "network grant",
+            Self::JobGroup => "job group",
+            Self::Ledger => "ledger",
+            Self::ManagedSecret => "secret",
+            Self::NodePolicy => "node policy",
+            Self::Pool => "pool",
+            Self::PrivateNetwork => "private network",
+            Self::Template => "template",
+            Self::Volume => "volume",
+            Self::Workload => "workload",
+            Self::Workspace => "workspace",
+        }
+    }
+
+    pub(crate) fn reused(self) -> StoreError {
+        StoreError::conflict(format!(
+            "request ID was already used for a different {} request",
+            self.noun()
+        ))
+    }
 }
 
 impl ToSql for RequestKind {
@@ -64,6 +89,18 @@ pub(crate) fn get<T: DeserializeOwned>(
     request: RequestId,
 ) -> Result<Option<T>, StoreError> {
     records::get(connection, SELECT, params![kind, request])
+}
+
+pub(crate) fn replay<R: DeserializeOwned, T>(
+    connection: &Connection,
+    kind: RequestKind,
+    request: RequestId,
+    select: impl FnOnce(R) -> Option<T>,
+) -> Result<Option<T>, StoreError> {
+    match get(connection, kind, request)? {
+        None => Ok(None),
+        Some(receipt) => select(receipt).map(Some).ok_or_else(|| kind.reused()),
+    }
 }
 
 pub(crate) fn insert<T: Serialize + ?Sized>(

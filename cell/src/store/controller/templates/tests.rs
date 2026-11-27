@@ -409,29 +409,28 @@ fn test_template_jobs_and_services_wait_for_capacity_without_allocating_attempts
 fn capacity_wait(kind: cell_model::workload::Kind) -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
-    let mut worker = crate::testing::worker(&root)?;
     let path = root.controller_db();
-    crate::storage::ArtifactCache::configure(&root, None)?;
-    let mut store = ControllerStore::open(&path)?;
-    let (_, record) = capture(&mut store)?;
-    let record = ready(&mut store, &record)?;
-    let (mut definition, selection) = job_source(&store, &record, "waiting")?;
+    let mut core = crate::testing::core(&root)?;
+    let store = &mut core.store;
+    let (_, record) = capture(store)?;
+    let record = ready(store, &record)?;
+    let (mut definition, selection) = job_source(store, &record, "waiting")?;
     definition.template.kind = kind;
     let job = store.deploy_workload_with_source(RequestId::new(), definition, Some(selection))?;
-    std::fs::create_dir_all(crate::image::directory(&root, &record.image))?;
+    std::fs::create_dir_all(&root.image(&record.image))?;
     std::fs::write(
-        crate::image::manifest_path(&root, &record.image),
+        &root.image(&record.image).manifest(),
         crate::image::test_manifest("unopened.ext4", &image_id('0'), 1, "/bin/true"),
     )?;
-    worker.reserve_auxiliary(Some(crate::worker::admission::Reservations {
+    core.worker.admission_mut().auxiliary = Some(crate::worker::admission::Reservations {
         memory_mib: crate::worker::admission::host_memory()?.total_mib,
         disk_bytes: 0,
-    }));
+    });
     let launch = job.replicas.first().ok_or("missing replica")?.run_request;
     for _ in 0..2 {
-        let revision = store.find_workload_revision(job.revision)?;
+        let revision = core.store.find_workload_revision(job.revision)?;
         match crate::workload::sources::launch(
-            &mut crate::controller::Context::create(&root, &mut store, &mut worker)?,
+            &mut core.context()?,
             &revision,
             launch,
             false,
@@ -441,9 +440,10 @@ fn capacity_wait(kind: cell_model::workload::Kind) -> Result {
             Err(error) => return Err(error.into()),
             Ok(_) => return Err("capacity wait unexpectedly accepted a launch".into()),
         }
-        drop(store);
-        store = ControllerStore::open(&path)?;
+        drop(core.store);
+        core.store = ControllerStore::open(&path)?;
     }
+    let store = &core.store;
     assert!(store.get_creation(launch)?.is_none());
     if let Some(run) = job.job {
         assert_eq!(store.find_job_run(&job.id.to_string(), run)?.attempts, 0);
