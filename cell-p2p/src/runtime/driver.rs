@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Command, Connection, Driver, Event, GossipMessage, Incoming, PendingOpen, RetryStatus,
-    Validation,
+    UnverifiedStream, Validation,
 };
 use crate::{
     Error, FailureKind, Result, Stream,
@@ -429,11 +429,19 @@ impl Driver {
 
     fn incoming_stream(&mut self, incoming: streams::Incoming) {
         if self.verified_connection(incoming.peer).is_none() {
-            self.failure(
-                Some(incoming.peer),
-                FailureKind::Protocol,
-                "stream arrived before network identity was verified",
-            );
+            // The opener verifies the network domain before it opens a stream, so
+            // a stream can arrive before this side's identify exchange completes.
+            // Hold it until verification instead of dropping a stream the opener
+            // already counts as open.
+            let limits = &self.validated.config.limits;
+            if self.unverified_streams.len() < limits.streams + limits.management_streams {
+                self.unverified_streams.push_back(UnverifiedStream {
+                    incoming,
+                    deadline: Instant::now() + self.validated.config.deadline(),
+                });
+            } else {
+                self.unverified_stream_dropped(incoming.peer);
+            }
             return;
         }
 
@@ -458,6 +466,14 @@ impl Driver {
         {
             connection.network_verified = true;
             self.update_connections();
+            let held = mem::take(&mut self.unverified_streams);
+            for stream in held {
+                if stream.incoming.peer == peer_id {
+                    self.incoming_stream(stream.incoming);
+                } else {
+                    self.unverified_streams.push_back(stream);
+                }
+            }
             return;
         }
 
@@ -570,9 +586,19 @@ impl Driver {
             self.open(open);
         }
 
+        let now = Instant::now();
+        let held = mem::take(&mut self.unverified_streams);
+        for stream in held {
+            let peer = stream.incoming.peer;
+            if stream.deadline <= now || !self.swarm.is_connected(&peer) {
+                self.unverified_stream_dropped(peer);
+            } else {
+                self.unverified_streams.push_back(stream);
+            }
+        }
+
         self.dial_peers();
         self.listen_on_relays();
-        let now = Instant::now();
         let retries = self
             .retries
             .iter()
@@ -635,6 +661,14 @@ impl Driver {
         let connections = self.connections.values().cloned().collect();
         self.status
             .send_modify(|status| status.connections = connections);
+    }
+
+    fn unverified_stream_dropped(&self, peer: PeerId) {
+        self.failure(
+            Some(peer),
+            FailureKind::Protocol,
+            "stream arrived before network identity was verified",
+        );
     }
 
     fn failure(&self, peer: Option<PeerId>, kind: FailureKind, reason: &'static str) {

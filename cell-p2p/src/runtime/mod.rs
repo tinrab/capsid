@@ -430,6 +430,7 @@ impl Runtime {
                 connections: BTreeMap::new(),
                 retries: BTreeMap::new(),
                 pending_opens: VecDeque::new(),
+                unverified_streams: VecDeque::new(),
                 rates: BTreeMap::new(),
                 local_rate: Rate::default(),
             }
@@ -567,8 +568,14 @@ struct Driver {
     retries: BTreeMap<PeerId, Retry>,
     relay_listeners: BTreeMap<Multiaddr, RelayListener>,
     pending_opens: VecDeque<PendingOpen>,
+    unverified_streams: VecDeque<UnverifiedStream>,
     rates: BTreeMap<PeerId, Rate>,
     local_rate: Rate,
+}
+
+struct UnverifiedStream {
+    incoming: behaviour::streams::Incoming,
+    deadline: Instant,
 }
 
 struct PendingOpen {
