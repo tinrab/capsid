@@ -1,9 +1,11 @@
-use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, time::UnixMillis};
+use cell_model::{
+    EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, time::UnixMillis,
+};
 
 use crate::{
     controller::{Context, Request},
     egress::{
-        access::{Entry, PutRequest, RemoveRequest},
+        access::{Definition, Entry, RemoveRequest},
         grants::{
             self, CredentialRequest, Grant, Handle, Inspection, OperationFilter, OperationPage,
             Response,
@@ -30,24 +32,23 @@ fn milliseconds(wall: UnixMillis) -> Result<i64> {
 }
 
 pub(crate) struct Put {
-    pub(crate) request: PutRequest,
+    pub(crate) request_id: RequestId,
+    pub(crate) name: String,
+    pub(crate) expected: Option<PolicyReference>,
+    pub(crate) definition: Valid<Definition>,
 }
 
 impl Request for Put {
     type Reply = Entry;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
+        Some(self.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Entry> {
-        let request = self.request;
-        Ok(context.store.put_egress(
-            request.request_id,
-            &request.name,
-            request.expected,
-            request.definition,
-        )?)
+        Ok(context
+            .store
+            .put_egress(self.request_id, &self.name, self.expected, self.definition)?)
     }
 }
 

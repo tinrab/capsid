@@ -7,7 +7,7 @@ use std::{
 
 use cell_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
-    RunSpec, Runtime, SecretReference, VolumeId, cluster::Labels, job::Outcome,
+    RunSpec, Runtime, SecretReference, Valid, VolumeId, cluster::Labels, job::Outcome,
     private_network::Attachment, time::UnixMillis, workload::Placement,
 };
 
@@ -157,15 +157,15 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     let mut store = ControllerStore::open(&path)?;
     let group = store.create_job_group(
         RequestId::new(),
-        crate::job::group::Spec {
+        Valid::create(crate::job::group::Spec {
             name: valid_name("batch"),
             concurrency: 1.try_into()?,
-        },
+        })?,
     )?;
-    let definition = serde_json::from_value(
+    let definition: cell_model::workload::Spec = serde_json::from_value(
         serde_json::json!({"name":"member","kind":"job","image":"test","egress":"none","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
-    let workload = store.submit_group_job("batch", RequestId::new(), definition)?;
+    let workload = store.submit_group_job("batch", RequestId::new(), Valid::create(definition)?)?;
     let member = store
         .list_group_memberships()?
         .pop()
@@ -494,8 +494,11 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         uid: 0,
         gid: 0,
     };
-    let volume =
-        store.create_volume_on(RequestId::new(), volume_spec.clone(), Some(workers[0].node))?;
+    let volume = store.create_volume_on(
+        RequestId::new(),
+        Valid::create(volume_spec.clone())?,
+        Some(workers[0].node),
+    )?;
     let connection = Connection::open(&path)?;
     let (_, mut spec) = input("volume-placement")?;
     spec.mounts = vec![VolumeMount {
@@ -515,10 +518,10 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     ));
     let second = store.create_volume_on(
         RequestId::new(),
-        volume::Spec {
+        Valid::create(volume::Spec {
             name: valid_name("other"),
             ..volume_spec.clone()
-        },
+        })?,
         Some(workers[1].node),
     )?;
     store.observe_volume(second.id, volume::State::Ready)?;
@@ -533,10 +536,10 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     ));
     let local = store.create_volume(
         RequestId::new(),
-        volume::Spec {
+        Valid::create(volume::Spec {
             name: valid_name("local"),
             ..volume_spec
-        },
+        })?,
     )?;
     store.observe_volume(local.id, volume::State::Ready)?;
     spec.mounts.truncate(1);
@@ -917,7 +920,7 @@ fn test_replica_spreading_precedes_lower_total_cpu_usage() -> Result {
         "name":"distributed", "kind":"service", "image":"test", "replicas":2,
         "egress":"none", "placement":{"mode":"cluster"}
     }))?;
-    let workload = store.deploy_workload(RequestId::new(), declaration)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(declaration)?)?;
     let (run, spec) = input("sibling-one")?;
     store.create_instance(
         NewInstance::new(workload.replicas[0].run_request, spec)
@@ -958,8 +961,10 @@ fn test_omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publication
     let mut value = legacy;
     value["placement"] = serde_json::json!({"mode":"cluster"});
     value["published_ports"] = serde_json::json!(["127.0.0.1:8080:80"]);
-    serde_json::from_value::<cell_model::workload::Spec>(value.clone())?.validate()?;
+    Valid::create(serde_json::from_value::<cell_model::workload::Spec>(
+        value.clone(),
+    )?)?;
     value["restart"] = serde_json::json!("on_failure");
-    serde_json::from_value::<cell_model::workload::Spec>(value)?.validate()?;
+    Valid::create(serde_json::from_value::<cell_model::workload::Spec>(value)?)?;
     Ok(())
 }

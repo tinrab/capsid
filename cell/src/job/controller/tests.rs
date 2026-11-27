@@ -1,5 +1,5 @@
 use cell_model::{
-    Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind,
+    Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind, Valid,
     job::RetryPolicy,
     time::{BootTime, UnixMillis},
 };
@@ -52,7 +52,7 @@ impl Fixture {
             RequestId::new(),
             "agent",
             None,
-            Definition::Policy(Policy {
+            Valid::create(Definition::Policy(Policy {
                 permissions: vec![Permission {
                     destination: Destination::authority("example.com:443", None)?,
                     operation: Operation::Connect,
@@ -65,14 +65,14 @@ impl Fixture {
                     lifetime_seconds: 60,
                     idle_seconds: 1,
                 },
-            }),
+            }))?,
         )?;
-        let spec = serde_json::from_value(serde_json::json!({
+        let spec: cell_model::workload::Spec = serde_json::from_value(serde_json::json!({
             "name":"batch", "kind":"job", "image":"hello",
             "egress":EgressPolicy::Restricted(policy.reference),
             "job":{"retry":"on_failure", "max_attempts":3,"backoff_ms":100,"timeout_ms":100}
         }))?;
-        let workload = store.deploy_workload(RequestId::new(), spec)?;
+        let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
         let revision = store.find_workload_revision(workload.revision)?;
         let run = revision.spec.run(revision.id);
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -421,7 +421,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         RequestId::new(),
         "agent",
         None,
-        Definition::Policy(replacement),
+        Valid::create(Definition::Policy(replacement))?,
     )?;
     assert_ne!(reused.reference.id, grant.policy.id);
     fixture.observe(ObservedState::Stopped {

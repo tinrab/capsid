@@ -1,4 +1,4 @@
-use cell_model::{AgentId, Category, RequestId, time::UnixMillis};
+use cell_model::{AgentId, Category, RequestId, Valid, time::UnixMillis};
 
 use super::*;
 use crate::{
@@ -27,11 +27,13 @@ impl Fixture {
         let epoch = cluster.registry()?.next_controller_epoch()?;
         let proxy = cluster.proxy()?;
         let mut store = ControllerStore::open(&cluster.path().controller_db())?;
-        let spec = serde_json::from_value(
+        let spec: cell_model::workload::Spec = serde_json::from_value(
             serde_json::json!({"name":"web","kind":"service","image":"base","egress":"none",
             "published_ports":["127.0.0.1:8000:8080"],"placement":{"mode":"cluster"}}),
         )?;
-        let workload = store.deploy_workload(RequestId::new(), spec)?.id;
+        let workload = store
+            .deploy_workload(RequestId::new(), Valid::create(spec)?)?
+            .id;
         let route = Route {
             version: versions::STATE_RECORD,
             generation: 1,

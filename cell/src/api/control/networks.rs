@@ -1,6 +1,6 @@
 use cell_model::{
-    RequestId,
-    private_network::{self, Inspection, Network},
+    RequestId, Valid,
+    private_network::{Inspection, Network, NetworkSpec},
 };
 
 use crate::{
@@ -41,18 +41,19 @@ impl Request for Connect {
 }
 
 pub(crate) struct Create {
-    pub(crate) request: private_network::CreateRequest,
+    pub(crate) request_id: RequestId,
+    pub(crate) spec: Valid<NetworkSpec>,
 }
 
 impl Request for Create {
     type Reply = Network;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
+        Some(self.request_id)
     }
 
     fn run(self, Context { worker, store, .. }: Context<'_>) -> Result<Network> {
-        let network = store.create_private_network(self.request.request_id, self.request.spec)?;
+        let network = store.create_private_network(self.request_id, self.spec)?;
         worker.update_private_networks(store.list_private_networks()?);
         Ok(network)
     }

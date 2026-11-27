@@ -1,6 +1,6 @@
 use cell_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
-    OperationKind, PreparationId, ReplicaId, Source,
+    OperationKind, PreparationId, ReplicaId, Source, Valid,
     time::UnixMillis,
     workload::{MAX_WORKLOADS, Placement, Selection, UpdatePhase},
 };
@@ -22,14 +22,14 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let local = store.create_volume(
         RequestId::new(),
-        cell_model::volume::Spec {
+        Valid::create(cell_model::volume::Spec {
             runtime: Default::default(),
             filesystem: cell_model::volume::Filesystem::Ext4,
             name: valid_name("local"),
             size_mib: 32,
             uid: 0,
             gid: 0,
-        },
+        })?,
     )?;
     store.observe_volume(local.id, cell_model::volume::State::Ready)?;
     let mut definition = spec()?;
@@ -42,30 +42,30 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
         read_only: false,
     }];
     assert!(matches!(
-        store.deploy_workload(RequestId::new(), definition.clone()),
+        store.deploy_workload(RequestId::new(), Valid::create(definition.clone())?),
         Err(StoreError::Conflict(_))
     ));
     assert!(store.list_workloads()?.is_empty());
     let remote = store.create_volume_on(
         RequestId::new(),
-        cell_model::volume::Spec {
+        Valid::create(cell_model::volume::Spec {
             name: valid_name("remote"),
             ..local.spec
-        },
+        })?,
         Some(NodeId::new()),
     )?;
     store.observe_volume(remote.id, cell_model::volume::State::Ready)?;
     definition.template.launch.mounts[0].volume = remote.id.to_string();
     definition.template.placement = Placement::Local;
     assert!(matches!(
-        store.deploy_workload(RequestId::new(), definition.clone()),
+        store.deploy_workload(RequestId::new(), Valid::create(definition.clone())?),
         Err(StoreError::Conflict(_))
     ));
     assert!(store.list_workloads()?.is_empty());
     definition.template.placement = Placement::Cluster {
         labels: Default::default(),
     };
-    store.deploy_workload(RequestId::new(), definition)?;
+    store.deploy_workload(RequestId::new(), Valid::create(definition)?)?;
     assert_eq!(store.list_workloads()?.len(), 1);
     Ok(())
 }
@@ -75,7 +75,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
-    let mut workload = store.deploy_workload(RequestId::new(), spec()?)?;
+    let mut workload = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let first = workload.replicas[0].clone();
     let mut second = first.clone();
     second.id = ReplicaId::new();
@@ -205,7 +205,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
 fn test_operator_removal_without_a_serialized_source_preserves_its_operation_source() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let first = store.deploy_workload(RequestId::new(), spec()?)?;
+    let first = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let revision = store.find_workload_revision(first.revision)?;
     let instance = bind(&mut store, &revision)?;
     store.observe_replica(
@@ -234,7 +234,7 @@ fn test_operator_removal_without_a_serialized_source_preserves_its_operation_sou
 fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let first = store.deploy_workload(RequestId::new(), spec()?)?;
+    let first = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let revision = store.find_workload_revision(first.revision)?;
     let instance = bind(&mut store, &revision)?;
     store.observe_replica(
@@ -250,7 +250,7 @@ fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
     let mut changed = spec()?;
     changed.template.launch.argv = vec!["new".into()];
     assert!(matches!(
-        store.deploy_workload(RequestId::new(), changed),
+        store.deploy_workload(RequestId::new(), Valid::create(changed)?),
         Err(StoreError::Conflict(_))
     ));
     assert_eq!(store.list_workload_revisions("web")?.len(), 1);
@@ -263,7 +263,7 @@ fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
 fn test_abort_after_promotion_restores_previous_selection_before_candidate_stop() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let first = store.deploy_workload(RequestId::new(), spec()?)?;
+    let first = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let revision = store.find_workload_revision(first.revision)?;
     let instance = bind(&mut store, &revision)?;
     store.observe_replica(
@@ -276,7 +276,7 @@ fn test_abort_after_promotion_restores_previous_selection_before_candidate_stop(
     )?;
     let mut changed = spec()?;
     changed.template.launch.argv = vec!["new".into()];
-    let accepted = store.deploy_workload(RequestId::new(), changed)?;
+    let accepted = store.deploy_workload(RequestId::new(), Valid::create(changed)?)?;
     let rollout = accepted.replicas[0]
         .rollout
         .clone()
@@ -332,7 +332,7 @@ fn test_concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let first_request = RequestId::new();
-    let first = store.deploy_workload(first_request, spec()?)?;
+    let first = store.deploy_workload(first_request, Valid::create(spec()?)?)?;
     let original = store.find_workload_revision(first.revision)?;
     let instance = bind(&mut store, &original)?;
     store.observe_replica(
@@ -346,7 +346,7 @@ fn test_concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_
     let mut updated = spec()?;
     updated.template.launch.argv = vec!["new-command".into()];
     let request = RequestId::new();
-    let accepted = store.deploy_workload(request, updated.clone())?;
+    let accepted = store.deploy_workload(request, Valid::create(updated.clone())?)?;
     let rollout = accepted.replicas[0].rollout.as_ref().ok_or("no rollout")?;
     assert_eq!(accepted.replicas[0].revision, first.revision);
     assert_eq!(accepted.revision, rollout.selection.revision);
@@ -360,14 +360,17 @@ fn test_concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_
         Some(first.id)
     );
     assert_eq!(
-        store.deploy_workload(RequestId::new(), updated.clone())?,
+        store.deploy_workload(RequestId::new(), Valid::create(updated.clone())?)?,
         accepted
     );
     assert_eq!(store.list_workload_revisions("web")?.len(), 2);
     let selection = desired(&accepted);
     drop(store);
     let mut store = ControllerStore::open(&path)?;
-    assert_eq!(store.deploy_workload(request, updated)?, accepted);
+    assert_eq!(
+        store.deploy_workload(request, Valid::create(updated)?)?,
+        accepted
+    );
     assert_eq!(store.get_workload_selection(request)?, Some(selection));
     assert_eq!(
         store.get_workload_selection(first_request)?,
@@ -381,7 +384,7 @@ fn test_rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_
 -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let first = store.deploy_workload(RequestId::new(), spec()?)?;
+    let first = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let original = store.find_workload_revision(first.revision)?;
     let old = bind(&mut store, &original)?;
     store.observe_replica(
@@ -392,7 +395,7 @@ fn test_rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_
     )?;
     let mut input = spec()?;
     input.template.launch.argv = vec!["updated".into()];
-    let accepted = store.deploy_workload(RequestId::new(), input)?;
+    let accepted = store.deploy_workload(RequestId::new(), Valid::create(input)?)?;
     let rollout = accepted.replicas[0].rollout.clone().ok_or("no rollout")?;
     let revision = store.find_workload_revision(rollout.selection.revision)?;
     let replacement = bind(&mut store, &revision)?;
@@ -432,7 +435,7 @@ fn test_rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_
 fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create_it() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let first = store.deploy_workload(RequestId::new(), spec()?)?;
+    let first = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let original = store.find_workload_revision(first.revision)?;
     let old = bind(&mut store, &original)?;
     store.observe_replica(
@@ -443,7 +446,7 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
     )?;
     let mut input = spec()?;
     input.template.launch.argv = vec!["updated".into()];
-    let accepted = store.deploy_workload(RequestId::new(), input)?;
+    let accepted = store.deploy_workload(RequestId::new(), Valid::create(input)?)?;
     let selection = accepted.replicas[0]
         .rollout
         .as_ref()
@@ -495,7 +498,7 @@ fn test_publisher_ownership_and_memory_survive_deleting_until_removed() -> Resul
         .published_ports
         .push("8080:80".parse()?);
     let request = RequestId::new();
-    let workload = store.deploy_workload(request, definition.clone())?;
+    let workload = store.deploy_workload(request, Valid::create(definition.clone())?)?;
     let revision = store.find_workload_revision(workload.revision)?;
     assert_eq!(
         publisher(&store.connection, launch(&store, revision.id)?)?,
@@ -529,11 +532,14 @@ fn test_equivalent_reapply_and_lost_response_survive_reopen_without_new_revision
     let path = directory.path().controller_db();
     let id = RequestId::new();
     let mut store = ControllerStore::open(&path)?;
-    let first = store.deploy_workload(id, spec()?)?;
+    let first = store.deploy_workload(id, Valid::create(spec()?)?)?;
     drop(store);
     let mut store = ControllerStore::open(&path)?;
-    assert_eq!(first, store.deploy_workload(id, spec()?)?);
-    assert_eq!(first, store.deploy_workload(RequestId::new(), spec()?)?);
+    assert_eq!(first, store.deploy_workload(id, Valid::create(spec()?)?)?);
+    assert_eq!(
+        first,
+        store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?
+    );
     assert_eq!(store.list_workloads()?.len(), 1);
     let count: i64 =
         store
@@ -550,11 +556,11 @@ fn test_changed_input_and_action_conflicts_preserve_the_original_definition() ->
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     let id = RequestId::new();
-    let first = store.deploy_workload(id, spec()?)?;
+    let first = store.deploy_workload(id, Valid::create(spec()?)?)?;
     let mut changed = spec()?;
     changed.template.launch.source = Source::Image("other".into());
     assert!(matches!(
-        store.deploy_workload(id, changed.clone()),
+        store.deploy_workload(id, Valid::create(changed.clone())?),
         Err(StoreError::Conflict(_))
     ));
     assert!(matches!(
@@ -562,7 +568,7 @@ fn test_changed_input_and_action_conflicts_preserve_the_original_definition() ->
         Err(StoreError::Conflict(_))
     ));
     assert_eq!(store.find_workload("web")?, first);
-    let updated = store.deploy_workload(RequestId::new(), changed)?;
+    let updated = store.deploy_workload(RequestId::new(), Valid::create(changed)?)?;
     assert_ne!(updated.revision, first.revision);
     assert_eq!(store.get_workload_selection(id)?, Some(desired(&first)));
     assert!(matches!(updated.replicas[0].state, State::Retiring { .. }));
@@ -574,7 +580,7 @@ fn test_removal_retries_cannot_delete_a_later_workload_reusing_the_name() -> Res
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     let deploy = RequestId::new();
-    let old = store.deploy_workload(deploy, spec()?)?;
+    let old = store.deploy_workload(deploy, Valid::create(spec()?)?)?;
     let removal = RequestId::new();
     let deleting = store.remove_workload("web", removal)?;
     store.observe_replica(
@@ -584,10 +590,13 @@ fn test_removal_retries_cannot_delete_a_later_workload_reusing_the_name() -> Res
         State::Removed,
     )?;
     store.finish_workload_removal(old.id)?;
-    let new = store.deploy_workload(RequestId::new(), spec()?)?;
+    let new = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     assert_ne!(old.id, new.id);
     assert_eq!(store.remove_workload("web", removal)?.id, old.id);
-    assert_eq!(store.deploy_workload(deploy, spec()?)?.id, old.id);
+    assert_eq!(
+        store.deploy_workload(deploy, Valid::create(spec()?)?)?.id,
+        old.id
+    );
     assert_eq!(store.find_workload("web")?, new);
     Ok(())
 }
@@ -599,16 +608,16 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     for index in 0..MAX_WORKLOADS {
         let mut input = spec()?;
         input.template.name = format!("service-{index}");
-        store.deploy_workload(RequestId::new(), input)?;
+        store.deploy_workload(RequestId::new(), Valid::create(input)?)?;
     }
     let request = RequestId::new();
     assert!(matches!(
-        store.deploy_workload(request, spec()?),
+        store.deploy_workload(request, Valid::create(spec()?)?),
         Err(StoreError::Busy(_))
     ));
     let deleting = store.remove_workload("service-0", RequestId::new())?;
     assert!(matches!(
-        store.deploy_workload(request, spec()?),
+        store.deploy_workload(request, Valid::create(spec()?)?),
         Err(StoreError::Busy(_))
     ));
     store.observe_replica(
@@ -618,9 +627,12 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
         State::Removed,
     )?;
     store.finish_workload_removal(deleting.id)?;
-    let accepted = store.deploy_workload(request, spec()?)?;
+    let accepted = store.deploy_workload(request, Valid::create(spec()?)?)?;
     assert_eq!(store.list_workloads()?.len(), MAX_WORKLOADS);
-    assert_eq!(store.deploy_workload(request, spec()?)?, accepted);
+    assert_eq!(
+        store.deploy_workload(request, Valid::create(spec()?)?)?,
+        accepted
+    );
     Ok(())
 }
 
@@ -629,7 +641,7 @@ fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconcilia
     let directory = tempfile::tempdir()?;
     let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
-    let workload = store.deploy_workload(RequestId::new(), spec()?)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let revision = store.find_workload_revision(workload.revision)?;
     store.begin_run(
         launch(&store, revision.id)?,
@@ -655,7 +667,7 @@ fn test_events_record_replacements_and_removal_in_the_workload_ledger() -> Resul
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut definition = spec()?;
     definition.template.events = true;
-    let mut workload = store.deploy_workload(RequestId::new(), definition)?;
+    let mut workload = store.deploy_workload(RequestId::new(), Valid::create(definition)?)?;
     let ledger = store.find_ledger("web-events")?;
     assert_eq!(ledger.next, 1);
     let (first, second) = (InstanceId::new(), InstanceId::new());
@@ -694,13 +706,13 @@ fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Re
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(
         RequestId::new(),
-        crate::ledger::Spec {
+        Valid::create(crate::ledger::Spec {
             name: valid_name("small"),
             limits: Limits {
                 entries: 10,
                 ..Default::default()
             },
-        },
+        })?,
     )?;
     let tx = store.connection.write()?;
     for index in 0..25 {

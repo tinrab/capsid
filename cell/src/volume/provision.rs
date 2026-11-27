@@ -9,7 +9,7 @@ use std::{
 };
 
 use cell_model::{
-    AttemptId, ProcessIdentity, RuntimeMode, VolumeId,
+    AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId,
     time::BootId,
     volume::{Spec, Volume},
 };

@@ -1,7 +1,7 @@
 use std::{fs, num::NonZeroU64};
 
 use cell_model::{
-    ObservedState, OperationKind, RequestId,
+    ObservedState, OperationKind, RequestId, Valid,
     volume::{Filesystem, Spec, State},
 };
 
@@ -96,14 +96,14 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
     let node = NodeId::new();
     let volume = store.create_volume_on(
         RequestId::new(),
-        Spec {
+        Valid::create(Spec {
             runtime: Default::default(),
             filesystem: Filesystem::Ext4,
             name: valid_name("data"),
             size_mib: 32,
             uid: 0,
             gid: 0,
-        },
+        })?,
         Some(node),
     )?;
     assert!(!recovery::inspect(root.path())?.quiescent);
@@ -135,14 +135,14 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let volume = store.create_volume_on(
         RequestId::new(),
-        Spec {
+        Valid::create(Spec {
             runtime: Default::default(),
             filesystem: Filesystem::Ext4,
             name: valid_name("failed"),
             size_mib: 32,
             uid: 0,
             gid: 0,
-        },
+        })?,
         Some(NodeId::new()),
     )?;
     store.observe_volume(
@@ -172,14 +172,14 @@ fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> R
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let volume = store.create_volume_on(
         RequestId::new(),
-        Spec {
+        Valid::create(Spec {
             runtime: Default::default(),
             filesystem: Filesystem::Ext4,
             name: valid_name("remote"),
             size_mib: 32,
             uid: 0,
             gid: 0,
-        },
+        })?,
         Some(NodeId::new()),
     )?;
     store.observe_volume(volume.id, State::Ready)?;

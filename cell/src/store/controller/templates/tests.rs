@@ -1,5 +1,6 @@
 use cell_model::{
-    Instance, InstanceSpec, Name, OperationKind, RunSpec, checkpoint::Artifact, template::Manifest,
+    Instance, InstanceSpec, Name, OperationKind, RunSpec, Valid, checkpoint::Artifact,
+    template::Manifest,
 };
 
 use super::*;
@@ -260,17 +261,28 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
     let (mut definition, selection) = job_source(&store, &record, "workers")?;
     definition.template.kind = cell_model::workload::Kind::Service;
     let accepted = RequestId::new();
-    let first = store.deploy_workload_with_source(accepted, definition.clone(), Some(selection))?;
+    let first = store.deploy_workload_with_source(
+        accepted,
+        Valid::create(definition.clone())?,
+        Some(selection),
+    )?;
     let pinned = store.find_revision_source(first.revision)?;
     store.remove_template("python", RequestId::new())?;
     drop(store);
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(store.find_revision_source(first.revision)?, pinned);
-    assert_eq!(store.deploy_workload(accepted, definition.clone())?, first);
+    assert_eq!(
+        store.deploy_workload(accepted, Valid::create(definition.clone())?)?,
+        first
+    );
     let (mut rejected, selection) = job_source(&store, &record, "new-service")?;
     rejected.template.kind = cell_model::workload::Kind::Service;
     assert!(matches!(
-        store.deploy_workload_with_source(RequestId::new(), rejected, Some(selection)),
+        store.deploy_workload_with_source(
+            RequestId::new(),
+            Valid::create(rejected)?,
+            Some(selection)
+        ),
         Err(StoreError::Conflict(_))
     ));
 
@@ -285,8 +297,11 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
     let second = ready(&mut store, &second)?;
     let (_, selection) = job_source(&store, &second, "workers")?;
     definition.template.launch.source = cell_model::Source::Template("python-v2".into());
-    let updated =
-        store.deploy_workload_with_source(RequestId::new(), definition, Some(selection))?;
+    let updated = store.deploy_workload_with_source(
+        RequestId::new(),
+        Valid::create(definition)?,
+        Some(selection),
+    )?;
     assert_ne!(updated.revision, first.revision);
     let owners = store.inspect_template("python")?;
     assert_eq!(owners.workload_consumers, vec![first.id]);
@@ -342,17 +357,17 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
     let record = ready(&mut store, &record)?;
     let group = store.create_job_group(
         RequestId::new(),
-        crate::job::group::Spec {
+        Valid::create(crate::job::group::Spec {
             name: valid_name("batch"),
             concurrency: 1.try_into()?,
-        },
+        })?,
     )?;
     let request = RequestId::new();
     let (definition, source) = job_source(&store, &record, "first")?;
     let first = store.submit_group_job_with_source(
         &group.id.to_string(),
         request,
-        definition.clone(),
+        Valid::create(definition.clone())?,
         Some(source),
     )?;
     assert!(!store.group_launch_admitted(first.id)?);
@@ -379,7 +394,12 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
     );
     assert_eq!(
         store
-            .submit_group_job_with_source(&group.id.to_string(), request, definition, None)?
+            .submit_group_job_with_source(
+                &group.id.to_string(),
+                request,
+                Valid::create(definition)?,
+                None
+            )?
             .id,
         first.id
     );
@@ -388,7 +408,7 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
         store.submit_group_job_with_source(
             &group.id.to_string(),
             RequestId::new(),
-            definition,
+            Valid::create(definition)?,
             Some(source)
         ),
         Err(StoreError::Conflict(_))
@@ -419,7 +439,11 @@ fn capacity_wait(kind: cell_model::workload::Kind) -> Result {
     let record = ready(store, &record)?;
     let (mut definition, selection) = job_source(store, &record, "waiting")?;
     definition.template.kind = kind;
-    let job = store.deploy_workload_with_source(RequestId::new(), definition, Some(selection))?;
+    let job = store.deploy_workload_with_source(
+        RequestId::new(),
+        Valid::create(definition)?,
+        Some(selection),
+    )?;
     std::fs::create_dir_all(root.image(&record.image))?;
     std::fs::write(
         root.image(&record.image).manifest(),
@@ -467,7 +491,8 @@ fn test_job_template_reference_survives_stopping_and_releases_after_removal() ->
     let record = ready(&mut store, &record)?;
     let request = RequestId::new();
     let (definition, selection) = job_source(&store, &record, "task")?;
-    let workload = store.deploy_workload_with_source(request, definition, Some(selection))?;
+    let workload =
+        store.deploy_workload_with_source(request, Valid::create(definition)?, Some(selection))?;
     let revision = store.find_workload_revision(workload.revision)?;
     let source = store.find_revision_source(revision.id)?;
     let AcquisitionState::Ready {

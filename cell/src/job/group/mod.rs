@@ -3,7 +3,7 @@ pub(crate) mod controller;
 use std::num::NonZeroU16;
 
 use cell_model::{
-    AttemptId, InstanceId, JobGroupId, Name, NodeId, RequestId, WorkloadId, job::Run,
+    AttemptId, InstanceId, JobGroupId, Name, NodeId, RequestId, Validate, WorkloadId, job::Run,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,8 +31,10 @@ pub struct Spec {
     pub concurrency: NonZeroU16,
 }
 
-impl Spec {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Spec {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
         if self.concurrency.get() > MAX_CONCURRENCY {
             return Err(Error::invalid("group concurrency must be 1..16"));
         }

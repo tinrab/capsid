@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cell_model::workload::Spec;
+use cell_model::{Validate, workload::Spec};
 
 use crate::{error::Result, host};
 

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use cell_model::{
-    DesiredState, Instance, NodeId, VolumeId,
+    DesiredState, Instance, NodeId, Validate, VolumeId,
     cluster::WorkerSession,
     volume::{State, Volume},
 };

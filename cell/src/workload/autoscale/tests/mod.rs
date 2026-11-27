@@ -1,6 +1,6 @@
 mod zero;
 
-use cell_model::{Name, ProcessIdentity, WorkloadId, autoscale::Policy};
+use cell_model::{Name, ProcessIdentity, Valid, WorkloadId, autoscale::Policy};
 
 use super::*;
 use crate::{host::StateLayout, store::NewInstance, testing::Result};
@@ -130,7 +130,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
         "autoscale":{"scale_up_window_ms":1000,"scale_down_window_ms":4000,"cooldown_ms":1000,
             "source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":2000,"idle_timeout_ms":10000}}
     }))?;
-    let workload = store.deploy_workload(RequestId::new(), specification)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(specification)?)?;
     let mut workers = Vec::new();
     for replica in &workload.replicas {
         let revision = store.find_workload_revision(replica.revision)?;

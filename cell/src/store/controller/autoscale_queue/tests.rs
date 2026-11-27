@@ -1,5 +1,5 @@
 use cell_model::{
-    AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, RequestId,
+    AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, RequestId, Valid,
     autoscale::{Action, Demand, queue::Activity},
     workload::{Spec, State as ReplicaState},
 };
@@ -21,7 +21,7 @@ fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> 
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":2,
         "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}
     }))?;
-    let workload = store.deploy_workload(RequestId::new(), spec)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
     let mut control = store.get_autoscale(workload.id)?.ok_or("missing control")?;
     control.observer = Some(uuid::Uuid::new_v4());
     control.observer_started = Some(time(0));
@@ -356,7 +356,7 @@ fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Resu
     }
     store.finish_workload_removal(workload.id)?;
     specification.replicas = 1;
-    let next = store.deploy_workload(RequestId::new(), specification)?;
+    let next = store.deploy_workload(RequestId::new(), Valid::create(specification)?)?;
     assert_ne!(next.id, workload.id);
     assert_eq!(
         store.put_autoscale_queue("workers", &replacement, &time(2))?,
@@ -390,7 +390,7 @@ fn test_policy_removal_retains_cancellation_and_accepts_original_reporter_ack() 
         replicas: 2,
         autoscale: None,
     };
-    store.deploy_workload(RequestId::new(), specification)?;
+    store.deploy_workload(RequestId::new(), Valid::create(specification)?)?;
     assert!(store.get_autoscale(workload.id)?.is_none());
     store.reconcile_queue_retirements(&time(2))?;
     let retirement = store

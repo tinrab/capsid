@@ -1,5 +1,5 @@
 use cell_model::{
-    JobRunId, RequestId, RevisionId, Source, VolumeMount, WorkloadId,
+    JobRunId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
     workload::{
         Kind, Lifecycle, MAX_WORKLOADS, Placement, Revision, Spec, Template, UpdateStrategy,
         Workload,
@@ -254,10 +254,10 @@ fn accept_source(
 pub(crate) fn deploy_with_source(
     tx: &Transaction<'_>,
     id: RequestId,
-    spec: Spec,
+    spec: Valid<Spec>,
     source: Option<&RunSource>,
 ) -> Result<Workload, StoreError> {
-    spec.validate()?;
+    let spec = spec.into_inner();
     if let Some(workload) = replayed_deployment(tx, id, &spec)? {
         return Ok(workload);
     }
@@ -337,14 +337,18 @@ impl ControllerStore {
         replayed_deployment(&self.connection, id, spec)
     }
 
-    pub fn deploy_workload(&mut self, id: RequestId, spec: Spec) -> Result<Workload, StoreError> {
+    pub fn deploy_workload(
+        &mut self,
+        id: RequestId,
+        spec: Valid<Spec>,
+    ) -> Result<Workload, StoreError> {
         self.deploy_workload_with_source(id, spec, None)
     }
 
     pub(crate) fn deploy_workload_with_source(
         &mut self,
         id: RequestId,
-        spec: Spec,
+        spec: Valid<Spec>,
         source: Option<RunSource>,
     ) -> Result<Workload, StoreError> {
         let tx = self.connection.write()?;

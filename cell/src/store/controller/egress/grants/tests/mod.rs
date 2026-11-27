@@ -2,7 +2,7 @@ mod inspection;
 
 use std::{fs, path::Path};
 
-use cell_model::{EgressPolicy, InstanceSpec, NodeId};
+use cell_model::{EgressPolicy, InstanceSpec, NodeId, Valid};
 
 use super::*;
 use crate::{
@@ -32,7 +32,7 @@ fn fixture_with_requests(path: &Path, requests: u64) -> Result<Fixture> {
         RequestId::new(),
         "agent",
         None,
-        Definition::Policy(Policy {
+        Valid::create(Definition::Policy(Policy {
             permissions: vec![Permission {
                 destination: Destination::authority("example.com:443", None)?,
                 operation: Operation::Connect,
@@ -45,7 +45,7 @@ fn fixture_with_requests(path: &Path, requests: u64) -> Result<Fixture> {
                 lifetime_seconds: 1,
                 idle_seconds: 1,
             },
-        }),
+        }))?,
     )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],
@@ -545,7 +545,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
         RequestId::new(),
         "provider-route",
         None,
-        Definition::Broker(BrokerRoute {
+        Valid::create(Definition::Broker(BrokerRoute {
             upstream: Destination::authority("api.example.com:443", None)?,
             methods: vec!["POST".into()],
             paths: vec!["/v1/messages".into()],
@@ -561,7 +561,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
                 lifetime_seconds: 1,
                 idle_seconds: 1,
             },
-        }),
+        }))?,
     )?;
     let Definition::Policy(mut policy) = store.find_egress_revision(grant.policy)?.definition
     else {
@@ -572,7 +572,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
         RequestId::new(),
         "with-api",
         None,
-        Definition::Policy(policy),
+        Valid::create(Definition::Policy(policy))?,
     )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],
@@ -683,7 +683,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         RequestId::new(),
         "provider-route",
         None,
-        Definition::Broker(BrokerRoute {
+        Valid::create(Definition::Broker(BrokerRoute {
             upstream: Destination::authority("api.example.com:443", None)?,
             methods: vec!["POST".into()],
             paths: vec!["/v1/messages".into()],
@@ -699,7 +699,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
                 lifetime_seconds: 1,
                 idle_seconds: 1,
             },
-        }),
+        }))?,
     )?;
     let Definition::Policy(mut policy) = store.find_egress_revision(grant.policy)?.definition
     else {
@@ -710,7 +710,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         RequestId::new(),
         "with-model",
         None,
-        Definition::Policy(policy),
+        Valid::create(Definition::Policy(policy))?,
     )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],

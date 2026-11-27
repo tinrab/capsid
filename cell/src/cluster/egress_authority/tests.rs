@@ -2,7 +2,7 @@ use std::mem;
 
 use cell_model::{
     AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState,
-    OperationKind, RequestId, time::UnixMillis,
+    OperationKind, RequestId, Valid, time::UnixMillis,
 };
 
 use super::*;
@@ -54,7 +54,7 @@ impl Fixture {
             RequestId::new(),
             "agent",
             None,
-            access::Definition::Policy(access::Policy {
+            Valid::create(access::Definition::Policy(access::Policy {
                 permissions: vec![access::Permission {
                     destination: access::Destination::authority("example.com:443", None)?,
                     operation: access::Operation::Connect,
@@ -67,7 +67,7 @@ impl Fixture {
                     lifetime_seconds: 60,
                     idle_seconds: 10,
                 },
-            }),
+            }))?,
         )?;
         let spec = InstanceSpec {
             argv: vec!["/bin/true".to_owned()],

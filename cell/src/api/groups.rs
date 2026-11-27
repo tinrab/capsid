@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use cell_model::{IdempotentRequest, api::route};
+use cell_model::{IdempotentRequest, Valid, api::route};
 
 use super::{ApiState, control::groups as control};
 use crate::{
@@ -16,8 +16,13 @@ pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Inspection>> {
-    request.spec.validate()?;
-    state.call(control::Create { request }).await.map(Json)
+    state
+        .call(control::Create {
+            request_id: request.request_id,
+            spec: Valid::create(request.spec)?,
+        })
+        .await
+        .map(Json)
 }
 
 pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Group>>> {
@@ -36,9 +41,12 @@ pub(crate) async fn submit(
     Path(target): Path<String>,
     Json(request): Json<SubmitRequest>,
 ) -> Result<Json<workload::Inspection>> {
-    request.spec.validate()?;
     state
-        .call(control::Submit { target, request })
+        .call(control::Submit {
+            target,
+            request_id: request.request_id,
+            spec: Valid::create(request.spec)?,
+        })
         .await
         .map(Json)
 }

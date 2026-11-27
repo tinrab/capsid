@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use cell_model::{
-    Instance, InstanceSpec, RequestId, Runtime, VolumeMount,
+    Instance, InstanceSpec, RequestId, Runtime, Valid, VolumeMount,
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota},
 };
@@ -20,14 +20,14 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let volume = store.create_volume(
         RequestId::new(),
-        volume::Spec {
+        Valid::create(volume::Spec {
             runtime: Default::default(),
             name: valid_name("data"),
             size_mib: 128,
             uid: 0,
             gid: 0,
             filesystem: Filesystem::Ext4Quota,
-        },
+        })?,
     )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     let instance = store

@@ -3,7 +3,8 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, Name, NodeId, RequestId, Runtime, VolumeId, WorkloadId, WorkspaceId,
+    AttemptId, InstanceId, Name, NodeId, RequestId, Runtime, Validate, VolumeId, WorkloadId,
+    WorkspaceId,
     error::{Error, Result},
 };
 
@@ -134,8 +135,10 @@ pub struct Volume {
     pub state: State,
 }
 
-impl Spec {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Spec {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
         if self.runtime == Runtime::Docker
             && (self.uid != 0 || self.gid != 0 || self.filesystem != Filesystem::Ext4)
         {

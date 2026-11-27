@@ -1,5 +1,5 @@
 use cell_model::{
-    AttemptId, InstanceId, NodeId, RequestId, VolumeId, VolumeMount, VolumeMountRequest,
+    AttemptId, InstanceId, NodeId, RequestId, Valid, VolumeId, VolumeMount, VolumeMountRequest,
     volume::{Spec, State, Volume},
 };
 use rusqlite::Connection;
@@ -87,7 +87,7 @@ impl ControllerStore {
     pub(crate) fn create_volume(
         &mut self,
         request: RequestId,
-        spec: Spec,
+        spec: Valid<Spec>,
     ) -> Result<Volume, StoreError> {
         self.create_volume_on(request, spec, None)
     }
@@ -95,10 +95,10 @@ impl ControllerStore {
     pub(crate) fn create_volume_on(
         &mut self,
         request: RequestId,
-        spec: Spec,
+        spec: Valid<Spec>,
         worker: Option<NodeId>,
     ) -> Result<Volume, StoreError> {
-        spec.validate()?;
+        let spec = spec.into_inner();
         let tx = self.connection.write()?;
         if let Some(volume) = created(&tx, request, &spec, worker)? {
             return Ok(volume);

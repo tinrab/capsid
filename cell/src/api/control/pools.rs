@@ -1,5 +1,5 @@
 use cell_model::{
-    AttemptId, RequestId,
+    AttemptId, RequestId, Valid,
     pool::{
         ChangeRequest, Claim as PoolClaim, ClaimRequest, ClaimState, CreateRequest, End, Pool,
         State,
@@ -36,12 +36,12 @@ impl Request for Create {
             return Ok(store.inspect_pool(record.id)?);
         }
 
-        request.spec.validate()?;
-        let run = request.spec.run();
-        let template = store.find_template(&request.spec.template)?;
+        let spec = Valid::create(request.spec)?;
+        let run = spec.run();
+        let template = store.find_template(&spec.template)?;
         let (manifest, sandbox) = files::select(root, &template, &run)?;
         worker.validate(&sandbox)?;
-        let record = store.create_pool(request, template.id, manifest, sandbox)?;
+        let record = store.create_pool(request.request_id, spec, template.id, manifest, sandbox)?;
         Ok(store.inspect_pool(record.id)?)
     }
 }

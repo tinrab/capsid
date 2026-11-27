@@ -1,5 +1,5 @@
 use cell_model::{
-    ProcessIdentity,
+    ProcessIdentity, Valid,
     autoscale::{ConnectionDemand, Demand},
     workload::{Spec, State},
 };
@@ -36,7 +36,7 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
-    let original = store.deploy_workload(RequestId::new(), spec()?)?;
+    let original = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let stale = store.get_autoscale(original.id)?.ok_or("missing policy")?;
     let manual = RequestId::new();
     store.scale_workload("web", manual, 1)?;
@@ -85,7 +85,7 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
 fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let original = store.deploy_workload(RequestId::new(), spec()?)?;
+    let original = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let mut observed = store.get_autoscale(original.id)?.ok_or("missing policy")?;
     observed.demand = Some(demand());
     store.observe_autoscale(
@@ -111,7 +111,7 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() 
     );
     assert_eq!(
         store
-            .deploy_workload(RequestId::new(), spec()?)?
+            .deploy_workload(RequestId::new(), Valid::create(spec()?)?)?
             .desired_replicas,
         2
     );
@@ -123,11 +123,11 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() 
 fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let original = store.deploy_workload(RequestId::new(), spec()?)?;
+    let original = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     store.scale_workload("web", RequestId::new(), 0)?;
     assert_eq!(
         store
-            .deploy_workload(RequestId::new(), spec()?)?
+            .deploy_workload(RequestId::new(), Valid::create(spec()?)?)?
             .desired_replicas,
         0
     );
@@ -148,7 +148,7 @@ fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
         .as_mut()
         .ok_or("missing policy")?
         .max_replicas = 3;
-    let replaced = store.deploy_workload(RequestId::new(), changed.clone())?;
+    let replaced = store.deploy_workload(RequestId::new(), Valid::create(changed.clone())?)?;
     assert_eq!(replaced.revision, original.revision);
     assert_eq!(replaced.desired_replicas, 1);
     assert!(matches!(
@@ -159,7 +159,7 @@ fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
         Mode::Paused { .. }
     ));
     changed.autoscale = None;
-    store.deploy_workload(RequestId::new(), changed)?;
+    store.deploy_workload(RequestId::new(), Valid::create(changed)?)?;
     assert!(store.get_autoscale(original.id)?.is_none());
     assert_eq!(store.find_workload("web")?.revision, original.revision);
     Ok(())
@@ -169,7 +169,7 @@ fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
 fn test_policy_receipts_keep_original_target_after_name_reuse() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let original = store.deploy_workload(RequestId::new(), spec()?)?;
+    let original = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let pause = Mutation {
         request_id: RequestId::new(),
         action: Action::Pause,
@@ -180,7 +180,7 @@ fn test_policy_receipts_keep_original_target_after_name_reuse() -> Result {
         store.observe_replica(original.id, replica.id, &replica.state, State::Removed)?;
     }
     store.finish_workload_removal(original.id)?;
-    let next = store.deploy_workload(RequestId::new(), spec()?)?;
+    let next = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     assert_ne!(next.id, original.id);
     assert_eq!(store.put_autoscale("web", &pause)?.id, original.id);
     assert_eq!(

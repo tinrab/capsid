@@ -12,7 +12,7 @@ use cell::{
     job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
     workload::{Inspection as WorkloadInspection, read_definition},
 };
-use cell_model::{IdempotentRequest, RequestId, api::route};
+use cell_model::{IdempotentRequest, RequestId, Validate, api::route};
 use clap::Subcommand;
 
 use crate::{

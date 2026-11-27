@@ -1,5 +1,5 @@
 use cell_model::{
-    JobGroupId, RequestId,
+    JobGroupId, RequestId, Valid,
     workload::{Kind, Spec, Workload},
 };
 use rusqlite::{Connection, params};
@@ -55,9 +55,9 @@ impl ControllerStore {
     pub(crate) fn create_job_group(
         &mut self,
         id: RequestId,
-        spec: group::Spec,
+        spec: Valid<group::Spec>,
     ) -> Result<Group, StoreError> {
-        spec.validate()?;
+        let spec = spec.into_inner();
         let tx = self.connection.write()?;
         if let Some(group) =
             receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
@@ -113,7 +113,7 @@ impl ControllerStore {
         &mut self,
         target: &str,
         id: RequestId,
-        spec: Spec,
+        spec: Valid<Spec>,
     ) -> Result<Workload, StoreError> {
         self.submit_group_job_with_source(target, id, spec, None)
     }
@@ -122,15 +122,14 @@ impl ControllerStore {
         &mut self,
         target: &str,
         id: RequestId,
-        spec: Spec,
+        spec: Valid<Spec>,
         source: Option<RunSource>,
     ) -> Result<Workload, StoreError> {
-        spec.validate()?;
         if spec.template.kind != Kind::Job {
             return Err(StoreError::conflict("job groups accept finite jobs only"));
         }
 
-        if serde_json::to_vec(&spec)?.len() > MAX_SUBMISSION_BYTES {
+        if serde_json::to_vec(&*spec)?.len() > MAX_SUBMISSION_BYTES {
             return Err(StoreError::invalid("group job definition exceeds 64 KiB"));
         }
 
@@ -188,7 +187,7 @@ impl ControllerStore {
             &Request::Submit {
                 target: target.into(),
                 group: group.id,
-                spec: Box::new(spec),
+                spec: Box::new(spec.into_inner()),
                 workload: workload.id,
             },
         )?;

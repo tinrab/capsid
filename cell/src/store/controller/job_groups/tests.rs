@@ -1,4 +1,4 @@
-use cell_model::workload::Kind;
+use cell_model::{Valid, workload::Kind};
 
 use super::*;
 use crate::{
@@ -46,7 +46,7 @@ fn submit(store: &mut ControllerStore, group: &Group, count: usize) -> Result {
         store.submit_group_job(
             &group.id.to_string(),
             RequestId::new(),
-            job(&format!("{}-{index}", group.spec.name))?,
+            Valid::create(job(&format!("{}-{index}", group.spec.name))?)?,
         )?;
     }
     Ok(())
@@ -57,10 +57,10 @@ fn test_per_group_limits_and_stale_dispatch_snapshots_preserve_one_owner() -> Re
     let mut store = testing::store()?;
     let mut first = spec("first")?;
     first.concurrency = 2.try_into()?;
-    let first = store.create_job_group(RequestId::new(), first)?;
+    let first = store.create_job_group(RequestId::new(), Valid::create(first)?)?;
     let mut second = spec("second")?;
     second.concurrency = 3.try_into()?;
-    let second = store.create_job_group(RequestId::new(), second)?;
+    let second = store.create_job_group(RequestId::new(), Valid::create(second)?)?;
     submit(&mut store, &first, 8)?;
     submit(&mut store, &second, 8)?;
     let snapshot = observations(&store, true)?;
@@ -91,7 +91,7 @@ fn test_dispatch_is_bounded_and_round_robin_across_groups() -> Result {
     for name in ["first", "second"] {
         let mut configuration = spec(name)?;
         configuration.concurrency = 16.try_into()?;
-        let group = store.create_job_group(RequestId::new(), configuration)?;
+        let group = store.create_job_group(RequestId::new(), Valid::create(configuration)?)?;
         submit(&mut store, &group, 8)?;
     }
     store.reconcile_job_groups(&observations(&store, true)?, &crate::host::boot_time()?)?;
@@ -103,7 +103,7 @@ fn test_dispatch_is_bounded_and_round_robin_across_groups() -> Result {
 #[test]
 fn test_release_requires_fresh_termination_evidence() -> Result {
     let mut store = testing::store()?;
-    let group = store.create_job_group(RequestId::new(), spec("batch")?)?;
+    let group = store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     submit(&mut store, &group, 6)?;
     let now = crate::host::boot_time()?;
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
@@ -154,7 +154,7 @@ fn test_release_requires_fresh_termination_evidence() -> Result {
 #[test]
 fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -> Result {
     let mut store = testing::store()?;
-    let group = store.create_job_group(RequestId::new(), spec("batch")?)?;
+    let group = store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     submit(&mut store, &group, 6)?;
     let now = crate::host::boot_time()?;
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
@@ -163,7 +163,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
     store.cancel_job_group("batch", cancel)?;
     assert!(
         store
-            .submit_group_job("batch", RequestId::new(), job("late")?)
+            .submit_group_job("batch", RequestId::new(), Valid::create(job("late")?)?)
             .is_err()
     );
     for member in store.inspect_job_group("batch")?.members {
@@ -192,7 +192,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
         store.finish_workload_removal(workload.id)?;
     }
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
-    let replacement = store.create_job_group(RequestId::new(), spec("batch")?)?;
+    let replacement = store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     assert_ne!(replacement.id, group.id);
     assert_eq!(store.cancel_job_group("batch", cancel)?.id, group.id);
     assert_eq!(store.remove_job_group("batch", remove)?.id, group.id);
@@ -206,18 +206,25 @@ fn test_replay_and_reopen_keep_membership_and_launch_denied_without_a_slot() -> 
     let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let create = RequestId::new();
-    let group = store.create_job_group(create, spec("batch")?)?;
-    assert_eq!(store.create_job_group(create, spec("batch")?)?, group);
-    assert!(store.create_job_group(create, spec("different")?).is_err());
-    let submit = RequestId::new();
-    let workload = store.submit_group_job("batch", submit, job("member")?)?;
+    let group = store.create_job_group(create, Valid::create(spec("batch")?)?)?;
     assert_eq!(
-        store.submit_group_job("batch", submit, job("member")?)?,
+        store.create_job_group(create, Valid::create(spec("batch")?)?)?,
+        group
+    );
+    assert!(
+        store
+            .create_job_group(create, Valid::create(spec("different")?)?)
+            .is_err()
+    );
+    let submit = RequestId::new();
+    let workload = store.submit_group_job("batch", submit, Valid::create(job("member")?)?)?;
+    assert_eq!(
+        store.submit_group_job("batch", submit, Valid::create(job("member")?)?)?,
         workload
     );
     assert!(
         store
-            .submit_group_job("batch", submit, job("different")?)
+            .submit_group_job("batch", submit, Valid::create(job("different")?)?)
             .is_err()
     );
     let launch = workload
@@ -227,9 +234,16 @@ fn test_replay_and_reopen_keep_membership_and_launch_denied_without_a_slot() -> 
     assert!(!workloads::launch_allowed(&store.connection, launch)?);
     drop(store);
     let mut store = ControllerStore::open(&path)?;
-    assert_eq!(store.create_job_group(create, spec("batch")?)?, group);
     assert_eq!(
-        store.submit_group_job(&group.id.to_string(), submit, job("member")?)?,
+        store.create_job_group(create, Valid::create(spec("batch")?)?)?,
+        group
+    );
+    assert_eq!(
+        store.submit_group_job(
+            &group.id.to_string(),
+            submit,
+            Valid::create(job("member")?)?
+        )?,
         workload
     );
     let membership = membership(&store.connection, workload.id)?.ok_or("missing membership")?;
@@ -244,11 +258,11 @@ fn test_replay_and_reopen_keep_membership_and_launch_denied_without_a_slot() -> 
 #[test]
 fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays() -> Result {
     let mut store = testing::store()?;
-    store.create_job_group(RequestId::new(), spec("batch")?)?;
-    store.submit_group_job("batch", RequestId::new(), job("member")?)?;
+    store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
+    store.submit_group_job("batch", RequestId::new(), Valid::create(job("member")?)?)?;
     let now = crate::host::boot_time()?;
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
-    let retired = store.create_job_group(RequestId::new(), spec("retired")?)?;
+    let retired = store.create_job_group(RequestId::new(), Valid::create(spec("retired")?)?)?;
     store.remove_job_group("retired", RequestId::new())?;
     store.reconcile_job_groups(&[], &now)?;
     assert_eq!(store.find_job_group(retired.id)?.state, State::Removed);
@@ -268,7 +282,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     let rejected = RequestId::new();
     assert!(
         store
-            .submit_group_job("batch", rejected, job("excess")?)
+            .submit_group_job("batch", rejected, Valid::create(job("excess")?)?)
             .is_err()
     );
     assert!(
@@ -276,7 +290,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     );
     assert!(
         store
-            .create_job_group(RequestId::new(), spec("excess")?)
+            .create_job_group(RequestId::new(), Valid::create(spec("excess")?)?)
             .is_err()
     );
     assert_eq!(store.list_workloads()?.len(), 1);
@@ -313,12 +327,19 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
 #[test]
 fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Result {
     let mut store = testing::store()?;
-    let group = store.create_job_group(RequestId::new(), spec("batch")?)?;
+    let group = store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     let original = RequestId::new();
-    let workload = store.submit_group_job("batch", original, job("member")?)?;
-    assert_eq!(store.deploy_workload(original, job("member")?)?, workload);
+    let workload = store.submit_group_job("batch", original, Valid::create(job("member")?)?)?;
+    assert_eq!(
+        store.deploy_workload(original, Valid::create(job("member")?)?)?,
+        workload
+    );
     let refused = RequestId::new();
-    assert!(store.deploy_workload(refused, job("member")?).is_err());
+    assert!(
+        store
+            .deploy_workload(refused, Valid::create(job("member")?)?)
+            .is_err()
+    );
     assert!(
         receipts::get::<workloads::Request>(&store.connection, RequestKind::Workload, refused)?
             .is_none()
@@ -359,16 +380,20 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
 #[test]
 fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() -> Result {
     let mut store = testing::store()?;
-    store.create_job_group(RequestId::new(), spec("batch")?)?;
+    store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     let first = RequestId::new();
-    let original = store.submit_group_job("batch", first, job("first")?)?;
+    let original = store.submit_group_job("batch", first, Valid::create(job("first")?)?)?;
     for index in 1..group::MAX_MEMBERS {
-        store.submit_group_job("batch", RequestId::new(), job(&format!("member-{index}"))?)?;
+        store.submit_group_job(
+            "batch",
+            RequestId::new(),
+            Valid::create(job(&format!("member-{index}"))?)?,
+        )?;
     }
     let excess = RequestId::new();
     assert!(
         store
-            .submit_group_job("batch", excess, job("excess")?)
+            .submit_group_job("batch", excess, Valid::create(job("excess")?)?)
             .is_err()
     );
     assert!(receipts::get::<Request>(&store.connection, RequestKind::JobGroup, excess)?.is_none());
@@ -378,7 +403,7 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
         group::MAX_MEMBERS
     );
     assert_eq!(
-        store.submit_group_job("batch", first, job("first")?)?,
+        store.submit_group_job("batch", first, Valid::create(job("first")?)?)?,
         original
     );
     assert!(store.list_instances()?.is_empty());
@@ -388,8 +413,9 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
 #[test]
 fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
     let mut store = testing::store()?;
-    store.create_job_group(RequestId::new(), spec("batch")?)?;
-    let workload = store.submit_group_job("batch", RequestId::new(), job("member")?)?;
+    store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
+    let workload =
+        store.submit_group_job("batch", RequestId::new(), Valid::create(job("member")?)?)?;
     let now = crate::host::boot_time()?;
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
     let delayed = observations(&store, true)?;
@@ -424,24 +450,28 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
 #[test]
 fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() -> Result {
     let mut store = testing::store()?;
-    let group = store.create_job_group(RequestId::new(), spec("batch")?)?;
+    let group = store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     let mut service = job("service")?;
     service.template.kind = Kind::Service;
     let id = RequestId::new();
-    assert!(store.submit_group_job("batch", id, service).is_err());
+    assert!(
+        store
+            .submit_group_job("batch", id, Valid::create(service)?)
+            .is_err()
+    );
     assert!(receipts::get::<Request>(&store.connection, RequestKind::JobGroup, id)?.is_none());
     assert!(store.list_workloads()?.is_empty());
     let original = RequestId::new();
-    let workload = store.deploy_workload(original, job("existing")?)?;
+    let workload = store.deploy_workload(original, Valid::create(job("existing")?)?)?;
     assert!(
         store
-            .submit_group_job("batch", id, job("existing")?)
+            .submit_group_job("batch", id, Valid::create(job("existing")?)?)
             .is_err()
     );
     assert!(members(&store.connection, Some(group.id))?.is_empty());
     assert!(
         store
-            .submit_group_job("batch", original, job("another")?)
+            .submit_group_job("batch", original, Valid::create(job("another")?)?)
             .is_err()
     );
     assert_eq!(store.list_workloads()?, vec![workload]);

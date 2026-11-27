@@ -5,7 +5,7 @@ use cell::{
     error::{Error, Result},
 };
 use cell_model::{
-    IdempotentRequest, NodeId, Runtime,
+    IdempotentRequest, NodeId, Runtime, Validate,
     api::route,
     volume::{CreateRequest, Filesystem, Inspection, Ownership, Spec, State, Volume, parse_size},
 };

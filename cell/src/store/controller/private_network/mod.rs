@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, net::Ipv4Addr};
 
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, RequestId,
-    ServiceId,
+    ServiceId, Valid,
     private_network::{
         Attachment, ConnectionStatus, Denial, Inspection, Member, Network, NetworkSpec, Service,
         ServicePort,
@@ -384,9 +384,9 @@ impl ControllerStore {
     pub(crate) fn create_private_network(
         &mut self,
         request: RequestId,
-        spec: NetworkSpec,
+        spec: Valid<NetworkSpec>,
     ) -> Result<Network, StoreError> {
-        spec.validate()?;
+        let spec = spec.into_inner();
         let tx = self.connection.write()?;
         if let Some(network) = receipts::replay(
             &tx,

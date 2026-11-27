@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
-use cell_model::{AttemptId, InstanceId, LedgerId, Name, RequestId};
+use cell_model::{AttemptId, InstanceId, LedgerId, Name, RequestId, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
@@ -101,8 +101,10 @@ pub struct Spec {
     pub limits: Limits,
 }
 
-impl Spec {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Spec {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
         self.limits.validate()
     }
 }

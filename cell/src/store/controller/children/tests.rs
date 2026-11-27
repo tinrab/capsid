@@ -82,10 +82,10 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
-        crate::ledger::Spec {
+        Valid::create(crate::ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
-        },
+        })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;
     let request = RequestId::new();
@@ -161,10 +161,10 @@ fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
-        crate::ledger::Spec {
+        Valid::create(crate::ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
-        },
+        })?,
     )?;
     let parent = parent_on(
         &mut store,
@@ -187,10 +187,10 @@ fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
-        crate::ledger::Spec {
+        Valid::create(crate::ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
-        },
+        })?,
     )?;
     let parent = parent(&mut store, None)?;
     assert!(denied(store.spawn_child(
@@ -207,10 +207,10 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
-        crate::ledger::Spec {
+        Valid::create(crate::ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
-        },
+        })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;
     let Child {
@@ -275,10 +275,10 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
-        crate::ledger::Spec {
+        Valid::create(crate::ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
-        },
+        })?,
     )?;
     let parent = parent(&mut store, Some(budget_of(4, 4096)))?;
     let mut wider = lead("wider", budget_of(1, 256))?;
@@ -324,10 +324,10 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
-        crate::ledger::Spec {
+        Valid::create(crate::ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
-        },
+        })?,
     )?;
     let mut current = parent(&mut store, Some(budget_of(100, 100 * 1024)))?;
     for (level, cpu) in [50, 20, 10, 5].into_iter().enumerate() {
@@ -385,10 +385,10 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
-        crate::ledger::Spec {
+        Valid::create(crate::ledger::Spec {
             name: valid_name("results"),
             limits: Default::default(),
-        },
+        })?,
     )?;
     let parent = parent(&mut store, Some(budget()))?;
     let Child {

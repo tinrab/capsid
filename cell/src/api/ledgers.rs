@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-use cell_model::{IdempotentRequest, api::route};
+use cell_model::{IdempotentRequest, Valid, api::route};
 use serde::Deserialize;
 
 use super::{ApiState, control::ledgers as control};
@@ -22,8 +22,13 @@ pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Ledger>> {
-    request.spec.validate()?;
-    state.call(control::Create { request }).await.map(Json)
+    state
+        .call(control::Create {
+            request_id: request.request_id,
+            spec: Valid::create(request.spec)?,
+        })
+        .await
+        .map(Json)
 }
 
 pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Ledger>>> {

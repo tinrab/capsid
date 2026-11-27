@@ -34,17 +34,27 @@ fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> 
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let create = RequestId::new();
-    let first = store.put_egress(create, "agent", None, policy("example.com:443")?)?;
+    let first = store.put_egress(
+        create,
+        "agent",
+        None,
+        Valid::create(policy("example.com:443")?)?,
+    )?;
     let second = store.put_egress(
         RequestId::new(),
         "agent",
         Some(first.reference),
-        policy("api.example.com:443")?,
+        Valid::create(policy("api.example.com:443")?)?,
     )?;
     assert_eq!(first.reference.id, second.reference.id);
     assert_eq!(second.reference.revision.get(), 2);
     assert_eq!(
-        store.put_egress(create, "agent", None, policy("example.com:443")?)?,
+        store.put_egress(
+            create,
+            "agent",
+            None,
+            Valid::create(policy("example.com:443")?)?
+        )?,
         first
     );
     assert_eq!(store.get_named_egress("agent")?, Some(second.clone()));
@@ -55,7 +65,7 @@ fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> 
         RequestId::new(),
         "agent",
         None,
-        policy("new.example.com:443")?,
+        Valid::create(policy("new.example.com:443")?)?,
     )?;
     assert_ne!(replacement.reference.id, first.reference.id);
     assert_eq!(store.remove_egress(remove, second.reference)?, second);
@@ -70,7 +80,12 @@ fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> 
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(store.get_named_egress("agent")?, Some(replacement));
     assert_eq!(
-        store.put_egress(create, "agent", None, policy("example.com:443")?)?,
+        store.put_egress(
+            create,
+            "agent",
+            None,
+            Valid::create(policy("example.com:443")?)?
+        )?,
         first
     );
     assert_eq!(store.remove_egress(remove, second.reference)?, second);
@@ -81,16 +96,26 @@ fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> 
 fn test_changed_replays_and_stale_mutations_leave_current_policy_intact() -> Result {
     let mut store = testing::store()?;
     let request = RequestId::new();
-    let first = store.put_egress(request, "agent", None, policy("example.com:443")?)?;
+    let first = store.put_egress(
+        request,
+        "agent",
+        None,
+        Valid::create(policy("example.com:443")?)?,
+    )?;
     let second = store.put_egress(
         RequestId::new(),
         "agent",
         Some(first.reference),
-        policy("api.example.com:443")?,
+        Valid::create(policy("api.example.com:443")?)?,
     )?;
     assert!(
         store
-            .put_egress(request, "agent", None, policy("other.example.com:443")?)
+            .put_egress(
+                request,
+                "agent",
+                None,
+                Valid::create(policy("other.example.com:443")?)?
+            )
             .is_err()
     );
     assert!(
@@ -99,7 +124,7 @@ fn test_changed_replays_and_stale_mutations_leave_current_policy_intact() -> Res
                 RequestId::new(),
                 "agent",
                 Some(first.reference),
-                policy("other.example.com:443")?
+                Valid::create(policy("other.example.com:443")?)?
             )
             .is_err()
     );
@@ -122,9 +147,14 @@ fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
         unreachable!()
     };
     spec.limits.requests = 0;
-    assert!(store.put_egress(request, "agent", None, invalid).is_err());
+    assert!(Valid::create(invalid).is_err());
     assert_eq!(store.get_named_egress("agent")?, None);
-    let accepted = store.put_egress(request, "agent", None, policy("example.com:443")?)?;
+    let accepted = store.put_egress(
+        request,
+        "agent",
+        None,
+        Valid::create(policy("example.com:443")?)?,
+    )?;
     assert_eq!(accepted.reference.revision.get(), 1);
     Ok(())
 }
@@ -158,12 +188,22 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
     let request = RequestId::new();
     assert!(
         store
-            .put_egress(request, "api", None, Definition::Broker(route.clone()))
+            .put_egress(
+                request,
+                "api",
+                None,
+                Valid::create(Definition::Broker(route.clone()))?
+            )
             .is_err()
     );
     let first = store.put_secret(RequestId::new(), &key, "provider", None, b"first-value")?;
     route.secret = first.reference;
-    let published = store.put_egress(request, "api", None, Definition::Broker(route))?;
+    let published = store.put_egress(
+        request,
+        "api",
+        None,
+        Valid::create(Definition::Broker(route))?,
+    )?;
     store.put_secret(
         RequestId::new(),
         &key,
@@ -187,7 +227,7 @@ fn test_catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
             RequestId::new(),
             &format!("policy-{index:03}"),
             None,
-            policy("example.com:443")?,
+            Valid::create(policy("example.com:443")?)?,
         )?;
     }
     let first = store.list_egress_entries(None)?;
@@ -210,7 +250,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
         RequestId::new(),
         "agent-policy",
         None,
-        policy("example.com:443")?,
+        Valid::create(policy("example.com:443")?)?,
     )?;
     let selection = EgressPolicy::Restricted(first.reference);
     let run: RunSpec = serde_json::from_value(serde_json::json!({
@@ -225,19 +265,19 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     let declaration: Spec = serde_json::from_value(serde_json::json!({
         "name":"service", "kind":"service", "image":"fixture", "egress":selection
     }))?;
-    let workload = store.deploy_workload(RequestId::new(), declaration.clone())?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(declaration.clone())?)?;
     let second = store.put_egress(
         RequestId::new(),
         "agent-policy",
         Some(first.reference),
-        policy("other.example.com:443")?,
+        Valid::create(policy("other.example.com:443")?)?,
     )?;
     store.remove_egress(RequestId::new(), second.reference)?;
     store.put_egress(
         RequestId::new(),
         "agent-policy",
         None,
-        policy("replacement.example.com:443")?,
+        Valid::create(policy("replacement.example.com:443")?)?,
     )?;
     assert_eq!(
         store
@@ -255,7 +295,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
             .egress,
         selection
     );
-    let reapplied = store.deploy_workload(RequestId::new(), declaration.clone())?;
+    let reapplied = store.deploy_workload(RequestId::new(), Valid::create(declaration.clone())?)?;
     assert_eq!(reapplied.revision, workload.revision);
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],
@@ -285,7 +325,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     store.observe_revision_source(&acquisition, state)?;
     let mut next = declaration;
     next.template.launch.egress = EgressPolicy::Restricted(second.reference);
-    let updated = store.deploy_workload(RequestId::new(), next)?;
+    let updated = store.deploy_workload(RequestId::new(), Valid::create(next)?)?;
     assert_ne!(updated.revision, workload.revision);
     let rolled = store.rollback_workload("service", RequestId::new(), workload.revision)?;
     assert_eq!(rolled.revision, workload.revision);
@@ -333,11 +373,16 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
     }))?;
     assert!(
         store
-            .deploy_workload(RequestId::new(), declaration)
+            .deploy_workload(RequestId::new(), Valid::create(declaration)?)
             .is_err()
     );
     assert!(store.list_workloads()?.is_empty());
-    let existing = store.put_egress(RequestId::new(), "valid", None, policy("example.com:443")?)?;
+    let existing = store.put_egress(
+        RequestId::new(),
+        "valid",
+        None,
+        Valid::create(policy("example.com:443")?)?,
+    )?;
     let mut linked = policy("example.com:443")?;
     let Definition::Policy(ref mut spec) = linked else {
         unreachable!()
@@ -345,7 +390,7 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
     spec.brokers.insert("api".into(), existing.reference);
     assert!(
         store
-            .put_egress(RequestId::new(), "invalid", None, linked)
+            .put_egress(RequestId::new(), "invalid", None, Valid::create(linked)?)
             .is_err()
     );
     assert!(store.get_named_egress("invalid")?.is_none());

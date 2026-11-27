@@ -2,7 +2,7 @@ use std::process::ExitCode;
 
 use cell::{client::Client, error::Result};
 use cell_model::{
-    IdempotentRequest,
+    IdempotentRequest, Validate,
     api::route,
     private_network::{
         Attachment, CreateRequest, DnsLabel, Inspection, Network, NetworkSpec, ServicePort,

@@ -1,5 +1,6 @@
 use cell_model::{
     AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
+    Valid,
     checkpoint::Artifact,
     pool::{Change, Claim, ClaimRequest, ClaimState, End, Member, MemberState},
     template::{CreateRequest, Manifest, State},
@@ -66,10 +67,8 @@ impl Fixture {
             "name":"agents","template":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         let pool = store.create_pool(
-            pool::CreateRequest {
-                request_id: RequestId::new(),
-                spec: input,
-            },
+            RequestId::new(),
+            Valid::create(input)?,
             template.id,
             format!("sha256:{}", "c".repeat(64)).parse()?,
             spec,

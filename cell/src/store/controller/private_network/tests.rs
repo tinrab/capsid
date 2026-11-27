@@ -13,7 +13,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
 
     use crate::workload::AcquisitionState;
     let mut store = testing::store()?;
-    let network = store.create_private_network(RequestId::new(), spec()?)?;
+    let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     let definition: Spec = serde_json::from_value(serde_json::json!({
         "name":"database","kind":"service","image":"hello","egress":"none",
         "private_network":{"network":network.id,"provide":["db:5432"],"allow":["db:5432"]}
@@ -54,7 +54,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
         )?;
         Ok(store.find_instance(instance.id)?)
     };
-    let workload = store.deploy_workload(RequestId::new(), definition.clone())?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(definition.clone())?)?;
     let replica = &workload.replicas[0];
     let old = bind(&mut store, workload.revision, replica.run_request)?;
     store.observe_replica(
@@ -76,7 +76,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
     );
     let mut next = definition;
     next.template.launch.argv = vec!["replacement".into()];
-    let updated = store.deploy_workload(RequestId::new(), next)?;
+    let updated = store.deploy_workload(RequestId::new(), Valid::create(next)?)?;
     let rollout = updated.replicas[0]
         .rollout
         .as_ref()
@@ -121,7 +121,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
 #[test]
 fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt() -> Result {
     let mut store = testing::store()?;
-    let network = store.create_private_network(RequestId::new(), spec()?)?;
+    let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     let source_node = NodeId::new();
     let destination_node = NodeId::new();
     let make = |name: &str,
@@ -212,7 +212,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
     let mut store = testing::store()?;
     let mut definition = spec()?;
     definition.services.push("db:5433".parse()?);
-    let network = store.create_private_network(RequestId::new(), definition)?;
+    let network = store.create_private_network(RequestId::new(), Valid::create(definition)?)?;
     let binding: ServicePort = "db:5432".parse()?;
     let make = |name: &str,
                 provide: Vec<_>,
@@ -352,14 +352,14 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
 #[test]
 fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_references() -> Result {
     let mut store = testing::store()?;
-    let network = store.create_private_network(RequestId::new(), spec()?)?;
+    let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     let mut workload: cell_model::workload::Spec = serde_json::from_value(serde_json::json!({
         "name":"api", "kind":"service", "image":"hello", "egress":"none",
         "private_network":{"network":NetworkId::new(),"allow":["db:5432"]}
     }))?;
     assert!(
         store
-            .deploy_workload(RequestId::new(), workload.clone())
+            .deploy_workload(RequestId::new(), Valid::create(workload.clone())?)
             .is_err()
     );
     assert!(store.list_workloads()?.is_empty());
@@ -370,7 +370,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
         .as_mut()
         .ok_or("missing attachment")?
         .network = network.id;
-    let selected = store.deploy_workload(RequestId::new(), workload)?;
+    let selected = store.deploy_workload(RequestId::new(), Valid::create(workload)?)?;
     assert_eq!(
         store
             .find_workload_revision(selected.revision)?
@@ -397,34 +397,40 @@ fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses() -> Re
     let create = RequestId::new();
     let remove = RequestId::new();
     let mut store = ControllerStore::open(&path)?;
-    let first = store.create_private_network(create, spec()?)?;
+    let first = store.create_private_network(create, Valid::create(spec()?)?)?;
     drop(store);
     let mut store = ControllerStore::open(&path)?;
-    assert_eq!(store.create_private_network(create, spec()?)?, first);
+    assert_eq!(
+        store.create_private_network(create, Valid::create(spec()?)?)?,
+        first
+    );
     assert!(
         store
             .create_private_network(
                 create,
-                NetworkSpec {
+                Valid::create(NetworkSpec {
                     name: "other".parse()?,
                     ..spec()?
-                }
+                })?
             )
             .is_err()
     );
     assert!(
         store
-            .create_private_network(RequestId::new(), spec()?)
+            .create_private_network(RequestId::new(), Valid::create(spec()?)?)
             .is_err()
     );
     store.remove_private_network("app", remove)?;
-    let second = store.create_private_network(RequestId::new(), spec()?)?;
+    let second = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     assert_ne!(first.id, second.id);
     assert_ne!(first.services[0].id, second.services[0].id);
     assert_ne!(first.services[0].address, second.services[0].address);
     assert_eq!(store.remove_private_network("app", remove)?, first);
     assert_eq!(store.find_private_network("app")?, second);
-    assert_eq!(store.create_private_network(create, spec()?)?, first);
+    assert_eq!(
+        store.create_private_network(create, Valid::create(spec()?)?)?,
+        first
+    );
     assert!(store.find_private_network(first.id.to_string()).is_err());
     Ok(())
 }
@@ -434,7 +440,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
 -> Result {
     let dir = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&dir.path().controller_db())?;
-    let network = store.create_private_network(RequestId::new(), spec()?)?;
+    let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     let mut instance = InstanceSpec {
         isolation: Default::default(),
         runtime: Runtime::Firecracker,

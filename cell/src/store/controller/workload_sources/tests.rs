@@ -1,4 +1,4 @@
-use cell_model::{NamedCreation, workload::Spec};
+use cell_model::{NamedCreation, Valid, workload::Spec};
 
 use super::*;
 use crate::{host::StateLayout, store::NewInstance, testing::Result};
@@ -26,7 +26,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let receipt = RequestId::new();
-    let mut workload = store.deploy_workload(receipt, definition()?)?;
+    let mut workload = store.deploy_workload(receipt, Valid::create(definition()?)?)?;
     let revision = store.find_workload_revision(workload.revision)?;
     let source = store.request_revision_source(revision.id)?;
     assert_ne!(source.request_id, workload.replicas[0].run_request);
@@ -48,7 +48,10 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
             .list_workload_images()?
             .contains(&crate::testing::image_id('a'))
     );
-    assert_eq!(store.deploy_workload(receipt, definition()?)?, workload);
+    assert_eq!(
+        store.deploy_workload(receipt, Valid::create(definition()?)?)?,
+        workload
+    );
     store.observe_revision_source(&selected, AcquisitionState::Queued)?;
     assert_eq!(store.find_revision_source(revision.id)?, selected);
     store.remove_workload("web", RequestId::new())?;
@@ -63,7 +66,7 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
 {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let workload = store.deploy_workload(RequestId::new(), definition()?)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(definition()?)?)?;
     let revision = store.find_workload_revision(workload.revision)?;
     let source = store.request_revision_source(revision.id)?;
     store.remove_workload("web", RequestId::new())?;
@@ -97,7 +100,7 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
 fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let workload = store.deploy_workload(RequestId::new(), definition()?)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(definition()?)?)?;
     let revision = store.find_workload_revision(workload.revision)?;
     let first = store.request_revision_source(revision.id)?;
     for _ in 1..128 {

@@ -23,6 +23,7 @@ pub mod template;
 #[cfg(test)]
 mod testing;
 pub mod time;
+mod valid;
 pub mod volume;
 pub mod workload;
 pub mod workspace;
@@ -57,6 +58,7 @@ pub use spec::{
     MAX_ENVIRONMENT_NAME_BYTES, MAX_ENVIRONMENT_VALUE_BYTES, NamedCreation, PullPolicy, RunSpec,
     Source, validate_process_input,
 };
+pub use valid::{Valid, Validate};
 
 pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()

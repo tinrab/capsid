@@ -1,4 +1,4 @@
-use cell_model::RequestId;
+use cell_model::{RequestId, Valid};
 
 use crate::{
     controller::{Context, Request},
@@ -8,20 +8,19 @@ use crate::{
 };
 
 pub(crate) struct Create {
-    pub(crate) request: ledger::CreateRequest,
+    pub(crate) request_id: RequestId,
+    pub(crate) spec: Valid<ledger::Spec>,
 }
 
 impl Request for Create {
     type Reply = Ledger;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
+        Some(self.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Ledger> {
-        Ok(context
-            .store
-            .create_ledger(self.request.request_id, self.request.spec)?)
+        Ok(context.store.create_ledger(self.request_id, self.spec)?)
     }
 }
 

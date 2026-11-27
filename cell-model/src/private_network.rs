@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fmt, net::Ipv4Addr, num::NonZeroU16, str::FromS
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, NetworkId, NodeId, PublishedPort, RequestId, ServiceId,
+    AttemptId, InstanceId, NetworkId, NodeId, PublishedPort, RequestId, ServiceId, Validate,
     error::{Error, Result},
 };
 
@@ -153,8 +153,10 @@ pub struct NetworkSpec {
     pub services: Vec<ServicePort>,
 }
 
-impl NetworkSpec {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for NetworkSpec {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
         if self.services.is_empty() || self.services.len() > MAX_SERVICES {
             return Err(Error::invalid(
                 "private network requires between 1 and 64 service ports",

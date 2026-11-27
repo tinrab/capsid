@@ -12,7 +12,7 @@ use cell::{
         Spec,
     },
 };
-use cell_model::{IdempotentRequest, api::route};
+use cell_model::{IdempotentRequest, Validate, api::route};
 use cell_protocol::ErrorReport;
 use clap::Subcommand;
 

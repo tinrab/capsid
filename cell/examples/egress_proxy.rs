@@ -16,7 +16,7 @@ use cell::{
     store::{ControllerStore, NewInstance},
 };
 use cell_model::{
-    EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, api::route,
+    EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, Valid, api::route,
 };
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
@@ -193,11 +193,11 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
             RequestId::new(),
             "fixture",
             None,
-            Definition::Policy(Policy {
+            Valid::create(Definition::Policy(Policy {
                 permissions,
                 brokers: Default::default(),
                 limits: config.limits,
-            }),
+            }))?,
         )
         .map_err(io::Error::other)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({

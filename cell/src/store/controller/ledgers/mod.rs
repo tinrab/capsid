@@ -1,5 +1,5 @@
 use cell_model::{
-    DesiredState, Instance, LedgerId, NAME, RequestId,
+    DesiredState, Instance, LedgerId, NAME, RequestId, Valid,
     ledger::{Access, Binding},
     time::UnixMillis,
 };
@@ -237,9 +237,9 @@ impl ControllerStore {
     pub(crate) fn create_ledger(
         &mut self,
         request: RequestId,
-        spec: Spec,
+        spec: Valid<Spec>,
     ) -> Result<Ledger, StoreError> {
-        spec.validate()?;
+        let spec = spec.into_inner();
         let tx = self.connection.write()?;
         if let Some(ledger) = receipts::replay(
             &tx,

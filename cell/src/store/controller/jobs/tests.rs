@@ -1,4 +1,4 @@
-use cell_model::{Instance, OperationKind, time::UnixMillis, workload::Spec};
+use cell_model::{Instance, OperationKind, Valid, time::UnixMillis, workload::Spec};
 
 use super::*;
 use crate::{
@@ -172,12 +172,12 @@ fn setup_on(
     let workload = if grouped {
         store.create_job_group(
             RequestId::new(),
-            job::group::Spec {
+            Valid::create(job::group::Spec {
                 name: valid_name("group"),
                 concurrency: 1.try_into()?,
-            },
+            })?,
         )?;
-        let workload = store.submit_group_job("group", request, spec)?;
+        let workload = store.submit_group_job("group", request, Valid::create(spec)?)?;
         let member = store
             .list_group_memberships()?
             .pop()
@@ -194,7 +194,7 @@ fn setup_on(
         )?;
         workload
     } else {
-        store.deploy_workload(request, spec)?
+        store.deploy_workload(request, Valid::create(spec)?)?
     };
     let revision = store.find_workload_revision(workload.revision)?;
     let run = revision.spec.run(revision.id);

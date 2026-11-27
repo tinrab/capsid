@@ -1,6 +1,6 @@
 use std::sync::atomic::AtomicUsize;
 
-use cell_model::{EgressPolicy, InstanceSpec, NodeId};
+use cell_model::{EgressPolicy, InstanceSpec, NodeId, Valid};
 
 use super::{
     Action, Arc, AtomicBool, Authority, Duration, Grant, Instant, Mutex, Ordering, Pending,
@@ -48,7 +48,7 @@ fn fixture() -> Result<Fixture> {
         RequestId::new(),
         "agent",
         None,
-        Definition::Policy(Policy {
+        Valid::create(Definition::Policy(Policy {
             brokers: Default::default(),
             permissions: vec![Permission {
                 destination: destination.clone(),
@@ -61,7 +61,7 @@ fn fixture() -> Result<Fixture> {
                 lifetime_seconds: 60,
                 idle_seconds: 10,
             },
-        }),
+        }))?,
     )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],

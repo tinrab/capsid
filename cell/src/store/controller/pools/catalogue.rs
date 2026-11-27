@@ -1,5 +1,5 @@
 use cell_model::{
-    InstanceSpec, ObservedState, PoolId, TemplateId,
+    InstanceSpec, ObservedState, PoolId, RequestId, TemplateId, Valid, Validate,
     pool::{self, Change, ClaimState, MemberState, Pool, State},
 };
 use rusqlite::params;
@@ -39,15 +39,16 @@ impl ControllerStore {
 
     pub(crate) fn create_pool(
         &mut self,
-        request: pool::CreateRequest,
+        request: RequestId,
+        spec: Valid<pool::Spec>,
         template: TemplateId,
         manifest: cell_protocol::ContentDigest,
         sandbox: InstanceSpec,
     ) -> Result<Pool, StoreError> {
-        request.spec.validate()?;
-        let input = records::encode(&request.spec)?;
+        let spec = spec.into_inner();
+        let input = records::encode(&spec)?;
         let tx = self.connection.write()?;
-        if let Some(record) = previous(&tx, request.request_id, &input)? {
+        if let Some(record) = previous(&tx, request, &input)? {
             return Ok(record);
         }
 
@@ -69,15 +70,15 @@ impl ControllerStore {
         if records::exists(
             &tx,
             "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1)",
-            [&request.spec.name],
+            [&spec.name],
         )? {
             return Err(StoreError::conflict("pool name is already owned"));
         }
 
         let record = Pool {
             id: PoolId::new(),
-            request_id: request.request_id,
-            spec: request.spec,
+            request_id: request,
+            spec,
             template,
             manifest,
             sandbox,
@@ -100,7 +101,7 @@ impl ControllerStore {
             pool: record.id,
             input,
         };
-        receipts::insert(&tx, RequestKind::Pool, request.request_id, &receipt)?;
+        receipts::insert(&tx, RequestKind::Pool, request, &receipt)?;
         tx.commit()?;
         Ok(record)
     }

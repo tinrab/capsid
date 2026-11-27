@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use cell_model::{
-    Category, Name, NamedCreation, RequestId, RevisionId, Source, VolumeMountRequest,
+    Category, Name, NamedCreation, RequestId, RevisionId, Source, Valid, VolumeMountRequest,
     api::Creation,
     workload::{Lifecycle, Placement, Revision, Spec},
 };
@@ -26,9 +26,8 @@ pub(crate) fn select_template(
     root: &Path,
     worker: &Worker,
     store: &ControllerStore,
-    definition: &Spec,
+    definition: &Valid<Spec>,
 ) -> Result<Option<RunSource>> {
-    definition.validate()?;
     let Source::Template(target) = &definition.template.launch.source else {
         return Ok(None);
     };

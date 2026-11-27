@@ -1,26 +1,30 @@
-use cell_model::{IdempotentRequest, RequestId, workload::Placement};
+use cell_model::{
+    IdempotentRequest, RequestId, Valid,
+    workload::{Placement, Spec},
+};
 
 use crate::{
     controller::{Context, Request},
     error::Result,
-    job::group::{self, Inspection, SubmitRequest},
+    job::group::{self, Inspection},
     netns,
     workload::{self, controller, sources},
 };
 
 pub(crate) struct Create {
-    pub(crate) request: group::CreateRequest,
+    pub(crate) request_id: RequestId,
+    pub(crate) spec: Valid<group::Spec>,
 }
 
 impl Request for Create {
     type Reply = Inspection;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
+        Some(self.request_id)
     }
 
     fn run(self, Context { store, .. }: Context<'_>) -> Result<Inspection> {
-        let group = store.create_job_group(self.request.request_id, self.request.spec)?;
+        let group = store.create_job_group(self.request_id, self.spec)?;
         Ok(store.inspect_job_group(group.id)?)
     }
 }
@@ -50,7 +54,9 @@ impl Request for Get {
 pub(crate) struct Submit {
     pub(crate) target: String,
 
-    pub(crate) request: SubmitRequest,
+    pub(crate) request_id: RequestId,
+
+    pub(crate) spec: Valid<Spec>,
 }
 
 impl Request for Submit {
@@ -59,7 +65,7 @@ impl Request for Submit {
     const ADMITS_RESOURCES: bool = true;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
+        Some(self.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<workload::Inspection> {
@@ -70,18 +76,22 @@ impl Request for Submit {
             secret_key,
             ..
         } = context;
-        let (target, request) = (self.target, self.request);
+        let Self {
+            target,
+            request_id,
+            spec,
+        } = self;
         // Resolve accepted identities before consulting mutable live prerequisites.
         let workload = if let Some(workload) =
-            store.replay_job_group_submission(&target, request.request_id, &request.spec)?
+            store.replay_job_group_submission(&target, request_id, &spec)?
         {
             workload
         } else {
-            let launch = &request.spec.template.launch;
+            let launch = &spec.template.launch;
             worker.validate_egress(launch.egress)?;
             store.validate_private_attachment(launch.private_network.as_ref())?;
             if launch.private_network.is_some()
-                && matches!(request.spec.template.placement, Placement::Local)
+                && matches!(spec.template.placement, Placement::Local)
             {
                 netns::preflight_private()?;
             }
@@ -94,12 +104,12 @@ impl Request for Submit {
                 )?;
             }
 
-            let source = sources::select_template(root, worker, store, &request.spec)?;
-            store.submit_group_job_with_source(&target, request.request_id, request.spec, source)?
+            let source = sources::select_template(root, worker, store, &spec)?;
+            store.submit_group_job_with_source(&target, request_id, spec, source)?
         };
         let mut inspection = controller::inspect(root, store, workload)?;
         inspection.job_submission = store
-            .get_job_submission(request.request_id)?
+            .get_job_submission(request_id)?
             .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
             .transpose()?;
         Ok(inspection)

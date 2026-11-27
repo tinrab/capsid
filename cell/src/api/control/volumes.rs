@@ -1,5 +1,5 @@
 use cell_model::{
-    RequestId,
+    RequestId, Valid,
     volume::{CreateRequest, Inspection, Ownership, Volume},
 };
 
@@ -34,9 +34,9 @@ impl Request for Create {
             ..
         } = context;
         let request = self.request;
-        request.spec.validate()?;
+        let spec = Valid::create(request.spec)?;
         if let Some(volume) =
-            store.replay_create_volume(request.request_id, &request.spec, request.worker)?
+            store.replay_create_volume(request.request_id, &spec, request.worker)?
         {
             return Ok(volume);
         }
@@ -52,8 +52,8 @@ impl Request for Create {
                         "volume creation requires the owning worker online with volume support",
                     )
                 })?;
-            store.admit_remote_volume(node, &candidate.report, request.spec.size_mib)?;
-            return Ok(store.create_volume_on(request.request_id, request.spec, Some(node))?);
+            store.admit_remote_volume(node, &candidate.report, spec.size_mib)?;
+            return Ok(store.create_volume_on(request.request_id, spec, Some(node))?);
         }
 
         volume::check_backend(root)?;
@@ -66,8 +66,8 @@ impl Request for Create {
             ));
         }
 
-        worker.admit_volume(request.spec.size_mib, &store.list_instances()?)?;
-        Ok(store.create_volume(request.request_id, request.spec)?)
+        worker.admit_volume(spec.size_mib, &store.list_instances()?)?;
+        Ok(store.create_volume(request.request_id, spec)?)
     }
 }
 

@@ -1,7 +1,7 @@
 use std::{fs, slice};
 
 use cell_model::{
-    DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind,
+    DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, Valid,
     time::UnixMillis,
     workload::{FailoverPolicy, Spec, State, Workload},
 };
@@ -107,7 +107,7 @@ fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cl
     let spec: Spec = serde_json::from_value(
         serde_json::json!({"name":"service","kind":"service","image":"base","replicas":2,"egress":"none","failover":"replace_unreachable","placement":{"mode":"cluster"}}),
     )?;
-    let workload = store.deploy_workload(RequestId::new(), spec)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
     for incident in 0..32 {
         let id = NodeId::new();
         let current = store.find_workload("service")?;
@@ -148,7 +148,7 @@ fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_owner
     let spec: Spec = serde_json::from_value(
         serde_json::json!({"name":"service","kind":"service","image":"base","replicas":2,"egress":"none","failover":"replace_unreachable","placement":{"mode":"cluster"}}),
     )?;
-    let workload = store.deploy_workload(RequestId::new(), spec)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
     let old = bind(&mut store, &workload, id)?;
     let offline = worker(id, false);
     store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
@@ -215,14 +215,14 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
     let id = NodeId::new();
     let volume = store.create_volume_on(
         RequestId::new(),
-        cell_model::volume::Spec {
+        Valid::create(cell_model::volume::Spec {
             runtime: Default::default(),
             filesystem: cell_model::volume::Filesystem::Ext4,
             name: valid_name("data"),
             size_mib: 32,
             uid: 0,
             gid: 0,
-        },
+        })?,
         Some(id),
     )?;
     store.observe_volume(volume.id, cell_model::volume::State::Ready)?;
@@ -239,7 +239,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
         let spec: Spec = serde_json::from_value(
             serde_json::json!({"name":name,"kind":kind,"image":"base","egress":"none","failover":if kind == "service" { "replace_unreachable" } else { "retain" },"placement":{"mode":"cluster"},"mounts":mounts}),
         )?;
-        let workload = store.deploy_workload(RequestId::new(), spec)?;
+        let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
         let instances = bind(&mut store, &workload, id)?;
         if name == "stopped" {
             store.request_operation(instances[0].id, RequestId::new(), OperationKind::Stop)?;
@@ -275,7 +275,7 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
         "placement":{"mode":"cluster"}
     }))?;
     assert_eq!(spec.failover, FailoverPolicy::Retain);
-    let workload = store.deploy_workload(RequestId::new(), spec)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
     let instances = bind(&mut store, &workload, id)?;
     let before = store.find_workload("retained")?;
     let offline = worker(id, false);
@@ -320,8 +320,6 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
 
 #[test]
 fn test_replacement_policy_requires_a_cluster_service_and_rejects_unknown_choices() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
     for (kind, placement) in [
         ("service", serde_json::json!({"mode":"local"})),
         ("job", serde_json::json!({"mode":"cluster"})),
@@ -330,7 +328,7 @@ fn test_replacement_policy_requires_a_cluster_service_and_rejects_unknown_choice
             "name":"invalid", "kind":kind, "image":"base", "egress":"none",
             "placement":placement, "failover":"replace_unreachable"
         }))?;
-        assert!(store.deploy_workload(RequestId::new(), spec).is_err());
+        assert!(Valid::create(spec).is_err());
     }
     assert!(
         serde_json::from_value::<Spec>(serde_json::json!({
@@ -351,7 +349,7 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
         "placement":{"mode":"cluster"}
     }))?;
     let request = RequestId::new();
-    let workload = store.deploy_workload(request, original.clone())?;
+    let workload = store.deploy_workload(request, Valid::create(original.clone())?)?;
     bind(&mut store, &workload, id)?;
     let before = store.find_workload("retained")?;
     let offline = worker(id, false);
@@ -361,16 +359,18 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
     let mut replacement = original.clone();
     replacement.failover = FailoverPolicy::ReplaceUnreachable;
     assert!(matches!(
-        store.deploy_workload(request, replacement.clone()),
+        store.deploy_workload(request, Valid::create(replacement.clone())?),
         Err(StoreError::Conflict(_))
     ));
-    let changed = store.deploy_workload(RequestId::new(), replacement)?;
+    let changed = store.deploy_workload(RequestId::new(), Valid::create(replacement)?)?;
     assert_eq!(changed.revision, before.revision);
     assert_eq!(changed.template_generation, before.template_generation);
     assert_eq!(changed.replicas[0].state, before.replicas[0].state);
     assert_eq!(changed.generation, before.generation + 1);
     assert_eq!(
-        store.deploy_workload(request, original)?.failover,
+        store
+            .deploy_workload(request, Valid::create(original)?)?
+            .failover,
         FailoverPolicy::ReplaceUnreachable
     );
     store.reconcile_workload(workload.id, UnixMillis::now())?;

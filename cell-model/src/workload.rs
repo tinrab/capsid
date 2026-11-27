@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     InstanceId, JobRunId, Launch, Name, NodeId, ReplicaId, RequestId, RevisionId, RunSpec, Source,
-    VolumeMount, WorkloadId, WorkspaceMount, autoscale,
+    Validate, VolumeMount, WorkloadId, WorkspaceMount, autoscale,
     cluster::Labels,
     error::{Error, Result},
     failure::Retirement,
@@ -202,8 +202,10 @@ pub struct Template {
     pub launch: Launch,
 }
 
-impl Spec {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Spec {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
         if self.failover == FailoverPolicy::ReplaceUnreachable
             && (self.template.kind != Kind::Service
                 || !matches!(self.template.placement, Placement::Cluster { .. }))

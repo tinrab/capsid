@@ -4,7 +4,7 @@ use axum::{
     routing::{get, post},
 };
 use cell_model::{
-    IdempotentRequest,
+    IdempotentRequest, Valid,
     api::route,
     private_network::{CreateRequest, Inspection, Network},
 };
@@ -19,8 +19,13 @@ pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Network>> {
-    request.spec.validate()?;
-    state.call(control::Create { request }).await.map(Json)
+    state
+        .call(control::Create {
+            request_id: request.request_id,
+            spec: Valid::create(request.spec)?,
+        })
+        .await
+        .map(Json)
 }
 
 pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Network>>> {

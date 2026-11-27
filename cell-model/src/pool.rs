@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, EgressPolicy, InstanceId, InstanceSpec, Launch, LeaseId, Name, PoolId, PullPolicy,
-    RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId,
+    RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, Validate,
     error::{Error, Result},
     one,
     time::BootTime,
@@ -78,8 +78,10 @@ pub struct Spec {
     pub readiness: Option<cell_protocol::ReadinessProbe>,
 }
 
-impl Spec {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Spec {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
         SELECTOR.validate(&self.template)?;
         if self.max_total == 0
             || self.max_total > MAX_MEMBERS
@@ -95,7 +97,9 @@ impl Spec {
         }
         self.run().validate()
     }
+}
 
+impl Spec {
     pub fn run(&self) -> RunSpec {
         RunSpec {
             name: self.name.clone(),

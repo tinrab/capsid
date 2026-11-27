@@ -311,7 +311,7 @@ mod tests {
     use std::process::Command;
 
     use cell_model::{
-        AttemptId, NodeId, ProcessIdentity, RequestId,
+        AttemptId, NodeId, ProcessIdentity, RequestId, Valid,
         volume::{Filesystem, Spec},
     };
 
@@ -329,14 +329,14 @@ mod tests {
         let mut store = ControllerStore::open(&root.path().controller_db())?;
         let volume = store.create_volume_on(
             RequestId::new(),
-            Spec {
+            Valid::create(Spec {
                 runtime: Default::default(),
                 filesystem: Filesystem::Ext4,
                 name: valid_name("remote"),
                 size_mib: 32,
                 uid: 0,
                 gid: 0,
-            },
+            })?,
             Some(NodeId::new()),
         )?;
         // A conflicting local path must be ignored, rather than inspected or removed.

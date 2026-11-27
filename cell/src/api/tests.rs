@@ -1,12 +1,11 @@
 use std::fs;
 
-use serde_json::json;
-
 use cell_model::{
     Category, EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState,
-    OperationKind, RequestId, RunSpec, Source,
+    OperationKind, RequestId, RunSpec, Source, Valid,
     api::{CreateRequest, Creation, RunRequest},
 };
+use serde_json::json;
 
 use super::*;
 use crate::{
@@ -182,9 +181,9 @@ fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() 
             "limits":{"concurrent":2,"requests":10,"bytes":1024,"lifetime_seconds":60,"idle_seconds":10}
         }
     }))?;
-    let policy = core
-        .store
-        .put_egress(RequestId::new(), "agent", None, definition)?;
+    let policy =
+        core.store
+            .put_egress(RequestId::new(), "agent", None, Valid::create(definition)?)?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],
         egress: EgressPolicy::Restricted(policy.reference),

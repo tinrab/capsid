@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{InstanceSpec, RequestId, time::UnixMillis};
+use cell_model::{InstanceSpec, RequestId, Valid, time::UnixMillis};
 use serde_json::json;
 
 use super::*;
@@ -146,10 +146,10 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     let mut a = first().await?;
     a.store.as_mut().ok_or("stopped")?.create_ledger(
         RequestId::new(),
-        Spec {
+        Valid::create(Spec {
             name: valid_name("tasks"),
             limits: Default::default(),
-        },
+        })?,
     )?;
     let mut b = join(&a).await?;
     let mut c = join(&a).await?;
@@ -343,10 +343,10 @@ async fn test_commit_latency_with_one_and_three_controllers() -> Result {
     let mut a = first().await?;
     a.store.as_mut().ok_or("stopped")?.create_ledger(
         RequestId::new(),
-        Spec {
+        Valid::create(Spec {
             name: valid_name("tasks"),
             limits: Default::default(),
-        },
+        })?,
     )?;
     let path = a.root.path().controller_db();
     let (total, slowest) = load(&path, writers, each)?;

@@ -7,7 +7,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, api::route};
+use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, api::route};
 use serde::Deserialize;
 
 use super::{ApiState, control::egress as control};
@@ -154,8 +154,21 @@ pub(crate) async fn put(
     State(state): State<ApiState>,
     Json(request): Json<PutRequest>,
 ) -> Result<Json<Entry>> {
-    request.definition.validate()?;
-    state.call(control::Put { request }).await.map(Json)
+    let PutRequest {
+        request_id,
+        name,
+        expected,
+        definition,
+    } = request;
+    state
+        .call(control::Put {
+            request_id,
+            name,
+            expected,
+            definition: Valid::create(definition)?,
+        })
+        .await
+        .map(Json)
 }
 
 pub(crate) async fn remove(

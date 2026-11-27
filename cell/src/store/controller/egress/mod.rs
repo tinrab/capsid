@@ -2,7 +2,7 @@ mod grants;
 
 use std::{mem, num::NonZeroU64};
 
-use cell_model::{EgressPolicy, NAME, PolicyReference, RequestId};
+use cell_model::{EgressPolicy, NAME, PolicyReference, RequestId, Valid, Validate};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -135,10 +135,10 @@ impl ControllerStore {
         request: RequestId,
         name: &str,
         expected: Option<PolicyReference>,
-        definition: Definition,
+        definition: Valid<Definition>,
     ) -> Result<Entry, StoreError> {
         NAME.validate(name)?;
-        definition.validate()?;
+        let definition = definition.into_inner();
         let mutation = Mutation::Put {
             name: name.to_owned(),
             expected,

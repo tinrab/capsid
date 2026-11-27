@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
 use cell_model::{
-    ClusterId, RequestId,
+    ClusterId, RequestId, Valid,
     cluster::WorkerSession,
     volume::{Spec, State},
 };
@@ -31,14 +31,14 @@ impl Fixture {
         let cluster = session.cluster;
         let volume = source.create_volume_on(
             RequestId::new(),
-            Spec {
+            Valid::create(Spec {
                 runtime: Default::default(),
                 filesystem: cell_model::volume::Filesystem::Ext4,
                 name: valid_name("data"),
                 size_mib: 32,
                 uid: 0,
                 gid: 0,
-            },
+            })?,
             Some(session.node),
         )?;
         Ok(Self {
@@ -104,7 +104,7 @@ fn test_removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurre
     f.worker.accept_volumes(f.session, &removed)?;
     let next = f.source.create_volume_on(
         RequestId::new(),
-        f.volume.spec.clone(),
+        Valid::create(f.volume.spec.clone())?,
         Some(f.session.node),
     )?;
     assert_ne!(next.id, f.volume.id);

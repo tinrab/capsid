@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use cell_model::{
-    IdempotentRequest, JobRunId, RequestId,
+    IdempotentRequest, JobRunId, RequestId, Valid,
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     publication::Http,
@@ -62,10 +62,10 @@ impl Request for Deploy {
             ..
         } = context;
         let request = self.request;
-        let template = &request.spec.template;
-        request.spec.validate()?;
+        let spec = Valid::create(request.spec)?;
+        let template = &spec.template;
         worker.validate_egress(template.launch.egress)?;
-        if let Some(workload) = store.replay_deploy_workload(request.request_id, &request.spec)? {
+        if let Some(workload) = store.replay_deploy_workload(request.request_id, &spec)? {
             return submission(root, store, workload, request.request_id);
         }
 
@@ -102,9 +102,8 @@ impl Request for Deploy {
             }
         }
 
-        let source = sources::select_template(root, worker, store, &request.spec)?;
-        let workload =
-            store.deploy_workload_with_source(request.request_id, request.spec, source)?;
+        let source = sources::select_template(root, worker, store, &spec)?;
+        let workload = store.deploy_workload_with_source(request.request_id, spec, source)?;
         submission(root, store, workload, request.request_id)
     }
 }

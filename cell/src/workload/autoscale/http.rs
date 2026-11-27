@@ -119,7 +119,7 @@ fn settled(needed: u64, policy: &Policy) -> Progress {
 
 #[cfg(test)]
 mod tests {
-    use cell_model::{RequestId, workload::Spec};
+    use cell_model::{RequestId, Valid, workload::Spec};
 
     use super::*;
     use crate::{
@@ -140,7 +140,7 @@ mod tests {
             "autoscale":{"min_replicas":0,"max_replicas":2,"scale_up_window_ms":1000,"scale_down_window_ms":2000,"cooldown_ms":1000,
                 "source":{"kind":"http","concurrency_per_replica":1}}}),
         )?;
-        let workload = store.deploy_workload(RequestId::new(), spec)?;
+        let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
         let policy = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
         let runtime = Controller::new();
         let now = host::boot_time()?;

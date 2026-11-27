@@ -1,7 +1,7 @@
 use std::fs;
 
 use cell_model::{
-    DesiredState, Instance, NamedCreation, OperationKind, RunSpec,
+    DesiredState, Instance, NamedCreation, OperationKind, RunSpec, Valid,
     job::{Outcome, RetryRequest},
     time::UnixMillis,
     volume,
@@ -98,7 +98,11 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         uid: 0,
         gid: 0,
     };
-    let volume = store.create_volume_on(volume_request, volume_spec.clone(), Some(node))?;
+    let volume = store.create_volume_on(
+        volume_request,
+        Valid::create(volume_spec.clone())?,
+        Some(node),
+    )?;
     store.observe_volume(volume.id, volume::State::Ready)?;
     store.drain_node(
         node,
@@ -117,7 +121,11 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     );
     assert_eq!(
         store
-            .create_volume_on(volume_request, volume_spec.clone(), Some(node))?
+            .create_volume_on(
+                volume_request,
+                Valid::create(volume_spec.clone())?,
+                Some(node)
+            )?
             .id,
         volume.id
     );
@@ -128,10 +136,10 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     assert!(matches!(
         store.create_volume_on(
             RequestId::new(),
-            volume::Spec {
+            Valid::create(volume::Spec {
                 name: valid_name("new"),
                 ..volume_spec
-            },
+            })?,
             Some(node)
         ),
         Err(StoreError::Busy(_))
@@ -185,7 +193,7 @@ fn bound_workload(
     let spec: Spec = serde_json::from_value(
         serde_json::json!({"name":"service","kind":kind,"image":"hello","egress":"none","placement":{"mode":"cluster"}}),
     )?;
-    let workload = store.deploy_workload(RequestId::new(), spec)?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
     let revision = store.find_workload_revision(workload.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = valid_name("serving");

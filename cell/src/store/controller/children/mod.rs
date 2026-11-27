@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use cell_model::{
-    DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Source, WorkloadId,
+    DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Source, Valid, WorkloadId,
     ledger::Access,
     workload::{Lifecycle, Placement, Spec, Template, Workload},
 };
@@ -228,7 +228,7 @@ impl ControllerStore {
             }
         }
 
-        let workload = deploy_with_source(&tx, request_id, spec, None)?;
+        let workload = deploy_with_source(&tx, request_id, Valid::create(spec)?, None)?;
         tx.execute(INSERT_CHILD, params![workload.id, parent.id, name])?;
         tx.commit()?;
         Ok(Child { name, workload })

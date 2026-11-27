@@ -9,7 +9,8 @@ use cell::{
     error::{Error, Result},
 };
 use cell_model::{
-    EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId, api::route,
+    EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId, Validate,
+    api::route,
 };
 use cell_protocol::read_bounded;
 use clap::Subcommand;

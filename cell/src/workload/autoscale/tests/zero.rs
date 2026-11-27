@@ -1,7 +1,7 @@
 use std::{path::Path, slice};
 
 use cell_model::{
-    Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, RequestId,
+    Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, RequestId, Valid,
     autoscale::{
         Action, ExecutionLifecycle, Mutation,
         queue::{
@@ -35,7 +35,7 @@ fn setup(replicas: u16) -> Result<(tempfile::TempDir, ControllerStore, Controlle
         "autoscale":{"min_replicas":0,"max_replicas":2,"scale_up_window_ms":1000,"scale_down_window_ms":2000,"cooldown_ms":1000,
             "source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":3000,"idle_timeout_ms":10000}}
     }))?;
-    store.deploy_workload(RequestId::new(), spec)?;
+    store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
     let runtime = Controller::new();
     observe(&runtime, root.path(), &mut store, 0)?;
     let authority = register(&mut store, None, 0)?;

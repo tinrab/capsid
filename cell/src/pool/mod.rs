@@ -4,7 +4,7 @@ mod pending;
 use std::path::Path;
 
 use cell_model::{
-    Instance,
+    Instance, Validate,
     pool::{Claim, Counts, Member, Pool, Spec},
 };
 use serde::{Deserialize, Serialize};

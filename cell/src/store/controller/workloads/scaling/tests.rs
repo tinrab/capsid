@@ -1,5 +1,5 @@
 use cell_model::{
-    DesiredState, Name, NamedCreation, ObservedState, OperationKind,
+    DesiredState, Name, NamedCreation, ObservedState, OperationKind, Valid,
     time::UnixMillis,
     workload::{Spec, UpdatePhase},
 };
@@ -61,7 +61,7 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let deploy = RequestId::new();
-    let first = store.deploy_workload(deploy, spec(1)?)?;
+    let first = store.deploy_workload(deploy, Valid::create(spec(1)?)?)?;
     let request = RequestId::new();
     let three = store.scale_workload("web", request, 3)?;
     assert_eq!(three.replicas[0], first.replicas[0]);
@@ -92,7 +92,10 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
     drop(store);
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(store.scale_workload("web", request, 3)?, zero);
-    assert_eq!(store.deploy_workload(deploy, spec(1)?)?, zero);
+    assert_eq!(
+        store.deploy_workload(deploy, Valid::create(spec(1)?)?)?,
+        zero
+    );
     assert_eq!(
         store.get_workload_selection(request)?,
         Some(desired(&three))
@@ -118,7 +121,7 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut definition = spec(1)?;
     definition.template.launch.restart = cell_model::restart::Policy::UnlessStopped;
-    let first = store.deploy_workload(RequestId::new(), definition)?;
+    let first = store.deploy_workload(RequestId::new(), Valid::create(definition)?)?;
     let instance = bind(&mut store, &first, 0)?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     store.observe_instance(
@@ -145,7 +148,7 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
 fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let first = store.deploy_workload(RequestId::new(), spec(3)?)?;
+    let first = store.deploy_workload(RequestId::new(), Valid::create(spec(3)?)?)?;
     let good = bind(&mut store, &first, 2)?;
     let one = store.scale_workload("web", RequestId::new(), 1)?;
     assert!(matches!(one.replicas[2].state, State::Bound { instance } if instance == good.id));
@@ -165,13 +168,13 @@ fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() 
 fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_template() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let first = store.deploy_workload(RequestId::new(), spec(3)?)?;
+    let first = store.deploy_workload(RequestId::new(), Valid::create(spec(3)?)?)?;
     for index in 0..3 {
         bind(&mut store, &first, index)?;
     }
     let mut changed = spec(3)?;
     changed.template.launch.argv = vec!["replacement".into()];
-    let updated = store.deploy_workload(RequestId::new(), changed)?;
+    let updated = store.deploy_workload(RequestId::new(), Valid::create(changed)?)?;
     assert_eq!(
         updated
             .replicas
@@ -215,7 +218,7 @@ fn test_jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_alloca
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut job = spec(1)?;
     job.template.kind = Kind::Job;
-    let first = store.deploy_workload(RequestId::new(), job)?;
+    let first = store.deploy_workload(RequestId::new(), Valid::create(job)?)?;
     let request = RequestId::new();
     assert!(matches!(
         store.scale_workload("web", request, 2),
@@ -228,7 +231,7 @@ fn test_jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_alloca
             "name":"mounted","kind":"service","image":"mutable","replicas":2,
             "mounts":[{"volume":"data","target":"/data","read_only":read_only}]
         }))?;
-        assert!(store.deploy_workload(request, mounted).is_err());
+        assert!(Valid::create(mounted).is_err());
     }
     assert!(store.get_workload_selection(request)?.is_none());
     assert_eq!(store.list_workloads()?.len(), 1);

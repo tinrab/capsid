@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU16,
 };
 
-use cell_model::{NAME, PolicyReference, RequestId, SecretReference};
+use cell_model::{NAME, PolicyReference, RequestId, SecretReference, Validate};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -154,8 +154,10 @@ pub enum Definition {
     Broker(BrokerRoute),
 }
 
-impl Definition {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Definition {
+    type Error = Error;
+
+    fn validate(&self) -> Result<()> {
         match self {
             Self::Policy(policy) => policy.validate(),
             Self::Broker(route) => route.validate(),

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cell_model::{EgressPolicy, InstanceSpec, OperationKind};
+use cell_model::{EgressPolicy, InstanceSpec, OperationKind, Valid};
 
 use super::{
     ControllerStore, Definition, EgressGrantId, Fixture, Handle, Issue, Limits, OperationState,
@@ -52,10 +52,15 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
         RequestId::new(),
         "agent",
         Some(grant.policy),
-        Definition::Policy(changed.clone()),
+        Valid::create(Definition::Policy(changed.clone()))?,
     )?;
     store.remove_egress(RequestId::new(), replacement.reference)?;
-    let reused = store.put_egress(RequestId::new(), "agent", None, Definition::Policy(changed))?;
+    let reused = store.put_egress(
+        RequestId::new(),
+        "agent",
+        None,
+        Valid::create(Definition::Policy(changed))?,
+    )?;
     assert_ne!(reused.reference.id, grant.policy.id);
     assert_eq!(
         store.inspect_egress_grant(grant.id, 2100)?.authorization,
@@ -234,7 +239,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
         RequestId::new(),
         "route",
         None,
-        Definition::Broker(BrokerRoute {
+        Valid::create(Definition::Broker(BrokerRoute {
             upstream: Destination::authority("api.example.com:443", None)?,
             methods: vec!["POST".into()],
             paths: vec!["/v1/messages".into()],
@@ -250,7 +255,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
                 lifetime_seconds: 1,
                 idle_seconds: 1,
             },
-        }),
+        }))?,
     )?;
     let Definition::Policy(mut policy) = store.find_egress_revision(grant.policy)?.definition
     else {
@@ -261,7 +266,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
         RequestId::new(),
         "with-api",
         None,
-        Definition::Policy(policy),
+        Valid::create(Definition::Policy(policy))?,
     )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],

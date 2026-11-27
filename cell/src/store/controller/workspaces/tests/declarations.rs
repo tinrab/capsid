@@ -1,6 +1,6 @@
 use std::num::NonZeroU16;
 
-use cell_model::{Resources, workload::State, workspace::CreateRequest};
+use cell_model::{Resources, Valid, workload::State, workspace::CreateRequest};
 
 use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec};
 use crate::{job::group::Spec, store::NewInstance, testing::valid_name};
@@ -111,18 +111,20 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
     let mut f = Fixture::create()?;
     let group = f.store.create_job_group(
         RequestId::new(),
-        Spec {
+        Valid::create(Spec {
             name: valid_name("queue"),
             concurrency: NonZeroU16::MIN,
-        },
+        })?,
     )?;
-    let definition = serde_json::from_value(serde_json::json!({
+    let definition: cell_model::workload::Spec = serde_json::from_value(serde_json::json!({
         "name":"waiting-job", "kind":"job", "image":"fixture:latest", "egress":"none",
         "workspaces":[requested(Access::ReadWrite)]
     }))?;
-    let workload = f
-        .store
-        .submit_group_job(&group.id.to_string(), RequestId::new(), definition)?;
+    let workload = f.store.submit_group_job(
+        &group.id.to_string(),
+        RequestId::new(),
+        Valid::create(definition)?,
+    )?;
     let revision = f.store.find_workload_revision(workload.revision)?;
     assert_eq!(revision.workspaces[0].workspace, f.workspace.id);
     assert_eq!(
