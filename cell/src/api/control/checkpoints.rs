@@ -1,3 +1,4 @@
+use cell_host::StateLayout;
 use cell_model::{
     DesiredState, IdempotentRequest, OperationKind, RequestId,
     checkpoint::{self, Checkpoint, RestoreReply, State},
@@ -7,7 +8,6 @@ use crate::{
     checkpoint::{quota, verify_manifest},
     controller::{Context, Request},
     error::{Error, Result},
-    host::{self, StateLayout},
     store::PoolAccess,
     supervisor::SupervisorConfig,
     worker::IntentStore,
@@ -126,7 +126,7 @@ impl Request for Restore {
             .as_ref()
             .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
         let config: SupervisorConfig =
-            host::read_json(&root.attempt(checkpoint.source_attempt).supervisor())?;
+            cell_host::read_json(&root.attempt(checkpoint.source_attempt).supervisor())?;
         verify_manifest(manifest, root, &config.runtime.firecracker()?.firecracker)?;
         quota::reserve(root, manifest.stored_bytes())?;
         worker.admit_restart(&instance, &store.list_instances()?)?;

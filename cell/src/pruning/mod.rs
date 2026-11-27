@@ -7,6 +7,7 @@ use std::{
     thread,
 };
 
+use cell_host::{IgnoreNotFound, StateLayout, reason};
 use cell_model::{AttemptId, PreparationId, RequestId, api::CacheUsage, template};
 use cell_protocol::{ContentDigest, read_bounded};
 use serde::{Deserialize, Serialize};
@@ -14,11 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     controller::Context,
     error::{Error, Result},
-    fault,
-    host::{self, IgnoreNotFound, StateLayout},
-    image,
+    fault, image,
     preparation::{self, PreparedRecord},
-    reason, runs,
+    runs,
     runtime::docker,
     storage::{ArtifactCache, CacheLock, Roots},
     store::{ControllerStore, PruneJournal},
@@ -388,9 +387,9 @@ fn protect_supervisor_images(root: &Path, roots: &mut Roots) -> Result<()> {
             continue;
         }
 
-        if let Some(config) =
-            host::read_json_optional::<SupervisorConfig>(&entry.path().join("supervisor.json"))?
-        {
+        if let Some(config) = cell_host::read_json_optional::<SupervisorConfig>(
+            &entry.path().join("supervisor.json"),
+        )? {
             roots.images.insert(config.spec.image);
         }
     }
@@ -416,10 +415,10 @@ fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
         else {
             continue;
         };
-        let lock = host::try_lock_file(&entry.path().join("owner.lock"))?;
+        let lock = cell_host::try_lock_file(&entry.path().join("owner.lock"))?;
         let claimed = lock.is_some();
         let record: Option<PreparedRecord> =
-            host::read_json_optional(&entry.path().join("ready.json"))?;
+            cell_host::read_json_optional(&entry.path().join("ready.json"))?;
         if let Some(record) = &record {
             if record
                 .conversion
@@ -486,7 +485,7 @@ fn delete(root: &Path, prepared: Prepared) -> Result<State> {
     for key in &prepared.plan.conversions {
         let directory = root.conversion(key);
         remove_file(&directory.join("ready.json"))?;
-        host::sync_directory(directory)?;
+        cell_host::sync_directory(directory)?;
         // Never unlink owner.lock: a waiting builder must retain the same inode.
     }
 
@@ -498,12 +497,12 @@ fn delete(root: &Path, prepared: Prepared) -> Result<State> {
         fs::remove_dir_all(root.image(id)).ignore_not_found()?;
     }
 
-    host::sync_directory(root.images())?;
+    cell_host::sync_directory(root.images())?;
     for id in &prepared.plan.artifacts {
         remove_file(&root.artifact(id))?;
     }
 
-    host::sync_directory(root.artifacts())?;
+    cell_host::sync_directory(root.artifacts())?;
     let CacheUsage { used_bytes, .. } = prepared.guard.usage()?;
     Ok(State::Complete {
         images: prepared.plan.removed_images + prepared.plan.images.len(),

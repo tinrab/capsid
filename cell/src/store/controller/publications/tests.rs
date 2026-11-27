@@ -1,7 +1,8 @@
+use cell_host::StateLayout;
 use cell_model::{AttemptId, InstanceId, RevisionId};
 
 use super::*;
-use crate::{host::StateLayout, testing::Result};
+use crate::testing::Result;
 
 fn target() -> PublicationTarget {
     PublicationTarget {

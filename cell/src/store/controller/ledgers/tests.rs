@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cell_host::StateLayout;
 use cell_model::{
     AttemptId, Category, IdempotentRequest, Instance, InstanceSpec, NodeId, OperationKind,
     RequestId, Runtime, time::UnixMillis,
@@ -8,7 +9,6 @@ use cell_model::{
 use super::*;
 use crate::{
     guest::{GuestCall, GuestOperation, GuestReply},
-    host::StateLayout,
     ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, SnapshotRequest},
     store::{ControllerStore, NewInstance, StoreError},
     testing::{Result, valid_name},

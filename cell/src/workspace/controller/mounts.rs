@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
+use cell_host::reason;
 use cell_model::{
     DesiredState, Instance, WorkspaceAttachmentId,
     workspace::{Attachment, DetachMode, Grant, Intent, MountState},
@@ -18,7 +19,6 @@ use crate::{
     error::{Error, Result},
     fault,
     node::Capability,
-    reason,
     runtime::Channel,
     store::ControllerStore,
     workspace::{client_ready, storage},

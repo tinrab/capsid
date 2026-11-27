@@ -1,12 +1,7 @@
 use std::{fs::File, io};
 
-use cell_protocol::GuestResult;
-
 use super::*;
-use crate::{
-    logs::{LOG_CAPACITY, RetainedLog},
-    testing::Result,
-};
+use crate::testing::Result;
 
 #[test]
 fn test_termination_inspection_failure_does_not_certify_a_live_process_dead() -> Result {
@@ -15,7 +10,7 @@ fn test_termination_inspection_failure_does_not_certify_a_live_process_dead() ->
         let output = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "host::tests::test_termination_inspection_failure_does_not_certify_a_live_process_dead",
+                "tests::test_termination_inspection_failure_does_not_certify_a_live_process_dead",
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -66,26 +61,4 @@ fn test_termination_inspection_failure_does_not_certify_a_live_process_dead() ->
     child.kill()?;
     child.wait()?;
     Ok(result?)
-}
-
-#[test]
-fn test_retained_log_bounds_memory_and_reports_lost_history() -> Result {
-    let mut log = RetainedLog::default();
-    log.append(0, &vec![1; LOG_CAPACITY + 7])?;
-    assert_eq!(
-        (log.start, log.end, log.bytes.len()),
-        (7, LOG_CAPACITY as u64 + 7, LOG_CAPACITY)
-    );
-    assert!(matches!(
-        log.chunk(0),
-        GuestResult::Logs {
-            offset: 7,
-            truncated: true,
-            ..
-        }
-    ));
-    log.append(log.end + 100, b"gap")?;
-    assert_eq!(log.bytes, b"gap");
-    assert!(log.append(0, b"stale").is_err());
-    Ok(())
 }

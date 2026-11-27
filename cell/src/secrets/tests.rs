@@ -242,20 +242,6 @@ fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections
     Ok(())
 }
 
-#[test]
-fn test_input_preserves_binary_bytes_and_rejects_excess_data() -> testing::Result {
-    let input = b"password\0\xff\n";
-    assert_eq!(Value::read_from(input.as_slice())?.expose(), input);
-    assert_eq!(
-        Value::read_from(vec![0xff; MAX_SECRET_BYTES].as_slice())?
-            .expose()
-            .len(),
-        MAX_SECRET_BYTES
-    );
-    assert!(Value::read_from(vec![0xff; MAX_SECRET_BYTES + 1].as_slice()).is_err());
-    Ok(())
-}
-
 fn handoff_fixture() -> Result<(InstanceSpec, LaunchEnvironment)> {
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"bound", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/true"], "environment":{"LANG":"C"},

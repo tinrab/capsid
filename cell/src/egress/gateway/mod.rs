@@ -5,6 +5,7 @@ mod server;
 
 use std::{future::Future, io, path::PathBuf, time::Duration};
 
+use cell_host::secret::Value;
 use cell_model::{EgressPolicy, RequestId, Runtime};
 use cell_protocol::network::PROXY_ADDRESS;
 pub(crate) use credit::Metered;
@@ -12,10 +13,7 @@ pub use server::{Listeners, serve, serve_public};
 use tokio::time::Instant;
 
 use super::grants::{Action, Handle, Response};
-use crate::{
-    error::{Error, Result},
-    secrets::Value,
-};
+use crate::error::{Error, Result};
 
 pub const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(3);
 

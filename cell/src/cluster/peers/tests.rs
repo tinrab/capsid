@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use cell_host::StateLayout;
 use cell_model::{RequestId, cluster::Role, time::UnixMillis};
 
 use super::{BindRequest, PeerIdentity};
@@ -9,7 +10,6 @@ use crate::{
         registry::Registry,
         testing::{authority, enroll},
     },
-    host::StateLayout,
     testing::Result,
 };
 

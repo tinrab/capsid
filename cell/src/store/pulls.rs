@@ -1,5 +1,6 @@
 use std::{fs, path::Path};
 
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::RequestId;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -8,7 +9,6 @@ use super::{
     StoreError, Transactions, records,
     schema::{self, Database},
 };
-use crate::host::{IgnoreNotFound, StateLayout};
 
 const SELECT: &str = "SELECT record FROM pulls WHERE request=?1";
 

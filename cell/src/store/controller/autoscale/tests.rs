@@ -1,3 +1,4 @@
+use cell_host::StateLayout;
 use cell_model::{
     ProcessIdentity, Valid,
     autoscale::{ConnectionDemand, Demand},
@@ -5,7 +6,7 @@ use cell_model::{
 };
 
 use super::*;
-use crate::{host::StateLayout, testing::Result};
+use crate::testing::Result;
 
 fn spec() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(

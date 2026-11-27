@@ -14,11 +14,11 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{diagnostic, error::Result, reason};
+use crate::{diagnostic, reason};
 
 const MAX_LOGGED_ERRORS: usize = 16;
 
-pub(crate) trait Accept {
+pub trait Accept {
     type Stream: Send + 'static;
 
     fn accept(&mut self) -> impl Future<Output = io::Result<Self::Stream>> + Send;
@@ -40,20 +40,20 @@ impl Accept for UnixListener {
     }
 }
 
-pub(crate) struct ErrorLog {
+pub struct ErrorLog {
     context: &'static str,
     count: AtomicUsize,
 }
 
 impl ErrorLog {
-    pub(crate) const fn new(context: &'static str) -> Self {
+    pub const fn new(context: &'static str) -> Self {
         Self {
             context,
             count: AtomicUsize::new(0),
         }
     }
 
-    pub(crate) fn report(&self, error: &(impl StdError + ?Sized)) {
+    pub fn report(&self, error: &(impl StdError + ?Sized)) {
         let count = self.count.fetch_add(1, Ordering::Relaxed);
         if count < MAX_LOGGED_ERRORS {
             diagnostic::error!("{}: {}", self.context, reason::for_log(error));
@@ -65,16 +65,17 @@ impl ErrorLog {
 
 // Accepts until `stop`, serving at most `limit` connections at once; a
 // connection over the limit is closed at once. Connection errors are logged.
-pub(crate) async fn serve_connections<L, F>(
+pub async fn serve_connections<L, F, E>(
     listener: L,
     limit: usize,
     stop: CancellationToken,
     context: &'static str,
     serve: impl FnMut(L::Stream) -> F,
-) -> Result<()>
+) -> io::Result<()>
 where
     L: Accept,
-    F: Future<Output = Result<()>> + Send + 'static,
+    F: Future<Output = Result<(), E>> + Send + 'static,
+    E: StdError + Send + 'static,
 {
     serve_with_permits(
         listener,
@@ -90,17 +91,18 @@ where
 // As `serve_connections`, with the connection limit shared by every listener
 // that holds the same `permits`; `rejected` runs for each connection closed
 // over the limit.
-pub(crate) async fn serve_with_permits<L, F>(
+pub async fn serve_with_permits<L, F, E>(
     mut listener: L,
     permits: Arc<Semaphore>,
     stop: CancellationToken,
     context: &'static str,
     mut rejected: impl FnMut(),
     mut serve: impl FnMut(L::Stream) -> F,
-) -> Result<()>
+) -> io::Result<()>
 where
     L: Accept,
-    F: Future<Output = Result<()>> + Send + 'static,
+    F: Future<Output = Result<(), E>> + Send + 'static,
+    E: StdError + Send + 'static,
 {
     let errors = Arc::new(ErrorLog::new(context));
     let mut connections = JoinSet::new();
@@ -111,7 +113,7 @@ where
             accepted = listener.accept() => {
                 let stream = match accepted {
                     Ok(stream) => stream,
-                    Err(error) => break Err(error.into()),
+                    Err(error) => break Err(error),
                 };
                 let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
                     rejected();
@@ -130,8 +132,8 @@ where
     result
 }
 
-async fn connection(
-    serving: impl Future<Output = Result<()>>,
+async fn connection<E: StdError>(
+    serving: impl Future<Output = Result<(), E>>,
     _permit: OwnedSemaphorePermit,
     stop: CancellationToken,
     errors: Arc<ErrorLog>,

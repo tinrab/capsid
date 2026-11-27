@@ -19,6 +19,7 @@ pub(crate) use authority::{
     prepare_join, registry_path, serve_raft,
 };
 pub use authority::{ControllerRole, ControllerStatus};
+use cell_host::{FileKind, StateLayout, file_kind};
 use cell_model::{Category, api::NOT_LEADER};
 pub(crate) use clock::Clock;
 pub(crate) use controller::{
@@ -39,7 +40,6 @@ pub(crate) use worker::{check_enrollment_state, check_worker_cluster, cluster_wo
 
 use crate::{
     error::{Error, io_category},
-    host::{FileKind, StateLayout, file_kind},
     versions,
 };
 

@@ -5,6 +5,7 @@ use std::{
     thread,
 };
 
+use cell_host::diagnostic;
 use cell_model::{Category, Instance, PendingReason, PreparationId, RequestId};
 use cell_protocol::{
     ErrorReport,
@@ -18,7 +19,6 @@ use super::{
 };
 use crate::{
     controller::Context,
-    diagnostic,
     error::{self, Error, Result},
     fault,
     preparation::{self, Availability, ImportRequest},

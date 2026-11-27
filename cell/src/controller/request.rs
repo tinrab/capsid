@@ -1,10 +1,10 @@
+use cell_host::diagnostic;
 use cell_model::RequestId;
 use cell_protocol::ErrorReport;
 use tokio::sync::oneshot;
 
 use super::Context;
 use crate::{
-    diagnostic,
     error::{Error, Result},
     store::PoolAccess,
 };

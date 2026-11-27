@@ -3,6 +3,7 @@ use std::{
     sync::Arc,
 };
 
+use cell_client::Attachment;
 use cell_model::cluster::{Role, WorkerSession};
 use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
@@ -15,7 +16,6 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    net::Attachment,
     node::Capability,
     workspace::{
         data::{self, Source},

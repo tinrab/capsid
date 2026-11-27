@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::IgnoreNotFound;
 use cell_model::{
     RuntimeMode,
     checkpoint::{Artifact, Manifest},
@@ -18,7 +19,6 @@ use cell_protocol::{
 use super::{TIMEOUT, capture, directory, open_file, validate, verify_manifest};
 use crate::{
     error::{Error, Result},
-    host::{self, IgnoreNotFound},
     runtime::{self, firecracker, firecracker::VmState},
     supervisor::SupervisorConfig,
 };
@@ -45,10 +45,10 @@ pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> Result<(
 
     if vm.try_exists()? {
         if vm.join("checkpoint-stage").try_exists()? {
-            host::sync_directory(vm.join("checkpoint-stage"))?;
+            cell_host::sync_directory(vm.join("checkpoint-stage"))?;
         }
 
-        host::sync_directory(vm)?;
+        cell_host::sync_directory(vm)?;
     }
     Ok(())
 }
@@ -60,7 +60,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Resu
         .as_ref()
         .ok_or_else(|| Error::invalid("missing restore intent"))?;
     let directory = directory(root, restore.checkpoint);
-    let manifest: Manifest = host::read_json(&directory.join("manifest.json"))?;
+    let manifest: Manifest = cell_host::read_json(&directory.join("manifest.json"))?;
     if manifest.id != restore.checkpoint
         || manifest.instance != config.instance
         || manifest.source_attempt != restore.source_attempt
@@ -93,7 +93,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Resu
     for name in ["restore-memory", "restore-machine"] {
         let file = open_file(&vm.join(name))?;
         if config.mode == RuntimeMode::Jailed {
-            host::fchown_nobody(&file)?;
+            cell_host::fchown_nobody(&file)?;
         }
 
         file.set_permissions(fs::Permissions::from_mode(0o400))?;
@@ -101,11 +101,11 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Resu
 
     if config.mode == RuntimeMode::Jailed {
         let file = open_file(&vm.join("restore-private"))?;
-        host::fchown_nobody(&file)?;
+        cell_host::fchown_nobody(&file)?;
     }
 
     let private = root.join("instances").join(config.instance.to_string());
-    host::rename_durable(&vm.join("restore-private"), &private.join("private.ext4"))?;
+    cell_host::rename_durable(&vm.join("restore-private"), &private.join("private.ext4"))?;
     Ok(())
 }
 
@@ -153,7 +153,7 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
     let checkpoint = CheckpointId::from_uuid(restore.checkpoint);
     let deadline = Instant::now() + LOAD_TIMEOUT;
     let api = vm.join("api.sock");
-    host::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
+    cell_host::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
         Ok::<_, io::Error>(api.try_exists()?.then_some(()))
     })?
     .ok_or_else(|| Error::timed_out("restored VMM API startup timed out"))?;
@@ -174,7 +174,7 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.
     firecracker::set_state(&api, VmState::Resumed)?;
-    host::poll_until(
+    cell_host::poll_until(
         deadline.saturating_duration_since(Instant::now()),
         BIND_POLL_INTERVAL,
         || {

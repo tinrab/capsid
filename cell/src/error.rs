@@ -1,5 +1,6 @@
 use std::{borrow::Cow, error::Error as StdError, io};
 
+use cell_host::Categorized;
 use cell_model::{Category, PendingReason, api::ErrorBody};
 use cell_protocol::{
     ErrorReport,
@@ -29,6 +30,13 @@ pub(crate) fn retained_category(error: &(dyn StdError + 'static)) -> Option<Cate
             return Some(model.category());
         }
 
+        if let Some(host) = error.downcast_ref::<cell_host::Error>() {
+            return match host {
+                cell_host::Error::Io(_) => None,
+                host => Some(host.category()),
+            };
+        }
+
         if let Some(client) = error.downcast_ref::<cell_client::Error>() {
             return match client {
                 cell_client::Error::Io(_) => None,
@@ -52,6 +60,10 @@ fn chain<'a>(
 fn next<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + 'static)> {
     if let Some(io) = error.downcast_ref::<io::Error>() {
         return io.get_ref().map(|inner| inner as &(dyn StdError + 'static));
+    }
+
+    if let Some(cell_host::Error::Io(io)) = error.downcast_ref::<cell_host::Error>() {
+        return Some(io);
     }
 
     match error.downcast_ref::<Error>() {
@@ -154,6 +166,18 @@ pub enum Error {
 
     #[error(transparent)]
     Client(#[from] cell_client::Error),
+
+    #[error(transparent)]
+    Host(cell_host::Error),
+}
+
+impl From<cell_host::Error> for Error {
+    fn from(error: cell_host::Error) -> Self {
+        match error {
+            cell_host::Error::Io(error) => error.into(),
+            error => Self::Host(error),
+        }
+    }
 }
 
 impl From<cell_image::Error> for Error {
@@ -267,6 +291,7 @@ impl Error {
             },
             Self::Docker(_) => Category::Internal,
             Self::Client(error) => error.category(),
+            Self::Host(error) => error.category(),
         }
     }
 
@@ -287,6 +312,7 @@ impl Error {
             Self::Peer(error) => Some(error),
             Self::Docker(error) => Some(error),
             Self::Client(error) => Some(error),
+            Self::Host(error) => Some(error),
         }
     }
 
@@ -319,6 +345,12 @@ impl Error {
                 String::from_utf8_lossy(bytes).into_owned(),
             ),
         }
+    }
+}
+
+impl Categorized for Error {
+    fn category(&self) -> Category {
+        Self::category(self)
     }
 }
 
@@ -445,6 +477,18 @@ mod tests {
         let moved = Error::from(cell_client::Error::NotLeader);
         assert_eq!(moved.category(), Category::Busy);
         assert_eq!(leader(&moved), Some(None));
+    }
+
+    #[test]
+    fn test_a_wrapped_host_error_keeps_its_category() {
+        let wrapped: io::Error = cell_host::Error::denied("not owned").into();
+        assert_eq!(io_category(&wrapped), Category::PermissionDenied);
+        let moved = Error::from(cell_host::Error::timed_out("drain timed out"));
+        assert_eq!(moved.category(), Category::TimedOut);
+        let io = Error::from(cell_host::Error::from(io::Error::from(
+            io::ErrorKind::NotFound,
+        )));
+        assert!(matches!(io, Error::Io(_)));
     }
 
     #[test]

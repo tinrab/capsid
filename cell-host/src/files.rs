@@ -12,14 +12,14 @@ use rustix::fs::OFlags;
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-use crate::error::{Error, Result};
+use crate::error::{Categorized, Error, Result};
 
 const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
 
 // The jailer runs the VMM, and the files it opens, as the unprivileged nobody user.
-pub(crate) const NOBODY: u32 = 65534;
+pub const NOBODY: u32 = 65534;
 
-pub(crate) fn chown_nobody(path: &Path) -> io::Result<()> {
+pub fn chown_nobody(path: &Path) -> io::Result<()> {
     rustix::fs::chown(
         path,
         Some(rustix::fs::Uid::from_raw(NOBODY)),
@@ -28,7 +28,7 @@ pub(crate) fn chown_nobody(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn fchown_nobody(file: &File) -> io::Result<()> {
+pub fn fchown_nobody(file: &File) -> io::Result<()> {
     rustix::fs::fchown(
         file,
         Some(rustix::fs::Uid::from_raw(NOBODY)),
@@ -46,13 +46,13 @@ pub fn read_toml<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> Result<T> 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FileKind {
+pub enum FileKind {
     Missing,
     Regular,
     Other,
 }
 
-pub(crate) fn file_kind(path: &Path) -> io::Result<FileKind> {
+pub fn file_kind(path: &Path) -> io::Result<FileKind> {
     Ok(match fs::symlink_metadata(path).ignore_not_found()? {
         None => FileKind::Missing,
         Some(metadata) if metadata.file_type().is_file() => FileKind::Regular,
@@ -78,10 +78,10 @@ impl<T> IgnoreNotFound<T> for io::Result<T> {
     }
 }
 
-impl<T> IgnoreNotFound<T> for Result<T> {
-    type Error = Error;
+impl<T, E: Categorized> IgnoreNotFound<T> for Result<T, E> {
+    type Error = E;
 
-    fn ignore_not_found(self) -> Result<Option<T>> {
+    fn ignore_not_found(self) -> Result<Option<T>, E> {
         match self {
             Ok(value) => Ok(Some(value)),
             Err(error) if error.category() == Category::NotFound => Ok(None),
@@ -171,7 +171,7 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(crate) fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
+pub fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)

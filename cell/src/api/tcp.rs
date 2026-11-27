@@ -4,6 +4,7 @@ use axum::{
     extract::{Path, Request, State},
     response::Response,
 };
+use cell_host::net::{self, hop};
 use cell_model::api::TCP_PROTOCOL;
 use hyper_util::rt::TokioIo;
 
@@ -15,7 +16,6 @@ use super::{
 use crate::{
     attachment::Operation,
     error::{Error, Result},
-    net::{self, hop},
 };
 
 pub(crate) async fn attach(

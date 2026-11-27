@@ -9,6 +9,7 @@ members = [
     "cell-client",
     "cell-files",
     "cell-guest",
+    "cell-host",
     "cell-image",
     "cell-model",
     "cell-oci-spec",
@@ -29,6 +30,7 @@ default-members = [
     "cell-client",
     "cell-files",
     "cell-guest",
+    "cell-host",
     "cell-image",
     "cell-model",
     "cell-oci-spec",
@@ -52,6 +54,7 @@ cell = { path = "cell" }
 cell-client = { path = "cell-client" }
 cell-files = { path = "cell-files" }
 cell-guest = { path = "cell-guest" }
+cell-host = { path = "cell-host" }
 cell-image = { path = "cell-image" }
 cell-model = { path = "cell-model" }
 cell-oci-spec = { path = "cell-oci-spec", default-features = false }

@@ -1,3 +1,4 @@
+use cell_host::StateLayout;
 use cell_model::{
     InstanceSpec, ObservedState, OperationKind,
     checkpoint::Artifact,
@@ -7,7 +8,6 @@ use cell_protocol::ContentDigest;
 
 use super::*;
 use crate::{
-    host::StateLayout,
     testing::{self, Result, valid_name},
     versions,
     worker::admission::{self, Reservations},

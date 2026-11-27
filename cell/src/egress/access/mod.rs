@@ -4,13 +4,11 @@ use std::{
     num::NonZeroU16,
 };
 
+use cell_host::net::hop;
 use cell_model::{NAME, PolicyReference, RequestId, SecretReference, Validate};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    error::{Error, Result},
-    net::hop,
-};
+use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

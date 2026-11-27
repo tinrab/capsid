@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 
+use cell_host::StateLayout;
 use cell_model::{
     AttemptId, ChildBudget, InstanceSpec, Isolation, Name, NamedCreation, OperationKind, Runtime,
     Source, ledger::Binding, time::UnixMillis,
@@ -8,7 +9,6 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    host::StateLayout,
     store::NewInstance,
     testing::{Result, valid_name},
     workload::AcquisitionState,

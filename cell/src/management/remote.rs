@@ -1,11 +1,9 @@
+use cell_host::reason;
 use cell_model::{AttemptId, InstanceId, RequestId, time::UnixMillis};
 use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    error::{Error, Result},
-    reason,
-};
+use crate::error::{Error, Result};
 
 pub(crate) const MAX_JOBS: usize = cell_protocol::copy::MAX_ACTIVE;
 

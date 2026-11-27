@@ -14,7 +14,6 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    host,
     node::{Capability, Capacity, Report},
     versions,
 };
@@ -184,7 +183,7 @@ impl Cluster {
             &heartbeat,
             epoch,
             current,
-            host::boot_time()?.ms,
+            cell_host::boot_time()?.ms,
         )?;
         Ok(ConnectedWorker {
             member,

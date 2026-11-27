@@ -1,3 +1,4 @@
+use cell_host::StateLayout;
 use cell_model::{
     Instance, InstanceSpec, Name, OperationKind, RunSpec, Valid, checkpoint::Artifact,
     template::Manifest,
@@ -5,7 +6,6 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    host::StateLayout,
     store::NewInstance,
     testing::{Result, image_id, valid_name},
     versions,

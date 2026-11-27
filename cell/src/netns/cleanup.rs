@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use cell_host::AttemptDir;
 use cell_model::{AttemptId, ProcessIdentity};
 
 use super::{
@@ -8,10 +9,7 @@ use super::{
     daemons::{self, Kind},
     lease::LeaseRecord,
 };
-use crate::{
-    error::{Error, Result},
-    host::{self, AttemptDir},
-};
+use crate::error::{Error, Result};
 
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
 const LEASE_SET: &str = "lease4";
@@ -25,24 +23,24 @@ pub fn cleanup(directory: &AttemptDir, attempt: AttemptId) -> Result<()> {
         return Err(Error::conflict("invalid network lease ownership"));
     }
 
-    if lease.host_boot_id != host::boot_id()? {
+    if lease.host_boot_id != cell_host::boot_id()? {
         return Ok(());
     }
 
-    if host::process_is_live(&lease.supervisor)? {
+    if cell_host::process_is_live(&lease.supervisor)? {
         return Err(Error::busy("network supervisor remains live"));
     }
 
     for (kind, process) in lease.daemons() {
-        host::terminate_process(process)?;
+        cell_host::terminate_process(process)?;
         await_termination(process, kind)?;
     }
     release(&lease, None)
 }
 
 fn await_termination(process: &ProcessIdentity, kind: Kind) -> Result<()> {
-    host::poll_until(TERMINATION_TIMEOUT, daemons::POLL_INTERVAL, || {
-        Ok::<_, std::io::Error>((!host::process_is_live(process)?).then_some(()))
+    cell_host::poll_until(TERMINATION_TIMEOUT, daemons::POLL_INTERVAL, || {
+        Ok::<_, std::io::Error>((!cell_host::process_is_live(process)?).then_some(()))
     })?
     .ok_or_else(|| Error::timed_out(format!("{} termination remains uncertain", kind.as_str())))
 }

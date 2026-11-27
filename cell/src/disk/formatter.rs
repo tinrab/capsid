@@ -4,12 +4,12 @@ use std::{
     path::Path,
 };
 
+use cell_host::IgnoreNotFound;
 use cell_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity};
 
 use super::{Disk, Ext4, GroupPhase, GroupRecord, Owner, read_group};
 use crate::{
     error::{Error, Result},
-    host::{self, IgnoreNotFound},
     supervisor, versions,
 };
 
@@ -42,14 +42,16 @@ pub(crate) fn recover_formatter(
     instance: InstanceId,
     snapshot: &supervisor::Snapshot,
 ) -> Result<()> {
-    if snapshot.host_boot_id != host::boot_id()? || host::process_is_live(&snapshot.supervisor)? {
+    if snapshot.host_boot_id != cell_host::boot_id()?
+        || cell_host::process_is_live(&snapshot.supervisor)?
+    {
         return Ok(());
     }
 
     if let Some(group) = preparation_group(root, instance, snapshot)?
         && let GroupPhase::Formatting { process } = &group.phase
     {
-        host::terminate_process(process)?;
+        cell_host::terminate_process(process)?;
     }
     Ok(())
 }
@@ -59,11 +61,11 @@ pub(crate) fn preparation_terminated(
     instance: InstanceId,
     snapshot: &supervisor::Snapshot,
 ) -> Result<bool> {
-    if snapshot.host_boot_id != host::boot_id()? {
+    if snapshot.host_boot_id != cell_host::boot_id()? {
         return Ok(true);
     }
 
-    if host::process_is_live(&snapshot.supervisor)? {
+    if cell_host::process_is_live(&snapshot.supervisor)? {
         return Ok(false);
     }
 
@@ -81,14 +83,14 @@ fn authorize_formatter(
 ) -> Result<()> {
     let owner = Owner {
         attempt,
-        host_boot_id: host::boot_id()?,
+        host_boot_id: cell_host::boot_id()?,
         supervisor: supervisor.clone(),
     };
     let group = read_group(root, &owner)?;
     if group.version != versions::STATE_RECORD
         || group.owner != owner
         || !group.disks.contains(&Disk::Instance(instance))
-        || !matches!(&group.phase, GroupPhase::Formatting { process } if *process == host::process_identity(std::process::id())?)
+        || !matches!(&group.phase, GroupPhase::Formatting { process } if *process == cell_host::process_identity(std::process::id())?)
     {
         return Err(Error::internal(
             "formatter is not authorized by its disk ownership receipt",
@@ -106,7 +108,7 @@ pub(crate) fn run(
 ) -> Result<()> {
     rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
     if rustix::process::getppid().map(|pid| pid.as_raw_pid() as u32) != Some(owner.pid)
-        || !host::process_is_live(&owner)?
+        || !cell_host::process_is_live(&owner)?
     {
         return Err(Error::internal(
             "formatter supervisor changed before authorization",

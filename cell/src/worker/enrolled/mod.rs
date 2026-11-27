@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{StateLayout, diagnostic};
 use cell_model::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState};
 use cell_protocol::ErrorReport;
 pub(crate) use management::Handle as ManagementHandle;
@@ -16,10 +17,8 @@ pub(crate) use management::Handle as ManagementHandle;
 use super::{IntentStore, Worker};
 use crate::{
     cluster::{egress_authority, secret_environment},
-    diagnostic,
     egress::grants::{Handle, Scope},
     error::{Error, Result},
-    host::{self, StateLayout},
     logs::RetainedLog,
     node::{Capability, Report},
     secrets::{HostKey, LaunchEnvironment},
@@ -189,7 +188,7 @@ impl Enrolled {
                         })
                         .and_then(|()| worker.collect_remote_history(&mut intents))
                         .and_then(|()| inspect(&worker));
-                    *host::lock(&saved) = current;
+                    *cell_host::lock(&saved) = current;
                     match receiving.recv_timeout(COMMAND_POLL_INTERVAL) {
                         Ok(command) => management.dispatch(command, &mut worker, &mut intents),
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -221,7 +220,7 @@ impl Enrolled {
         if self.task.as_ref().is_none_or(|task| task.is_finished()) {
             return Err(Error::internal("worker runtime stopped unexpectedly"));
         }
-        host::lock(&self.report)
+        cell_host::lock(&self.report)
             .as_ref()
             .map(Clone::clone)
             .map_err(|error| Error::new(error.category(), error.report().to_string()))

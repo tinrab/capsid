@@ -6,20 +6,18 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{IgnoreNotFound, StateLayout, diagnostic, reason};
 use cell_model::{AttemptId, time::UnixMillis};
 use cell_protocol::{ContentDigest, ErrorReport};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    diagnostic,
     error::{Error, Result},
-    host::{self, IgnoreNotFound, StateLayout},
     image::{self, ManagementRuntime},
     management::{
         self, Controller,
         remote::{self as protocol, Desired, Intent, Observation, State},
     },
-    reason,
     runtime::Channel,
     store::WorkerJournal,
     worker::Worker,
@@ -149,7 +147,7 @@ impl management::transfer::Control for Session {
 
 impl Session {
     pub(crate) fn ready(&self) -> Result<Channel> {
-        host::poll_until(STARTUP_TIMEOUT, POLL_INTERVAL, || {
+        cell_host::poll_until(STARTUP_TIMEOUT, POLL_INTERVAL, || {
             if self.cancel.is_cancelled() {
                 return Err(Error::internal("worker management transfer was cancelled"));
             }
@@ -174,7 +172,7 @@ impl Session {
                 receipt: receipt.cloned(),
             },
         )?;
-        host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || {
+        cell_host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || {
             let status = self.handle.call(self.id, Operation::Status)?;
             match status.guest {
                 management::State::Terminated { error: Some(error) } => Err(Error::internal(error)),
@@ -207,23 +205,24 @@ impl Coordinator {
                 .extend(intents.iter().map(|intent| intent.id));
         }
 
-        let stopped = host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || -> Result<Option<()>> {
-            if let Err(error) = self.poll(worker, journal) {
-                diagnostic::error!("worker management shutdown: {}", error.report());
-            }
+        let stopped =
+            cell_host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || -> Result<Option<()>> {
+                if let Err(error) = self.poll(worker, journal) {
+                    diagnostic::error!("worker management shutdown: {}", error.report());
+                }
 
-            Ok(self
-                .jobs
-                .ids()
-                .iter()
-                .all(|id| {
-                    matches!(
-                        self.jobs.state(*id),
-                        Ok(management::State::Terminated { .. })
-                    )
-                })
-                .then_some(()))
-        });
+                Ok(self
+                    .jobs
+                    .ids()
+                    .iter()
+                    .all(|id| {
+                        matches!(
+                            self.jobs.state(*id),
+                            Ok(management::State::Terminated { .. })
+                        )
+                    })
+                    .then_some(()))
+            });
         if !matches!(stopped, Ok(Some(()))) {
             diagnostic::warning!("worker management shutdown retains pending recovery ownership");
         }

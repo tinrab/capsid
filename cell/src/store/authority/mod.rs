@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{FileKind, StateLayout, file_kind};
 use cell_raft::{
     BasicNode, LogStore, NodeId, Request, Response, Transport, applied_index, caught_up,
 };
@@ -23,10 +24,7 @@ use super::{
     AuthorityEpoch, Clock, StoreError, Transactions,
     schema::{self, Database},
 };
-use crate::{
-    host::{self, FileKind, StateLayout, file_kind},
-    ledger::Commits,
-};
+use crate::ledger::Commits;
 
 pub(crate) const FIRST_MEMBER: NodeId = 1;
 
@@ -139,7 +137,7 @@ pub(crate) fn prepare_join(
 
 pub(crate) async fn serve_raft(controller: &Path, request: Request) -> std::io::Result<Response> {
     let raft = {
-        let replicas = host::lock(&REPLICAS);
+        let replicas = cell_host::lock(&REPLICAS);
         replicas
             .get(controller)
             .and_then(|slot| slot.try_lock().ok().and_then(|replica| replica.upgrade()))
@@ -199,7 +197,7 @@ pub(crate) struct Authority(Arc<Replica>);
 impl Authority {
     pub(crate) fn start(path: &Path, transport: impl Transport) -> Result<Self, StoreError> {
         let slot = slot(path);
-        let mut slot = host::lock(&slot);
+        let mut slot = cell_host::lock(&slot);
         if slot.upgrade().is_some() {
             return Err(StoreError::authority(
                 "controller group is already running in this process",
@@ -267,7 +265,7 @@ impl Leadership {
 }
 
 fn slot(path: &Path) -> Slot {
-    let mut replicas = host::lock(&REPLICAS);
+    let mut replicas = cell_host::lock(&REPLICAS);
     replicas.retain(|_, slot| {
         // Keep slots another thread holds or that still name a live replica.
         Arc::strong_count(slot) > 1
@@ -286,7 +284,7 @@ fn replica(path: &Path) -> Result<Arc<Replica>, StoreError> {
     }
 
     let slot = slot(path);
-    let mut slot = host::lock(&slot);
+    let mut slot = cell_host::lock(&slot);
     if let Some(replica) = slot.upgrade() {
         return Ok(replica);
     }

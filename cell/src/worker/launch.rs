@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::{StateLayout, systemd};
 use cell_model::{
     AttemptId, Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
     Runtime, RuntimeMode, private_network::Network,
@@ -16,13 +17,9 @@ use super::Worker;
 use crate::{
     egress::gateway::{self, Proxied},
     error::{Error, Result},
-    fault,
-    host::{
-        self, StateLayout,
-        internal::{Invocation, Task},
-        systemd,
-    },
-    image, netns,
+    fault, image,
+    internal::{Invocation, Task},
+    netns,
     private_network::{self, GatewayKind},
     runtime::{Channel, Purpose},
     secrets::{self, LaunchEnvironment},
@@ -173,7 +170,7 @@ impl Worker {
         )?;
         drop(validation);
         let directory = self.root.attempt(instance.attempt);
-        host::private_directory(&directory)?;
+        cell_host::private_directory(&directory)?;
         let private_context = instance
             .spec
             .private_network
@@ -181,7 +178,7 @@ impl Worker {
             .map(|attachment| -> Result<_> {
                 let network = if self.private_gateway_kind == GatewayKind::WorkerRelay {
                     let networks: Vec<Network> =
-                        host::read_json(&self.root.join("private-networks.json"))?;
+                        cell_host::read_json(&self.root.join("private-networks.json"))?;
                     networks.into_iter().find(|n| n.id == attachment.network)
                 } else {
                     self.private_catalog.get(&attachment.network).cloned()
@@ -229,7 +226,7 @@ impl Worker {
             runtime: self.drivers.runtime(instance.spec.runtime)?,
         };
         Channel::of(&self.root, &config.launch()).check()?;
-        host::atomic_json(&directory.supervisor(), &config)?;
+        cell_host::atomic_json(&directory.supervisor(), &config)?;
         let mut intent = File::options()
             .write(true)
             .create_new(true)
@@ -237,7 +234,7 @@ impl Worker {
         intent
             .write_all(b"Supervisor must durably claim this attempt before creating its VMM.\n")?;
         intent.sync_all()?;
-        host::sync_directory(&directory)?;
+        cell_host::sync_directory(&directory)?;
         fault::point(&self.root, "worker_launch_intent", instance.attempt)?;
         self.spawn_supervisor(instance, environment.as_ref())
     }

@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{ServiceTask, StateLayout, diagnostic, reason};
 use cell_model::{
     AgentTag, Category, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
     cluster::{Labels, Role, WorkerSession},
@@ -28,14 +29,12 @@ use super::{
 use crate::{
     cluster::PeerDigest,
     daemon::Host,
-    diagnostic,
     error::{Error, Result},
     guest,
-    host::{self, ServiceTask, StateLayout},
     netns::{NetworkOptions, protection},
     node::{Capability, Ingress, Report},
     private_network::GatewayKind,
-    reason, recovery,
+    recovery,
     runtime::Drivers,
     store::WorkerJournal,
     versions,
@@ -106,8 +105,8 @@ pub struct AgentStatus {
 
 pub fn status(root: &Path) -> Result<AgentStatus> {
     let record: Record = private_read(&root.join(STATUS))?;
-    let process_live =
-        record.host_boot_id == host::boot_id()? && host::process_is_live(&record.process)?;
+    let process_live = record.host_boot_id == cell_host::boot_id()?
+        && cell_host::process_is_live(&record.process)?;
     let connectivity = Connectivity::load(root)?;
     Ok(AgentStatus {
         record,
@@ -321,7 +320,7 @@ pub async fn serve(host: Host, labels: Labels, connectivity: Connectivity) -> Re
     let _lock = membership::lock_node(&root)?;
     let root = fs::canonicalize(root)?;
     recovery::check(&root)?;
-    host::atomic_json(&root.worker_connectivity(), &connectivity)?;
+    cell_host::atomic_json(&root.worker_connectivity(), &connectivity)?;
     protection::publish(
         &root,
         network_options.protected_addresses.iter().copied(),
@@ -375,8 +374,8 @@ impl Agent {
             cluster: membership.cluster.id,
             node: membership.certificate.member.node,
             agent: client.heartbeats.tag,
-            host_boot_id: host::boot_id()?,
-            process: host::process_identity(std::process::id())?,
+            host_boot_id: cell_host::boot_id()?,
+            process: cell_host::process_identity(std::process::id())?,
             state: State::Starting,
             certificate_sha256: membership.certificate.member.certificate_sha256.clone(),
             certificate_expires_at: membership.certificate.member.expires_at,
@@ -395,11 +394,14 @@ impl Agent {
     }
 
     fn save(&self) -> Result<()> {
-        Ok(host::atomic_json(&self.root.join(STATUS), &self.record)?)
+        Ok(cell_host::atomic_json(
+            &self.root.join(STATUS),
+            &self.record,
+        )?)
     }
 
     async fn run(&mut self, services: &Services) -> Result<()> {
-        let mut shutdown = host::Shutdown::listen()?;
+        let mut shutdown = cell_host::Shutdown::listen()?;
         let mut previous = label(&self.record.state);
         loop {
             let report = self.report(services)?;
@@ -498,7 +500,7 @@ struct Services {
     delivery: Delivery,
     attachments: Attachments,
     private: Option<private_services::Gateway>,
-    ingress: Option<ServiceTask>,
+    ingress: Option<ServiceTask<Error>>,
     peer: Option<PeerIngress>,
 }
 

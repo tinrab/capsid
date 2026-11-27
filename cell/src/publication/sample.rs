@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, path::Path};
 
+use cell_host::StateLayout;
 use cell_model::{
     AttemptId, ProcessIdentity, WorkloadId,
     publication::{HttpInspection, PublicationTarget, SAMPLE_MAX_AGE_MS},
@@ -12,7 +13,6 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    host::StateLayout,
     versions,
 };
 

@@ -7,6 +7,7 @@ use std::{
     time::Instant,
 };
 
+use cell_host::StateLayout;
 use cell_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
     RuntimeMode,
@@ -17,12 +18,11 @@ use cell_protocol::ContentDigest;
 
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,
-    host, image, management, protocol,
+    image, management, protocol,
 };
 use crate::{
     error::{self, Error},
     execution::Delivery,
-    host::StateLayout,
     image::PreparedImage,
     node::Capability,
     runtime::{Channel, Drivers, Firecracker},
@@ -42,7 +42,7 @@ struct Owned {
 
 impl Owned {
     fn record(&mut self, worker: &Path, id: AttemptId) -> Result<Snapshot> {
-        let snapshot: Snapshot = host::read_json(&worker.attempt(id).status())?;
+        let snapshot: Snapshot = cell_host::read_json(&worker.attempt(id).status())?;
         self.processes.push(snapshot.supervisor.clone());
         if let ProcessState::Running { process } = &snapshot.runtime {
             self.processes.push(process.clone());
@@ -61,7 +61,8 @@ impl Drop for Owned {
         // Inspect actual owned identities even after an assertion or transport failure.
         if let Ok(entries) = fs::read_dir(self.root.join("w/attempts")) {
             for entry in entries.flatten() {
-                if let Ok(snapshot) = host::read_json::<Snapshot>(&entry.path().join("status.json"))
+                if let Ok(snapshot) =
+                    cell_host::read_json::<Snapshot>(&entry.path().join("status.json"))
                 {
                     self.processes.push(snapshot.supervisor);
                     if let ProcessState::Running { process } = snapshot.runtime {
@@ -71,13 +72,13 @@ impl Drop for Owned {
             }
         }
         for process in &self.processes {
-            let _ = host::terminate_process(process);
+            let _ = cell_host::terminate_process(process);
         }
         let deadline = Instant::now() + Duration::from_secs(10);
         while self
             .processes
             .iter()
-            .any(|process| host::process_is_live(process).unwrap_or(true))
+            .any(|process| cell_host::process_is_live(process).unwrap_or(true))
             && Instant::now() < deadline
         {
             thread::sleep(Duration::from_millis(20));
@@ -85,7 +86,7 @@ impl Drop for Owned {
         let ended = self
             .processes
             .iter()
-            .all(|process| matches!(host::process_is_live(process), Ok(false)));
+            .all(|process| matches!(cell_host::process_is_live(process), Ok(false)));
         let removed = self.success && ended && fs::remove_dir_all(&self.root).is_ok();
         let report = serde_json::json!({"result":if self.success && removed {"pass"}else{"failed"},"checks":self.checks,
             "state_root":self.root,"state_removed":removed,"processes":self.processes,"all_owned_processes_ended":ended,
@@ -93,7 +94,7 @@ impl Drop for Owned {
             "state_versions":{"controller":versions::STATE_RECORD,"worker":versions::STATE_RECORD},
             "scope":"one Linux kernel; actual worker runtime, management guests and staged transfer; no controller-worker HTTP copy endpoint"});
         if let Some(path) = std::env::var_os("CELL_MANAGEMENT_NATIVE_REPORT") {
-            let _ = host::atomic_json(Path::new(&path), &report);
+            let _ = cell_host::atomic_json(Path::new(&path), &report);
         }
         if !removed {
             eprintln!(
@@ -161,7 +162,7 @@ fn install(root: &Path, prepared: &PreparedImage) -> Result<ContentDigest> {
 }
 
 fn variant(root: &Path, original: &PreparedImage, assets: &Path) -> Result<ContentDigest> {
-    let bundle: serde_json::Value = host::read_json(assets)?;
+    let bundle: serde_json::Value = cell_host::read_json(assets)?;
     let mut manifest: serde_json::Value = serde_json::from_slice(&original.transfer_manifest()?)?;
     let directory = root.join("variant-input");
     fs::create_dir(&directory)?;
@@ -359,7 +360,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         success: false,
     };
     let worker_root = root.join("w");
-    host::private_directory(&worker_root)?;
+    cell_host::private_directory(&worker_root)?;
     let assets = PathBuf::from(
         std::env::var_os("CELL_NATIVE_ASSETS").ok_or("CELL_NATIVE_ASSETS is required")?,
     );
@@ -406,7 +407,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, parent.attempt)?;
     let app_config: SupervisorConfig =
-        host::read_json(&worker_root.attempt(parent.attempt).supervisor())?;
+        cell_host::read_json(&worker_root.attempt(parent.attempt).supervisor())?;
     let app_socket = Channel::of(&worker_root, &app_config.launch());
     // A spawned shell is running before it necessarily writes its first file.
     let first = exec_until_exited(
@@ -536,7 +537,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, restarted.attempt)?;
     let config: SupervisorConfig =
-        host::read_json(&worker_root.attempt(restarted.attempt).supervisor())?;
+        cell_host::read_json(&worker_root.attempt(restarted.attempt).supervisor())?;
     let socket = Channel::of(&worker_root, &config.launch());
     let result = exec_until_exited(
         &socket,
@@ -597,18 +598,18 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let ProcessState::Running { process } = &snapshot.runtime else {
         return Err("helper did not run".into());
     };
-    assert!(host::process_is_live(process)?);
+    assert!(cell_host::process_is_live(process)?);
     let job = worker_root.join("management").join(intent.id.to_string());
     let saved = root.join("saved-job");
     fs::rename(&job, &saved)?;
     assert!(start_runtime(&worker_root, &drivers).is_err());
-    assert!(host::process_is_live(process)?);
+    assert!(cell_host::process_is_live(process)?);
     assert!(journal.management_busy(parent.id)?);
     fs::rename(saved, &job)?;
     drop(session);
     runtime = start_runtime(&worker_root, &drivers)?;
     wait(|| Coordinator::fact(&journal, &intent).is_ok_and(|fact| fact.released()))?;
-    assert!(!host::process_is_live(process)?);
+    assert!(!cell_host::process_is_live(process)?);
     sync(&mut source, &mut journal, &mut delivery)?;
     owned.checked("worker_restart_refuses_missing_launched_metadata_then_recovers_and_terminates_the_original_helper");
 
@@ -631,7 +632,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let ProcessState::Running { process } = &snapshot.runtime else {
         return Err("helper did not run".into());
     };
-    wait(|| matches!(host::process_is_live(process), Ok(false)))?;
+    wait(|| matches!(cell_host::process_is_live(process), Ok(false)))?;
     assert!(!Coordinator::fact(&journal, &intent)?.terminated());
     assert!(runtime.inspect().is_ok());
     fs::remove_file(obstruction)?;
@@ -667,7 +668,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let ProcessState::Running { process } = &snapshot.runtime else {
         return Err("helper did not run".into());
     };
-    assert!(!host::process_is_live(process)?);
+    assert!(!cell_host::process_is_live(process)?);
     assert!(Coordinator::fact(&journal, &intent)?.terminated());
     drop(session);
     runtime = start_runtime(&worker_root, &drivers)?;

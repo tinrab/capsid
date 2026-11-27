@@ -16,7 +16,6 @@ use crate::{
         sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node},
     },
     error::{Error, Result},
-    host,
     node::{Capability, Ingress, Report},
     versions,
 };
@@ -166,7 +165,7 @@ impl Registry {
                 "worker must publish a fresh heartbeat before execution requests",
             ));
         };
-        let fresh = host::boot_time()?
+        let fresh = cell_host::boot_time()?
             .ms
             .checked_sub(last.seen_ms)
             .is_some_and(|age| age < LIVE_MS);
@@ -410,7 +409,7 @@ impl Registry {
     // unrevoked worker whose last report advertises every required capability.
     pub(crate) fn require_worker(&self, id: NodeId, required: &[Capability]) -> Result<Report> {
         let node = self
-            .node(id, host::boot_time()?.ms)?
+            .node(id, cell_host::boot_time()?.ms)?
             .filter(|node| node.role == Role::Worker && node.availability != Availability::Revoked)
             .ok_or_else(|| Error::denied("target is not an enrolled active worker"))?;
         let report = node
@@ -431,7 +430,7 @@ impl Registry {
         required: &[Capability],
     ) -> Result<Report> {
         let node = self
-            .node(id, host::boot_time()?.ms)?
+            .node(id, cell_host::boot_time()?.ms)?
             .ok_or_else(|| Error::denied("target is not an enrolled active worker"))?;
         if !node.serves(required) {
             return Err(Error::busy(

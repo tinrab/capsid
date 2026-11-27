@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fs::OpenOptions, io, path::Path};
 
+use cell_host::StateLayout;
 use cell_model::{
     AttemptId, InstanceId, RevisionId, WorkloadId,
     publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
@@ -10,11 +11,7 @@ use super::{
     connection_sample, mirror, stopped,
     wire::{ConnectionMetrics, Route, Snapshot},
 };
-use crate::{
-    host::{self, StateLayout},
-    testing::Result,
-    versions,
-};
+use crate::{testing::Result, versions};
 
 fn target() -> PublicationTarget {
     PublicationTarget {
@@ -81,11 +78,11 @@ fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -
 fn test_connection_samples_require_fresh_complete_current_route_accounting() -> Result {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
-    host::private_directory(&root.path().publisher(id))?;
+    cell_host::private_directory(&root.path().publisher(id))?;
     desired_route(root.path(), id, vec![target()])?;
     let route = Route::read(&root.path().publisher(id).route())?;
     let now = BootTime {
-        boot_id: host::boot_id()?,
+        boot_id: cell_host::boot_id()?,
         ms: 1_000,
     };
     let mut snapshot = Snapshot {
@@ -97,7 +94,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
         version: versions::STATE_RECORD,
         workload: id,
         host_boot_id: now.boot_id.clone(),
-        process: host::process_identity(std::process::id())?,
+        process: cell_host::process_identity(std::process::id())?,
         generation: route.generation,
         bound: true,
         targets: route.targets,
@@ -105,7 +102,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
         error: None,
     };
     let path = root.path().publisher(id).status();
-    host::atomic_json(&path, &snapshot)?;
+    cell_host::atomic_json(&path, &snapshot)?;
     assert!(
         connection_sample(root.path(), id, &now, &now)?
             .connections
@@ -113,13 +110,13 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     );
     assert!(connection_sample(root.path(), id, &now, &now.after(SAMPLE_MAX_AGE_MS + 1)).is_err());
     snapshot.metrics = None;
-    host::atomic_json(&path, &snapshot)?;
+    cell_host::atomic_json(&path, &snapshot)?;
     assert!(connection_sample(root.path(), id, &now, &now).is_err());
     snapshot.metrics = Some(ConnectionMetrics {
         version: versions::STATE_RECORD,
         collected_at: now.clone(),
     });
-    host::atomic_json(&path, &snapshot)?;
+    cell_host::atomic_json(&path, &snapshot)?;
     desired_route(root.path(), id, Vec::new())?;
     assert!(connection_sample(root.path(), id, &now, &now).is_err());
     Ok(())
@@ -129,7 +126,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
 fn test_unpublished_bootstrap_lock_prevents_premature_removal() -> Result {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
-    host::private_directory(&root.path().publisher(id))?;
+    cell_host::private_directory(&root.path().publisher(id))?;
     let path = root.path().publisher(id).lock();
     let lock = OpenOptions::new()
         .read(true)

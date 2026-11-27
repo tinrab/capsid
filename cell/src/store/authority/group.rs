@@ -17,7 +17,6 @@ use cell_raft::{BasicNode, Command, NodeId, Outcome, Raft, ServerState, Timing, 
 use tokio::sync::watch;
 
 use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, lock_path};
-use crate::host;
 
 const TIMING: Timing = Timing {
     heartbeat: Duration::from_millis(50),
@@ -74,7 +73,7 @@ impl Group {
         member: NodeId,
         transport: impl Transport,
     ) -> Result<Self, StoreError> {
-        let lock = host::try_lock_file(&lock_path(log))?.ok_or_else(|| {
+        let lock = cell_host::try_lock_file(&lock_path(log))?.ok_or_else(|| {
             StoreError::authority("controller state is already open by another controller process")
         })?;
         let runtime = runtime()?;

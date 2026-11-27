@@ -3,7 +3,7 @@ pub mod group;
 
 use cell_model::{Instance, ObservedState, job::Outcome};
 
-use crate::reason;
+use cell_host::reason;
 
 pub(crate) fn known(instance: &Instance) -> Option<Outcome> {
     match &instance.observed {

@@ -1,5 +1,6 @@
 use std::{path::Path, time::Duration};
 
+use cell_host::StateLayout;
 use cell_model::{DesiredState, Instance, ObservedState, ProcessIdentity};
 use cell_protocol::{
     VERSION,
@@ -9,7 +10,6 @@ use cell_protocol::{
 
 use crate::{
     error::{Error, Result},
-    host::{self, StateLayout},
     runtime::Channel,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
 };
@@ -42,10 +42,10 @@ pub(crate) fn execution_endpoint(
     instance: &Instance,
 ) -> Result<(Channel, ProcessIdentity)> {
     let directory = root.attempt(instance.attempt);
-    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
-    let snapshot: Snapshot = host::read_json(&directory.status())?;
+    let config: SupervisorConfig = cell_host::read_json(&directory.supervisor())?;
+    let snapshot: Snapshot = cell_host::read_json(&directory.status())?;
     let live = match &snapshot.runtime {
-        ProcessState::Running { process } => host::process_is_live(process)?,
+        ProcessState::Running { process } => cell_host::process_is_live(process)?,
         _ => false,
     };
     if config.instance != instance.id
@@ -53,8 +53,8 @@ pub(crate) fn execution_endpoint(
         || config.spec != instance.spec
         || config.startup_workspaces != instance.startup_workspaces
         || snapshot.attempt != instance.attempt
-        || snapshot.host_boot_id != host::boot_id()?
-        || !host::process_is_live(&snapshot.supervisor)?
+        || snapshot.host_boot_id != cell_host::boot_id()?
+        || !cell_host::process_is_live(&snapshot.supervisor)?
         || !live
     {
         return Err(Error::busy(

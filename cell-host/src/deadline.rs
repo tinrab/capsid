@@ -9,7 +9,7 @@ pub fn timed_out(what: &str) -> Error {
     Error::timed_out(format!("{what} timed out"))
 }
 
-pub(crate) fn poll_until<T, E>(
+pub fn poll_until<T, E>(
     timeout: Duration,
     interval: Duration,
     mut probe: impl FnMut() -> Result<Option<T>, E>,
@@ -29,7 +29,7 @@ pub(crate) fn poll_until<T, E>(
     }
 }
 
-pub(crate) async fn poll_until_async<T, E, F>(
+pub async fn poll_until_async<T, E, F>(
     timeout: Duration,
     interval: Duration,
     mut probe: impl FnMut() -> F,

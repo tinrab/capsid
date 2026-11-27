@@ -645,6 +645,7 @@ dependencies = [
  "bollard",
  "cell-client",
  "cell-files",
+ "cell-host",
  "cell-image",
  "cell-model",
  "cell-p2p",
@@ -721,6 +722,7 @@ version = "0.1.0-alpha.3"
 dependencies = [
  "cell",
  "cell-client",
+ "cell-host",
  "cell-model",
  "cell-p2p",
  "cell-protocol",
@@ -787,6 +789,25 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "vsock",
+]
+
+[[package]]
+name = "cell-host"
+version = "0.1.0"
+dependencies = [
+ "cell-model",
+ "cell-protocol",
+ "hyper",
+ "rustix",
+ "serde",
+ "serde_json",
+ "socket2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

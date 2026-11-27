@@ -5,6 +5,7 @@ use std::{
     path::Path,
 };
 
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     PublishedPort, WorkloadId,
     publication::{Http, Publication},
@@ -17,7 +18,6 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    host::{self, IgnoreNotFound, StateLayout},
     versions,
 };
 
@@ -42,7 +42,8 @@ pub(crate) fn read_snapshot(root: &Path, id: WorkloadId) -> Result<Option<Snapsh
 }
 
 pub(crate) fn alive(snapshot: &Snapshot) -> Result<bool> {
-    Ok(snapshot.host_boot_id == host::boot_id()? && host::process_is_live(&snapshot.process)?)
+    Ok(snapshot.host_boot_id == cell_host::boot_id()?
+        && cell_host::process_is_live(&snapshot.process)?)
 }
 
 pub(crate) fn inspect(root: &Path, id: WorkloadId) -> Result<Publication> {
@@ -121,7 +122,7 @@ pub(crate) fn configure(
         ports: ports.to_vec(),
         http: http.cloned(),
     };
-    match host::read_json_optional::<Config>(&dir.config())? {
+    match cell_host::read_json_optional::<Config>(&dir.config())? {
         Some(old)
             if old.version == versions::STATE_RECORD
                 && old.workload == id
@@ -134,7 +135,7 @@ pub(crate) fn configure(
             "publisher bindings differ from their immutable declaration",
         )),
         None => {
-            host::atomic_json(&dir.config(), &config)?;
+            cell_host::atomic_json(&dir.config(), &config)?;
             Ok(())
         }
     }
@@ -151,9 +152,9 @@ pub(crate) fn write_http_policy(
         accepting,
     };
     let path = root.publisher(id).http_policy();
-    let current = host::read_json_optional::<http::Policy>(&path)?;
+    let current = cell_host::read_json_optional::<http::Policy>(&path)?;
     if current.as_ref() != Some(&policy) {
-        host::atomic_json(&path, &policy)?;
+        cell_host::atomic_json(&path, &policy)?;
     }
     Ok(())
 }
@@ -171,17 +172,17 @@ pub(crate) fn running(root: &Path, id: WorkloadId) -> Result<bool> {
 }
 
 pub(crate) fn open_directory(root: &Path, id: WorkloadId) -> Result<()> {
-    Ok(host::private_directory(&root.publisher(id))?)
+    Ok(cell_host::private_directory(&root.publisher(id))?)
 }
 
 pub(crate) fn open_root(root: &Path) -> Result<()> {
-    Ok(host::private_directory(&root.publishers())?)
+    Ok(cell_host::private_directory(&root.publishers())?)
 }
 
 pub(crate) fn request_stop(root: &Path, id: WorkloadId) -> Result<()> {
     let path = root.publisher(id).stop();
     if !path.exists() {
-        host::atomic_json(
+        cell_host::atomic_json(
             &path,
             &Stop {
                 version: versions::STATE_RECORD,

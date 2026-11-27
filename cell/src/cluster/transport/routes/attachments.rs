@@ -1,5 +1,9 @@
 use std::{sync::Arc, time::Duration};
 
+use cell_host::{
+    diagnostic,
+    net::{self, hop, read_frame},
+};
 use cell_model::cluster::WorkerSession;
 use cell_protocol::ErrorReport;
 use http_body_util::{BodyExt, Full, Limited};
@@ -21,10 +25,7 @@ use crate::{
         registry::Registry,
         transport::{Context, HttpError, Route},
     },
-    diagnostic,
     error::{Error, Result},
-    host,
-    net::{self, hop, read_frame},
 };
 
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -118,7 +119,7 @@ impl Attachment {
         let mut wire = TokioIo::new(upgraded);
         // The worker claims transport before preparing, then reports the preparation result.
         let prepared =
-            host::with_deadline(PREPARE_TTL, "attachment preparation", read_frame(&mut wire));
+            cell_host::with_deadline(PREPARE_TTL, "attachment preparation", read_frame(&mut wire));
         let handshake = tokio::select! {
             () = cancel.cancelled() => return,
             result = prepared => result,

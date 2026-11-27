@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use cell_host::net;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -16,7 +17,6 @@ use crate::{
         workspaces,
     },
     error::{Error, Result},
-    net,
     workspace::data,
 };
 

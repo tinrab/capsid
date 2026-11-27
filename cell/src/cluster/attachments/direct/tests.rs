@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::net::{read_frame, write_frame};
 use cell_model::{
     AgentId, AgentTag, AttemptId, Category, InstanceId, cluster::Role, time::UnixMillis,
 };
@@ -19,7 +20,6 @@ use crate::{
     },
     error,
     logs::LogStream,
-    net::{read_frame, write_frame},
     node::{Capability, NodeAddress},
     testing::Result,
     versions,

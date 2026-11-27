@@ -3,6 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::{AttemptDir, IgnoreNotFound, StateLayout, diagnostic, reason, systemd};
 use cell_model::{
     AttemptId, Category, DesiredState, Instance, ObservedState, PendingReason, Runtime,
     RuntimeMode, StartupStage, time::UnixMillis,
@@ -12,14 +13,12 @@ use cell_protocol::ErrorReport;
 use super::Worker;
 use crate::{
     checkpoint::restore,
-    diagnostic,
     disk::{self, Disk, DiskLease},
     egress::grants::Scope,
     error::{Error, Result, find, retained_category},
     fault,
-    host::{self, AttemptDir, IgnoreNotFound, StateLayout, systemd},
     logs::{LogStream, RetainedLog},
-    netns, reason,
+    netns,
     supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
     versions,
     worker::{CleanupState, IntentStore, WorkerRecord},
@@ -157,7 +156,7 @@ impl Worker {
         instance: &Instance,
         directory: &AttemptDir,
     ) -> Result<Option<Snapshot>> {
-        let snapshot = match host::read_json_optional::<Snapshot>(&directory.status())? {
+        let snapshot = match cell_host::read_json_optional::<Snapshot>(&directory.status())? {
             Some(value)
                 if value.attempt == instance.attempt
                     && value.schema_version == versions::STATE_RECORD =>
@@ -174,9 +173,9 @@ impl Worker {
         Ok(
             if let Some(observed) = &snapshot
                 && observed.host_boot_id == self.boot
-                && !host::process_is_live(&observed.supervisor)?
+                && !cell_host::process_is_live(&observed.supervisor)?
             {
-                let final_snapshot: Snapshot = host::read_json(&directory.status())?;
+                let final_snapshot: Snapshot = cell_host::read_json(&directory.status())?;
                 if final_snapshot.attempt != observed.attempt
                     || final_snapshot.supervisor != observed.supervisor
                     || final_snapshot.host_boot_id != observed.host_boot_id
@@ -270,7 +269,7 @@ impl Worker {
             self.root.join("jails/firecracker"),
         ] {
             if parent.exists() {
-                host::sync_directory(parent)?;
+                cell_host::sync_directory(parent)?;
             }
         }
 
@@ -310,7 +309,7 @@ impl Worker {
         if attempt != instance.attempt {
             for parent in [self.root.attempts(), self.root.join("jails/firecracker")] {
                 if parent.exists() {
-                    host::sync_directory(parent)?;
+                    cell_host::sync_directory(parent)?;
                 }
             }
             if let Some(mut previous) = self.journal.get(attempt)? {
@@ -329,7 +328,7 @@ impl Worker {
         journal: Option<&WorkerRecord>,
         store: &mut impl IntentStore,
     ) -> Result<()> {
-        if !host::process_is_live(&snapshot.supervisor)?
+        if !cell_host::process_is_live(&snapshot.supervisor)?
             && matches!(snapshot.runtime, ProcessState::Running { .. })
         {
             // A dead supervisor cannot enforce guest/network lifetime.
@@ -348,7 +347,7 @@ impl Worker {
                 snapshot.observed,
                 ObservedState::Stopped { .. } | ObservedState::Failed { .. }
             )
-            && (!host::process_is_live(&snapshot.supervisor)? || !owned_service)
+            && (!cell_host::process_is_live(&snapshot.supervisor)? || !owned_service)
         {
             observed = ObservedState::Unknown {
                 reason: "supervisor or service ownership could not be established before confirming VMM termination"
@@ -398,7 +397,7 @@ impl Worker {
         ) {
             let read = |name: &str| -> Result<RetainedLog> {
                 let log: RetainedLog =
-                    host::read_json_optional(&directory.join(name))?.unwrap_or_default();
+                    cell_host::read_json_optional(&directory.join(name))?.unwrap_or_default();
                 log.validate()?;
                 Ok(log)
             };
@@ -579,11 +578,11 @@ impl Worker {
             return Ok(false);
         }
 
-        if host::process_is_live(&snapshot.supervisor)? {
+        if cell_host::process_is_live(&snapshot.supervisor)? {
             return Ok(true);
         }
         match &snapshot.runtime {
-            ProcessState::Running { process } => Ok(host::process_is_live(process)?),
+            ProcessState::Running { process } => Ok(cell_host::process_is_live(process)?),
             _ => Ok(false),
         }
     }
@@ -612,7 +611,7 @@ impl Worker {
             else {
                 return Ok(false);
             };
-            if !host::process_is_live(process)?
+            if !cell_host::process_is_live(process)?
                 || !membership.lines().any(|line| {
                     line.strip_prefix("0::").is_some_and(|path| {
                         path == cgroup
@@ -698,7 +697,7 @@ impl Worker {
 
         netns::cleanup(&self.root.attempt(instance.attempt), instance.attempt)?;
         let config_path = self.root.attempt(instance.attempt).supervisor();
-        match host::read_json_optional::<SupervisorConfig>(&config_path)? {
+        match cell_host::read_json_optional::<SupervisorConfig>(&config_path)? {
             Some(config)
                 if config.instance == instance.id && config.attempt == instance.attempt =>
             {
@@ -732,7 +731,7 @@ impl Worker {
 
     pub(crate) fn stop(&self, instance: &Instance, directory: &AttemptDir) -> Result<()> {
         if !directory.stop().exists() {
-            host::atomic_json(
+            cell_host::atomic_json(
                 &directory.stop(),
                 &StopIntent {
                     requested_ms: UnixMillis::now().as_ms(),
@@ -742,8 +741,8 @@ impl Worker {
         }
 
         if instance.spec.runtime == Runtime::Docker {
-            if let Ok(snapshot) = host::read_json::<Snapshot>(&directory.status())
-                && !host::process_is_live(&snapshot.supervisor)?
+            if let Ok(snapshot) = cell_host::read_json::<Snapshot>(&directory.status())
+                && !cell_host::process_is_live(&snapshot.supervisor)?
                 && matches!(snapshot.runtime, ProcessState::Running { .. })
             {
                 self.drivers.engine()?.kill(instance.id)?;
@@ -754,18 +753,18 @@ impl Worker {
         if self.mode == RuntimeMode::Jailed {
             // The service supervisor handles the normal deadline. systemd remains
             // the authority if a supervisor was killed and only its VMM survived.
-            let snapshot = host::read_json_optional::<Snapshot>(&directory.status())?;
+            let snapshot = cell_host::read_json_optional::<Snapshot>(&directory.status())?;
             if let Some(snapshot) = snapshot
-                && !host::process_is_live(&snapshot.supervisor)?
+                && !cell_host::process_is_live(&snapshot.supervisor)?
             {
                 systemd::stop(instance.attempt)?;
             }
-        } else if let Ok(snapshot) = host::read_json::<Snapshot>(&directory.status())
+        } else if let Ok(snapshot) = cell_host::read_json::<Snapshot>(&directory.status())
             && snapshot.host_boot_id == self.boot
-            && !host::process_is_live(&snapshot.supervisor)?
+            && !cell_host::process_is_live(&snapshot.supervisor)?
             && let ProcessState::Running { process } = &snapshot.runtime
         {
-            host::terminate_process(process)?;
+            cell_host::terminate_process(process)?;
         }
         Ok(())
     }

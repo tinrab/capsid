@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{StateLayout, diagnostic, reason};
 use cell_model::{
     AttemptId, DesiredState, InstanceId, TransferId,
     cluster::{Role, WorkerSession},
@@ -21,11 +22,8 @@ use super::{
     transport::{self, Route},
 };
 use crate::{
-    diagnostic,
     error::{Error, Result},
-    host::{self, StateLayout},
     management::remote::Desired,
-    reason,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::WorkerJournal,
 };
@@ -71,7 +69,7 @@ impl Delivery {
     }
 
     pub(crate) fn error(&self) -> Option<String> {
-        host::lock(&self.error).clone()
+        cell_host::lock(&self.error).clone()
     }
 
     pub(crate) async fn shutdown(self) -> Result<()> {
@@ -130,7 +128,7 @@ impl Downloads {
         let error = control_error
             .or_else(|| self.download_error.clone())
             .map(|error| reason::truncate(&error));
-        let mut slot = host::lock(&self.error);
+        let mut slot = cell_host::lock(&self.error);
         if let Some(error) = &error
             && slot.as_ref() != Some(error)
         {
@@ -216,8 +214,8 @@ async fn poll(
 
     if let Some(networks) = &reply.private_networks {
         let path = root.join("private-networks.json");
-        if host::read_json::<Vec<Network>>(&path).ok().as_ref() != Some(networks) {
-            host::atomic_json(&path, networks)?;
+        if cell_host::read_json::<Vec<Network>>(&path).ok().as_ref() != Some(networks) {
+            cell_host::atomic_json(&path, networks)?;
         }
     }
 

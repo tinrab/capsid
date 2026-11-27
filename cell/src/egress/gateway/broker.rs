@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use cell_host::secret::Value;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -9,8 +10,6 @@ use zeroize::Zeroizing;
 use crate::{
     egress::{access::BrokerRoute, grants::MAX_CREDENTIAL_BYTES},
     error::{Error, Result, retained_category},
-    host,
-    secrets::Value,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -48,7 +47,7 @@ pub(crate) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<TlsStream<S>> {
     let name = ServerName::try_from(route.upstream.host.as_str().to_owned())
         .map_err(|error| Error::invalid("invalid broker TLS identity").with_source(error))?;
-    host::with_deadline(
+    cell_host::with_deadline(
         HANDSHAKE_TIMEOUT,
         "broker TLS handshake",
         connector.connect(name, stream),

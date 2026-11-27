@@ -1,11 +1,11 @@
 use std::{collections::BTreeSet, fs, slice};
 
+use cell_host::StateLayout;
 use cell_model::{InstanceSpec, OperationKind, RequestId, Runtime, time::UnixMillis};
 
 use super::*;
 use crate::{
     execution::{Command, Delivery},
-    host::StateLayout,
     node::{Capability, Capacity, Scheduling},
     placement::Candidate,
     store::{NewInstance, WorkerJournal, controller::placement, worker::execution},

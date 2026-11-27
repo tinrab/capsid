@@ -1,5 +1,6 @@
 use std::{fs, path::PathBuf, time::Duration};
 
+use cell_host::StateLayout;
 use cell_model::time::UnixMillis;
 
 use super::*;
@@ -9,7 +10,6 @@ use crate::{
         membership::{Membership, load_membership, verify},
         registry::Registry,
     },
-    host::{self, StateLayout},
     store::WorkerJournal,
     testing::{Result, free_address},
 };
@@ -31,7 +31,7 @@ async fn fixture_transport(
     let endpoint = free_address()?.try_into()?;
     let service = Service::new(root.path().to_owned());
     let worker = root.path().join("worker");
-    host::private_directory(&worker)?;
+    cell_host::private_directory(&worker)?;
     if peer {
         configure_peers(root.path(), &worker)?;
     }
@@ -71,7 +71,7 @@ async fn fixture_transport(
             cluster::peers::BindRequest::sign(&peer, &certificate.member, RequestId::new())?;
         registry.bind_peer(&certificate.member.certificate_sha256, role, &request, past)?;
     }
-    host::atomic_json(
+    cell_host::atomic_json(
         &worker.membership(),
         &Membership {
             cluster: info,
@@ -184,7 +184,7 @@ async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publi
     assert!(worker.recovery_pending().exists());
     recover(&worker, response.clone(), Role::Worker).await?;
     // Also resume after membership publication but before pending-file cleanup.
-    host::atomic_json(
+    cell_host::atomic_json(
         &worker.recovery_pending(),
         &Pending {
             request: response.request.clone(),
@@ -348,7 +348,7 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
         "proxy-route.json",
         "proxy-status.json",
     ] {
-        host::atomic_json(&proxy.join(name), &serde_json::json!({"retained":name}))?;
+        cell_host::atomic_json(&proxy.join(name), &serde_json::json!({"retained":name}))?;
     }
     let saved = [
         "proxy-definition.json",

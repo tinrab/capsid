@@ -4,7 +4,7 @@ use cell_protocol::{FRAME_HEADER_BYTES, decode_frame, encode_frame, frame_length
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
-pub(crate) async fn read_frame<T: DeserializeOwned>(
+pub async fn read_frame<T: DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
 ) -> io::Result<T> {
     let mut header = [0; FRAME_HEADER_BYTES];
@@ -14,7 +14,7 @@ pub(crate) async fn read_frame<T: DeserializeOwned>(
     decode_frame(&body)
 }
 
-pub(crate) async fn write_frame<T: Serialize>(
+pub async fn write_frame<T: Serialize>(
     stream: &mut (impl AsyncWrite + Unpin),
     value: &T,
 ) -> io::Result<()> {

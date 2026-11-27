@@ -5,6 +5,7 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
+use cell_host::StateLayout;
 use cell_model::{
     ClusterId, IdempotentRequest, NodeId,
     api::{Revocation, route},
@@ -22,7 +23,6 @@ use crate::{
     },
     drain::{DrainRequest, Inspection as Drain, Mode},
     error::{Error, Result},
-    host::StateLayout,
     node::{self, NodeAddress},
     store::ControllerStatus,
 };

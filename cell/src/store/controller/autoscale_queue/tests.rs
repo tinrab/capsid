@@ -1,3 +1,4 @@
+use cell_host::StateLayout;
 use cell_model::{
     AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, RequestId, Valid,
     autoscale::{Action, Demand, queue::Activity},
@@ -5,7 +6,7 @@ use cell_model::{
 };
 
 use super::*;
-use crate::{host::StateLayout, store::NewInstance, testing::Result};
+use crate::{store::NewInstance, testing::Result};
 
 fn time(millis: u64) -> BootTime {
     BootTime {

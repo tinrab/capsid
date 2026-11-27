@@ -2,6 +2,7 @@ pub(crate) mod fencing;
 
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId,
     cluster::{Endpoint, Role},
@@ -21,7 +22,6 @@ use crate::{
         registry::{Registry, controllers},
     },
     error::{Error, Result},
-    host::{IgnoreNotFound, StateLayout},
     publication::wire::Route,
     store::ControllerStore,
     versions,

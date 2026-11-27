@@ -1,10 +1,11 @@
+use cell_host::reason;
 use cell_model::{ClusterId, NodeId, volume::Volume};
 use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    reason, versions,
+    versions,
 };
 
 // Tombstones remain in the catalogue. Refuse new allocations at the bound;

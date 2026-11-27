@@ -4,6 +4,7 @@ mod retention;
 
 use std::{num::NonZeroU64, process::Command, slice, thread, time::Duration};
 
+use cell_host::StateLayout;
 use cell_model::{
     Category, DesiredState, EgressPolicy, InstanceId, InstanceSpec, JobGroupId, NetworkId,
     ObservedState, OperationKind, OperationState, ProcessIdentity, RequestId, Resources,
@@ -16,9 +17,7 @@ use super::{
     *,
 };
 use crate::{
-    cluster,
-    host::StateLayout,
-    image, job, recovery,
+    cluster, image, job, recovery,
     store::NewInstance,
     supervisor,
     supervisor::{ProcessState, Snapshot},
@@ -69,7 +68,7 @@ fn uncreated_attempt(
         ))?
         .instance;
     let directory = root.attempt(instance.attempt);
-    host::private_directory(&directory)?;
+    cell_host::private_directory(&directory)?;
     fs::write(directory.launch_intent(), "supervisor was requested")?;
     let snapshot = Snapshot {
         schema_version: versions::STATE_RECORD,

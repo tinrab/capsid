@@ -19,9 +19,9 @@ use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::error::{Error, Result};
+use cell_host::secret::{MAX_SECRET_BYTES, Value};
 
-pub const MAX_SECRET_BYTES: usize = 64 * 1024;
+use crate::error::{Error, Result};
 
 const HEADER: &[u8; 8] = b"CELLSEC1";
 const NONCE_BYTES: usize = 12;
@@ -53,31 +53,6 @@ impl Context {
         aad[24..40].copy_from_slice(self.secret.as_bytes());
         aad[40..].copy_from_slice(&self.revision.to_be_bytes());
         aad
-    }
-}
-
-pub struct Value(Zeroizing<Vec<u8>>);
-
-impl Value {
-    pub fn read_from(reader: impl Read) -> Result<Self> {
-        let mut bytes = Zeroizing::new(Vec::new());
-        reader
-            .take(MAX_SECRET_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_SECRET_BYTES {
-            return Err(Error::invalid("secret exceeds 64 KiB"));
-        }
-        Ok(Self(bytes))
-    }
-
-    pub fn expose(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretValue([redacted])")
     }
 }
 
@@ -192,7 +167,7 @@ impl HostKey {
             .map_err(|_| Error::invalid("secret authentication failed"))?
             .len();
         plaintext.truncate(length);
-        Ok(Value(plaintext))
+        Ok(Value::new(plaintext))
     }
 }
 

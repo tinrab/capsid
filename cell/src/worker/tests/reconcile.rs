@@ -20,7 +20,7 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
 
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
     let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
-    snapshot.supervisor = host::process_identity(process.0.id())?;
+    snapshot.supervisor = cell_host::process_identity(process.0.id())?;
     snapshot.runtime = ProcessState::Running {
         process: snapshot.supervisor.clone(),
     };
@@ -28,7 +28,7 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
         outcome: Some(cell_protocol::ExitOutcome::Code(0)),
     };
     let path = worker.root.attempt(instance.attempt).status();
-    host::atomic_json(&path, &snapshot)?;
+    cell_host::atomic_json(&path, &snapshot)?;
     worker.reconcile(&mut store)?;
     // An application exit does not prove its VMM or DNS workers have ended.
     assert_eq!(
@@ -40,7 +40,7 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
     process.0.kill()?;
     process.0.wait()?;
     snapshot.runtime = ProcessState::Exited { code: Some(0) };
-    host::atomic_json(&path, &snapshot)?;
+    cell_host::atomic_json(&path, &snapshot)?;
     worker.reconcile(&mut store)?;
     assert_eq!(
         worker
@@ -75,7 +75,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         None,
         Some(ProcessState::Starting),
         Some(ProcessState::Running {
-            process: host::process_identity(std::process::id())?,
+            process: cell_host::process_identity(std::process::id())?,
         }),
         Some(ProcessState::Exited { code: None }),
     ] {
@@ -89,10 +89,10 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         let directory = worker.root.attempt(instance.attempt);
         if let Some(vmm) = vmm {
             if matches!(vmm, ProcessState::Running { .. }) {
-                snapshot.supervisor = host::process_identity(std::process::id())?;
+                snapshot.supervisor = cell_host::process_identity(std::process::id())?;
             }
             snapshot.runtime = vmm;
-            host::atomic_json(&directory.status(), &snapshot)?;
+            cell_host::atomic_json(&directory.status(), &snapshot)?;
         } else {
             // Missing metadata is not evidence that a previously admitted
             // execution stopped, even if its launch intent also vanished.
@@ -150,7 +150,7 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
     let mut child = TestProcess(Command::new("sleep").arg("30").spawn()?);
     snapshot.runtime = ProcessState::Running {
-        process: host::process_identity(child.0.id())?,
+        process: cell_host::process_identity(child.0.id())?,
     };
     snapshot.observed = ObservedState::Running {
         application_ready: true,
@@ -159,7 +159,7 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
     store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;
     let directory = worker.root.attempt(instance.attempt);
-    host::atomic_json(&directory.status(), &snapshot)?;
+    cell_host::atomic_json(&directory.status(), &snapshot)?;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         worker.reconcile(&mut store)?;
@@ -249,7 +249,7 @@ fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal(
     snapshot.observed = ObservedState::Stopped {
         outcome: Some(cell_protocol::ExitOutcome::Code(7)),
     };
-    host::atomic_json(&worker.root.attempt(instance.attempt).status(), &snapshot)?;
+    cell_host::atomic_json(&worker.root.attempt(instance.attempt).status(), &snapshot)?;
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
     store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;
     worker.reconcile(&mut store)?;
@@ -277,13 +277,13 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
         let directory = worker.root.attempt(instance.attempt);
         fs::remove_file(directory.launch_intent())?;
         let private = worker.root.join("instances").join(instance.id.to_string());
-        host::private_directory(&private)?;
+        cell_host::private_directory(&private)?;
         fs::write(private.join("private.ext4"), "retain execution data")?;
         worker.journal.put(&WorkerRecord {
             instance: instance.id,
             attempt: instance.attempt,
             host_boot_id: worker.boot.clone(),
-            supervisor: Some(host::process_identity(process.0.id())?),
+            supervisor: Some(cell_host::process_identity(process.0.id())?),
             observed: ObservedState::Unknown {
                 reason: "supervisor metadata disappeared".into(),
             },
@@ -363,13 +363,13 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     )?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     let directory = root.attempt(instance.attempt);
-    host::private_directory(&directory)?;
+    cell_host::private_directory(&directory)?;
     fs::write(
         directory.launch_intent(),
         "supervisor metadata was removed first",
     )?;
     let private = root.join("instances").join(instance.id.to_string());
-    host::private_directory(&private)?;
+    cell_host::private_directory(&private)?;
     fs::write(private.join("private.ext4"), "retained data")?;
     let unrelated = root.join("instances/unrelated");
     fs::write(&unrelated, "preserve")?;

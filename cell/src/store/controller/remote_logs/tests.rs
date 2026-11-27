@@ -1,11 +1,11 @@
 use std::{fs, num::NonZeroU64};
 
+use cell_host::StateLayout;
 use cell_model::{NodeId, ObservedState, OperationKind, RequestId};
 
 use super::*;
 use crate::{
     execution::{Observation, command_receipt},
-    host::StateLayout,
     logs::{COMPLETION_RETENTION, LogStream},
     store::NewInstance,
     testing::{self, Result, small_spec},

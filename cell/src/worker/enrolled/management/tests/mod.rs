@@ -2,6 +2,7 @@ mod native;
 
 use std::{fs, num::NonZeroU64, path::Path, thread, time::Instant};
 
+use cell_host::StateLayout;
 use cell_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, RuntimeMode,
     time::UnixMillis,
@@ -10,7 +11,6 @@ use cell_model::{
 use super::*;
 use crate::{
     execution::Delivery,
-    host::StateLayout,
     runtime::Drivers,
     store::NewInstance,
     testing::{self, Result},
@@ -49,7 +49,7 @@ fn stopped(root: &Path, drivers: Drivers) -> Result<(Worker, WorkerJournal, Deli
     journal.put(&WorkerRecord {
         instance: parent.id,
         attempt: parent.attempt,
-        host_boot_id: host::boot_id()?,
+        host_boot_id: cell_host::boot_id()?,
         supervisor: None,
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,

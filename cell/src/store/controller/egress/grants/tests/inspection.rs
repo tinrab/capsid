@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cell_host::StateLayout;
 use cell_model::{EgressPolicy, InstanceSpec, OperationKind, Valid};
 
 use super::{
@@ -11,7 +12,6 @@ use crate::{
         access::Destination,
         grants::{Allowance, Authorization, OperationFilter},
     },
-    host::StateLayout,
     store::{NewInstance, controller::egress::grants::inspection::operation_query},
     testing,
 };

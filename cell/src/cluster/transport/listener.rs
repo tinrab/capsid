@@ -11,6 +11,9 @@ use std::{
     time::Duration,
 };
 
+use cell_client::Stream;
+use cell_host::{ServiceTask, StateLayout, diagnostic, reason};
+use cell_model::time::UnixMillis;
 use cell_p2p::Incoming;
 use hyper::{http::StatusCode, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -21,8 +24,6 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
-
-use cell_model::time::UnixMillis;
 
 use super::{Context, HttpError, Operations, control, routes::handle};
 use crate::{
@@ -35,12 +36,8 @@ use crate::{
         registry::Registry,
     },
     controller::ExecutionHandle,
-    diagnostic,
     error::{self, Error, Result},
-    host::{ServiceTask, StateLayout},
-    net::Stream,
     netns::protection,
-    reason,
     store::{Leadership, ReplicatedConnection},
 };
 
@@ -55,8 +52,8 @@ pub(crate) struct Listener {
     // so per-request registry handles join it instead of starting their own.
     _registry: ReplicatedConnection,
 
-    artifacts: ServiceTask,
-    task: ServiceTask,
+    artifacts: ServiceTask<Error>,
+    task: ServiceTask<Error>,
 }
 
 struct Accepting {

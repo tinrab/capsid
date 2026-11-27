@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{AttemptDir, IgnoreNotFound, StateLayout};
 use cell_model::{AttemptId, ProcessIdentity, time::BootId};
 use cell_protocol::network;
 use nix::sched::{CloneFlags, setns, unshare};
@@ -25,7 +26,6 @@ use crate::{
     cluster,
     egress::gateway,
     error::{Error, Result},
-    host::{self, AttemptDir, IgnoreNotFound, StateLayout},
     private_network, versions,
 };
 
@@ -129,7 +129,7 @@ impl LeaseRecord {
     }
 
     pub(crate) fn write(&self, directory: &AttemptDir) -> Result<()> {
-        Ok(host::atomic_json(&directory.network(), self)?)
+        Ok(cell_host::atomic_json(&directory.network(), self)?)
     }
 
     fn compact_attempt(&self) -> String {
@@ -216,9 +216,9 @@ impl NetworkLease {
         let record = LeaseRecord {
             schema_version: versions::STATE_RECORD,
             attempt,
-            host_boot_id: host::boot_id()?,
+            host_boot_id: cell_host::boot_id()?,
             parent_namespace: parent.metadata()?.ino(),
-            supervisor: host::process_identity(std::process::id())?,
+            supervisor: cell_host::process_identity(std::process::id())?,
             slot: slot.number,
             options: plan.options,
             uplink: plan.uplink,
@@ -297,11 +297,12 @@ impl NetworkLease {
         self.record.set_daemon(kind, daemon.identity.clone());
         self.daemons.push(daemon);
         self.record.write(&self.directory)?;
-        let started = host::poll_until(kind.startup_timeout(), daemons::POLL_INTERVAL, || {
-            self.probe(kind).map_err(io::Error::from)
-        })?;
+        let started =
+            cell_host::poll_until(kind.startup_timeout(), daemons::POLL_INTERVAL, || {
+                self.probe(kind).map_err(io::Error::from)
+            })?;
         if started.is_none() {
-            return Err(host::timed_out(&format!("{} startup", kind.as_str())));
+            return Err(cell_host::timed_out(&format!("{} startup", kind.as_str())).into());
         }
         self.checkpoint().reach(ready)
     }
@@ -348,9 +349,9 @@ impl NetworkLease {
     // The proxy settles its open operations with the grant authority before it
     // exits, so it is asked to stop rather than killed.
     fn stop_proxy(&self, mut proxy: Daemon) -> Result<()> {
-        host::atomic_json(&self.directory.join(PROXY_STOP), &true)?;
+        cell_host::atomic_json(&self.directory.join(PROXY_STOP), &true)?;
         let Some(status) = proxy.wait_for_exit(PROXY_STOP_TIMEOUT)? else {
-            return Err(host::timed_out("restricted proxy cleanup"));
+            return Err(cell_host::timed_out("restricted proxy cleanup").into());
         };
         if !status.success() {
             return Err(Error::internal(

@@ -11,6 +11,7 @@ use std::{
     thread::JoinHandle,
 };
 
+use cell_host::{AttemptDir, StateLayout, reason};
 use cell_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
 };
@@ -28,15 +29,11 @@ use crate::{
     egress::gateway::{self, Proxied},
     error::{Error, Result},
     fault,
-    host::{
-        self, AttemptDir, StateLayout,
-        internal::{Invocation, Task},
-    },
     image::{self, PreparedImage},
+    internal::{Invocation, Task},
     logs::LogStream,
     netns::{NetworkLease, NetworkPlan, Uplink},
     publication::TcpPorts,
-    reason,
     runtime::{
         self, BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
         docker::Engine,
@@ -58,7 +55,7 @@ struct NetworkCleanupFailure {
 pub(crate) fn run(state: &Path, attempt: AttemptId) -> Result<()> {
     let directory = state.attempt(attempt);
     let lock = lock(&directory)?;
-    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
+    let config: SupervisorConfig = cell_host::read_json(&directory.supervisor())?;
     validate(&config, attempt)?;
     if directory.status().exists() {
         return Err(Error::internal(
@@ -81,7 +78,7 @@ pub(crate) fn run(state: &Path, attempt: AttemptId) -> Result<()> {
 }
 
 fn lock(directory: &AttemptDir) -> Result<File> {
-    host::try_lock_file(&directory.lock())?
+    cell_host::try_lock_file(&directory.lock())?
         .ok_or_else(|| Error::busy("another supervisor owns this attempt"))
 }
 
@@ -180,7 +177,7 @@ fn format_private_disk(
     let staging_id = DiskStagingId::new();
     let staging = private.join(format!("private-{staging_id}.ext4.tmp"));
     let file = disk::allocate(&staging, size)?;
-    let owner = host::process_identity(process::id())?;
+    let owner = cell_host::process_identity(process::id())?;
     let mut command = Invocation::new(
         state,
         Task::FormatPrivateDisk {
@@ -194,12 +191,12 @@ fn format_private_disk(
     claims.format(state, &mut command)?;
     disk::reserve(&file, size, "private backing")?;
     if config.mode == RuntimeMode::Jailed {
-        host::chown_nobody(&staging)?;
+        cell_host::chown_nobody(&staging)?;
     }
 
     fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))?;
     File::open(&staging)?.sync_all()?;
-    host::rename_durable(&staging, backing)?;
+    cell_host::rename_durable(&staging, backing)?;
     Ok(())
 }
 
@@ -215,8 +212,8 @@ impl Status {
             snapshot: Snapshot {
                 schema_version: versions::STATE_RECORD,
                 attempt,
-                host_boot_id: host::boot_id()?,
-                supervisor: host::process_identity(process::id())?,
+                host_boot_id: cell_host::boot_id()?,
+                supervisor: cell_host::process_identity(process::id())?,
                 runtime: ProcessState::NotStarted,
                 disk_claims: DiskClaimState::Unclaimed,
                 observed: ObservedState::Pending {
@@ -230,7 +227,7 @@ impl Status {
     }
 
     pub(crate) fn write(&self) -> Result<()> {
-        Ok(host::atomic_json(&self.path, &self.snapshot)?)
+        Ok(cell_host::atomic_json(&self.path, &self.snapshot)?)
     }
 
     pub(crate) fn publish(&self, publications: &mut TcpPorts) -> Result<()> {
@@ -311,7 +308,7 @@ impl Attempt<'_> {
 
         if self.config.mode == RuntimeMode::DiagnosticUnjailed {
             // Secret bytes arrive only through the inherited anonymous socket.
-            host::detach_supervisor_session()?;
+            cell_host::detach_supervisor_session()?;
         }
 
         let environment = match secret_environment(self.config) {
@@ -420,7 +417,7 @@ impl Attempt<'_> {
         let files = boot_files(self.state, self.config)?;
         let root = firecracker::stage(self.state, &launch, &files)?;
         let private = instance_directory(self.state, self.config);
-        host::private_directory(&private)?;
+        cell_host::private_directory(&private)?;
         if self.config.restore.is_some() {
             checkpoint::restore::prepare(self.state, self.config, &root)?;
         }
@@ -450,7 +447,7 @@ impl Attempt<'_> {
         if let Some(template) = config.template {
             files::instantiate(self.state, template, &config.spec, disk)?;
             if config.mode == RuntimeMode::Jailed {
-                host::chown_nobody(disk)?;
+                cell_host::chown_nobody(disk)?;
                 File::open(disk)?.sync_all()?;
             }
             if disk.exists() {
@@ -485,7 +482,7 @@ impl Attempt<'_> {
         }
 
         let tap_uid = if config.mode == RuntimeMode::Jailed {
-            host::NOBODY
+            cell_host::NOBODY
         } else {
             rustix::process::geteuid().as_raw()
         };
@@ -583,7 +580,7 @@ impl Attempt<'_> {
             .as_mut()
             .map_or(Ok(()), NetworkLease::close);
         if let Err(error) = &network_result {
-            host::atomic_json(
+            cell_host::atomic_json(
                 &self.directory.network_cleanup_failure(),
                 &NetworkCleanupFailure {
                     version: versions::STATE_RECORD,

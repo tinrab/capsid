@@ -10,6 +10,7 @@ use std::{
 };
 
 use cell_client::Client;
+use cell_host::diagnostic;
 use cell_model::{
     AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime, RuntimeMode, api::route,
     cluster::WorkerSession,
@@ -30,9 +31,7 @@ use tokio_util::sync::CancellationToken;
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
 use crate::{
     cluster::guest_calls,
-    diagnostic,
     error::{Error, Result},
-    host,
     ledger::MAX_ENTRY_BYTES,
     workspace::storage,
 };
@@ -147,7 +146,7 @@ impl Service {
                     };
                     let path = channel.listener(ports::GUEST_API);
                     let uid = if mode == RuntimeMode::Jailed {
-                        host::NOBODY
+                        cell_host::NOBODY
                     } else {
                         rustix::process::geteuid().as_raw()
                     };
@@ -271,7 +270,7 @@ async fn serve(context: Arc<Context>, stream: UnixStream) -> Result<()> {
     let peer = stream.peer_cred()?;
     if context.peer_uid.is_some_and(|uid| peer.uid() != uid)
         || peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(context.process.pid)
-        || !host::process_is_live(&context.process)?
+        || !cell_host::process_is_live(&context.process)?
     {
         return Err(Error::denied("guest connection is not the owned VMM"));
     }
@@ -311,5 +310,5 @@ async fn authority(context: &Context, operation: GuestOperation) -> Result<Guest
             }
         }
     };
-    host::with_deadline(timeout, "guest authority", decided).await?
+    cell_host::with_deadline(timeout, "guest authority", decided).await?
 }

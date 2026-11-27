@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::{diagnostic, reason};
 use cell_model::{
     DesiredState, ObservedState,
     autoscale::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window},
@@ -17,9 +18,8 @@ use cell_protocol::ErrorReport;
 
 use crate::{
     controller::Context,
-    diagnostic,
     error::{Error, Result},
-    publication, reason,
+    publication,
     store::{ControllerStore, StoreError},
 };
 

@@ -112,7 +112,7 @@ impl Fixture {
         self.journal.put(&WorkerRecord {
             instance: self.id,
             attempt: current.attempt,
-            host_boot_id: crate::host::boot_id()?,
+            host_boot_id: cell_host::boot_id()?,
             supervisor: None,
             observed: stopped,
             cleanup: CleanupState::TerminationConfirmed,

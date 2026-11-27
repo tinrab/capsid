@@ -12,20 +12,20 @@ const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const SLICE: &str = "system.slice";
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Unit {
-    pub(crate) main_pid: Option<u32>,
+pub struct Unit {
+    pub main_pid: Option<u32>,
 
-    pub(crate) control_group: Option<String>,
+    pub control_group: Option<String>,
 
-    pub(crate) active_state: Option<String>,
+    pub active_state: Option<String>,
 }
 
 impl Unit {
-    pub(crate) fn is_running(&self) -> bool {
+    pub fn is_running(&self) -> bool {
         matches!(self.active_state.as_deref(), Some("active" | "activating"))
     }
 
-    pub(crate) fn is_inactive(&self) -> bool {
+    pub fn is_inactive(&self) -> bool {
         matches!(self.active_state.as_deref(), Some("inactive" | "failed"))
     }
 
@@ -48,19 +48,19 @@ pub fn unit_name(attempt: AttemptId) -> String {
     format!("cell-vm-{attempt}.service")
 }
 
-pub(crate) fn slice_cgroup(attempt: AttemptId) -> String {
+pub fn slice_cgroup(attempt: AttemptId) -> String {
     format!("{SLICE}/{}", unit_name(attempt))
 }
 
-pub(crate) fn control_group(attempt: AttemptId) -> String {
+pub fn control_group(attempt: AttemptId) -> String {
     format!("/{}", slice_cgroup(attempt))
 }
 
-pub(crate) fn cgroup_directory(attempt: AttemptId) -> PathBuf {
+pub fn cgroup_directory(attempt: AttemptId) -> PathBuf {
     Path::new(CGROUP_ROOT).join(slice_cgroup(attempt))
 }
 
-pub(crate) fn show(attempt: AttemptId) -> io::Result<Option<Unit>> {
+pub fn show(attempt: AttemptId) -> io::Result<Option<Unit>> {
     let output = Command::new("systemctl")
         .args([
             "show",
@@ -76,15 +76,15 @@ pub(crate) fn show(attempt: AttemptId) -> io::Result<Option<Unit>> {
         .then(|| Unit::parse(&String::from_utf8_lossy(&output.stdout))))
 }
 
-pub(crate) fn is_inactive(attempt: AttemptId) -> io::Result<bool> {
+pub fn is_inactive(attempt: AttemptId) -> io::Result<bool> {
     Ok(show(attempt)?.is_some_and(|unit| unit.is_inactive()))
 }
 
-pub(crate) fn is_stopped(attempt: AttemptId) -> io::Result<bool> {
+pub fn is_stopped(attempt: AttemptId) -> io::Result<bool> {
     Ok(is_inactive(attempt)? && !cgroup_directory(attempt).try_exists()?)
 }
 
-pub(crate) fn stop(attempt: AttemptId) -> Result<()> {
+pub fn stop(attempt: AttemptId) -> Result<()> {
     if Command::new("systemctl")
         .arg("stop")
         .arg(unit_name(attempt))

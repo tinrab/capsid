@@ -18,7 +18,7 @@ pub(crate) use request::{InstanceUse, Job, Reply, Request};
 
 use crate::{
     error::Result,
-    host, management, pool, preparation, pruning, pull,
+    management, pool, preparation, pruning, pull,
     secrets::HostKey,
     store::ControllerStore,
     template::files,
@@ -53,7 +53,7 @@ impl Core {
             secret_key: self.secret_key.as_deref(),
             now: Instant::now(),
             wall: UnixMillis::now(),
-            boot: host::boot_time()?,
+            boot: cell_host::boot_time()?,
         })
     }
 }

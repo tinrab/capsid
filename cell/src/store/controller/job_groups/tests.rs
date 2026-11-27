@@ -1,8 +1,8 @@
+use cell_host::StateLayout;
 use cell_model::{Valid, workload::Kind};
 
 use super::*;
 use crate::{
-    host::StateLayout,
     store::NewInstance,
     testing::{self, Result, valid_name},
 };
@@ -64,7 +64,7 @@ fn test_per_group_limits_and_stale_dispatch_snapshots_preserve_one_owner() -> Re
     submit(&mut store, &first, 8)?;
     submit(&mut store, &second, 8)?;
     let snapshot = observations(&store, true)?;
-    let now = crate::host::boot_time()?;
+    let now = cell_host::boot_time()?;
     store.reconcile_job_groups(&snapshot, &now)?;
     store.reconcile_job_groups(&snapshot, &now)?;
     assert_eq!(store.inspect_job_group("first")?.occupied, 2);
@@ -94,7 +94,7 @@ fn test_dispatch_is_bounded_and_round_robin_across_groups() -> Result {
         let group = store.create_job_group(RequestId::new(), Valid::create(configuration)?)?;
         submit(&mut store, &group, 8)?;
     }
-    store.reconcile_job_groups(&observations(&store, true)?, &crate::host::boot_time()?)?;
+    store.reconcile_job_groups(&observations(&store, true)?, &cell_host::boot_time()?)?;
     assert_eq!(store.inspect_job_group("first")?.occupied, 4);
     assert_eq!(store.inspect_job_group("second")?.occupied, 4);
     Ok(())
@@ -105,7 +105,7 @@ fn test_release_requires_fresh_termination_evidence() -> Result {
     let mut store = testing::store()?;
     let group = store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     submit(&mut store, &group, 6)?;
-    let now = crate::host::boot_time()?;
+    let now = cell_host::boot_time()?;
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
     let stale = observations(&store, true)?;
     let first = &stale[0];
@@ -156,7 +156,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
     let mut store = testing::store()?;
     let group = store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     submit(&mut store, &group, 6)?;
-    let now = crate::host::boot_time()?;
+    let now = cell_host::boot_time()?;
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
     assert!(store.remove_job_group("batch", RequestId::new()).is_err());
     let cancel = RequestId::new();
@@ -260,7 +260,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     let mut store = testing::store()?;
     store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     store.submit_group_job("batch", RequestId::new(), Valid::create(job("member")?)?)?;
-    let now = crate::host::boot_time()?;
+    let now = cell_host::boot_time()?;
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
     let retired = store.create_job_group(RequestId::new(), Valid::create(spec("retired")?)?)?;
     store.remove_job_group("retired", RequestId::new())?;
@@ -364,7 +364,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
     )?;
     store.finish_workload_removal(deleting.id)?;
     store.remove_job_group("batch", RequestId::new())?;
-    store.reconcile_job_groups(&observations(&store, true)?, &crate::host::boot_time()?)?;
+    store.reconcile_job_groups(&observations(&store, true)?, &cell_host::boot_time()?)?;
     assert_eq!(store.find_job_group(group.id)?.state, State::Removed);
     assert_eq!(
         records::count(
@@ -416,7 +416,7 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
     store.create_job_group(RequestId::new(), Valid::create(spec("batch")?)?)?;
     let workload =
         store.submit_group_job("batch", RequestId::new(), Valid::create(job("member")?)?)?;
-    let now = crate::host::boot_time()?;
+    let now = cell_host::boot_time()?;
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
     let delayed = observations(&store, true)?;
     assert_eq!(store.inspect_job_group("batch")?.occupied, 1);

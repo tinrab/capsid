@@ -20,7 +20,6 @@ use crate::{
         },
     },
     error::{Error, Result},
-    secrets,
 };
 
 const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -44,7 +43,7 @@ async fn input<T: serde::de::DeserializeOwned + Send>(
 }
 
 struct CredentialBody {
-    value: secrets::Value,
+    value: cell_host::secret::Value,
     _slot: tokio::sync::OwnedSemaphorePermit,
 }
 

@@ -33,6 +33,7 @@ use std::{
 };
 
 pub use attachments::direct::delegated::Delegator;
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},
@@ -58,7 +59,6 @@ pub use transport::Service;
 
 use crate::{
     error::{Error, Result},
-    host::{self, IgnoreNotFound, StateLayout},
     node::NodeAddress,
     store, versions,
 };
@@ -304,7 +304,7 @@ fn initialize(
     }
 
     let directory = root.cluster_directory();
-    host::private_directory(&directory)?;
+    cell_host::private_directory(&directory)?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -348,7 +348,7 @@ fn initialize(
                 Some(cell_p2p::Identity::load(&root.peer_directory())?.peer_id());
         }
 
-        host::atomic_json(&pending, &identity)?;
+        cell_host::atomic_json(&pending, &identity)?;
         identity
     };
     identity.info.validate()?;
@@ -362,9 +362,9 @@ fn initialize(
     }
 
     registry::Registry::initialize(root, &identity)?;
-    host::atomic_json(&committed, &identity)?;
+    cell_host::atomic_json(&committed, &identity)?;
     fs::remove_file(pending)?;
-    host::sync_directory(directory)?;
+    cell_host::sync_directory(directory)?;
     Ok(identity)
 }
 

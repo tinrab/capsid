@@ -13,7 +13,7 @@ use tokio::io::AsyncWriteExt;
 use super::{ArtifactCache, ObjectSpec, TransferReceipt, Writer, WriterKind};
 use crate::{
     error::{Error, Result},
-    fault, host,
+    fault,
 };
 
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -88,7 +88,7 @@ impl Upload {
         let mut hasher = Hasher::default();
         let mut count = 0u64;
         while let Some(chunk) =
-            host::with_deadline(STALL_TIMEOUT, "artifact upload chunk", body.next()).await?
+            cell_host::with_deadline(STALL_TIMEOUT, "artifact upload chunk", body.next()).await?
         {
             let chunk = chunk?;
             count += chunk.len() as u64;

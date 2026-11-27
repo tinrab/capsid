@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::{IgnoreNotFound, StateLayout, systemd};
 use cell_model::{
     AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
     RuntimeMode, time::UnixMillis,
@@ -21,7 +22,6 @@ use crate::{
     disk::{Disk, DiskLease},
     error::{Error, Result},
     fault,
-    host::{self, IgnoreNotFound, StateLayout, systemd},
     image::ManagementRuntime,
     management::remote::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
     recovery,
@@ -138,9 +138,9 @@ impl Controller {
         disposal: Disposal,
     ) -> Result<Self> {
         let directory = root.join("management");
-        host::private_directory(&directory)?;
+        cell_host::private_directory(&directory)?;
         let garbage = root.join("management-gc");
-        host::private_directory(&garbage)?;
+        cell_host::private_directory(&garbage)?;
         // Only a job with durable termination proof is renamed here. Partial
         // recursive collection never destroys the active job's recovery record.
         for entry in fs::read_dir(&garbage)? {
@@ -150,11 +150,11 @@ impl Controller {
                 .to_str()
                 .ok_or_else(|| Error::internal("invalid management garbage name"))?
                 .parse::<AttemptId>()?;
-            host::private_directory(&entry.path())?;
+            cell_host::private_directory(&entry.path())?;
             fs::remove_dir_all(entry.path())?;
         }
 
-        host::sync_directory(&garbage)?;
+        cell_host::sync_directory(&garbage)?;
         let mut jobs = HashMap::new();
         for entry in fs::read_dir(&directory)? {
             let entry = entry?;
@@ -166,7 +166,7 @@ impl Controller {
             let path = entry.path().join("job.json");
             // Metadata is published before any supervisor launch. A crash before
             // publication owns only this empty staging directory.
-            let mut job: Job = match host::read_json_optional(&path)? {
+            let mut job: Job = match cell_host::read_json_optional(&path)? {
                 Some(job) => job,
                 None => {
                     for temporary in fs::read_dir(entry.path())? {
@@ -202,7 +202,7 @@ impl Controller {
             // collect their helper before permitting another writer.
             job.close();
             job.disposal = disposal;
-            host::atomic_json(&path, &job)?;
+            cell_host::atomic_json(&path, &job)?;
             jobs.insert(attempt, job);
         }
         Ok(Self {
@@ -220,7 +220,7 @@ impl Controller {
     }
 
     fn save(&self, job: &Job) -> Result<()> {
-        Ok(host::atomic_json(
+        Ok(cell_host::atomic_json(
             &self.directory(job.config.attempt).join("job.json"),
             job,
         )?)
@@ -392,7 +392,7 @@ impl Controller {
             disposal: Disposal::Retain,
             error: None,
         };
-        host::private_directory(&self.directory(attempt))?;
+        cell_host::private_directory(&self.directory(attempt))?;
         self.save(&job)?;
         self.jobs.insert(attempt, job);
         // Poll owns bootstrap from this point; failure or controller loss never
@@ -412,7 +412,7 @@ impl Controller {
 
         job.close();
         job.disposal = job.disposal.max(disposal);
-        Ok(host::atomic_json(&path, job)?)
+        Ok(cell_host::atomic_json(&path, job)?)
     }
 
     pub(crate) fn state(&self, id: AttemptId) -> Result<State> {
@@ -440,7 +440,7 @@ impl Controller {
     }
 
     fn snapshot(&self, id: AttemptId) -> Result<Option<Snapshot>> {
-        match host::read_json_optional::<Snapshot>(&self.root.attempt(id).status())? {
+        match cell_host::read_json_optional::<Snapshot>(&self.root.attempt(id).status())? {
             Some(snapshot)
                 if snapshot.attempt == id && snapshot.schema_version == versions::STATE_RECORD =>
             {
@@ -512,13 +512,13 @@ impl Controller {
     fn watch(&mut self, job: &mut Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
         let id = job.config.attempt;
         let directory = self.root.attempt(id);
-        host::private_directory(&directory)?;
+        cell_host::private_directory(&directory)?;
         if !directory.supervisor().try_exists()? {
-            host::atomic_json(&directory.supervisor(), &job.config)?;
+            cell_host::atomic_json(&directory.supervisor(), &job.config)?;
         }
 
         if job.phase == Phase::Closing && !directory.stop().try_exists()? {
-            host::atomic_json(
+            cell_host::atomic_json(
                 &directory.stop(),
                 &StopIntent {
                     requested_ms: UnixMillis::now().as_ms(),
@@ -550,8 +550,8 @@ impl Controller {
             job.close();
         }
 
-        let old_boot = snapshot.host_boot_id != host::boot_id()?;
-        if !old_boot && host::process_is_live(&snapshot.supervisor)? {
+        let old_boot = snapshot.host_boot_id != cell_host::boot_id()?;
+        if !old_boot && cell_host::process_is_live(&snapshot.supervisor)? {
             return Ok(());
         }
 
@@ -577,8 +577,8 @@ impl Controller {
         match &snapshot.runtime {
             ProcessState::NotStarted | ProcessState::Exited { .. } => Ok(true),
             ProcessState::Running { process } => {
-                if host::process_is_live(process)? {
-                    host::terminate_process(process)?;
+                if cell_host::process_is_live(process)? {
+                    cell_host::terminate_process(process)?;
                     Ok(false)
                 } else {
                     Ok(true)
@@ -611,7 +611,7 @@ impl Controller {
                 b"file-management supervisor bootstrap\n",
             )?;
             File::open(directory.launch_intent())?.sync_all()?;
-            host::sync_directory(&directory)?;
+            cell_host::sync_directory(&directory)?;
         }
 
         if fault::run_blocked(&self.root, "management_bootstrap", job.request)? {
@@ -667,8 +667,8 @@ impl Controller {
             }
 
             fs::rename(active, &garbage)?;
-            host::sync_directory(self.root.join("management"))?;
-            host::sync_directory(self.root.join("management-gc"))?;
+            cell_host::sync_directory(self.root.join("management"))?;
+            cell_host::sync_directory(self.root.join("management-gc"))?;
         }
 
         if fault::run_blocked(&self.root, "management_gc_renamed", job.request)? {
@@ -679,8 +679,8 @@ impl Controller {
             fs::remove_dir_all(garbage)?;
         }
 
-        host::sync_directory(self.root.join("management"))?;
-        host::sync_directory(self.root.join("management-gc"))?;
+        cell_host::sync_directory(self.root.join("management"))?;
+        cell_host::sync_directory(self.root.join("management-gc"))?;
         Ok(true)
     }
 }
@@ -712,7 +712,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
 
         recovery::regular(&path)?;
 
-        let job: Job = host::read_json(&path)?;
+        let job: Job = cell_host::read_json(&path)?;
         if !job.belongs_to(attempt) {
             return Err(Error::internal("invalid management recovery receipt"));
         }

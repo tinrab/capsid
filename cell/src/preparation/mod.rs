@@ -16,6 +16,7 @@ use std::{
 
 use assets::Assets;
 pub use cache::ConversionKey;
+use cell_host::{PreparationDir, StateLayout, systemd};
 use cell_image::MAX_SOURCE_BYTES;
 use cell_model::{
     AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime, RuntimeMode, time::BootId,
@@ -34,12 +35,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    host::{
-        self, PreparationDir, StateLayout,
-        internal::{Invocation, Task},
-        systemd,
-    },
     image::ManagementRuntime,
+    internal::{Invocation, Task},
     pull,
     runtime::Drivers,
     storage::Roots,
@@ -216,8 +213,8 @@ impl Controller {
         drivers: Drivers,
         concurrency: BuilderConcurrency,
     ) -> Result<Self> {
-        host::private_directory(&root.preparations())?;
-        host::private_directory(&root.conversions())?;
+        cell_host::private_directory(&root.preparations())?;
+        cell_host::private_directory(&root.conversions())?;
         let catalog = ImageCatalog::open(&root)?;
         Ok(Self {
             root,
@@ -225,7 +222,7 @@ impl Controller {
             assets: assets.map(Assets::load).transpose()?,
             drivers,
             mode,
-            boot: host::boot_id()?,
+            boot: cell_host::boot_id()?,
             children: Vec::new(),
             launches: Default::default(),
             concurrency,
@@ -301,8 +298,8 @@ impl Controller {
 
         if created {
             let directory = self.root.preparation(job.id);
-            host::private_directory(&directory)?;
-            host::atomic_json(
+            cell_host::private_directory(&directory)?;
+            cell_host::atomic_json(
                 &directory.config(),
                 &Config {
                     id: job.id,
@@ -410,7 +407,7 @@ impl Controller {
             .iter()
             .filter(|job| matches!(job.state, State::Preparing { .. } | State::Unknown { .. }))
             .try_fold(Reservations::default(), |reserved, job| {
-                let config: Config = host::read_json(&self.root.preparation(job.id).config())?;
+                let config: Config = cell_host::read_json(&self.root.preparation(job.id).config())?;
                 Ok(reserved
                     + Reservations {
                         memory_mib: BUILDER_MEMORY_MIB,
@@ -511,7 +508,7 @@ impl Controller {
                 observe_guard(&mut job, observation);
                 self.save(&job)?;
             } else if let Some(snapshot) =
-                host::read_json_optional::<Snapshot>(&directory.status())?
+                cell_host::read_json_optional::<Snapshot>(&directory.status())?
             {
                 let settled = self.observe_unguarded(&mut job, &directory, snapshot)?;
                 self.save(&job)?;
@@ -547,9 +544,9 @@ impl Controller {
         }
 
         let current = snapshot.host_boot_id == self.boot;
-        let supervisor_live = current && host::process_is_live(&snapshot.supervisor)?;
+        let supervisor_live = current && cell_host::process_is_live(&snapshot.supervisor)?;
         if current && !supervisor_live {
-            let final_snapshot: Snapshot = host::read_json(&directory.status())?;
+            let final_snapshot: Snapshot = cell_host::read_json(&directory.status())?;
             if final_snapshot.id != job.id
                 || final_snapshot.attempt != job.attempt
                 || final_snapshot.supervisor != snapshot.supervisor
@@ -587,8 +584,8 @@ impl Controller {
             job.state = interrupted("host reboot interrupted image preparation");
             job.cleanup = CleanupState::TerminationConfirmed;
         } else if let ProcessState::Running { process } = &snapshot.runtime {
-            host::terminate_process(process)?;
-            if !host::process_is_live(process)? {
+            cell_host::terminate_process(process)?;
+            if !cell_host::process_is_live(process)? {
                 job.state =
                     interrupted("builder supervisor disappeared; its recorded VMM was terminated");
                 job.cleanup = CleanupState::TerminationConfirmed;
@@ -612,7 +609,7 @@ impl Controller {
         job: &mut Preparation,
         directory: &PreparationDir,
     ) -> Result<()> {
-        let config: Config = host::read_json(&directory.config())?;
+        let config: Config = cell_host::read_json(&directory.config())?;
         if config.mode == RuntimeMode::Jailed && systemd::cgroup_directory(config.attempt).exists()
         {
             return Ok(());
@@ -631,7 +628,7 @@ impl Controller {
             }
         }
 
-        host::sync_directory(directory)?;
+        cell_host::sync_directory(directory)?;
         job.cleanup = CleanupState::ResourcesRemoved;
         self.save(job)
     }
@@ -648,7 +645,7 @@ impl Controller {
                 &self.root,
                 shared,
                 builders,
-                &host::read_json::<Config>(&directory.config())?,
+                &cell_host::read_json::<Config>(&directory.config())?,
             )?
         {
             return Ok(());
@@ -690,7 +687,7 @@ impl Controller {
                 b"Supervisor must durably claim this image preparation before creating a VMM.\n",
             )?;
             file.sync_all()?;
-            host::sync_directory(&directory)?;
+            cell_host::sync_directory(&directory)?;
         }
 
         let mut command = if self.mode == RuntimeMode::Jailed {
@@ -755,7 +752,7 @@ pub(crate) fn snapshot_images(
     let mut images = Vec::new();
     for (id, attempt) in jobs {
         let path = root.preparation(*id).status();
-        let Some(snapshot) = host::read_json_optional::<Snapshot>(&path)? else {
+        let Some(snapshot) = cell_host::read_json_optional::<Snapshot>(&path)? else {
             continue;
         };
         if snapshot.id != *id || snapshot.attempt != *attempt {
@@ -840,8 +837,8 @@ fn observe_guard(job: &mut Preparation, observation: guard::Observation) {
 fn formatter_unconfirmed(formatter: &executor::FormatterState) -> Result<Option<&'static str>> {
     match formatter {
         executor::FormatterState::Running { process } => {
-            host::terminate_process(process)?;
-            Ok(host::process_is_live(process)?
+            cell_host::terminate_process(process)?;
+            Ok(cell_host::process_is_live(process)?
                 .then_some("builder formatter termination remains unconfirmed"))
         }
         executor::FormatterState::Starting => Ok(Some(
@@ -915,10 +912,10 @@ mod tests {
     fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Result {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path().join("owned");
-        host::private_directory(&root)?;
-        host::private_directory(&root.artifacts())?;
+        cell_host::private_directory(&root)?;
+        cell_host::private_directory(&root.artifacts())?;
         let assets = root.join("bundle");
-        host::private_directory(&assets)?;
+        cell_host::private_directory(&assets)?;
         let mut artifacts = serde_json::Map::new();
         for name in ["vmlinux", "builder.ext4", "runtime.ext4", "cell-agent"] {
             let bytes = name.as_bytes();

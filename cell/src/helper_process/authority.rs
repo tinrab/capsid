@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use cell_client::Client;
+use cell_host::secret::Value;
 use cell_model::{RequestId, api::route};
 use tokio::time::Instant;
 
@@ -12,7 +13,6 @@ use crate::{
         },
     },
     error::{Error, Result},
-    secrets::Value,
     versions,
 };
 
@@ -46,7 +46,7 @@ impl Authority for LocalAuthority {
             )
             .await
             .map_err(|error| authority_error(error.into()))?;
-        Value::read_from(credential.as_slice())
+        Ok(Value::read_from(credential.as_slice())?)
     }
 
     async fn request(&self, action: Action) -> Result<Authorized> {

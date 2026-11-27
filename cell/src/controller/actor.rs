@@ -4,11 +4,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::diagnostic;
 use cell_protocol::ErrorReport;
 
 use super::{Context, Core, Job};
 use crate::{
-    checkpoint, diagnostic,
+    checkpoint,
     error::{Error, Result},
     guest::children,
     job, management, pool, pruning, pull, restart, runs, template, volume,

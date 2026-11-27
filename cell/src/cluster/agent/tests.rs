@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, net::SocketAddr};
 
+use cell_host::StateLayout;
 use cell_model::{
     Category, Runtime as InstanceRuntime,
     cluster::{Endpoint, Role},
@@ -16,7 +17,6 @@ use crate::{
         require_worker,
         transport::Route,
     },
-    host::StateLayout,
     node::Capacity,
     testing::{Result, free_address},
 };
@@ -34,7 +34,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
         .await?;
     let identity = Identity::load(root.path())?;
     let worker = root.path().join("worker");
-    host::private_directory(&worker)?;
+    cell_host::private_directory(&worker)?;
     let mut journal = WorkerJournal::open(&worker.worker_db())?;
     journal.join_cluster(
         info.id,
@@ -57,7 +57,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
         },
         past,
     )?;
-    host::atomic_json(
+    cell_host::atomic_json(
         &worker.membership(),
         &Membership {
             cluster: info,
@@ -72,7 +72,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
         capabilities: [Capability::Execution].into(),
         execution_error: None,
         id: node,
-        boot_id: host::boot_id()?,
+        boot_id: cell_host::boot_id()?,
         architecture: "x86_64".into(),
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([InstanceRuntime::Firecracker]),
@@ -195,7 +195,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
         request_id: cell_model::RequestId::new(),
         csr: pki::csr(&key)?,
     };
-    host::atomic_json(
+    cell_host::atomic_json(
         &worker.renewal_pending(),
         &serde_json::json!({"request":request,"key":key.serialize_pem()}),
     )?;

@@ -38,7 +38,7 @@ These choices apply across the workspace. Where older code differs, change it to
   Do not write `"/v1/…"` literals.
 - **Controller.** The control actor runs each `controller::Request` against one `controller::Context`, which holds the store, the worker, the image, pull, pruning, and management controllers, and the request's time.
   Other tasks reach the actor only through `controller::Channel` or the `ExecutionHandle` it hands out.
-- **State paths.** Paths under the state root come from `host::StateLayout` and its directory types `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
+- **State paths.** Paths under the state root come from `cell_host::StateLayout` and its directory types `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
   Do not join literal file or directory names onto the root.
 - **Serde.** Enums use `snake_case`. Strict control messages use `deny_unknown_fields`.
   Byte fields in JSON are base64 strings, serialized with the `cell_protocol::encoding` module.
@@ -47,8 +47,8 @@ These choices apply across the workspace. Where older code differs, change it to
   The workspace enables `unreachable_pub`, so an item that no other crate can reach is `pub(crate)` even inside a private module.
 - **Paths.** Put imports at the top of the file. Do not write `super::super::` or long inline paths in function bodies.
 - **Concurrency.** Network servers are Tokio tasks with `select!` accept loops and `CancellationToken` shutdown. The control actor and SQLite work stay synchronous. A process builds its Tokio runtime once, in its entry point.
-  In `cell`, a long-running process waits for SIGTERM or SIGINT with `host::Shutdown`, an await whose timeout is an error goes through `host::with_deadline`, and an exclusive lock file is taken with `host::try_lock_file`.
-- **Mutex poisoning.** `cell` locks through `host::lock` and `cell-raft` recovers its SQLite connection guards: both continue with the guarded value after a holder panicked.
+  On the host, a long-running process waits for SIGTERM or SIGINT with `cell_host::Shutdown`, an await whose timeout is an error goes through `cell_host::with_deadline`, and an exclusive lock file is taken with `cell_host::try_lock_file`.
+- **Mutex poisoning.** The host crates lock through `cell_host::lock` and `cell-raft` recovers its SQLite connection guards: both continue with the guarded value after a holder panicked.
   `cell-guest` and `cell-p2p` return a `Poisoned` error from operations instead, and recover only in `Drop` to release a resource.
 
 ## Contents
@@ -121,24 +121,25 @@ Keep lint exceptions narrow and explain the reason. Prefer `#[expect(..., reason
 
 Keep responsibilities in the existing workspace packages:
 
-| Package          | Responsibility                                                                                                      |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `cell-cli`       | CLI parsing, output, executable entry points, and startup wiring.                                                   |
-| `cell-client`    | The daemon API client over the Unix socket or SSH; the CLI talks to the daemon only through it.                     |
-| `cell`           | Host control API, persistence, reconciliation, workers, supervision, storage, networking, and cluster coordination. |
-| `cell-model`     | Instance specs, lifecycle types, API types and routes, time types, error categories, and their validation.          |
-| `cell-protocol`  | Bounded, versioned messages shared by the host and guests, typed IDs, content digests, and base64 byte fields.      |
-| `cell-relay`     | Thread-based relays for forwarded TCP streams in the guest agent; the host uses them only in tests.                 |
-| `cell-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                |
-| `cell-guest`     | Support shared by the guest programs: boot configuration, host channels, accept loops, atomic files, and errors.    |
-| `cell-builder`   | Guest-side OCI materialization.                                                                                     |
-| `cell-image`     | OCI image selection and validation shared by the host and builder.                                                  |
-| `cell-registry`  | Bounded registry acquisition, without layer extraction.                                                             |
-| `cell-files`     | Bounded file snapshots and descriptor-rooted file publication.                                                      |
-| `cell-oci-spec`  | Cell-owned OCI image and distribution data models.                                                                  |
-| `cell-raft`      | The replicated, durable command log behind the controllers.                                                         |
-| `cell-p2p`       | Peer networking between hosts, independent of the workload runtime.                                                 |
-| `cell-workspace` | Guest-side shared-workspace storage and confined SFTP sessions.                                                     |
+| Package          | Responsibility                                                                                                       |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `cell-cli`       | CLI parsing, output, executable entry points, and startup wiring.                                                    |
+| `cell-client`    | The daemon API client over the Unix socket or SSH; the CLI talks to the daemon only through it.                      |
+| `cell-host`      | Host primitives below `cell`: durable files, the state layout, processes, deadlines, diagnostics, and stream relays. |
+| `cell`           | Host control API, persistence, reconciliation, workers, supervision, storage, networking, and cluster coordination.  |
+| `cell-model`     | Instance specs, lifecycle types, API types and routes, time types, error categories, and their validation.           |
+| `cell-protocol`  | Bounded, versioned messages shared by the host and guests, typed IDs, content digests, and base64 byte fields.       |
+| `cell-relay`     | Thread-based relays for forwarded TCP streams in the guest agent; the host uses them only in tests.                  |
+| `cell-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                 |
+| `cell-guest`     | Support shared by the guest programs: boot configuration, host channels, accept loops, atomic files, and errors.     |
+| `cell-builder`   | Guest-side OCI materialization.                                                                                      |
+| `cell-image`     | OCI image selection and validation shared by the host and builder.                                                   |
+| `cell-registry`  | Bounded registry acquisition, without layer extraction.                                                              |
+| `cell-files`     | Bounded file snapshots and descriptor-rooted file publication.                                                       |
+| `cell-oci-spec`  | Cell-owned OCI image and distribution data models.                                                                   |
+| `cell-raft`      | The replicated, durable command log behind the controllers.                                                          |
+| `cell-p2p`       | Peer networking between hosts, independent of the workload runtime.                                                  |
+| `cell-workspace` | Guest-side shared-workspace storage and confined SFTP sessions.                                                      |
 
 Keep substantive behavior out of CLI argument handling. Put shared host and guest contracts in `cell-protocol` instead of duplicating their definitions. Preserve existing Linux conditional-compilation boundaries.
 

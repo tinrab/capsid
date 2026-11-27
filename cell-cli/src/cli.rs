@@ -150,7 +150,7 @@ pub(crate) enum Commands {
     #[command(hide = true)]
     Transport(ssh::TransportArgs),
 
-    #[command(name = cell::host::internal::SUBCOMMAND, hide = true)]
+    #[command(name = cell::internal::SUBCOMMAND, hide = true)]
     Internal {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,

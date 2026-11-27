@@ -3,11 +3,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::StateLayout;
 use cell_model::{Category, InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId};
 
 use super::*;
 use crate::{
-    host::StateLayout,
     runtime::{Firecracker, Purpose, RuntimeConfig},
     storage::{ObjectSpec, WriterKind},
     store::NewInstance,
@@ -17,7 +17,7 @@ use crate::{
 fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {
     let root = tempfile::tempdir()?;
     for directory in ["artifacts", "images", "attempts", "conversions"] {
-        host::private_directory(&root.path().join(directory))?;
+        cell_host::private_directory(&root.path().join(directory))?;
     }
     let cache = ArtifactCache::configure(root.path(), Some(1024 * 1024))?;
     Ok((root, cache))
@@ -133,8 +133,8 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     // An independently owned attempt is also a root without a controller row.
     let attempt = AttemptId::new();
     let directory = root.path().attempt(attempt);
-    host::private_directory(&directory)?;
-    host::atomic_json(
+    cell_host::private_directory(&directory)?;
+    cell_host::atomic_json(
         &directory.supervisor(),
         &SupervisorConfig {
             restricted_context: None,
@@ -176,7 +176,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
         "assets",
     )?;
     let directory = root.path().conversion(key.hex());
-    host::private_directory(&directory)?;
+    cell_host::private_directory(&directory)?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -185,7 +185,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
         .open(directory.join("owner.lock"))?;
     lock.lock()?;
     let inode = lock.metadata()?.ino();
-    host::atomic_json(
+    cell_host::atomic_json(
         &directory.join("ready.json"),
         &PreparedRecord {
             id: id.clone(),

@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::StateLayout;
 use cell_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -21,14 +22,13 @@ use crate::{
         transport::{Context, Operations},
     },
     error::Error,
-    host::{self, StateLayout},
     testing::Result,
 };
 
 fn fixture() -> Result<(tempfile::TempDir, Context, cluster::Certificate, String)> {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("controller");
-    host::private_directory(&directory)?;
+    cell_host::private_directory(&directory)?;
     let identity = authority()?;
     Registry::initialize(&directory, &identity)?;
     let mut registry = Registry::open(&directory, identity.clone())?;

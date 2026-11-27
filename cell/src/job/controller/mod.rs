@@ -1,3 +1,4 @@
+use cell_host::reason;
 use cell_model::{
     AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage,
     cluster::Labels,
@@ -13,7 +14,6 @@ use crate::{
     error::{Error, Result},
     fault,
     node::Capability,
-    reason,
     store::{ControllerStore, StoreError},
 };
 

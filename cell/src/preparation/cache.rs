@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cell_host::StateLayout;
 use cell_protocol::{
     ContentDigest,
     builder::{BLOCK_SIZE, MAX_OUTPUT_MIB, MIN_OUTPUT_MIB, PREPARER, VERSION as BUILDER_VERSION},
@@ -12,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use super::PreparedRecord;
 use crate::{
     error::{Error, Result},
-    host::{self, StateLayout},
     image::{self, PreparedImage},
 };
 
@@ -46,8 +46,8 @@ pub(crate) struct Conversion {
 impl Conversion {
     pub(crate) fn claim(root: &Path, key: &ConversionKey) -> Result<Self> {
         let directory = root.conversion(key.hex());
-        host::private_directory(&directory)?;
-        let lock = host::try_lock_file(&directory.join("owner.lock"))?
+        cell_host::private_directory(&directory)?;
+        let lock = cell_host::try_lock_file(&directory.join("owner.lock"))?
             .ok_or_else(|| Error::busy("conversion is owned by another operation"))?;
         Ok(Self {
             directory,
@@ -57,7 +57,7 @@ impl Conversion {
 
     pub(crate) fn load(&self, root: &Path, key: &ConversionKey) -> Result<Option<PreparedRecord>> {
         let Some(record): Option<PreparedRecord> =
-            host::read_json_optional(&self.directory.join("ready.json"))?
+            cell_host::read_json_optional(&self.directory.join("ready.json"))?
         else {
             return Ok(None);
         };
@@ -79,7 +79,7 @@ impl Conversion {
     }
 
     pub(crate) fn publish(&self, record: &PreparedRecord) -> Result<()> {
-        Ok(host::atomic_json(
+        Ok(cell_host::atomic_json(
             &self.directory.join("ready.json"),
             record,
         )?)
@@ -126,7 +126,7 @@ mod tests {
         use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
         let root = tempfile::tempdir()?;
         for name in ["artifacts", "images"] {
-            host::private_directory(&root.path().join(name))?;
+            cell_host::private_directory(&root.path().join(name))?;
         }
         let disk = ContentDigest::read(b"test artifact".as_slice())?;
         fs::write(root.path().artifact(&disk), b"test artifact")?;

@@ -1,5 +1,6 @@
 use std::io;
 
+use cell_host::{StateLayout, reason};
 use cell_model::{
     Category, DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
     workload::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
@@ -9,10 +10,9 @@ use super::{infrastructure, publishers};
 use crate::{
     controller::Context,
     error::{Error, Result},
-    fault, host,
-    host::StateLayout,
+    fault,
     logs::{LogStream, RetainedLog},
-    reason, runs,
+    runs,
     worker::admission::Footprint,
 };
 
@@ -63,7 +63,7 @@ fn remove_stopped(context: &mut Context<'_>, instance: &Instance, remove: Reques
 
     let directory = context.root.attempt(instance.attempt);
     let read = |stream: LogStream| -> io::Result<RetainedLog> {
-        Ok(host::read_json_optional(&directory.join(stream.file_name()))?.unwrap_or_default())
+        Ok(cell_host::read_json_optional(&directory.join(stream.file_name()))?.unwrap_or_default())
     };
     context.store.capture_service_completion(
         instance.id,

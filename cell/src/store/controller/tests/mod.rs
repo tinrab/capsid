@@ -4,6 +4,7 @@ mod remote_history;
 mod run_intent;
 mod volumes;
 
+use cell_host::StateLayout;
 use cell_model::{
     AttemptId, DesiredState, Launch, NamedCreation, NodeId, ObservedState, OperationKind,
     OperationState, PreparationId, RequestId, RunSpec, Source, StartupStage, VolumeMount,
@@ -12,7 +13,6 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    host::StateLayout,
     logs::{COMPLETION_RETENTION, LOG_CAPACITY, LogStream, RetainedLog},
     runs::RunSource,
     store::WorkerJournal,

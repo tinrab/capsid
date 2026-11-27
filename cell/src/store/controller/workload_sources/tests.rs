@@ -1,7 +1,8 @@
+use cell_host::StateLayout;
 use cell_model::{NamedCreation, Valid, workload::Spec};
 
 use super::*;
-use crate::{host::StateLayout, store::NewInstance, testing::Result};
+use crate::{store::NewInstance, testing::Result};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(

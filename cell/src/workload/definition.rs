@@ -2,12 +2,12 @@ use std::path::Path;
 
 use cell_model::{Validate, workload::Spec};
 
-use crate::{error::Result, host};
+use crate::error::Result;
 
 const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 
 pub fn read_definition(path: &Path) -> Result<Spec> {
-    let spec: Spec = host::read_toml(path, MAX_DEFINITION_BYTES)?;
+    let spec: Spec = cell_host::read_toml(path, MAX_DEFINITION_BYTES)?;
     spec.validate()?;
     Ok(spec)
 }

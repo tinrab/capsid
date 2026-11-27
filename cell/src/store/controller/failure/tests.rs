@@ -1,5 +1,6 @@
 use std::{fs, slice};
 
+use cell_host::StateLayout;
 use cell_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, Valid,
     time::UnixMillis,
@@ -8,7 +9,6 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    host::StateLayout,
     store::NewInstance,
     testing::{Result, valid_name},
     workload::MAX_OWNED_REPLICAS,

@@ -1,5 +1,6 @@
 use std::fs;
 
+use cell_host::StateLayout;
 use cell_model::{
     Category, EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState,
     OperationKind, RequestId, RunSpec, Source, Valid,
@@ -21,7 +22,6 @@ use crate::{
             Target,
         },
     },
-    host::StateLayout,
     runs::RunResponse,
     store::{NewInstance, WorkerJournal},
     testing,

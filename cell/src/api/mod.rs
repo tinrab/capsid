@@ -34,6 +34,8 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use cell_client::Stream;
+use cell_host::net;
 use cell_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
 use serde::{Deserialize, Serialize};
 pub(crate) use server::{Config, bind, serve};
@@ -45,7 +47,6 @@ use crate::{
     controller::{self, Request},
     error::{Error, Result},
     ledger::Commits,
-    net::{self, Stream},
     runtime,
     storage::ArtifactCache,
 };

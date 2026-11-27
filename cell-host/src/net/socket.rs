@@ -16,7 +16,7 @@ use tokio::{
 
 use crate::{
     error::{Error, Result},
-    host::IgnoreNotFound,
+    files::IgnoreNotFound,
 };
 
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(3);
@@ -25,7 +25,7 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
 
 const USER_TIMEOUT: Duration = Duration::from_secs(8);
 
-pub(crate) fn configure_socket(socket: &TcpStream) -> io::Result<()> {
+pub fn configure_socket(socket: &TcpStream) -> io::Result<()> {
     let options = socket2::SockRef::from(socket);
     options.set_tcp_nodelay(true)?;
     options.set_tcp_keepalive(
@@ -46,7 +46,7 @@ pub(crate) fn configure_socket(socket: &TcpStream) -> io::Result<()> {
     unsafe_code,
     reason = "AsyncFd registers an OwnedFd that it owns until deregistration"
 )]
-pub(crate) async fn peer_closed(socket: &impl AsFd) -> io::Result<()> {
+pub async fn peer_closed(socket: &impl AsFd) -> io::Result<()> {
     let owned = socket.as_fd().try_clone_to_owned()?;
     // SAFETY: the OwnedFd moves into AsyncFd, so the descriptor stays open and
     // unreplaced until AsyncFd deregisters and drops it.
@@ -65,7 +65,7 @@ pub(crate) async fn peer_closed(socket: &impl AsFd) -> io::Result<()> {
 }
 
 // Binds a private socket, replacing a stale socket this user owns.
-pub(crate) fn bind_owned_socket(path: &Path) -> Result<UnixListener> {
+pub fn bind_owned_socket(path: &Path) -> Result<UnixListener> {
     if let Some(metadata) = fs::symlink_metadata(path).ignore_not_found()? {
         if !metadata.file_type().is_socket()
             || metadata.uid() != rustix::process::geteuid().as_raw()

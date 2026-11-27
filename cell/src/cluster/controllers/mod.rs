@@ -3,6 +3,7 @@ mod connections;
 
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
+use cell_host::StateLayout;
 use cell_model::{
     NodeId,
     cluster::{Endpoint, Role},
@@ -17,7 +18,6 @@ use super::{ControlTransport, Identity, present, private_read, registry::Registr
 use crate::{
     cluster::transport::Route,
     error::{Error, Result},
-    host::{self, StateLayout},
     store::{
         ControllerStore, ReplicatedConnection, WorkerJournal, has_local_instances, prepare_join,
     },
@@ -183,9 +183,9 @@ async fn join_cluster(
         return Err(Error::conflict("join reply belongs to another cluster"));
     }
 
-    host::private_directory(&root.cluster_directory())?;
+    cell_host::private_directory(&root.cluster_directory())?;
     prepare_join(&root.controller_db(), reply.member, &reply.epoch.parse()?)?;
-    host::atomic_json(&root.cluster_identity(), &reply.identity)?;
+    cell_host::atomic_json(&root.cluster_identity(), &reply.identity)?;
     Ok(reply.member)
 }
 

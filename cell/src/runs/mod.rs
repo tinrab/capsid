@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cell_host::reason;
 use cell_model::{
     Category, InstanceId, InstanceSpec, NamedCreation, NodeId, PreparationId, RequestId, RunSpec,
     Source, TemplateId, VolumeMount, WorkspaceMount, api::Creation,
@@ -11,7 +12,7 @@ use crate::{
     cluster::{self, private_services},
     controller::Context,
     error::{Error, Result},
-    fault, image, netns, preparation, pull, reason,
+    fault, image, netns, preparation, pull,
     storage::{ArtifactCache, Roots},
     store::{ControllerStore, NewInstance, PullJournal, StoreError},
     template::files,

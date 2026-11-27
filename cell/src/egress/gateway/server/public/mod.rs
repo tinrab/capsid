@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use cell_host::{lock, net};
 use hyper::{
     Method, Request, Response, StatusCode,
     body::Incoming,
@@ -23,8 +24,6 @@ use super::{
 use crate::{
     egress::resolver::Resolver,
     error::{Error, Result},
-    host::lock,
-    net,
 };
 
 type Tunnel = Mutex<Option<(OnUpgrade, TcpStream)>>;
@@ -37,7 +36,7 @@ pub async fn serve_public(
     stop: CancellationToken,
 ) -> Result<()> {
     let resolver = Arc::new(resolver);
-    net::serve_connections(
+    Ok(net::serve_connections(
         listeners,
         MAX_CONNECTIONS,
         stop,
@@ -46,11 +45,11 @@ pub async fn serve_public(
             let resolver = Arc::clone(&resolver);
             async move {
                 connection(stream, resolver).await;
-                Ok(())
+                Ok::<_, Error>(())
             }
         },
     )
-    .await
+    .await?)
 }
 
 async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(

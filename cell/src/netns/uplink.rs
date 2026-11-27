@@ -1,15 +1,14 @@
 use std::{collections::BTreeSet, fs::File, net::Ipv4Addr};
 
+use cell_host::AttemptDir;
+
 use super::{
     Checkpoint,
     command::{self, Interface, Namespace, Route},
     lease::LeaseRecord,
     policy,
 };
-use crate::{
-    error::{Error, Result},
-    host::AttemptDir,
-};
+use crate::error::{Error, Result};
 
 const MAX_PROTECTED: usize = 1024;
 const MAX_INTERFACE_NAME: usize = 15;

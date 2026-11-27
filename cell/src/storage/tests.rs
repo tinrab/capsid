@@ -5,7 +5,7 @@ use crate::testing::Result;
 fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> Result {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
-        host::private_directory(&root.path().join(name))?;
+        cell_host::private_directory(&root.path().join(name))?;
     }
     let cache = ArtifactCache::configure(root.path(), Some(8192))?;
     let object = ObjectSpec {
@@ -108,7 +108,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
 {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
-        host::private_directory(&root.path().join(name))?;
+        cell_host::private_directory(&root.path().join(name))?;
     }
     let cache = ArtifactCache::configure(root.path(), Some(8192))?;
     let object = ObjectSpec {
@@ -123,20 +123,20 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
     )?;
     let directory = writer.staging()?.to_owned();
     let path = directory.join("record.json");
-    let mut lease: CacheLease = host::read_json(&path)?;
+    let mut lease: CacheLease = cell_host::read_json(&path)?;
     if let LeaseState::Writing { deadline_ms, .. } = &mut lease.state {
         *deadline_ms = 0;
     }
     {
         let mut guard = cache.lock()?;
-        host::atomic_json(&path, &lease)?;
+        cell_host::atomic_json(&path, &lease)?;
         guard.reap()?;
         assert_eq!(guard.usage()?.reserved_bytes, 4096);
         assert!(directory.exists());
         if let LeaseState::Writing { owner, .. } = &mut lease.state {
             owner.start_ticks += 1;
         }
-        host::atomic_json(&path, &lease)?;
+        cell_host::atomic_json(&path, &lease)?;
         guard.reap()?;
         assert_eq!(guard.usage()?.reserved_bytes, 0);
         assert!(!directory.exists());
@@ -146,14 +146,14 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
     let directory = writer.staging()?.to_owned();
     let receipt = writer.finish()?;
     let mut guard = cache.lock()?;
-    let mut lease: CacheLease = host::read_json(&directory.join("record.json"))?;
+    let mut lease: CacheLease = cell_host::read_json(&directory.join("record.json"))?;
     lease.state = LeaseState::Ready { expires_ms: 0 };
-    host::atomic_json(&directory.join("record.json"), &lease)?;
+    cell_host::atomic_json(&directory.join("record.json"), &lease)?;
     let orphan = cache
         .directory()
         .join("leases")
         .join(Uuid::new_v4().to_string());
-    host::private_directory(&orphan)?;
+    cell_host::private_directory(&orphan)?;
     guard.reap()?;
     assert!(!directory.exists() && !orphan.exists());
     assert_eq!(guard.usage()?.leases, 0);
@@ -166,7 +166,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
 {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
-        host::private_directory(&root.path().join(name))?;
+        cell_host::private_directory(&root.path().join(name))?;
     }
     let cache = ArtifactCache::configure(root.path(), Some(16 * 1024))?;
     let transfer = TransferId::new();
@@ -207,7 +207,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
     assert_eq!(target.metadata()?.ino(), inode);
     second.finish()?;
     let linked = root.path().images().join("a".repeat(64));
-    host::private_directory(&linked)?;
+    cell_host::private_directory(&linked)?;
     fs::hard_link(target, linked.join(object.digest.hex()))?;
     assert_eq!(cache.lock()?.usage()?.used_bytes, 4096);
     cache.lock()?.consume(transfer)?;

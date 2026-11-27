@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{StateLayout, diagnostic};
 use cell_model::TransferId;
 use cell_protocol::{ContentDigest, ErrorReport};
 use serde::{Deserialize, Serialize};
@@ -13,9 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::ControllerConnections;
 use crate::{
     cluster::{Identity, dispatch::CHUNK_BYTES, transport::Route},
-    diagnostic,
     error::{Error, Result},
-    host::StateLayout,
     image::{file_digest, import_manifest, transfer_objects},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::{ReplicatedConnection, referenced_images},

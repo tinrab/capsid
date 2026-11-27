@@ -7,6 +7,7 @@ use std::{
     thread,
 };
 
+use cell_host::StateLayout;
 use cell_model::RuntimeMode;
 use cell_registry::RegistryOptions;
 use tokio::{signal::unix::SignalKind, sync::Semaphore};
@@ -20,7 +21,6 @@ use crate::{
     controller::{Actor, Channel, Core},
     error::{Error, Result},
     guest,
-    host::{self, StateLayout},
     management::{self, Disposal},
     netns::NetworkOptions,
     pool,
@@ -287,8 +287,8 @@ async fn drain(
 }
 
 fn lock_state(root: &Path) -> Result<File> {
-    host::private_directory(root)?;
-    host::try_lock_file(&root.join("daemon.lock"))?
+    cell_host::private_directory(root)?;
+    cell_host::try_lock_file(&root.join("daemon.lock"))?
         .ok_or_else(|| Error::busy("another daemon owns this state directory"))
 }
 

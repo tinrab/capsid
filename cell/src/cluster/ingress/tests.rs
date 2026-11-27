@@ -1,5 +1,6 @@
 use std::{fs, net::TcpListener, slice, time::Duration};
 
+use cell_host::StateLayout;
 use cell_model::{
     AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId,
     cluster::{Endpoint, Role},
@@ -18,7 +19,6 @@ use crate::{
         pki::{self, ScopedGrant},
         private_read,
     },
-    host::StateLayout,
     node::Ingress,
     testing::Result,
     versions,

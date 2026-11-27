@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{AttemptDir, IgnoreNotFound, StateLayout};
 use cell_model::{AttemptId, RequestId};
 use cell_protocol::network;
 use rustix::process::Resource;
@@ -20,7 +21,6 @@ use crate::{
         resolver::{LiveProtection, Resolver},
     },
     error::{Error, Result},
-    host::{AttemptDir, IgnoreNotFound, StateLayout},
     netns::{self, NetworkOptions, PROXY_STOP, protection},
 };
 

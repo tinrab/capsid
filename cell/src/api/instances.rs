@@ -25,7 +25,6 @@ use crate::{
     api::attachments::{Client, Purpose, Selection},
     attachment::{self, Operation as AttachmentOperation},
     error::{Error, Result},
-    host,
     logs::{self, LogStream},
     publication::routing::MAX_ROUTED_ATTEMPTS,
     runs::{RunIntent, RunResponse},
@@ -397,7 +396,7 @@ pub(crate) async fn logs(
                     },
                 )
                 .await?;
-            let result: cell_protocol::GuestResult = host::with_deadline(
+            let result: cell_protocol::GuestResult = cell_host::with_deadline(
                 REMOTE_LOG_TIMEOUT,
                 "remote log response",
                 attachment::result(&mut channel),

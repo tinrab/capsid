@@ -11,10 +11,11 @@ use cell::{
         gateway::{self, Authority, Authorized},
         grants::{Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
     },
-    host::{StateLayout, internal},
+    internal,
     netns::{NetworkLease, NetworkOptions, NetworkPlan, Uplink},
     store::{ControllerStore, NewInstance},
 };
+use cell_host::StateLayout;
 use cell_model::{
     EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, Valid, api::route,
 };

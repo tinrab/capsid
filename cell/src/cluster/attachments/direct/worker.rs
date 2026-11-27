@@ -4,6 +4,8 @@ use std::{
     time::Duration,
 };
 
+use cell_client::Stream;
+use cell_host::net::{self, read_frame};
 use cell_model::{
     cluster::{Role, WorkerSession},
     time::UnixMillis,
@@ -20,8 +22,6 @@ use crate::{
         transport::{self, Route},
     },
     error::{Error, Result},
-    host,
-    net::{self, Stream, read_frame},
     worker::ManagementHandle,
 };
 
@@ -96,7 +96,7 @@ async fn admit<T: Stream>(
     }
 
     let ticket: Ticket =
-        host::with_deadline(TICKET_TIMEOUT, "attachment ticket", read_frame(stream))
+        cell_host::with_deadline(TICKET_TIMEOUT, "attachment ticket", read_frame(stream))
             .await?
             .map_err(|error| Error::from(error).context("reading attachment ticket"))?;
     if grant != DirectGrant::create(member.cluster.id, &ticket, grant.proxy)? {
@@ -122,7 +122,7 @@ async fn claim(root: &Path, request: &DirectRequest) -> Result<()> {
             tokio::time::sleep(CLAIM_INTERVAL).await;
         }
     };
-    host::with_deadline(CLAIM_TIMEOUT, "attachment claim", claiming).await?
+    cell_host::with_deadline(CLAIM_TIMEOUT, "attachment claim", claiming).await?
 }
 
 async fn caller_left(socket: &impl AsFd) -> Result<()> {

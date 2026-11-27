@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cell_host::StateLayout;
 use cell_model::{PreparationId, RequestId, Runtime};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -8,7 +9,6 @@ use super::{
     StoreError, Transactions, records,
     schema::{self, Database},
 };
-use crate::host::StateLayout;
 
 const PREPARATION: &str = "SELECT record FROM preparations WHERE id=?1";
 

@@ -1,10 +1,10 @@
 use std::path::Path;
 
+use cell_host::{FileKind, StateLayout, file_kind};
 use cell_model::{ClusterId, NodeId, cluster::Role};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use super::{StoreError, Transactions, WorkerJournal, records};
-use crate::host::{FileKind, StateLayout, file_kind};
 
 pub(crate) fn read_identity(connection: &Connection) -> Result<NodeId, StoreError> {
     connection

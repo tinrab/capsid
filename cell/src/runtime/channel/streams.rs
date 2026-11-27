@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use cell_host::net;
 use cell_model::{AttemptId, RequestId};
 use cell_protocol::{
     copy, ports,
@@ -8,10 +9,7 @@ use cell_protocol::{
 use tokio::net::UnixStream;
 
 use super::Channel;
-use crate::{
-    error::{Error, Result},
-    host, net,
-};
+use crate::error::{Error, Result};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -29,7 +27,7 @@ impl Channel {
         exec_id: String,
         offset: u64,
     ) -> Result<UnixStream> {
-        host::with_deadline(HANDSHAKE_TIMEOUT, "guest session attachment", async {
+        cell_host::with_deadline(HANDSHAKE_TIMEOUT, "guest session attachment", async {
             let mut guest = self.connect_async(ports::SESSION).await?;
             net::write_frame(
                 &mut guest,
@@ -55,7 +53,7 @@ impl Channel {
         request_id: RequestId,
         action: copy::Action,
     ) -> Result<CopyOpening> {
-        host::with_deadline(HANDSHAKE_TIMEOUT, "guest copy handshake", async {
+        cell_host::with_deadline(HANDSHAKE_TIMEOUT, "guest copy handshake", async {
             let mut guest = self.connect_async(ports::COPY).await?;
             net::write_frame(
                 &mut guest,

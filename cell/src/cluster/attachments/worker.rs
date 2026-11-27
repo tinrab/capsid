@@ -7,6 +7,11 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{
+    StateLayout, diagnostic,
+    net::{self, write_frame},
+    reason,
+};
 use cell_model::{
     AttemptId, Category, DesiredState, Instance, ObservedState, RequestId,
     cluster::{Role, WorkerSession},
@@ -26,13 +31,9 @@ use crate::{
         polling::{SessionPoller, SessionWork},
         transport::{self, Route},
     },
-    diagnostic,
     error::{Error, Result},
-    host::{self, StateLayout},
     logs::RetainedLog,
     management::remote::{self, Desired},
-    net::{self, write_frame},
-    reason,
     runtime::{Channel, DeadlineStream},
     store::WorkerJournal,
     supervisor::{Snapshot, SupervisorConfig},
@@ -215,8 +216,9 @@ pub(crate) fn prepare(root: &Path, session: WorkerSession, ticket: &Ticket) -> R
     let directory = root.attempt(ticket.target.attempt);
     if let Operation::Logs { offset, stream } = ticket.operation {
         // An attempt that has not started its application has no output yet.
-        let log = host::read_json_optional::<RetainedLog>(&directory.join(stream.file_name()))?
-            .unwrap_or_default();
+        let log =
+            cell_host::read_json_optional::<RetainedLog>(&directory.join(stream.file_name()))?
+                .unwrap_or_default();
         log.validate()?;
         return framed(&log.chunk(offset));
     }
@@ -227,15 +229,15 @@ pub(crate) fn prepare(root: &Path, session: WorkerSession, ticket: &Ticket) -> R
         ));
     }
 
-    let snapshot: Snapshot = host::read_json(&directory.status())?;
+    let snapshot: Snapshot = cell_host::read_json(&directory.status())?;
     if snapshot.attempt != ticket.target.attempt
-        || snapshot.host_boot_id != host::boot_id()?
-        || !host::process_is_live(&snapshot.supervisor)?
+        || snapshot.host_boot_id != cell_host::boot_id()?
+        || !cell_host::process_is_live(&snapshot.supervisor)?
     {
         return Err(Error::busy("attachment VM supervisor is not live"));
     }
 
-    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
+    let config: SupervisorConfig = cell_host::read_json(&directory.supervisor())?;
     let running = Running {
         root,
         ticket,
@@ -545,7 +547,7 @@ where
     })
     .await?;
     let closed =
-        host::with_deadline(SHUTDOWN_TIMEOUT, "attachment shutdown", channel.shutdown()).await;
+        cell_host::with_deadline(SHUTDOWN_TIMEOUT, "attachment shutdown", channel.shutdown()).await;
     result?;
     Ok(closed??)
 }

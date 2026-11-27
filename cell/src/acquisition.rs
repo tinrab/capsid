@@ -1,9 +1,9 @@
+use cell_host::IgnoreNotFound;
 use cell_model::{Category, PreparationId, PullPolicy, RequestId, Runtime};
 use cell_protocol::image::FailureCategory;
 
 use crate::{
     error::{Error, Result},
-    host::IgnoreNotFound,
     preparation::{self, Availability, Preparation, PreparedRecord},
     pull::{self, PullOperation, PullRequest},
     runs::{RunSource, RunStage},

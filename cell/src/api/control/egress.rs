@@ -12,7 +12,6 @@ use crate::{
         },
     },
     error::{Error, Result},
-    secrets,
     store::ControllerStore,
     versions,
     worker::Worker,
@@ -229,7 +228,7 @@ pub(crate) struct Credential {
 }
 
 impl Request for Credential {
-    type Reply = secrets::Value;
+    type Reply = cell_host::secret::Value;
 
     fn run(
         self,
@@ -240,7 +239,7 @@ impl Request for Credential {
             wall,
             ..
         }: Context<'_>,
-    ) -> Result<secrets::Value> {
+    ) -> Result<cell_host::secret::Value> {
         let request = self.request;
         if request.version != versions::CLUSTER_PROTOCOL {
             return Err(Error::invalid("unsupported broker credential contract"));

@@ -1,13 +1,11 @@
 use std::path::Path;
 
+use cell_host::StateLayout;
 use cell_model::AttemptId;
 use cell_protocol::GuestResult;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    error::{Error, Result},
-    host::{self, StateLayout},
-};
+use crate::error::{Error, Result};
 
 pub const LOG_CAPACITY: usize = cell_protocol::LOG_RETENTION_BYTES;
 
@@ -106,7 +104,35 @@ pub(crate) fn local(
     stream: LogStream,
 ) -> Result<GuestResult> {
     let path = root.attempt(attempt).join(stream.file_name());
-    let log = host::read_json_optional::<RetainedLog>(&path)?.unwrap_or_default();
+    let log = cell_host::read_json_optional::<RetainedLog>(&path)?.unwrap_or_default();
     log.validate()?;
     Ok(log.chunk(offset))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Result;
+
+    #[test]
+    fn test_retained_log_bounds_memory_and_reports_lost_history() -> Result {
+        let mut log = RetainedLog::default();
+        log.append(0, &vec![1; LOG_CAPACITY + 7])?;
+        assert_eq!(
+            (log.start, log.end, log.bytes.len()),
+            (7, LOG_CAPACITY as u64 + 7, LOG_CAPACITY)
+        );
+        assert!(matches!(
+            log.chunk(0),
+            GuestResult::Logs {
+                offset: 7,
+                truncated: true,
+                ..
+            }
+        ));
+        log.append(log.end + 100, b"gap")?;
+        assert_eq!(log.bytes, b"gap");
+        assert!(log.append(0, b"stale").is_err());
+        Ok(())
+    }
 }

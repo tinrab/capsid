@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    host,
     image::{self, Artifact},
 };
 
@@ -38,7 +37,7 @@ impl Assets {
         let root = path
             .parent()
             .ok_or_else(|| Error::internal("guest asset manifest has no directory"))?;
-        let manifest: Manifest = host::read_json(&path)?;
+        let manifest: Manifest = cell_host::read_json(&path)?;
         if manifest.guest_protocol_version != cell_protocol::VERSION
             || manifest.schema_version != cell_protocol::builder::BUNDLE_SCHEMA_VERSION
             || manifest.builder_protocol_version != cell_protocol::builder::VERSION

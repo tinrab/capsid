@@ -4,6 +4,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cell_client::Stream;
+use cell_host::{
+    ServiceTask, StateLayout,
+    net::{self, read_frame, write_frame},
+};
 use cell_model::{
     AttemptId, InstanceId, NodeId, ServiceId,
     cluster::{Role, WorkerSession},
@@ -23,8 +28,6 @@ use super::{
 use crate::{
     cluster::{PeerDigest, transport::Route},
     error::{Error, Result},
-    host::{self, ServiceTask, StateLayout},
-    net::{self, Stream, read_frame, write_frame},
     node::{Capability, Ingress, Report},
     private_network::{self, ConnectRequest},
     store::{Backends, WorkerJournal},
@@ -118,7 +121,7 @@ fn connect(worker: Worker<'_>, session: WorkerSession, source: ConnectRequest) -
         service,
         instances: targets,
     } = store.private_destinations(&source, Some(session.node))?;
-    let nodes = registry.nodes(epoch, host::boot_time()?.ms)?;
+    let nodes = registry.nodes(epoch, cell_host::boot_time()?.ms)?;
     let (target, node) = targets
         .into_iter()
         .find_map(|target| {
@@ -225,7 +228,7 @@ pub(crate) fn socket(root: &Path) -> PathBuf {
 
 pub(crate) struct Gateway {
     current: watch::Sender<Option<WorkerSession>>,
-    task: ServiceTask,
+    task: ServiceTask<Error>,
 }
 
 impl Gateway {
@@ -247,7 +250,7 @@ impl Gateway {
             )
             .await;
             fs::remove_file(path)?;
-            result
+            Ok(result?)
         });
         Ok(Self { current, task })
     }
@@ -261,7 +264,7 @@ impl Gateway {
     }
 
     pub(crate) fn check(&self) -> Result<()> {
-        self.task.check()
+        Ok(self.task.check()?)
     }
 
     pub(crate) async fn shutdown(self) -> Result<()> {
@@ -275,7 +278,7 @@ async fn outgoing(
     session: Option<WorkerSession>,
 ) -> Result<()> {
     let session = session.ok_or_else(|| Error::denied("private source worker is disconnected"))?;
-    let source: ConnectRequest = host::with_deadline(
+    let source: ConnectRequest = cell_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "private connection request",
         read_frame(&mut stream),
@@ -308,7 +311,7 @@ async fn outgoing(
     }
 
     let member = load_membership(root, Role::Worker)?;
-    let mut remote = host::with_deadline(
+    let mut remote = cell_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "private worker connection",
         async {
@@ -355,7 +358,7 @@ where
         .and_then(|c| c.first())
         .map(|c| PeerDigest::of(c.as_ref()))
         .ok_or_else(|| Error::denied("private source worker certificate required"))?;
-    let dial: Dial = host::with_deadline(
+    let dial: Dial = cell_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "private connection plan",
         read_frame(&mut stream),
@@ -387,8 +390,8 @@ fn guest(root: &Path, dial: &Dial) -> Result<std::os::unix::net::UnixStream> {
     backend.open(root, |running| {
         if running.config.spec != running.instance.spec
             || running.status.attempt != dial.attempt
-            || running.status.host_boot_id != host::boot_id()?
-            || !host::process_is_live(&running.status.supervisor)?
+            || running.status.host_boot_id != cell_host::boot_id()?
+            || !cell_host::process_is_live(&running.status.supervisor)?
             || !running
                 .config
                 .spec

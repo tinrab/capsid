@@ -119,15 +119,11 @@ fn settled(needed: u64, policy: &Policy) -> Progress {
 
 #[cfg(test)]
 mod tests {
+    use cell_host::StateLayout;
     use cell_model::{RequestId, Valid, workload::Spec};
 
     use super::*;
-    use crate::{
-        host::{self, StateLayout},
-        testing::Result,
-        versions,
-        workload::autoscale::Controller,
-    };
+    use crate::{testing::Result, versions, workload::autoscale::Controller};
 
     #[test]
     fn test_http_activation_requires_current_fresh_policy_samples_and_reuses_pending_launch()
@@ -143,18 +139,18 @@ mod tests {
         let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?)?;
         let policy = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
         let runtime = Controller::new();
-        let now = host::boot_time()?;
+        let now = cell_host::boot_time()?;
         let directory = root.path().publisher(workload.id);
-        host::private_directory(&directory)?;
-        host::atomic_json(
+        cell_host::private_directory(&directory)?;
+        cell_host::atomic_json(
             &directory.route(),
             &serde_json::json!({"version":versions::STATE_RECORD,"generation":1,"targets":[]}),
         )?;
         let mut snapshot = serde_json::json!({"version":versions::STATE_RECORD,"workload":workload.id,"host_boot_id":now.boot_id,
-            "process":host::process_identity(std::process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
+            "process":cell_host::process_identity(std::process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
             "metrics":{"version":versions::STATE_RECORD,"collected_at":now},
             "http":{"limits":cell_model::publication::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
-        host::atomic_json(&directory.status(), &snapshot)?;
+        cell_host::atomic_json(&directory.status(), &snapshot)?;
         runtime.scale(root.path(), &mut store, policy.clone(), &now)?;
         assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         snapshot["http"]["policy_generation"] = policy.generation.into();
@@ -162,13 +158,13 @@ mod tests {
             if elapsed == 1 {
                 snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(1))?;
             }
-            host::atomic_json(&directory.status(), &snapshot)?;
+            cell_host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             runtime.scale(root.path(), &mut store, current, &now.after(elapsed))?;
             assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         }
         snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(1002))?;
-        host::atomic_json(&directory.status(), &snapshot)?;
+        cell_host::atomic_json(&directory.status(), &snapshot)?;
         let current = store_policy(&store, workload.id)?;
         runtime.scale(root.path(), &mut store, current, &now.after(1002))?;
         let accepted = store.find_workload("api")?;
@@ -183,7 +179,7 @@ mod tests {
         let restarted = Controller::new();
         for elapsed in [2002, 3002, 4002] {
             snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(elapsed))?;
-            host::atomic_json(&directory.status(), &snapshot)?;
+            cell_host::atomic_json(&directory.status(), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             restarted.scale(root.path(), &mut store, current, &now.after(elapsed))?;
             let pending = store.find_workload("api")?;

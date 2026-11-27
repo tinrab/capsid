@@ -8,7 +8,7 @@ fn main() -> io::Result<()> {
     if let [operation, pid, start_ticks] = arguments.as_slice()
         && operation == "kill"
     {
-        return cell::host::terminate_process(&ProcessIdentity {
+        return cell_host::terminate_process(&ProcessIdentity {
             pid: pid.parse().map_err(io::Error::other)?,
             start_ticks: start_ticks.parse().map_err(io::Error::other)?,
         });

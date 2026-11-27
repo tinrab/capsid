@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    host,
     publication::routing::MAX_ROUTED_ATTEMPTS,
     versions,
 };
@@ -44,7 +43,7 @@ impl Route {
     }
 
     pub(crate) fn read(path: &Path) -> Result<Self> {
-        let route: Self = host::read_json(path)?;
+        let route: Self = cell_host::read_json(path)?;
         if route.version != versions::STATE_RECORD {
             return Err(Error::internal("unsupported publisher route version"));
         }
@@ -56,7 +55,7 @@ impl Route {
         if !self.valid() {
             return Err(Error::internal("invalid publisher route set"));
         }
-        Ok(host::atomic_json(path, self)?)
+        Ok(cell_host::atomic_json(path, self)?)
     }
 }
 
@@ -87,7 +86,7 @@ pub(crate) struct Snapshot {
 
 impl Snapshot {
     pub(crate) fn read(path: &Path, id: WorkloadId) -> Result<Self> {
-        let snapshot: Self = host::read_json(path)?;
+        let snapshot: Self = cell_host::read_json(path)?;
         if snapshot.version != versions::STATE_RECORD {
             return Err(Error::internal("publisher snapshot version mismatch"));
         }

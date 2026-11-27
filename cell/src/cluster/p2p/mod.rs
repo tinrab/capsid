@@ -9,6 +9,8 @@ use std::{
 };
 
 pub(crate) use authority::{Origin, with_authority};
+use cell_client::Attachment;
+use cell_host::{StateLayout, diagnostic};
 use cell_model::ClusterId;
 use cell_p2p::{Config, Identity, Incoming, LocalServer, Management, PeerId, Runtime};
 use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
@@ -21,10 +23,7 @@ use super::{
     present, private_read,
 };
 use crate::{
-    diagnostic,
     error::{Error, Result},
-    host::{self, StateLayout},
-    net::Attachment,
     netns::protection,
     node::{Ingress, NodeAddress},
     versions,
@@ -179,7 +178,7 @@ pub(crate) fn install_prepared(
     if !present(&directory.join("identity.json"))? {
         identity.persist_new(&directory)?;
     }
-    Ok(host::atomic_json(
+    Ok(cell_host::atomic_json(
         &directory.join("config.json"),
         &profile.config,
     )?)
@@ -264,7 +263,10 @@ pub(crate) fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     if !present(&directory.join("identity.json"))? {
         identity.persist_new(&directory)?;
     }
-    Ok(host::atomic_json(&directory.join("config.json"), &config)?)
+    Ok(cell_host::atomic_json(
+        &directory.join("config.json"),
+        &config,
+    )?)
 }
 
 pub(crate) fn peer_memory_reservation(root: &Path) -> Result<Option<cell_p2p::MemoryReservation>> {
@@ -337,7 +339,7 @@ impl Network {
 
         let directory = local_directory(root);
         let identity = Identity::load(&directory)?;
-        let connection = host::with_deadline(
+        let connection = cell_host::with_deadline(
             LOCAL_TIMEOUT,
             "local peer runtime connection",
             cell_p2p::connect_control(&directory, &cell_p2p::LocalRequest::Inspect),
@@ -345,7 +347,7 @@ impl Network {
         .await?;
         match connection {
             Ok(mut stream) => {
-                let reply: cell_p2p::LocalReply = host::with_deadline(
+                let reply: cell_p2p::LocalReply = cell_host::with_deadline(
                     LOCAL_TIMEOUT,
                     "local peer runtime inspection",
                     cell_p2p::receive_local(&mut stream),

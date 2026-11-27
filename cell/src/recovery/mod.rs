@@ -13,6 +13,7 @@ use std::{
     process,
 };
 
+use cell_host::{FileKind, IgnoreNotFound, StateLayout, file_kind};
 use cell_model::{
     AttemptId, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
     time::BootId,
@@ -25,7 +26,6 @@ use serde::Serialize;
 use crate::{
     disk::{self, Disk, RecoveryInventory},
     error::{Error, Result},
-    host::{self, FileKind, IgnoreNotFound, StateLayout, file_kind},
     management,
     preparation::{self, Preparation},
     store::OfflineDatabase,
@@ -222,7 +222,7 @@ pub fn inspect(root: &Path) -> Result<Inventory> {
     Ok(Inventory {
         schema_version: versions::STORE_SCHEMA,
         state_dir: root,
-        host_boot_id: host::boot_id()?,
+        host_boot_id: cell_host::boot_id()?,
         fenced,
         quiescent: blockers.is_empty(),
         disks,
@@ -250,7 +250,7 @@ fn lock_node(root: &Path) -> Result<File> {
 fn attempt_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
     let attempts = controller_attempts(root)?;
     let workers = OfflineDatabase::open(&root.worker_db())?.worker_attempts()?;
-    let boot = host::boot_id()?;
+    let boot = cell_host::boot_id()?;
     for worker in workers {
         if worker.cleanup != CleanupState::ResourcesRemoved
             && attempts.get(&worker.attempt) != Some(&worker.instance)
@@ -267,7 +267,7 @@ fn attempt_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
             });
             if let Some(identity) = worker.supervisor
                 && worker.host_boot_id == boot
-                && host::process_is_live(&identity)?
+                && cell_host::process_is_live(&identity)?
             {
                 blockers.push(Blocker::Process { identity });
             }
@@ -421,7 +421,10 @@ fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {
             continue;
         }
 
-        let Some(identity) = host::inspect_process(pid).ignore_not_found()?.flatten() else {
+        let Some(identity) = cell_host::inspect_process(pid)
+            .ignore_not_found()?
+            .flatten()
+        else {
             continue;
         };
         let bytes = match File::open(entry.path().join("cmdline"))
@@ -445,7 +448,7 @@ fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {
         if bytes.split(|byte| *byte == 0).any(|arg| {
             let path = Path::new(OsStr::from_bytes(arg));
             path.is_absolute() && path.starts_with(root)
-        }) && host::inspect_process(pid)
+        }) && cell_host::inspect_process(pid)
             .ignore_not_found()?
             .flatten()
             .as_ref()

@@ -7,10 +7,7 @@ use std::{
     time::Duration,
 };
 
-use cell::{
-    error::{Error, Result},
-    host,
-};
+use cell::error::{Error, Result};
 use cell_p2p::{
     Config, IDENTITY_VERSION, Identity, LocalReply, LocalRequest, PeerId, Runtime, Tunnel,
     connect_local, receive_local,
@@ -250,7 +247,7 @@ async fn fetch(state_dir: &Path, peer: PeerId, digest: &str, output: &Path) -> R
 }
 
 async fn open(directory: &Path, request: &LocalRequest) -> Result<UnixStream> {
-    let stream = host::with_deadline(
+    let stream = cell_host::with_deadline(
         CONNECT_TIMEOUT,
         "local peer API connection",
         connect_local(directory, request),

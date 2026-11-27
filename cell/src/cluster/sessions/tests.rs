@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use cell_host::StateLayout;
 use cell_model::{
     AgentId, Category, RequestId, Runtime,
     time::{BootId, UnixMillis},
@@ -9,7 +10,6 @@ use super::*;
 use crate::{
     cluster::{PeerDigest, peers, testing::Cluster},
     error::Error,
-    host::StateLayout,
     node::Ingress,
     testing::Result,
 };

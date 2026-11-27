@@ -11,28 +11,34 @@ use tokio::{
     time::Instant,
 };
 
-use crate::host::timed_out;
+use crate::timed_out;
 
-pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub(crate) const SESSION_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+pub const SESSION_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
-pub(crate) const RELAY_BUFFER_BYTES: usize = 8192;
+pub const RELAY_BUFFER_BYTES: usize = 8192;
 
 // When bytes last moved; clones share it.
 #[derive(Clone)]
-pub(crate) struct Activity(watch::Sender<Instant>);
+pub struct Activity(watch::Sender<Instant>);
+
+impl Default for Activity {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Activity {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self(watch::Sender::new(Instant::now()))
     }
 
-    pub(crate) fn touch(&self) {
+    pub fn touch(&self) {
         self.0.send_replace(Instant::now());
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<Instant> {
+    pub fn subscribe(&self) -> watch::Receiver<Instant> {
         self.0.subscribe()
     }
 
@@ -49,7 +55,7 @@ impl Activity {
 
     // Ends a transfer at the session lifetime or after the idle timeout
     // passes without a call to `touch`.
-    pub(crate) async fn bound<T, E: From<io::Error>>(
+    pub async fn bound<T, E: From<io::Error>>(
         &self,
         transfer: impl Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
@@ -63,13 +69,13 @@ impl Activity {
 }
 
 // A stream that touches `activity` whenever bytes move through it.
-pub(crate) struct Tracked<T> {
+pub struct Tracked<T> {
     inner: T,
     activity: Activity,
 }
 
 impl<T> Tracked<T> {
-    pub(crate) fn new(inner: T, activity: Activity) -> Self {
+    pub fn new(inner: T, activity: Activity) -> Self {
         Self { inner, activity }
     }
 }
@@ -115,7 +121,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Tracked<T> {
 
 // Copies both directions until both close and returns the bytes moved from
 // `left` to `right` and back. The caller bounds how long it may run.
-pub(crate) async fn copy<A, B>(left: &mut A, right: &mut B) -> io::Result<(u64, u64)>
+pub async fn copy<A, B>(left: &mut A, right: &mut B) -> io::Result<(u64, u64)>
 where
     A: AsyncRead + AsyncWrite + Unpin + ?Sized,
     B: AsyncRead + AsyncWrite + Unpin + ?Sized,
@@ -126,7 +132,7 @@ where
 
 // Copies both directions until both close, the session lifetime ends, or no
 // byte moves for the idle timeout.
-pub(crate) async fn relay<A, B>(left: &mut A, right: &mut B) -> io::Result<()>
+pub async fn relay<A, B>(left: &mut A, right: &mut B) -> io::Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
@@ -139,7 +145,7 @@ where
 // Copies both directions until either side reaches EOF. For protocols such as
 // SFTP with no useful half-close, EOF from one endpoint ends the whole stream,
 // including a peer that leaves its write half open.
-pub(crate) async fn relay_until_eof<A, B>(left: &mut A, right: &mut B) -> io::Result<()>
+pub async fn relay_until_eof<A, B>(left: &mut A, right: &mut B) -> io::Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,

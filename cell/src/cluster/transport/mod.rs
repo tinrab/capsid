@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use cell_client::Attachment;
 use cell_model::{Category, cluster::Endpoint};
 pub(crate) use client::{any_controller, attachment_connect, request, request_bytes};
 pub(crate) use route::{Route, Traffic};
@@ -24,7 +25,6 @@ use crate::{
     attachment::Broker,
     controller::ExecutionHandle,
     error::{Error, Result},
-    net::Attachment,
 };
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);

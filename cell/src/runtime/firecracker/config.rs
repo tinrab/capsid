@@ -3,7 +3,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use cell_protocol::network;
 use serde::Serialize;
 
-use crate::{error::Result, host};
+use crate::error::Result;
 
 const GUEST_CID: u32 = 3;
 const KERNEL_ARGUMENTS: &str = "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init";
@@ -137,7 +137,7 @@ impl VmConfig {
     }
 
     pub(crate) fn write(&self, path: &Path) -> Result<()> {
-        host::atomic_json(path, self)?;
+        cell_host::atomic_json(path, self)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o444))?;
         Ok(())
     }

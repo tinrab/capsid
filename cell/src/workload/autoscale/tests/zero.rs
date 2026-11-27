@@ -1,5 +1,6 @@
 use std::{path::Path, slice};
 
+use cell_host::StateLayout;
 use cell_model::{
     Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, RequestId, Valid,
     autoscale::{
@@ -14,7 +15,6 @@ use cell_model::{
 };
 
 use crate::{
-    host::StateLayout,
     store::{ControllerStore, NewInstance},
     testing::Result,
     workload::{autoscale::Controller, controller::queue_lifecycle},

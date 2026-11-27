@@ -4,6 +4,10 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{
+    StateLayout,
+    net::{self, ErrorLog},
+};
 use cell_model::{
     NodeId,
     cluster::{Endpoint, Role},
@@ -31,8 +35,6 @@ use crate::{
     },
     controller::ExecutionHandle,
     error::{Error, Result},
-    host::{self, StateLayout},
-    net::{self, ErrorLog},
     node::NodeAddress,
 };
 
@@ -136,9 +138,10 @@ impl Service {
         tasks.spawn(async move {
             let _permit = permit;
             let transfer = async {
-                let upgraded = host::with_deadline(PEER_UPGRADE_TIMEOUT, "peer upgrade", upgrade)
-                    .await?
-                    .map_err(super::HttpError::from)?;
+                let upgraded =
+                    cell_host::with_deadline(PEER_UPGRADE_TIMEOUT, "peer upgrade", upgrade)
+                        .await?
+                        .map_err(super::HttpError::from)?;
                 let mut local = TokioIo::new(upgraded);
                 net::copy(&mut local, &mut remote).await?;
                 Ok(())
@@ -310,7 +313,7 @@ impl Service {
         if self.listener.lock().await.is_none() {
             return Err(Error::busy("cluster listener is not active"));
         }
-        self.registry(|registry| registry.listing(host::boot_time()?.ms))
+        self.registry(|registry| registry.listing(cell_host::boot_time()?.ms))
             .await
     }
 }

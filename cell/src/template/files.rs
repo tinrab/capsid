@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::IgnoreNotFound;
 use cell_model::{
     InstanceSpec, RunSpec, TemplateId,
     checkpoint::Artifact,
@@ -19,7 +20,6 @@ use crate::{
     disk::{Disk, DiskLease},
     error::{Error, Result},
     fault,
-    host::{self, IgnoreNotFound},
     image::{self, PreparedImage},
     storage::ArtifactCache,
     store::ControllerStore,
@@ -63,7 +63,7 @@ impl Lock {
 
     fn open(root: &Path, id: TemplateId, shared: bool) -> Result<Self> {
         let locks = root.join("template-locks");
-        host::private_directory(&locks)?;
+        cell_host::private_directory(&locks)?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -161,11 +161,11 @@ pub(crate) fn capture(root: &Path, record: &Template) -> Result<Manifest> {
     let result = (|| {
         let image = PreparedImage::open(root, &record.image)?;
         let destination = directory(root, record.id);
-        host::private_directory(&root.join("templates"))?;
-        host::private_directory(&destination)?;
+        cell_host::private_directory(&root.join("templates"))?;
+        cell_host::private_directory(&destination)?;
         let published = destination.join("manifest.json");
         if published.try_exists()? {
-            let manifest: Manifest = host::read_json(&published)?;
+            let manifest: Manifest = cell_host::read_json(&published)?;
             if manifest.image != record.image
                 || manifest.private_disk.size_bytes != u64::from(record.writable_mib) * 1024 * 1024
             {
@@ -210,8 +210,8 @@ pub(crate) fn capture(root: &Path, record: &Template) -> Result<Manifest> {
             runtime: artifact(&image.runtime)?,
             application: artifact(&image.application)?,
         };
-        host::atomic_json(&published, &manifest)?;
-        host::sync_directory(root.join("templates"))?;
+        cell_host::atomic_json(&published, &manifest)?;
+        cell_host::sync_directory(root.join("templates"))?;
         fault::point(root, "template_published", record.source_attempt)?;
         Ok(manifest)
     })();
@@ -244,7 +244,7 @@ pub(crate) fn instantiate(
     destination: &Path,
 ) -> Result<()> {
     let _lock = Lock::read(root, id)?;
-    let manifest: Manifest = host::read_json(&directory(root, id).join("manifest.json"))?;
+    let manifest: Manifest = cell_host::read_json(&directory(root, id).join("manifest.json"))?;
     verify(root, id, &manifest)?;
     if manifest.image != spec.image
         || manifest.private_disk.size_bytes != u64::from(spec.resources.writable_mib) * 1024 * 1024
@@ -319,7 +319,7 @@ fn copy(
     }
 
     output.sync_all()?;
-    host::rename_durable(staging, destination)?;
+    cell_host::rename_durable(staging, destination)?;
     Ok(actual)
 }
 
@@ -328,7 +328,7 @@ pub(crate) fn remove(root: &Path, id: TemplateId) -> Result<()> {
     fs::remove_dir_all(directory(root, id)).ignore_not_found()?;
 
     if root.join("templates").try_exists()? {
-        host::sync_directory(root.join("templates"))?;
+        cell_host::sync_directory(root.join("templates"))?;
     }
     Ok(())
 }

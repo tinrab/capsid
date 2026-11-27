@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_client::Attachment;
+use cell_host::net::{SESSION_LIFETIME, read_frame, write_frame};
 use cell_model::{
     AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession, time::UnixMillis,
 };
@@ -23,8 +25,6 @@ use crate::{
         transport::REQUEST_TIMEOUT,
     },
     error::{Error, Result},
-    host,
-    net::{Attachment, SESSION_LIFETIME, read_frame, write_frame},
     node::NodeAddress,
     versions,
 };
@@ -255,7 +255,7 @@ impl Broker {
             key: issued.key,
         };
         let id = delegation.ticket.id;
-        let mut entries = host::lock(&self.entries);
+        let mut entries = cell_host::lock(&self.entries);
         if self.stop.is_cancelled()
             || attachment::at_capacity(&entries, plan.worker, delegation.ticket.operation.is_data())
         {
@@ -320,7 +320,7 @@ impl Broker {
 
     // Expires a direct ticket at its deadline; returns whether it is still held.
     fn reap(&self, id: Uuid) -> bool {
-        let mut entries = host::lock(&self.entries);
+        let mut entries = cell_host::lock(&self.entries);
         let Some(entry) = entries.get(&id) else {
             return false;
         };
@@ -335,7 +335,7 @@ impl Broker {
     }
 
     pub(crate) fn direct_target(&self, request: &DirectRequest) -> Result<(Target, Access, Plan)> {
-        let entries = host::lock(&self.entries);
+        let entries = cell_host::lock(&self.entries);
         let entry = entries
             .get(&request.ticket)
             .ok_or_else(|| Error::denied("unknown or expired attachment grant"))?;
@@ -348,7 +348,7 @@ impl Broker {
     }
 
     pub(crate) fn direct_apply(&self, request: &DirectRequest, ready: bool) -> Result<Reply> {
-        let mut entries = host::lock(&self.entries);
+        let mut entries = cell_host::lock(&self.entries);
         let entry = entries
             .get_mut(&request.ticket)
             .ok_or_else(|| Error::denied("attachment grant expired"))?;
@@ -408,7 +408,7 @@ pub(crate) async fn connect(
     socket: Attachment,
 ) -> Result<TlsStream<Attachment>> {
     delegation.validate()?;
-    let mut stream = host::with_deadline(
+    let mut stream = cell_host::with_deadline(
         HANDSHAKE_TIMEOUT,
         "worker attachment TLS handshake",
         pki::connect_worker(

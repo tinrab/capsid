@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cell_host::StateLayout;
 use cell_model::{
     DesiredState, Instance, ObservedState,
     pool::{Claim, ClaimState, Deadline, End, Member, MemberState, Pool, Selection, State},
@@ -9,9 +10,7 @@ use cell_model::{
 use crate::{
     controller::Context,
     error::{Error, Result},
-    fault,
-    host::{self, StateLayout},
-    runs,
+    fault, runs,
     store::ControllerStore,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
@@ -31,7 +30,7 @@ pub(crate) fn ready(root: &Path, instance: &Instance) -> Result<bool> {
     }
 
     let status = root.attempt(instance.attempt).status();
-    let Some(snapshot): Option<Snapshot> = host::read_json_optional(&status)? else {
+    let Some(snapshot): Option<Snapshot> = cell_host::read_json_optional(&status)? else {
         return Ok(false);
     };
     let ProcessState::Running { process } = &snapshot.runtime else {
@@ -39,16 +38,16 @@ pub(crate) fn ready(root: &Path, instance: &Instance) -> Result<bool> {
     };
     Ok(snapshot.schema_version == versions::STATE_RECORD
         && snapshot.attempt == instance.attempt
-        && snapshot.host_boot_id == host::boot_id()?
-        && host::process_is_live(&snapshot.supervisor)?
-        && host::process_is_live(process)?
+        && snapshot.host_boot_id == cell_host::boot_id()?
+        && cell_host::process_is_live(&snapshot.supervisor)?
+        && cell_host::process_is_live(process)?
         && matches!(snapshot.observed, ObservedState::Running { application_ready, .. }
             if application_ready || instance.spec.process.readiness.is_none()))
 }
 
 fn arm(root: &Path, claim: &Claim, selection: &Selection) -> Result<()> {
     let directory = root.attempt(selection.attempt);
-    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
+    let config: SupervisorConfig = cell_host::read_json(&directory.supervisor())?;
     if config.attempt != selection.attempt || config.instance != selection.instance {
         return Err(Error::internal(
             "pool deadline owner does not match supervisor",
@@ -61,12 +60,12 @@ fn arm(root: &Path, claim: &Claim, selection: &Selection) -> Result<()> {
         selection: selection.clone(),
     };
     let path = directory.join(DEADLINE_FILE);
-    match host::read_json_optional::<Deadline>(&path)? {
+    match cell_host::read_json_optional::<Deadline>(&path)? {
         Some(old) if old == deadline => Ok(()),
         Some(_) => Err(Error::internal(
             "supervisor already owns another pool lease deadline",
         )),
-        None => Ok(host::atomic_json(&path, &deadline)?),
+        None => Ok(cell_host::atomic_json(&path, &deadline)?),
     }
 }
 
@@ -76,7 +75,7 @@ pub(crate) fn commit_claim(
     claim: Claim,
 ) -> Result<Claim> {
     if let ClaimState::Reserved { ref selection } = claim.state {
-        let now = host::boot_time()?;
+        let now = cell_host::boot_time()?;
         if selection.deadline.boot_id != now.boot_id || selection.deadline.reached_by(&now) {
             return Ok(store.end_pool_claim(&claim.id.to_string(), End::Expired, None)?);
         }

@@ -43,7 +43,7 @@ impl Authority for Fixture {
         if id != self.reservation.id {
             return Err(Error::internal("wrong operation"));
         }
-        let mut charged = crate::host::lock(&self.charged);
+        let mut charged = cell_host::lock(&self.charged);
         *charged = (*charged).max(through_bytes.min(self.limit));
         let mut reservation = self.reservation.clone();
         reservation.bytes = *charged;

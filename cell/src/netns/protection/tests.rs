@@ -44,7 +44,10 @@ fn test_snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files(
 }
 
 fn write(path: &Path, version: u32, addresses: BTreeSet<Ipv4Addr>) -> Result<()> {
-    Ok(host::atomic_json(path, &Snapshot { version, addresses })?)
+    Ok(cell_host::atomic_json(
+        path,
+        &Snapshot { version, addresses },
+    )?)
 }
 
 fn ruleset(value: serde_json::Value) -> Result<Ruleset> {
@@ -57,9 +60,9 @@ fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership
     let lease = LeaseRecord {
         schema_version: versions::STATE_RECORD,
         attempt: AttemptId::new(),
-        host_boot_id: host::boot_id()?,
+        host_boot_id: cell_host::boot_id()?,
         parent_namespace: daemons::namespace("/proc/thread-self/ns/net")?,
-        supervisor: host::process_identity(std::process::id())?,
+        supervisor: cell_host::process_identity(std::process::id())?,
         slot: 1,
         options: NetworkOptions::default(),
         uplink: Uplink::Public { broker: None },

@@ -6,13 +6,14 @@ use std::{
     task::{Context, Poll},
 };
 
+use cell_host::net::read_frame;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use uuid::Uuid;
 
 use super::Broker;
-use crate::{error::Result, host, net::read_frame};
+use crate::error::Result;
 
 pub(crate) struct Channel {
     stream: DuplexStream,
@@ -78,7 +79,7 @@ pub(crate) struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        if let Some(entry) = host::lock(&self.broker.entries).remove(&self.id) {
+        if let Some(entry) = cell_host::lock(&self.broker.entries).remove(&self.id) {
             entry.cancel.cancel();
         }
     }

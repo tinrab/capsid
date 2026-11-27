@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, fs, future, io, time::Duration};
 
+use cell_host::{StateLayout, net};
 use cell_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
@@ -10,8 +11,6 @@ use crate::{
         transport::{Route, Traffic},
     },
     error::{self, Error},
-    host::{self, StateLayout},
-    net,
     node::{Ingress, NodeAddress},
     testing::{Result, free_address},
     versions,
@@ -62,8 +61,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let temporary = tempfile::tempdir()?;
         let controller = temporary.path().join("controller");
         let worker = temporary.path().join("worker");
-        host::private_directory(&controller)?;
-        host::private_directory(&worker)?;
+        cell_host::private_directory(&controller)?;
+        cell_host::private_directory(&worker)?;
         let worker_identity = Identity::create(&worker.peer_directory())?;
         let worker_peer = worker_identity.peer_id();
         let peer_address = address()?;
@@ -131,7 +130,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         assert_eq!(fs::read(retained)?, bytes);
         let grant = service.token(Role::Worker, 900).await?;
         let grant_file = temporary.path().join("grant.json");
-        host::atomic_json(&grant_file, &grant)?;
+        cell_host::atomic_json(&grant_file, &grant)?;
         let enrolled = cluster::join(&worker, &grant_file, None, Role::Worker).await?;
         assert!(!worker.join("peer/peer.sock").exists());
         let bindings = service.peer_bindings().await?;
@@ -291,7 +290,7 @@ fn test_worker_data_preflight_requires_its_control_peer_permission() -> Result {
     let root = tempfile::tempdir()?;
     let controller = Identity::create(&root.path().join("controller"))?.peer_id();
     let worker = root.path().join("worker");
-    host::private_directory(&worker)?;
+    cell_host::private_directory(&worker)?;
     let mut permission = permission(controller, vec![]);
     permission.protocols.remove(DATA_PROTOCOL);
     install_peer_profile(&worker, &profile(address()?, vec![permission]))?;
@@ -312,7 +311,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
     let root = tempfile::tempdir()?;
     let controller = Identity::create(&root.path().join("controller"))?.peer_id();
     let worker = root.path().join("worker");
-    host::private_directory(&worker)?;
+    cell_host::private_directory(&worker)?;
     install_peer_profile(
         &worker,
         &profile(address()?, vec![permission(controller, vec![])]),
@@ -325,7 +324,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
         .ok_or("missing management profile")?
         .priority_protocols
         .clear();
-    host::atomic_json(&path, &config)?;
+    cell_host::atomic_json(&path, &config)?;
     let mut identity = cluster::testing::authority()?;
     identity.info.libp2p = Some(controller);
     assert_eq!(
@@ -354,7 +353,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
         token: "a".repeat(64),
     };
     let file = temporary.path().join("grant.json");
-    host::atomic_json(&file, &grant)?;
+    cell_host::atomic_json(&file, &grant)?;
 
     let initial = profile(address()?, vec![permission(controller, vec![])]);
     assert!(
@@ -407,7 +406,7 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
         token: "b".repeat(64),
     };
     let file = temporary.path().join("grant.json");
-    host::atomic_json(&file, &grant)?;
+    cell_host::atomic_json(&file, &grant)?;
     let invalid = profile(address()?, vec![]);
     assert!(
         cluster::join(&node, &file, Some(&invalid), Role::Worker)
@@ -429,8 +428,8 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let temporary = tempfile::tempdir()?;
         let controller = temporary.path().join("controller");
         let node = temporary.path().join("node");
-        host::private_directory(&controller)?;
-        host::private_directory(&node)?;
+        cell_host::private_directory(&controller)?;
+        cell_host::private_directory(&node)?;
         let old = Identity::create(&node.peer_directory())?.peer_id();
         let replacement = temporary.path().join("replacement");
         let new = Identity::create(&replacement)?.peer_id();
@@ -464,7 +463,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             .await?;
         let grant = service.token(role, 900).await?;
         let file = temporary.path().join("grant.json");
-        host::atomic_json(&file, &grant)?;
+        cell_host::atomic_json(&file, &grant)?;
         let enrolled = cluster::membership::join(&node, &file, None, role).await?;
         let networking = peers::inspect(&node, role).await?;
         assert_eq!(networking.node, enrolled.node);
@@ -511,7 +510,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             expected: old,
             peer: new,
         };
-        host::atomic_json(&node.join("peer-activation.json"), &intent)?;
+        cell_host::atomic_json(&node.join("peer-activation.json"), &intent)?;
         let member = cluster::membership::load_membership(&node, role)?;
         assert!(super::Network::start(&node, &member.cluster, PeerTraffic::Control).is_err());
         assert!(!node.join("peer/peer.sock").exists());
@@ -566,7 +565,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     let source = temporary.path().join("source");
     let destination = temporary.path().join("destination");
     for root in [&controller, &source, &destination] {
-        host::private_directory(root)?;
+        cell_host::private_directory(root)?;
     }
     let source_peer = Identity::create(&source.peer_directory())?.peer_id();
     let destination_peer = Identity::create(&destination.peer_directory())?.peer_id();
@@ -632,7 +631,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     for root in [&source, &destination] {
         let grant = service.token(Role::Worker, 900).await?;
         let file = temporary.path().join("grant.json");
-        host::atomic_json(&file, &grant)?;
+        cell_host::atomic_json(&file, &grant)?;
         cluster::join(root, &file, None, Role::Worker).await?;
     }
     let source_member = cluster::membership::load_membership(&source, Role::Worker)?;
@@ -722,8 +721,8 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let controller = temporary.path().join("controller");
     let node = temporary.path().join("worker");
     let replacement = temporary.path().join("replacement");
-    host::private_directory(&controller)?;
-    host::private_directory(&node)?;
+    cell_host::private_directory(&controller)?;
+    cell_host::private_directory(&node)?;
     let old = Identity::create(&node.peer_directory())?.peer_id();
     let new = Identity::create(&replacement)?.peer_id();
     let listen = address()?;
@@ -756,7 +755,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
         .await?;
     let grant = service.token(Role::Worker, 900).await?;
     let file = temporary.path().join("grant.json");
-    host::atomic_json(&file, &grant)?;
+    cell_host::atomic_json(&file, &grant)?;
     let enrolled = cluster::join(&node, &file, None, Role::Worker).await?;
     let proof = cluster::peers::replacement_proof(&node, &replacement, Role::Worker)?;
     service.replace_peer(old, proof).await?;

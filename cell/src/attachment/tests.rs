@@ -1,11 +1,10 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
+use cell_host::StateLayout;
 use cell_model::Category;
 
 use super::*;
-use crate::{
-    cluster::testing::reporting, error, host::StateLayout, store::NewInstance, testing::Result,
-};
+use crate::{cluster::testing::reporting, error, store::NewInstance, testing::Result};
 
 fn target() -> Target {
     Target {

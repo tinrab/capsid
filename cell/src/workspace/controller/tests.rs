@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use cell_host::StateLayout;
 use cell_model::{
     Instance, InstanceSpec, RequestId, Runtime, Valid, VolumeMount,
     volume::{self, Filesystem},
@@ -8,7 +9,6 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    host::StateLayout,
     runtime::Channel,
     store::NewInstance,
     testing::{Result, valid_name},

@@ -6,6 +6,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
+use cell_host::net::Activity;
 use cell_model::{EgressGrantId, RequestId};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -16,7 +17,6 @@ use super::{Authority, Authorized};
 use crate::{
     egress::grants::{Action, OperationState, Reply, Reservation},
     error::{Error, Result},
-    net::Activity,
 };
 
 const CREDIT_CHUNK: u64 = 4096;

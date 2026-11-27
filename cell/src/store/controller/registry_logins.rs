@@ -1,8 +1,9 @@
+use cell_host::secret::Value;
 use cell_model::api::RegistryLogin;
 use rusqlite::{OptionalExtension, params};
 
 use super::{ControllerStore, StoreError};
-use crate::secrets::{HostKey, Value};
+use crate::secrets::HostKey;
 
 const PUT_LOGIN: &str = "
     INSERT INTO registry_logins (registry, username, secret) VALUES (?1, ?2, ?3)

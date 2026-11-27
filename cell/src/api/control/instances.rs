@@ -1,5 +1,6 @@
 use std::{num::NonZeroU16, path::PathBuf};
 
+use cell_host::StateLayout;
 use cell_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation,
     OperationId, OperationKind, PublishedPort, RequestId, TransferId,
@@ -13,7 +14,6 @@ use crate::{
     cluster::{self, private_services},
     controller::{Context, InstanceUse, Request},
     error::{Error, Result},
-    host::{self, StateLayout},
     management::{
         self, Disposal,
         remote::{self, Desired},
@@ -430,7 +430,7 @@ fn tcp_attach(
         });
     }
 
-    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
+    let config: SupervisorConfig = cell_host::read_json(&directory.supervisor())?;
     Ok(TcpTarget::Local {
         endpoint: GuestEndpoint {
             channel: Channel::of(root, &config.launch()),
@@ -807,7 +807,8 @@ fn local_copy_target(
     }
 
     remote_attachment_guard(instance)?;
-    let config: SupervisorConfig = host::read_json(&root.attempt(instance.attempt).supervisor())?;
+    let config: SupervisorConfig =
+        cell_host::read_json(&root.attempt(instance.attempt).supervisor())?;
     Ok(CopyTarget::Running {
         endpoint: GuestEndpoint {
             channel: Channel::of(root, &config.launch()),

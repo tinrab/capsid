@@ -1,5 +1,6 @@
 use std::{fs, path::Path};
 
+use cell_host::{AttemptDir, IgnoreNotFound, StateLayout, reason};
 use cell_model::{
     ObservedState,
     checkpoint::{Checkpoint, Manifest, State},
@@ -10,8 +11,6 @@ use super::{CaptureFailure, CaptureIntent, directory, verify_manifest};
 use crate::{
     controller::Context,
     error::{Error, Result},
-    host::{self, AttemptDir, IgnoreNotFound, StateLayout},
-    reason,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
 };
@@ -77,7 +76,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
                 fs::remove_dir_all(&files).ignore_not_found()?;
 
                 if root.join("checkpoints").try_exists()? {
-                    host::sync_directory(root.join("checkpoints"))?;
+                    cell_host::sync_directory(root.join("checkpoints"))?;
                 }
 
                 record.manifest = None;
@@ -94,7 +93,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
 
 fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
     let attempt = root.attempt(record.source_attempt);
-    let failure = host::read_json_optional::<CaptureFailure>(&attempt.checkpoint_failure())?
+    let failure = cell_host::read_json_optional::<CaptureFailure>(&attempt.checkpoint_failure())?
         .filter(|failure| failure.checkpoint == record.id);
     if let Some(failure) = failure {
         if failure.version != versions::STATE_RECORD {
@@ -109,18 +108,18 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
         return Ok(());
     }
 
-    let snapshot: Snapshot = host::read_json(&attempt.status())?;
+    let snapshot: Snapshot = cell_host::read_json(&attempt.status())?;
     if snapshot.attempt != record.source_attempt {
         return Err(Error::invalid(
             "checkpoint source observation changed attempt identity",
         ));
     }
 
-    let old_boot = snapshot.host_boot_id != host::boot_id()?;
+    let old_boot = snapshot.host_boot_id != cell_host::boot_id()?;
     let terminated = old_boot
         || match &snapshot.runtime {
             ProcessState::Exited { .. } => true,
-            ProcessState::Running { process } => !host::process_is_live(process)?,
+            ProcessState::Running { process } => !cell_host::process_is_live(process)?,
             ProcessState::NotStarted => true,
             ProcessState::Starting => false,
         };
@@ -143,19 +142,19 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
                 };
             }
         }
-    } else if !host::process_is_live(&snapshot.supervisor)? {
+    } else if !cell_host::process_is_live(&snapshot.supervisor)? {
         record.last_error = Some("source supervisor is unavailable; waiting for owned VMM termination before checkpoint recovery".into());
-        let config: SupervisorConfig = host::read_json(&attempt.supervisor())?;
+        let config: SupervisorConfig = cell_host::read_json(&attempt.supervisor())?;
         if config.instance != record.instance || config.attempt != record.source_attempt {
             return Err(Error::invalid(
                 "checkpoint recovery changed the source VMM owner",
             ));
         }
         if let ProcessState::Running { process } = &snapshot.runtime {
-            host::terminate_process(process)?;
+            cell_host::terminate_process(process)?;
         }
     } else if !attempt.checkpoint_intent().try_exists()? {
-        host::atomic_json(
+        cell_host::atomic_json(
             &attempt.checkpoint_intent(),
             &CaptureIntent {
                 version: versions::STATE_RECORD,
@@ -169,7 +168,8 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
 }
 
 fn verified_manifest(root: &Path, record: &Checkpoint, attempt: &AttemptDir) -> Result<Manifest> {
-    let manifest: Manifest = host::read_json(&directory(root, record.id).join("manifest.json"))?;
+    let manifest: Manifest =
+        cell_host::read_json(&directory(root, record.id).join("manifest.json"))?;
     if manifest.id != record.id
         || manifest.instance != record.instance
         || manifest.source_attempt != record.source_attempt
@@ -179,7 +179,7 @@ fn verified_manifest(root: &Path, record: &Checkpoint, attempt: &AttemptDir) -> 
         ));
     }
 
-    let config: SupervisorConfig = host::read_json(&attempt.supervisor())?;
+    let config: SupervisorConfig = cell_host::read_json(&attempt.supervisor())?;
     if manifest.spec != config.spec {
         return Err(Error::invalid(
             "checkpoint manifest changed instance configuration",

@@ -18,6 +18,7 @@ use std::{
 };
 
 use admission::{Admission, SUPERVISOR_MEMORY_MIB};
+use cell_host::{StateLayout, diagnostic};
 use cell_model::{
     AttemptId, Category, Instance, InstanceId, NetworkId, PendingReason, RuntimeMode,
     private_network::Network, time::BootId,
@@ -29,10 +30,9 @@ pub use record::{CleanupState, WorkerRecord};
 pub(crate) use retention::{COLLECTION_BATCH, HISTORY_CAPACITY, admit_metadata};
 
 use crate::{
-    cluster, diagnostic,
+    cluster,
     error::{Error, Result, retained_category},
     guest,
-    host::{self, StateLayout},
     netns::{self, Budget, NetworkOptions, protection},
     node::{Capability, Capacity, Report, Scheduling},
     private_network::GatewayKind,
@@ -232,7 +232,7 @@ impl Worker {
             ));
         }
 
-        host::private_directory(&root)?;
+        cell_host::private_directory(&root)?;
         let root = fs::canonicalize(root)?;
         for name in [
             "artifacts",
@@ -242,7 +242,7 @@ impl Worker {
             "instances",
             "jails",
         ] {
-            host::private_directory(&root.join(name))?;
+            cell_host::private_directory(&root.join(name))?;
         }
 
         if let Some(docker) = &mut drivers.docker {
@@ -270,7 +270,7 @@ impl Worker {
             mode,
             drivers,
             journal,
-            boot: host::boot_id()?,
+            boot: cell_host::boot_id()?,
             children: Vec::new(),
             bootstrap_retries: HashMap::new(),
             containers_collected: None,

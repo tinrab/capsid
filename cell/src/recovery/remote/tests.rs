@@ -1,5 +1,6 @@
 use std::{fs, num::NonZeroU64};
 
+use cell_host::StateLayout;
 use cell_model::{
     ObservedState, OperationKind, RequestId, Valid,
     volume::{Filesystem, Spec, State},
@@ -9,7 +10,6 @@ use super::*;
 use crate::{
     disk::{Disk, DiskClaims},
     execution::{Observation, command_receipt},
-    host::StateLayout,
     recovery::{self, Blocker, tests},
     store::{ControllerStore, NewInstance},
     testing::{Result, small_spec, valid_name},

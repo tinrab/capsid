@@ -13,7 +13,6 @@ use crate::{
         registry::{self, Registry, authorize, authorize_peer},
     },
     error::{Error, Result},
-    host,
     node::{Capability, Ingress, NodeAddress},
     versions,
 };
@@ -164,7 +163,7 @@ pub(crate) fn execute(
         sha,
         peer: peer.to_owned(),
         epoch,
-        seen: host::boot_time()?.ms,
+        seen: cell_host::boot_time()?.ms,
     };
     tx.execute(
         "INSERT INTO proxy_relays VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
@@ -252,7 +251,7 @@ fn check_first(tx: &rusqlite::Transaction<'_>, request: &RelayPoll) -> Result<()
 
 fn direct_workers(registry: &Registry, epoch: NonZeroU64) -> Result<BTreeMap<NodeId, Ingress>> {
     Ok(registry
-        .nodes(epoch, host::boot_time()?.ms)?
+        .nodes(epoch, cell_host::boot_time()?.ms)?
         .into_iter()
         .filter_map(|node| {
             if !node.serves(&[Capability::DirectAttachments]) {
@@ -267,7 +266,7 @@ fn direct_workers(registry: &Registry, epoch: NonZeroU64) -> Result<BTreeMap<Nod
 
 pub(crate) fn inspect(registry: &Registry) -> Result<Vec<Inspection>> {
     let epoch = current(&registry.connection)?;
-    let millis = host::boot_time()?.ms;
+    let millis = cell_host::boot_time()?.ms;
     records(&registry.connection)?
         .into_iter()
         .map(|r| {
@@ -292,7 +291,7 @@ pub(crate) fn select(registry: &Registry, worker: NodeId) -> Result<Option<Plan>
     }
 
     let epoch = current(&registry.connection)?;
-    let millis = host::boot_time()?.ms;
+    let millis = cell_host::boot_time()?.ms;
     let worker_endpoint = registry.nodes(epoch, millis)?.into_iter().find_map(|node| {
         if node.id != worker || !node.serves(&[Capability::DirectAttachments]) {
             return None;
@@ -345,7 +344,7 @@ pub(crate) fn check(connection: &rusqlite::Connection, plan: &Plan) -> Result<()
     let row: Record = serde_json::from_str(&row)?;
     if row.request.agent != plan.agent
         || row.request.destination != plan.destination
-        || !fresh(&row, plan.epoch, host::boot_time()?.ms)
+        || !fresh(&row, plan.epoch, cell_host::boot_time()?.ms)
     {
         return Err(Error::conflict(
             "attachment relay incarnation is superseded or unavailable",
@@ -370,7 +369,7 @@ pub(crate) fn peer_actor(
     let record: Record = serde_json::from_str(&record)?;
     if record.node != node
         || record.request.destination != (NodeAddress::Libp2p { peer })
-        || !fresh(&record, current(connection)?, host::boot_time()?.ms)
+        || !fresh(&record, current(connection)?, cell_host::boot_time()?.ms)
         || authorize_proxy(connection, &record.peer)?.node != node
     {
         return Err(Error::busy(

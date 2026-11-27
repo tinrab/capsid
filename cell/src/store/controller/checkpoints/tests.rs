@@ -1,8 +1,8 @@
+use cell_host::StateLayout;
 use cell_model::{Instance, InstanceSpec, restart::Policy};
 
 use super::*;
 use crate::{
-    host::StateLayout,
     store::NewInstance,
     testing::{Result, spec},
 };

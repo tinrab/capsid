@@ -6,7 +6,6 @@ use cell_p2p::PeerId;
 use crate::{
     cluster::{self, PeerDigest, peers, pki::ScopedGrant},
     error::{Error, Result},
-    host,
 };
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
@@ -43,7 +42,7 @@ pub(crate) async fn with_authority<F: Future<Output = Result<()>>>(
 
 async fn authorize(root: &Path, role: cluster::Role, remote: PeerId) -> Result<Authority> {
     let member = cluster::membership::load_membership(root, role)?;
-    host::with_deadline(AUTHORITY_TIMEOUT, "peer authority check", async {
+    cell_host::with_deadline(AUTHORITY_TIMEOUT, "peer authority check", async {
         let local = peers::local_binding(root, &member).await?;
         let remote = if member.cluster.libp2p == Some(remote) {
             None

@@ -5,8 +5,7 @@ use cell_model::{
     time::{BootId, BootTime},
 };
 
-use super::IgnoreNotFound;
-use crate::error::Error;
+use crate::{error::Error, files::IgnoreNotFound};
 
 pub fn boot_id() -> io::Result<BootId> {
     static BOOT_ID: OnceLock<BootId> = OnceLock::new();
@@ -22,7 +21,7 @@ pub fn process_identity(pid: u32) -> io::Result<ProcessIdentity> {
     inspect_process(pid)?.ok_or_else(|| Error::not_found("process is no longer live").into())
 }
 
-pub(crate) fn inspect_process(pid: u32) -> io::Result<Option<ProcessIdentity>> {
+pub fn inspect_process(pid: u32) -> io::Result<Option<ProcessIdentity>> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat"))?;
     let fields = text
         .rsplit_once(')')
@@ -42,7 +41,7 @@ pub(crate) fn inspect_process(pid: u32) -> io::Result<Option<ProcessIdentity>> {
     Ok(Some(ProcessIdentity { pid, start_ticks }))
 }
 
-pub(crate) fn process_is_live(identity: &ProcessIdentity) -> io::Result<bool> {
+pub fn process_is_live(identity: &ProcessIdentity) -> io::Result<bool> {
     Ok(inspect_process(identity.pid)
         .ignore_not_found()?
         .flatten()
@@ -50,7 +49,7 @@ pub(crate) fn process_is_live(identity: &ProcessIdentity) -> io::Result<bool> {
         == Some(identity))
 }
 
-pub(crate) fn detach_supervisor_session() -> io::Result<()> {
+pub fn detach_supervisor_session() -> io::Result<()> {
     // An orphaned process group with a stopped VMM receives kernel SIGHUP.
     // A separate session keeps daemon death from signalling its supervisor.
     rustix::process::setsid()?;
@@ -73,7 +72,7 @@ pub fn terminate_process(identity: &ProcessIdentity) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn boot_time() -> io::Result<BootTime> {
+pub fn boot_time() -> io::Result<BootTime> {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
     let ms = u64::try_from(now.tv_sec)
         .map_err(io::Error::other)?

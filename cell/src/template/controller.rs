@@ -3,6 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::reason;
 use cell_model::{
     Category,
     template::{Manifest, State, Template},
@@ -12,7 +13,6 @@ use super::files;
 use crate::{
     controller::Context,
     error::{Error, Result},
-    reason,
 };
 
 const CAPTURE_INTERVAL: Duration = Duration::from_secs(1);

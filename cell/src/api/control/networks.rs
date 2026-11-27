@@ -1,3 +1,4 @@
+use cell_host::StateLayout;
 use cell_model::{
     RequestId, Valid,
     private_network::{Inspection, Network, NetworkSpec},
@@ -6,7 +7,6 @@ use cell_model::{
 use crate::{
     controller::{Context, Request},
     error::{Error, Result},
-    host::{self, StateLayout},
     private_network::{ConnectRequest, Route, verify_source},
     runtime::Channel,
     store::Backend,
@@ -27,7 +27,8 @@ impl Request for Connect {
             instance: target,
         } = store.private_destination(&request, None)?;
         verify_source(root, &store.find_instance(request.instance)?, &request)?;
-        let config: SupervisorConfig = host::read_json(&root.attempt(target.attempt).supervisor())?;
+        let config: SupervisorConfig =
+            cell_host::read_json(&root.attempt(target.attempt).supervisor())?;
         if config.instance != target.id || config.attempt != target.attempt {
             return Err(Error::conflict("private backend attempt changed"));
         }

@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cell_host::reason;
 use cell_model::{
     Category, DesiredState, Instance, ObservedState, RequestId,
     cluster::Labels,
@@ -15,7 +16,6 @@ use crate::{
     fault, management,
     node::Capability,
     placement::Candidate,
-    reason,
     store::{ControllerStore, StoreError},
     worker::Worker,
 };

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use cell_host::secret::Value;
 use cell_model::{EgressGrantId, RequestId};
 use rusqlite::{Connection, params};
 
@@ -18,7 +19,7 @@ use crate::{
             Target, Usage,
         },
     },
-    secrets::{HostKey, Value},
+    secrets::HostKey,
 };
 
 const MAX_BROKER_CREDENTIAL_BYTES: usize = 4096;

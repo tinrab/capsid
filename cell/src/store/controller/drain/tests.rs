@@ -1,5 +1,6 @@
 use std::fs;
 
+use cell_host::{StateLayout, boot_time};
 use cell_model::{
     DesiredState, Instance, NamedCreation, OperationKind, RunSpec, Valid,
     job::{Outcome, RetryRequest},
@@ -10,7 +11,6 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    host::{StateLayout, boot_time},
     runs::RunSource,
     store::NewInstance,
     testing::{Result, small_spec, valid_name},

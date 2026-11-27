@@ -51,9 +51,9 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
 fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
     let root = tempfile::tempdir()?;
     let directory = root.path().cluster_directory();
-    host::private_directory(&directory)?;
+    cell_host::private_directory(&directory)?;
     let initial = bootstrap(NodeId::new(), endpoint()?)?;
-    host::atomic_json(&root.path().cluster_bootstrap(), &initial)?;
+    cell_host::atomic_json(&root.path().cluster_bootstrap(), &initial)?;
     File::create(directory.join("registry.db"))?;
     let resumed = initialize(
         root.path(),

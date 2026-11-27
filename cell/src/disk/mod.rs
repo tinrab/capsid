@@ -10,6 +10,7 @@ use std::{
 };
 
 pub(crate) use backing::{Ext4, allocate, mib, reserve};
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId, volume::Ownership,
 };
@@ -18,9 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    fault,
-    host::{self, IgnoreNotFound, StateLayout},
-    recovery, versions,
+    fault, recovery, versions,
 };
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -72,14 +71,14 @@ impl State {
                     return Ok(true);
                 }
 
-                if host::process_is_live(&owner.supervisor)? {
+                if cell_host::process_is_live(&owner.supervisor)? {
                     return Ok(false);
                 }
 
                 let path = root
                     .join("disk-leases")
                     .join(format!("{}.json", disk.stem()));
-                let final_record: Record = host::read_json(&path)?;
+                let final_record: Record = cell_host::read_json(&path)?;
                 if final_record.schema_version != versions::DISK_RECORD || final_record.disk != disk
                 {
                     return Err(Error::internal(
@@ -105,7 +104,7 @@ impl State {
             // fenced through this window, even after its OS lock is released.
             Self::Starting { owner } => Ok(owner.host_boot_id != *boot),
             Self::Running { owner, vmm } => {
-                Ok(owner.host_boot_id != *boot || !host::process_is_live(vmm)?)
+                Ok(owner.host_boot_id != *boot || !cell_host::process_is_live(vmm)?)
             }
             Self::Grouped { owner } => {
                 if owner.host_boot_id != *boot {
@@ -155,7 +154,7 @@ impl DiskLease {
         let path = root
             .join("disk-leases")
             .join(format!("{}.json", disk.stem()));
-        let Some(record) = host::read_json_optional::<Record>(&path)? else {
+        let Some(record) = cell_host::read_json_optional::<Record>(&path)? else {
             return Ok(Ownership::Available);
         };
         if record.schema_version != versions::DISK_RECORD || record.disk != disk {
@@ -164,7 +163,7 @@ impl DiskLease {
             ));
         }
 
-        let boot = host::boot_id()?;
+        let boot = cell_host::boot_id()?;
         let available = record.state.available(root, &boot, disk)?;
         let (owner, phase) = match record.state {
             State::Available => return Ok(Ownership::Available),
@@ -196,26 +195,26 @@ impl DiskLease {
             return Ok(Ownership::Available);
         }
         Ok(match phase {
-            GroupPhase::Reserved if host::process_is_live(&owner.supervisor)? => {
+            GroupPhase::Reserved if cell_host::process_is_live(&owner.supervisor)? => {
                 Ownership::Reserved { attempt }
             }
             GroupPhase::Starting => {
-                if host::process_is_live(&owner.supervisor)? {
+                if cell_host::process_is_live(&owner.supervisor)? {
                     Ownership::Starting { attempt }
                 } else {
                     Ownership::Uncertain { attempt }
                 }
             }
-            GroupPhase::FormattingStarting if host::process_is_live(&owner.supervisor)? => {
+            GroupPhase::FormattingStarting if cell_host::process_is_live(&owner.supervisor)? => {
                 Ownership::Starting { attempt }
             }
-            GroupPhase::Formatting { .. } if host::process_is_live(&owner.supervisor)? => {
+            GroupPhase::Formatting { .. } if cell_host::process_is_live(&owner.supervisor)? => {
                 Ownership::Reserved { attempt }
             }
             GroupPhase::Reserved
             | GroupPhase::FormattingStarting
             | GroupPhase::Formatting { .. } => Ownership::Uncertain { attempt },
-            GroupPhase::Running { process } if host::process_is_live(&process)? => {
+            GroupPhase::Running { process } if cell_host::process_is_live(&process)? => {
                 Ownership::Running { attempt }
             }
             _ => Ownership::Available,
@@ -226,7 +225,7 @@ impl DiskLease {
         let path = root
             .join("disk-leases")
             .join(format!("{}.json", disk.stem()));
-        let Some(record): Option<Record> = host::read_json_optional(&path)? else {
+        let Some(record): Option<Record> = cell_host::read_json_optional(&path)? else {
             return Ok(false);
         };
         if record.schema_version != versions::DISK_RECORD || record.disk != disk {
@@ -242,7 +241,7 @@ impl DiskLease {
             | State::Grouped { owner }
                 if owner.attempt == attempt =>
             {
-                record.state.available(root, &host::boot_id()?, disk)
+                record.state.available(root, &cell_host::boot_id()?, disk)
             }
             _ => Ok(false),
         }
@@ -250,15 +249,14 @@ impl DiskLease {
 
     fn locked(root: &Path, disk: Disk) -> Result<Self> {
         let directory = root.join("disk-leases");
-        host::private_directory(&directory)?;
+        cell_host::private_directory(&directory)?;
         let stem = disk.stem();
-        let lock =
-            host::try_lock_file(&directory.join(format!("{stem}.lock")))?.ok_or_else(|| {
-                Error::busy(format!("writable disk {stem} has an active ownership lock"))
-            })?;
+        let lock = cell_host::try_lock_file(&directory.join(format!("{stem}.lock")))?.ok_or_else(
+            || Error::busy(format!("writable disk {stem} has an active ownership lock")),
+        )?;
         let lock = DiskLock(lock);
         let path = directory.join(format!("{stem}.json"));
-        let record = match host::read_json_optional::<Record>(&path)? {
+        let record = match cell_host::read_json_optional::<Record>(&path)? {
             Some(record) if record.schema_version == 1 && record.disk == disk => record,
             Some(_) => return Err(Error::internal("disk lease identity or version mismatch")),
             None => Record {
@@ -282,7 +280,7 @@ impl DiskLease {
             ));
         }
 
-        let boot = host::boot_id()?;
+        let boot = cell_host::boot_id()?;
         if !lease.record.state.available(root, &boot, disk)? {
             return Err(busy(disk));
         }
@@ -291,7 +289,7 @@ impl DiskLease {
             owner: Owner {
                 attempt,
                 host_boot_id: boot,
-                supervisor: host::process_identity(std::process::id())?,
+                supervisor: cell_host::process_identity(std::process::id())?,
             },
         })?;
         Ok(lease)
@@ -305,7 +303,7 @@ impl DiskLease {
             disk: self.record.disk,
             state,
         };
-        host::atomic_json(&self.path, &record)?;
+        cell_host::atomic_json(&self.path, &record)?;
         self.record = record;
         Ok(())
     }
@@ -325,7 +323,7 @@ impl DiskLease {
                 return Err(error.into());
             }
         };
-        let result = host::process_identity(child.id())
+        let result = cell_host::process_identity(child.id())
             .map_err(Error::from)
             .and_then(|vmm| self.save(State::Running { owner, vmm }));
         if let Err(error) = result {
@@ -348,7 +346,8 @@ impl DiskLease {
         match &self.record.state {
             State::Available | State::Reserved { .. } => {}
             State::Running { owner, vmm }
-                if owner.host_boot_id != host::boot_id()? || !host::process_is_live(vmm)? => {}
+                if owner.host_boot_id != cell_host::boot_id()?
+                    || !cell_host::process_is_live(vmm)? => {}
             _ => return Err(busy(self.record.disk)),
         }
         self.save(State::Available)
@@ -360,7 +359,7 @@ impl DiskLease {
             if !lease
                 .record
                 .state
-                .available(root, &host::boot_id()?, disk)?
+                .available(root, &cell_host::boot_id()?, disk)?
             {
                 return Err(busy(disk));
             }
@@ -397,9 +396,9 @@ impl GroupRecord {
             return Ok(true);
         }
 
-        if host::process_is_live(&self.owner.supervisor)? {
+        if cell_host::process_is_live(&self.owner.supervisor)? {
             return match &self.phase {
-                GroupPhase::Running { process } => Ok(!host::process_is_live(process)?),
+                GroupPhase::Running { process } => Ok(!cell_host::process_is_live(process)?),
                 _ => Ok(false),
             };
         }
@@ -419,7 +418,7 @@ impl GroupRecord {
             GroupPhase::Reserved => Ok(true),
             GroupPhase::Starting | GroupPhase::FormattingStarting => Ok(false),
             GroupPhase::Running { process } | GroupPhase::Formatting { process } => {
-                Ok(!host::process_is_live(process)?)
+                Ok(!cell_host::process_is_live(process)?)
             }
             GroupPhase::Exited => Ok(true),
         }
@@ -437,12 +436,12 @@ fn group_path(root: &Path, owner: &Owner) -> PathBuf {
 }
 
 fn read_group(root: &Path, owner: &Owner) -> Result<GroupRecord> {
-    if let Some(record) = host::read_json_optional(&group_path(root, owner))? {
+    if let Some(record) = cell_host::read_json_optional(&group_path(root, owner))? {
         return Ok(record);
     }
     // Receipts written before process-specific publication remain
     // valid until all their disks have acquired a subsequent owner.
-    Ok(host::read_json(
+    Ok(cell_host::read_json(
         &root
             .join("disk-leases/owners")
             .join(format!("{}.json", owner.attempt)),
@@ -471,7 +470,7 @@ impl DiskClaims {
             }
         };
         let execution = (|| -> Result<()> {
-            let process = match host::process_identity(child.id()) {
+            let process = match cell_host::process_identity(child.id()) {
                 Ok(process) => process,
                 Err(_) if child.try_wait()?.is_some() => return Ok(()),
                 Err(error) => return Err(error.into()),
@@ -487,7 +486,7 @@ impl DiskClaims {
                 .ok_or_else(|| Error::internal("missing formatter authorization pipe"))?
                 .write_all(b"G")?;
             let stop = root.attempt(self.record.owner.attempt).stop();
-            host::poll_until(
+            cell_host::poll_until(
                 deadline.saturating_duration_since(Instant::now()),
                 FORMAT_POLL_INTERVAL,
                 || {
@@ -530,7 +529,7 @@ impl DiskClaims {
             return Err(Error::internal("a disk cannot be attached twice"));
         }
 
-        let boot = host::boot_id()?;
+        let boot = cell_host::boot_id()?;
         let mut leases = Vec::with_capacity(disks.len());
         for disk in &disks {
             let lease = DiskLease::locked(root, *disk)?;
@@ -550,14 +549,14 @@ impl DiskClaims {
         let owner = Owner {
             attempt,
             host_boot_id: boot,
-            supervisor: host::process_identity(std::process::id())?,
+            supervisor: cell_host::process_identity(std::process::id())?,
         };
         let path = group_path(root, &owner);
-        host::private_directory(
+        cell_host::private_directory(
             path.parent()
                 .ok_or_else(|| Error::internal("disk owner has no directory"))?,
         )?;
-        if let Some(previous) = host::read_json_optional::<GroupRecord>(&path)?
+        if let Some(previous) = cell_host::read_json_optional::<GroupRecord>(&path)?
             && (previous.version != versions::STATE_RECORD
                 || previous.owner != owner
                 || previous.disks != disks)
@@ -571,7 +570,7 @@ impl DiskClaims {
             disks,
             phase: GroupPhase::Reserved,
         };
-        host::atomic_json(&path, &record)?;
+        cell_host::atomic_json(&path, &record)?;
         fault::point(root, "disk_group_reserved", attempt)?;
         let mut claims = Self {
             leases,
@@ -598,7 +597,7 @@ impl DiskClaims {
             disks: self.record.disks.clone(),
             phase,
         };
-        host::atomic_json(&self.path, &record)?;
+        cell_host::atomic_json(&self.path, &record)?;
         self.record = record;
         Ok(())
     }
@@ -626,7 +625,7 @@ impl DiskClaims {
                 return Err(error.into());
             }
         };
-        let result = host::process_identity(child.id())
+        let result = cell_host::process_identity(child.id())
             .map_err(Error::from)
             .and_then(|process| self.save(GroupPhase::Running { process }));
         if let Err(error) = result {
@@ -646,7 +645,7 @@ impl DiskClaims {
     pub fn release(&mut self) -> Result<()> {
         match &self.record.phase {
             GroupPhase::Reserved | GroupPhase::Exited => {}
-            GroupPhase::Running { process } if !host::process_is_live(process)? => {}
+            GroupPhase::Running { process } if !cell_host::process_is_live(process)? => {}
             _ => {
                 return Err(Error::busy(
                     "disk group child termination remains unconfirmed",
@@ -663,7 +662,7 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> Result<()> {
         return Ok(());
     };
     let prefix = attempt.to_string();
-    let boot = host::boot_id()?;
+    let boot = cell_host::boot_id()?;
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
@@ -672,7 +671,7 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> Result<()> {
         }
 
         let path = entry.path();
-        let group: GroupRecord = host::read_json(&path)?;
+        let group: GroupRecord = cell_host::read_json(&path)?;
         if group.version != versions::STATE_RECORD
             || group.owner.attempt != attempt
             || (path != group_path(root, &group.owner)
@@ -682,13 +681,13 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> Result<()> {
         }
 
         if group.owner.host_boot_id == boot
-            && (host::process_is_live(&group.owner.supervisor)? || !group.available(root)?)
+            && (cell_host::process_is_live(&group.owner.supervisor)? || !group.available(root)?)
         {
             return Err(Error::busy("historical disk owner is not terminated"));
         }
 
         for disk in &group.disks {
-            let Some(record): Option<Record> = host::read_json_optional(
+            let Some(record): Option<Record> = cell_host::read_json_optional(
                 &root
                     .join("disk-leases")
                     .join(format!("{}.json", disk.stem())),
@@ -712,10 +711,10 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> Result<()> {
         }
 
         fs::remove_file(path)?;
-        host::sync_directory(&directory)?;
+        cell_host::sync_directory(&directory)?;
     }
 
-    host::sync_directory(&directory)?;
+    cell_host::sync_directory(&directory)?;
     Ok(())
 }
 
@@ -740,7 +739,7 @@ pub(crate) fn recovery_inventory(root: &Path) -> Result<RecoveryInventory> {
         }
 
         recovery::regular(&path)?;
-        let record: Record = host::read_json(&path)?;
+        let record: Record = cell_host::read_json(&path)?;
         if path
             != root
                 .join("disk-leases")
@@ -752,10 +751,10 @@ pub(crate) fn recovery_inventory(root: &Path) -> Result<RecoveryInventory> {
         disks.push((record.disk, DiskLease::ownership(root, record.disk)?));
     }
 
-    let boot = host::boot_id()?;
+    let boot = cell_host::boot_id()?;
     for path in recovery::entries(&root.join("disk-leases/owners"))? {
         recovery::regular(&path)?;
-        let group: GroupRecord = host::read_json(&path)?;
+        let group: GroupRecord = cell_host::read_json(&path)?;
         if group.version != versions::STATE_RECORD
             || (path != group_path(root, &group.owner)
                 && path

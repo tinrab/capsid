@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::{IgnoreNotFound, StateLayout, diagnostic, reason};
 use cell_model::{
     Category, NodeId, RequestId,
     cluster::{Endpoint, Role},
@@ -21,10 +22,7 @@ use super::{
 };
 use crate::{
     cluster::{pki::Credentials, transport::Route},
-    diagnostic,
     error::{Error, Result},
-    host::{self, IgnoreNotFound, StateLayout},
-    reason,
     store::WorkerJournal,
 };
 
@@ -83,7 +81,7 @@ pub(crate) fn save_controllers(root: &Path, controllers: &[Endpoint]) -> Result<
     {
         return Ok(());
     }
-    Ok(host::atomic_json(&path, &controllers)?)
+    Ok(cell_host::atomic_json(&path, &controllers)?)
 }
 
 // A running node's membership. It renews the certificate an hour before expiry,
@@ -199,7 +197,7 @@ impl Drop for EnrollmentLock {
 }
 
 pub(crate) fn lock(root: &Path) -> Result<EnrollmentLock> {
-    host::private_directory(root)?;
+    cell_host::private_directory(root)?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -252,7 +250,7 @@ pub(crate) async fn start_peer(
 
 pub(crate) fn remove_synced(path: &Path) -> Result<()> {
     fs::remove_file(path)?;
-    Ok(host::sync_parent(path)?)
+    Ok(cell_host::sync_parent(path)?)
 }
 
 pub(crate) async fn verify(membership: &Membership, role: Role) -> Result<MemberInfo> {
@@ -491,7 +489,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
     };
     publish(&root, &membership, role).await?;
     let result = verify(&membership, role).await?;
-    host::atomic_json(&root.membership(), &membership)?;
+    cell_host::atomic_json(&root.membership(), &membership)?;
     remove_synced(&root.enrollment_pending())?;
     Ok(result)
 }
@@ -536,7 +534,7 @@ fn pending_enrollment(root: &Path, grant: Grant, node: NodeId) -> Result<Pending
         csr: pki::csr(&key)?,
         key: key.serialize_pem(),
     };
-    host::atomic_json(&path, &pending)?;
+    cell_host::atomic_json(&path, &pending)?;
     Ok(pending)
 }
 
@@ -544,7 +542,7 @@ fn pending_enrollment(root: &Path, grant: Grant, node: NodeId) -> Result<Pending
 // identity check, which travels over that binding.
 async fn publish(root: &Path, membership: &Membership, role: Role) -> Result<()> {
     if membership.cluster.libp2p.is_some() {
-        host::atomic_json(&root.membership(), membership)?;
+        cell_host::atomic_json(&root.membership(), membership)?;
         super::peers::bind_locked(root, role).await?;
     }
     Ok(())
@@ -592,7 +590,7 @@ pub(crate) async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> 
             },
             key: key.serialize_pem(),
         };
-        host::atomic_json(&path, &pending)?;
+        cell_host::atomic_json(&path, &pending)?;
         pending
     };
     let certificate: Certificate = transport::request(
@@ -615,7 +613,7 @@ pub(crate) async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> 
     membership.certificate = certificate;
     publish(root, &membership, role).await?;
     let result = verify(&membership, role).await?;
-    host::atomic_json(&root.membership(), &membership)?;
+    cell_host::atomic_json(&root.membership(), &membership)?;
     remove_synced(&path)?;
     Ok(result)
 }

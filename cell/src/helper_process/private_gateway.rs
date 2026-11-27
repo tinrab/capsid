@@ -1,6 +1,7 @@
 use std::{io, net::Ipv4Addr, num::NonZeroU16, path::Path, sync::Arc, time::Duration};
 
 use cell_client::Client;
+use cell_host::net;
 use cell_model::{AttemptId, api::route};
 use cell_protocol::{forwarding, network};
 use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
@@ -9,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     error::{Error, Result},
-    host, net, netns,
+    netns,
     private_network::{ConnectRequest, Context, GatewayKind, Route},
 };
 
@@ -33,7 +34,7 @@ async fn serve(context: Context) -> Result<()> {
     let listener = TcpListener::bind(network::PRIVATE_GATEWAY_ADDRESS).await?;
     let client = Arc::new(Client::new(context.api_socket.clone()));
     let context = Arc::new(context);
-    net::serve_connections(
+    Ok(net::serve_connections(
         listener,
         forwarding::MAX_CONNECTIONS,
         CancellationToken::new(),
@@ -44,7 +45,7 @@ async fn serve(context: Context) -> Result<()> {
             async move { forward(&context, &client, stream).await }
         },
     )
-    .await
+    .await?)
 }
 
 async fn forward(context: &Context, client: &Client, mut stream: TcpStream) -> Result<()> {
@@ -68,16 +69,16 @@ async fn forward(context: &Context, client: &Client, mut stream: TcpStream) -> R
         GatewayKind::WorkerRelay => {
             let mut worker = UnixStream::connect(&context.api_socket).await?;
             let attempt = request.attempt;
-            host::with_deadline(forwarding::CONNECT_TIMEOUT, "private worker relay", async {
+            cell_host::with_deadline(forwarding::CONNECT_TIMEOUT, "private worker relay", async {
                 net::write_frame(&mut worker, &request).await?;
                 let response: forwarding::Response = net::read_frame(&mut worker).await?;
                 Ok::<_, Error>(response.verify(attempt)?)
             })
             .await??;
-            net::relay_framed(&mut stream, &mut worker).await
+            Ok(net::relay_framed(&mut stream, &mut worker).await?)
         }
         GatewayKind::ControllerApi => {
-            let route: Route = host::with_deadline(
+            let route: Route = cell_host::with_deadline(
                 AUTHORIZATION_TIMEOUT,
                 "private service authorization",
                 client.post(route::PRIVATE_CONNECT, &request),
@@ -93,7 +94,7 @@ async fn forward(context: &Context, client: &Client, mut stream: TcpStream) -> R
                 .channel
                 .connect_forwarding(route.attempt, port)
                 .await?;
-            net::relay_framed(&mut stream, &mut guest).await
+            Ok(net::relay_framed(&mut stream, &mut guest).await?)
         }
     }
 }

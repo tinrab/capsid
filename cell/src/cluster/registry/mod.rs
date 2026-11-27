@@ -6,17 +6,16 @@ mod tokens;
 
 use std::{iter, net::SocketAddr, num::NonZeroU64, path::Path, sync::Arc};
 
-use cell_model::{NodeId, cluster::Endpoint};
-use rusqlite::{Connection, OptionalExtension, Params, params};
-
 pub(crate) use bindings::authorize_peer;
+use cell_host::StateLayout;
+use cell_model::{NodeId, cluster::Endpoint};
 pub(crate) use certificates::authorize;
+use rusqlite::{Connection, OptionalExtension, Params, params};
 pub(crate) use sessions::check_epoch;
 
 use super::{Identity, digest, present};
 use crate::{
     error::{Error, Result},
-    host::StateLayout,
     store::{FIRST_MEMBER, ReplicatedConnection, registry_path},
 };
 

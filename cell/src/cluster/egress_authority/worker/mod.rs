@@ -32,6 +32,7 @@ use super::{Action, AuthorityRequest, Termination};
 use crate::error::retained_category;
 #[cfg(feature = "fault-injection")]
 use crate::fault;
+use cell_host::{ServiceTask, net};
 use cell_model::{AttemptId, Instance, InstanceId, PendingReason};
 
 use crate::{
@@ -44,8 +45,7 @@ use crate::{
         grants::{Handle, Scope},
     },
     error::{Error, Result},
-    host::{self, ServiceTask},
-    net, versions,
+    versions,
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -155,7 +155,7 @@ impl Source {
 
     pub(crate) fn update(&self, session: Option<WorkerSession>) {
         {
-            let mut state = host::lock(&self.shared);
+            let mut state = cell_host::lock(&self.shared);
             if state.session != session {
                 state.pending.clear();
                 state.cleaned.clear();
@@ -191,7 +191,7 @@ impl Source {
         }
 
         {
-            let mut state = host::lock(&self.shared);
+            let mut state = cell_host::lock(&self.shared);
             let launch = |key: &Key| {
                 key.instance == owner.instance
                     && key.attempt == owner.attempt
@@ -216,7 +216,7 @@ impl Source {
     }
 
     fn poll(&self, work: Work) -> Result<Vec<u8>> {
-        let mut state = host::lock(&self.shared);
+        let mut state = cell_host::lock(&self.shared);
         let session = state.session.ok_or_else(unavailable)?;
         let key = work.key();
         if key.command.is_none() && state.cleaned.contains(&key) {
@@ -293,7 +293,7 @@ impl Source {
 
     async fn forward(&self, session: WorkerSession, mut action: Action) -> Result<Vec<u8>> {
         let membership = load_membership(&self.root, Role::Worker)?;
-        if host::lock(&self.shared).session != Some(session) {
+        if cell_host::lock(&self.shared).session != Some(session) {
             return Err(unavailable());
         }
 
@@ -336,7 +336,7 @@ impl Source {
         .await
         .map_err(|_| unavailable())?
         .map_err(gateway::authority_error)?;
-        if host::lock(&self.shared).session != Some(session) {
+        if cell_host::lock(&self.shared).session != Some(session) {
             let _erased = Zeroizing::new(bytes);
             return Err(unavailable());
         }
@@ -401,7 +401,9 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
             return Err(Error::not_found("unknown network authority operation"));
         }
     };
-    let session = host::lock(&source.shared).session.ok_or_else(unavailable)?;
+    let session = cell_host::lock(&source.shared)
+        .session
+        .ok_or_else(unavailable)?;
     #[cfg(feature = "fault-injection")]
     let checkpoint = match &action {
         Action::Account { request } => {
@@ -443,7 +445,7 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
 }
 
 pub(crate) struct Authority {
-    task: ServiceTask,
+    task: ServiceTask<Error>,
     source: Detached,
 }
 
@@ -484,6 +486,7 @@ impl Authority {
                     move |stream| connection(serving.clone(), stream)
                 },
             );
+            let connections = async move { Ok::<_, Error>(connections.await?) };
             let result = tokio::try_join!(connections, run_jobs(serving, jobs, stop)).map(|_| ());
             if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.ino() == inode) {
                 fs::remove_file(path)?;
@@ -501,7 +504,7 @@ impl Authority {
     }
 
     pub(crate) fn check(&self) -> Result<()> {
-        self.task.check()
+        Ok(self.task.check()?)
     }
 
     pub(crate) async fn shutdown(self) -> Result<()> {

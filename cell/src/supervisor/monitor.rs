@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::reason;
 use cell_model::{ObservedState, StartupStage, pool::Deadline, time::UnixMillis};
 use cell_protocol::{GuestAction, GuestResult, GuestState};
 
@@ -15,12 +16,11 @@ use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, boot::Attempt,
 use crate::{
     checkpoint::{self, CaptureFailure, CaptureIntent},
     error::{Error, Result},
-    fault, host,
+    fault,
     logs::{LogStream, RetainedLog},
     netns::NetworkLease,
     pool::controller::DEADLINE_FILE,
     publication::TcpPorts,
-    reason,
     runtime::{Channel, Exit, Process, RuntimeConfig, label},
     secrets::LaunchEnvironment,
     versions,
@@ -44,7 +44,7 @@ pub(crate) fn supervise_files(
     expires_ms: u64,
 ) -> Result<()> {
     attempt.status.snapshot.runtime = ProcessState::Running {
-        process: host::process_identity(child.id())?,
+        process: cell_host::process_identity(child.id())?,
     };
     attempt.status.write()?;
     let startup_deadline = Instant::now() + STARTUP_TIMEOUT;
@@ -200,7 +200,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     }
 
     pub(crate) fn run(mut self) -> Result<()> {
-        let identity = match host::process_identity(self.child.id()) {
+        let identity = match cell_host::process_identity(self.child.id()) {
             Ok(identity) => identity,
             Err(error) => {
                 if let Some(status) = self.child.try_wait()? {
@@ -345,7 +345,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(None);
         };
         let deadline = &accepted.selection.deadline;
-        let now = host::boot_time()?;
+        let now = cell_host::boot_time()?;
         let same_boot = deadline.boot_id == now.boot_id;
         let remaining = if same_boot {
             deadline.ms.saturating_sub(now.ms)
@@ -365,7 +365,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Ok(None);
         }
 
-        let accepted: Deadline = host::read_json(&path)?;
+        let accepted: Deadline = cell_host::read_json(&path)?;
         let config = self.attempt.config;
         if accepted.version != versions::STATE_RECORD
             || accepted.selection.attempt != config.attempt
@@ -377,7 +377,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
     }
 
     fn checkpoint(&mut self) -> Result<ControlFlow<()>> {
-        let intent: CaptureIntent = host::read_json(&self.attempt.directory.checkpoint_intent())?;
+        let intent: CaptureIntent =
+            cell_host::read_json(&self.attempt.directory.checkpoint_intent())?;
         self.publications.close();
         self.observe(ObservedState::Running {
             application_ready: false,
@@ -411,7 +412,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             .join("manifest.json")
             .try_exists()?;
         let resumed = !published && checkpoint::cancel_capture(config, self.root, intent).is_ok();
-        host::atomic_json(
+        cell_host::atomic_json(
             &directory.checkpoint_failure(),
             &CaptureFailure {
                 version: versions::STATE_RECORD,
@@ -467,7 +468,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         }
 
         self.publications.disable();
-        let intent: StopIntent = host::read_json(&self.attempt.directory.stop())?;
+        let intent: StopIntent = cell_host::read_json(&self.attempt.directory.stop())?;
         let elapsed = UnixMillis::now().since(intent.requested_ms);
         let remaining = Duration::from_millis(intent.grace_ms)
             .min(MAX_STOP_GRACE)
@@ -693,7 +694,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         // after durable publication; changed output and exit facts still
         // have to reach storage before acknowledging the guest.
         if self.persisted_log_end != Some(self.logs.end) {
-            host::atomic_json(
+            cell_host::atomic_json(
                 &self
                     .attempt
                     .directory
@@ -756,7 +757,7 @@ pub(crate) fn capture(
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             if dirty && last_flush.elapsed() >= LOG_FLUSH_INTERVAL {
-                host::atomic_json(&path, &log)?;
+                cell_host::atomic_json(&path, &log)?;
                 last_flush = Instant::now();
                 dirty = false;
             }
@@ -768,7 +769,7 @@ pub(crate) fn capture(
         stderr
             .join()
             .map_err(|_| Error::internal("serial stderr reader panicked"))??;
-        host::atomic_json(&path, &log)
+        cell_host::atomic_json(&path, &log)
     })
 }
 

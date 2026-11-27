@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc, time::Duration};
 
+use cell_host::{IgnoreNotFound, StateLayout, reason};
 use cell_model::{
     AgentTag, AttemptId, Category, NodeId, ProcessIdentity, PublishedPort, WorkloadId,
     cluster::Role, time::BootId,
@@ -16,12 +17,10 @@ use crate::{
         transport::{self, Route},
     },
     error::{Error, Result},
-    host::{self, IgnoreNotFound, StateLayout},
     publication::{
         TcpPorts,
         routing::{Backends, Endpoint, Routing, Upstream},
     },
-    reason,
     store::WorkerJournal,
     versions,
 };
@@ -73,7 +72,8 @@ pub fn status(root: &Path) -> Result<ProxyStatus> {
         return Err(Error::internal("proxy status belongs to another node"));
     }
 
-    if status.host_boot_id != host::boot_id()? || !host::process_is_live(&status.process)? {
+    if status.host_boot_id != cell_host::boot_id()? || !cell_host::process_is_live(&status.process)?
+    {
         status.bound = false;
         status.connected = false;
         status.error = Some("proxy process is not running".into());
@@ -86,7 +86,8 @@ pub async fn release(root: &Path) -> Result<()> {
     let member = membership::load_membership(root, Role::Proxy)?;
     let mut status: ProxyStatus = private_read(&root.join(STATUS))?;
     if status.node != member.certificate.member.node
-        || status.host_boot_id == host::boot_id()? && host::process_is_live(&status.process)?
+        || status.host_boot_id == cell_host::boot_id()?
+            && cell_host::process_is_live(&status.process)?
     {
         return Err(Error::internal(
             "stop this proxy process before confirming listener release",
@@ -111,7 +112,7 @@ pub async fn release(root: &Path) -> Result<()> {
     status.connected = false;
     status.connections.clear();
     status.error = None;
-    Ok(host::atomic_json(&root.join(STATUS), &status)?)
+    Ok(cell_host::atomic_json(&root.join(STATUS), &status)?)
 }
 
 fn validate(
@@ -196,7 +197,7 @@ impl Definition {
                 ))
             }
             Some(_) => Ok(()),
-            None => Ok(host::atomic_json(&file, self)?),
+            None => Ok(cell_host::atomic_json(&file, self)?),
         }
     }
 }
@@ -242,8 +243,8 @@ impl<'a> ServiceProxy<'a> {
         let status = ProxyStatus {
             node: member.certificate.member.node,
             agent: started.tag,
-            host_boot_id: host::boot_id()?,
-            process: host::process_identity(std::process::id())?,
+            host_boot_id: cell_host::boot_id()?,
+            process: cell_host::process_identity(std::process::id())?,
             workload: None,
             controller_epoch: started.controller_epoch,
             generation: None,
@@ -274,7 +275,7 @@ impl<'a> ServiceProxy<'a> {
     }
 
     async fn run(mut self) -> Result<()> {
-        let mut shutdown = host::Shutdown::listen()?;
+        let mut shutdown = cell_host::Shutdown::listen()?;
         let served = async {
             loop {
                 if let Next::Stop = self.tick().await? {
@@ -383,7 +384,7 @@ impl<'a> ServiceProxy<'a> {
             .checked_add(1)
             .ok_or_else(|| Error::internal("proxy sequence exhausted"))?;
         self.pending = None;
-        host::atomic_json(&self.root.join(ROUTE), &snapshot)?;
+        cell_host::atomic_json(&self.root.join(ROUTE), &snapshot)?;
         if !snapshot.controllers.is_empty() {
             membership::save_controllers(self.root, &snapshot.controllers)?;
         }
@@ -449,7 +450,10 @@ impl<'a> ServiceProxy<'a> {
     }
 
     fn save(&self) -> Result<()> {
-        Ok(host::atomic_json(&self.root.join(STATUS), &self.status)?)
+        Ok(cell_host::atomic_json(
+            &self.root.join(STATUS),
+            &self.status,
+        )?)
     }
 
     async fn close(mut self, result: Result<()>) -> Result<()> {

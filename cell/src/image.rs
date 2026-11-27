@@ -8,6 +8,7 @@ use std::{
 };
 
 use cell_client::Client;
+use cell_host::{IMAGE_MANIFEST, StateLayout};
 use cell_model::{
     Category, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings,
 };
@@ -16,7 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{self, io_category},
-    host::{self, IMAGE_MANIFEST, StateLayout},
     storage::{ManifestSpec, ObjectSpec, Writer},
 };
 
@@ -608,7 +608,7 @@ pub fn import_manifest(
         fs::write(&path, bytes)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
         File::open(&path)?.sync_all()?;
-        host::sync_directory(&staging)?;
+        cell_host::sync_directory(&staging)?;
         Ok(())
     })();
     let result = build

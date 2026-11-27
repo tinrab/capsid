@@ -7,7 +7,7 @@ use tokio::time::{Instant, sleep};
 
 pub(crate) const INTERVAL: Duration = Duration::from_millis(100);
 
-// Like `cell::host::poll_until_async`, but the probe may keep state between
+// Like `cell_host::poll_until_async`, but the probe may keep state between
 // observations, such as the last progress line it printed.
 pub(crate) async fn poll<T>(
     timeout: Duration,

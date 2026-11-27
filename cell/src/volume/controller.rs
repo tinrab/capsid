@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::{IgnoreNotFound, reason};
 use cell_model::{
     Category, ObservedState, Runtime, RuntimeMode, VolumeId,
     volume::{State, Volume},
@@ -21,11 +22,7 @@ use crate::{
     disk::{Disk, DiskLease},
     error::{Error, Result},
     fault,
-    host::{
-        self, IgnoreNotFound,
-        internal::{Invocation, Task},
-    },
-    reason,
+    internal::{Invocation, Task},
     runtime::Drivers,
     store::{ControllerStore, WorkerJournal},
     worker::admission::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},
@@ -133,7 +130,7 @@ pub(crate) struct Controller {
 
 impl Controller {
     pub(crate) fn open(root: &Path, drivers: Drivers, mode: RuntimeMode) -> Result<Self> {
-        host::private_directory(&root.join("volumes"))?;
+        cell_host::private_directory(&root.join("volumes"))?;
         Ok(Self {
             root: root.to_owned(),
             drivers,
@@ -191,7 +188,7 @@ impl Controller {
             fs::remove_dir_all(&path)?;
         }
 
-        host::sync_directory(self.root.join("volumes"))?;
+        cell_host::sync_directory(self.root.join("volumes"))?;
         store.observe(volume.id, State::Removed)?;
         self.launches.remove(&volume.id);
         Ok(())
@@ -205,9 +202,9 @@ impl Controller {
         admit: &mut impl FnMut(&Volume, &[Volume]) -> Result<bool>,
     ) -> Result<()> {
         let path = directory(&self.root, volume.id);
-        host::private_directory(&path)?;
+        cell_host::private_directory(&path)?;
         if !path.join("config.json").try_exists()? {
-            host::atomic_json(
+            cell_host::atomic_json(
                 &path.join("config.json"),
                 &Config {
                     id: volume.id,
@@ -216,7 +213,7 @@ impl Controller {
                     mode: self.mode,
                 },
             )?;
-            host::sync_directory(self.root.join("volumes"))?;
+            cell_host::sync_directory(self.root.join("volumes"))?;
         }
 
         if !provision::dead(&self.root, volume)? {
@@ -258,7 +255,7 @@ impl Controller {
     fn outcome(&self, volume: &Volume) -> Result<Option<State>> {
         let path = directory(&self.root, volume.id);
         if let Some(publication) =
-            host::read_json_optional::<Publication>(&path.join("ready.json"))?
+            cell_host::read_json_optional::<Publication>(&path.join("ready.json"))?
         {
             let verified = provision::verify_publication(
                 &self.root,
@@ -275,7 +272,7 @@ impl Controller {
             }));
         }
 
-        let failure: Option<String> = host::read_json_optional(&path.join("failed.json"))?;
+        let failure: Option<String> = cell_host::read_json_optional(&path.join("failed.json"))?;
         Ok(failure.map(|reason| State::Failed {
             reason: reason::truncate(&reason),
         }))
@@ -310,6 +307,7 @@ impl Controller {
 mod tests {
     use std::process::Command;
 
+    use cell_host::StateLayout;
     use cell_model::{
         AttemptId, NodeId, ProcessIdentity, RequestId, Valid,
         volume::{Filesystem, Spec},
@@ -318,7 +316,6 @@ mod tests {
     use super::*;
     use crate::{
         disk::DiskClaims,
-        host::StateLayout,
         testing::{Result, valid_name},
         volume::provision::WorkerStatus,
     };
@@ -379,13 +376,13 @@ mod tests {
             state: State::Creating,
         };
         let path = directory(root.path(), volume.id);
-        host::private_directory(&path)?;
-        host::atomic_json(
+        cell_host::private_directory(&path)?;
+        cell_host::atomic_json(
             &path.join("worker.json"),
             &WorkerStatus {
                 id: volume.id,
                 attempt: volume.attempt,
-                boot: host::boot_id()?,
+                boot: cell_host::boot_id()?,
                 // A mismatched start time represents a terminated worker even
                 // while its separately tracked formatter still runs.
                 process: ProcessIdentity {

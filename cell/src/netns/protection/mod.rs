@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::{IgnoreNotFound, StateLayout};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -19,7 +20,6 @@ use super::{
 use crate::{
     cluster,
     error::{Error, Result},
-    host::{self, IgnoreNotFound, StateLayout},
     supervisor::{ProcessState, Snapshot as Status},
     versions,
 };
@@ -52,7 +52,7 @@ pub(crate) fn read_optional(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
 }
 
 fn lock(root: &Path) -> Result<File> {
-    let lock = host::try_lock_file(&root.join(LOCK))?
+    let lock = cell_host::try_lock_file(&root.join(LOCK))?
         .ok_or_else(|| Error::busy("node protection is being updated"))?;
     if !lock.metadata()?.is_file() {
         return Err(Error::internal(
@@ -100,7 +100,7 @@ pub(crate) fn publish(
     }
 
     apply_existing(root, &addresses, Apply::Check)?;
-    host::atomic_json(
+    cell_host::atomic_json(
         &root.join(SNAPSHOT),
         &Snapshot {
             version: versions::STATE_RECORD,
@@ -138,7 +138,7 @@ fn apply_existing(root: &Path, addresses: &BTreeSet<Ipv4Addr>, apply: Apply) -> 
     let Some(entries) = fs::read_dir(root.attempts()).ignore_not_found()? else {
         return Ok(());
     };
-    let boot = host::boot_id()?;
+    let boot = cell_host::boot_id()?;
     let namespace = daemons::namespace("/proc/thread-self/ns/net")?;
     let mut leases = Vec::new();
     for (count, entry) in entries.enumerate() {
@@ -177,7 +177,7 @@ fn apply_existing(root: &Path, addresses: &BTreeSet<Ipv4Addr>, apply: Apply) -> 
     for (directory, lease) in leases {
         check_deadline(deadline)?;
         if tables.table(&lease.table()).is_none() {
-            let status: Status = host::read_json(&directory.status())?;
+            let status: Status = cell_host::read_json(&directory.status())?;
             if status.attempt != lease.attempt
                 || status.host_boot_id != boot
                 || status.supervisor != lease.supervisor

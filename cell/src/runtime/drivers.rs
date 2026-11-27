@@ -7,7 +7,7 @@ use cell_model::{Isolation, Runtime};
 
 use crate::{
     error::{Error, Result},
-    host::internal,
+    internal,
     runtime::{Docker, Firecracker, RuntimeConfig, docker::Engine},
 };
 

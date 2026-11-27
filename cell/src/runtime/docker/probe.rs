@@ -14,6 +14,7 @@ use bollard::{
         RemoveContainerOptions,
     },
 };
+use cell_host::private_directory;
 use cell_protocol::{
     boot::{CONTAINER_CHANNEL, guest_socket, host_socket},
     ports::PROBE,
@@ -29,10 +30,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{AGENT, Client, Docker, Engine, POLL, inspect};
-use crate::{
-    error::{Error, Result},
-    host::{self, private_directory},
-};
+use crate::error::{Error, Result};
 
 const IMAGE: &str = "cell-probe:1";
 const LABEL: &str = "cell.probe";
@@ -220,7 +218,7 @@ async fn exchange(
         ));
     }
 
-    host::poll_until_async(
+    cell_host::poll_until_async(
         deadline.saturating_duration_since(Instant::now()),
         POLL,
         || async {

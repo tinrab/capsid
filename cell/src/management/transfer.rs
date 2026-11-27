@@ -9,6 +9,7 @@ use std::{
 };
 
 use cell_files::Snapshot;
+use cell_host::reason;
 use cell_protocol::{
     ErrorReport,
     copy::{self, Ack, Action as CopyAction, Receipt, Response},
@@ -22,7 +23,6 @@ use tokio_util::{io::SyncIoBridge, sync::CancellationToken};
 
 use crate::{
     error::{Error, Result},
-    reason,
     runtime::{Channel, DeadlineStream},
 };
 

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    host, versions,
+    versions,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -27,7 +27,7 @@ pub(crate) enum Boundary {
 }
 
 pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -> Result<()> {
-    let now = host::boot_time()?;
+    let now = cell_host::boot_time()?;
     let path = directory.join("startup.json");
     let mut timeline = if matches!(boundary, Boundary::Preparation) {
         Timeline {
@@ -39,7 +39,7 @@ pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
             management_ready: None,
         }
     } else {
-        host::read_json::<Timeline>(&path)?
+        cell_host::read_json::<Timeline>(&path)?
     };
     if timeline.version != versions::STATE_RECORD
         || timeline.attempt != attempt
@@ -62,5 +62,5 @@ pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
             timeline.management_ready = Some(now);
         }
     }
-    Ok(host::atomic_json(&path, &timeline)?)
+    Ok(cell_host::atomic_json(&path, &timeline)?)
 }

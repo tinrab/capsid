@@ -13,9 +13,9 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
         .await?;
     let grant = service.token(Role::Worker, 900).await?;
     let grant_path = root.path().join("grant.json");
-    host::atomic_json(&grant_path, &grant)?;
+    cell_host::atomic_json(&grant_path, &grant)?;
     let state = root.path().join("worker");
-    host::private_directory(&state)?;
+    cell_host::private_directory(&state)?;
     let mut journal = WorkerJournal::open(&state.worker_db())?;
     let node = journal.node_id()?;
     journal.join_cluster(
@@ -26,7 +26,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     drop(journal);
     let key = KeyPair::generate()?;
     let csr = pki::csr(&key)?;
-    host::atomic_json(
+    cell_host::atomic_json(
         &state.enrollment_pending(),
         &serde_json::json!({
             "grant": grant,
@@ -54,7 +54,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
         request_id: RequestId::new(),
         csr: pki::csr(&new_key)?,
     };
-    host::atomic_json(
+    cell_host::atomic_json(
         &state.renewal_pending(),
         &serde_json::json!({"request":request,"key":new_key.serialize_pem()}),
     )?;
@@ -89,11 +89,11 @@ async fn test_copied_credentials_cannot_replace_another_workers_journal_identity
     for name in ["first", "second"] {
         let grant = service.token(Role::Worker, 900).await?;
         let path = root.path().join(format!("{name}.json"));
-        host::atomic_json(&path, &grant)?;
+        cell_host::atomic_json(&path, &grant)?;
         join(&root.path().join(name), &path, None, Role::Worker).await?;
     }
     let original: serde_json::Value = private_read(&root.path().join("first/membership.json"))?;
-    host::atomic_json(&root.path().join("second/membership.json"), &original)?;
+    cell_host::atomic_json(&root.path().join("second/membership.json"), &original)?;
     assert!(
         probe(&root.path().join("second"), Role::Worker)
             .await
@@ -158,7 +158,7 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
         .await?;
     let grant = service.token(Role::Worker, 900).await?;
     let grant_path = root.path().join("grant.json");
-    host::atomic_json(&grant_path, &grant)?;
+    cell_host::atomic_json(&grant_path, &grant)?;
     let state = root.path().join("worker");
     let member = join(&state, &grant_path, None, Role::Worker).await?;
     assert_eq!(
@@ -209,7 +209,7 @@ async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -
             info.version = versions::STATE_RECORD + 1;
         }
         let file = temporary.path().join("grant.json");
-        host::atomic_json(
+        cell_host::atomic_json(
             &file,
             &Grant {
                 cluster: info,

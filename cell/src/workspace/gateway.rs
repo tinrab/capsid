@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 
+use cell_client::Attachment;
+use cell_host::{diagnostic, net};
 use cell_model::{
     AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, RuntimeMode, api::route,
     cluster::WorkerSession,
@@ -26,12 +28,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::data::Source;
-use crate::{
-    diagnostic,
-    error::{Error, Result},
-    host,
-    net::{self, Attachment},
-};
+use crate::error::{Error, Result};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -181,7 +178,7 @@ impl Watch {
         };
         let path = channel.listener(cell_protocol::ports::WORKSPACE_CLIENT);
         let uid = if self.mode == RuntimeMode::Jailed {
-            host::NOBODY
+            cell_host::NOBODY
         } else {
             rustix::process::geteuid().as_raw()
         };
@@ -285,7 +282,7 @@ async fn forward(context: Context, mut guest: UnixStream) -> Result<()> {
     let peer = guest.peer_cred()?;
     if peer.uid() != context.uid
         || peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(context.process.pid)
-        || !host::process_is_live(&context.process)?
+        || !cell_host::process_is_live(&context.process)?
     {
         return Err(Error::denied("workspace source is not the owned VMM"));
     }

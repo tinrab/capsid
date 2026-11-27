@@ -1,9 +1,10 @@
 use std::path::Path;
 
+use cell_host::StateLayout;
 use cell_model::{Category, cluster::Endpoint};
 use serde::{Deserialize, Serialize};
 
-use crate::{error::Result, host::StateLayout};
+use crate::error::Result;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(

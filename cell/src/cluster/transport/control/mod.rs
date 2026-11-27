@@ -4,18 +4,17 @@ use std::{
     time::Duration,
 };
 
+use cell_client::Stream;
+use cell_host::net::{DRAIN_TIMEOUT, splice};
+use cell_model::time::UnixMillis;
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
-
-use cell_model::time::UnixMillis;
 
 use super::{Context, REQUEST_TIMEOUT, listener::serve_connection};
 use crate::{
     cluster::{peers::Binding, registry::Registry},
     error::{Error, Result},
-    host,
-    net::{DRAIN_TIMEOUT, Stream, splice},
 };
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
@@ -51,7 +50,7 @@ impl Peer {
             let (root, identity) = (Arc::clone(&context.root), Arc::clone(&context.identity));
             let peer = self.id;
             let certificate = binding.certificate_sha256.clone();
-            let current = host::with_deadline(
+            let current = cell_host::with_deadline(
                 AUTHORITY_INTERVAL,
                 "management peer authority check",
                 context.operations.run(move || {
@@ -98,7 +97,7 @@ where
     let (socket, mut bridge) = tokio::io::duplex(BRIDGE_BUFFER_BYTES);
     let finished = CancellationToken::new();
     let transfer = splice(&mut stream, &mut bridge, finished.clone());
-    let serving = host::with_deadline(REQUEST_TIMEOUT, "management request", serve(socket));
+    let serving = cell_host::with_deadline(REQUEST_TIMEOUT, "management request", serve(socket));
     tokio::pin!(transfer, serving);
     tokio::select! {
         result = &mut serving => match result? {
@@ -106,7 +105,7 @@ where
             result => {
                 finished.cancel();
                 let drained =
-                    host::with_deadline(DRAIN_TIMEOUT, "management response drain", transfer)
+                    cell_host::with_deadline(DRAIN_TIMEOUT, "management response drain", transfer)
                         .await?;
                 result.map(|_| ()).and(drained.map_err(Error::from))
             }

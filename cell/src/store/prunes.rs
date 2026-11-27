@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cell_host::StateLayout;
 use cell_model::RequestId;
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -8,7 +9,6 @@ use super::{
     StoreError, records,
     schema::{self, Database},
 };
-use crate::host::StateLayout;
 
 const SELECT: &str = "SELECT record FROM prunes WHERE request=?1";
 

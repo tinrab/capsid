@@ -1,11 +1,11 @@
 use std::fs;
 
+use cell_host::StateLayout;
 use cell_model::{AttemptId, DesiredState, OperationKind, RequestId, SecretReference};
 
 use super::*;
 use crate::{
     execution::{ACTIVE_CAPACITY, Completion},
-    host::StateLayout,
     logs::{LogStream, RetainedLog},
     store::{Database, NewInstance, schema},
     testing::{self, Result, small_spec, valid_name},

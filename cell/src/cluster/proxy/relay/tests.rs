@@ -1,3 +1,4 @@
+use cell_host::StateLayout;
 use cell_model::{
     AgentId, RequestId,
     cluster::WorkerSession,
@@ -15,7 +16,6 @@ use crate::{
         transport::Route,
     },
     error::Error,
-    host::StateLayout,
     node::{Capability, Capacity, Ingress, NodeAddress},
     testing::{Result, free_address},
     versions,
@@ -200,7 +200,7 @@ fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_c
         &f.report,
         f.epoch,
         UnixMillis::now(),
-        host::boot_time()?.ms,
+        cell_host::boot_time()?.ms,
     )?;
     assert!(select(&registry, f.worker).is_err());
     poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
@@ -280,7 +280,7 @@ fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_work
         &f.report,
         f.epoch,
         UnixMillis::now(),
-        host::boot_time()?.ms,
+        cell_host::boot_time()?.ms,
     )?;
     assert!(select(&registry, f.worker).is_err());
     poll.workers

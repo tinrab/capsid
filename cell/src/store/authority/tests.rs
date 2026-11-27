@@ -7,12 +7,12 @@ use std::{
     time::Instant,
 };
 
+use cell_host::StateLayout;
 use cell_model::{DesiredState, ObservedState, OperationKind, RequestId};
 use rusqlite::backup::Backup;
 
 use super::*;
 use crate::{
-    host::StateLayout,
     store::{ControllerStore, NewInstance, WorkerJournal, check_controller_binding, schema},
     testing::{Result, spec},
 };

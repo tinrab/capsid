@@ -1,9 +1,10 @@
 use std::time::Duration;
 
+use cell_host::ServiceTask;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::{error::Result, host::ServiceTask};
+use crate::error::{Error, Result};
 
 // One worker-side loop that polls the controller for the current session.
 pub(crate) trait SessionWork<S>: Send + 'static {
@@ -15,7 +16,7 @@ pub(crate) trait SessionWork<S>: Send + 'static {
 
 pub(crate) struct SessionPoller<S> {
     session: watch::Sender<Option<S>>,
-    task: ServiceTask,
+    task: ServiceTask<Error>,
 }
 
 impl<S: Copy + PartialEq + Send + Sync + 'static> SessionPoller<S> {

@@ -3,7 +3,6 @@ use std::sync::Mutex;
 use cell_model::time::{BootTime, UnixMillis};
 
 use super::StoreError;
-use crate::host;
 
 #[derive(Default)]
 pub(crate) struct Clock {
@@ -12,14 +11,14 @@ pub(crate) struct Clock {
 
 impl Clock {
     pub(crate) fn boot_time(&self) -> Result<BootTime, StoreError> {
-        match &*host::lock(&self.fixed) {
+        match &*cell_host::lock(&self.fixed) {
             Some((boot, _)) => Ok(boot.clone()),
-            None => Ok(host::boot_time()?),
+            None => Ok(cell_host::boot_time()?),
         }
     }
 
     pub(crate) fn wall(&self) -> UnixMillis {
-        match &*host::lock(&self.fixed) {
+        match &*cell_host::lock(&self.fixed) {
             Some((_, wall)) => *wall,
             None => UnixMillis::now(),
         }
@@ -27,6 +26,6 @@ impl Clock {
 
     #[cfg(test)]
     pub(crate) fn fix(&self, boot: BootTime, wall: UnixMillis) {
-        *host::lock(&self.fixed) = Some((boot, wall));
+        *cell_host::lock(&self.fixed) = Some((boot, wall));
     }
 }

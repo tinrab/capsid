@@ -4,8 +4,10 @@ use std::{
     path::Path,
 };
 
+use cell_host::StateLayout;
+
 use super::{Identity, connectivity::Connectivity, membership::Membership, present, private_read};
-use crate::{error::Result, host::StateLayout};
+use crate::error::Result;
 
 pub(crate) fn protected_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
     let mut addresses = BTreeSet::new();
@@ -61,9 +63,9 @@ mod tests {
             "peers":[{"id":remote,"addresses":[format!("/ip4/9.10.11.12/tcp/1234/p2p/{remote}")],"protocols":[],"gossip":false}],
             "protocols":[],"topics":[],"relays":[],"relay_server":null,"limits":{}
         }))?;
-        crate::host::atomic_json(&root.path().peer_config(), &config)?;
+        cell_host::atomic_json(&root.path().peer_config(), &config)?;
         let connectivity = Connectivity::Direct("192.168.1.1:1234".parse()?);
-        crate::host::atomic_json(&root.path().worker_connectivity(), &connectivity)?;
+        cell_host::atomic_json(&root.path().worker_connectivity(), &connectivity)?;
         assert_eq!(
             protected_addresses(root.path())?,
             BTreeSet::from([
@@ -73,7 +75,7 @@ mod tests {
                 Ipv4Addr::new(192, 168, 1, 1),
             ])
         );
-        crate::host::atomic_json(
+        cell_host::atomic_json(
             &root.path().peer_config(),
             &serde_json::json!({"invalid":true}),
         )?;

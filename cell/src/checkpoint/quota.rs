@@ -1,18 +1,18 @@
 use std::{fs, path::Path};
 
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::Category;
 
 use super::{DISK_HEADROOM, STORAGE_BUDGET, open_file};
 use crate::{
     error::{Error, Result},
-    host::{self, IgnoreNotFound, StateLayout},
     runtime,
     supervisor::SupervisorConfig,
 };
 
 pub(crate) fn reserve(root: &Path, additional: u64) -> Result<()> {
     let directory = root.join("checkpoints");
-    host::private_directory(&directory)?;
+    cell_host::private_directory(&directory)?;
     let used = used(root)?;
     let space = rustix::fs::statvfs(root)?;
     let available = space.f_bavail.saturating_mul(space.f_frsize);
@@ -57,7 +57,7 @@ pub(crate) fn used(root: &Path) -> Result<u64> {
             }
 
             let Some(config): Option<SupervisorConfig> =
-                host::read_json_optional(&attempt.path().join("supervisor.json"))?
+                cell_host::read_json_optional(&attempt.path().join("supervisor.json"))?
             else {
                 continue;
             };
@@ -91,7 +91,7 @@ mod tests {
             .path()
             .join("checkpoints")
             .join(uuid::Uuid::new_v4().to_string());
-        host::private_directory(&directory)?;
+        cell_host::private_directory(&directory)?;
         let file = fs::File::create(directory.join("memory"))?;
         file.set_len(STORAGE_BUDGET)?;
         assert_eq!(used(root.path())?, STORAGE_BUDGET);

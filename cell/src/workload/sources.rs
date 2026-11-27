@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, path::Path};
 
+use cell_host::reason;
 use cell_model::{
     Category, Name, NamedCreation, RequestId, RevisionId, Source, Valid, VolumeMountRequest,
     api::Creation,
@@ -14,7 +15,7 @@ use crate::{
     error::{Error, Result},
     fault, image,
     preparation::{self, PreparedRecord},
-    pull, reason,
+    pull,
     runs::{RunSource, RunStage},
     storage::{ArtifactCache, Roots},
     store::{ControllerStore, NewInstance, PullJournal},

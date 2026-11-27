@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 
+use cell_host::StateLayout;
 use cell_model::{Instance, InstanceSpec, ObservedState, RequestId, Runtime, restart::Policy};
 
 use super::*;
 use crate::{
-    host::StateLayout,
     restart::delay_ms,
     store::NewInstance,
     testing::{self, Result, image_id, spec},

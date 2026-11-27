@@ -1,3 +1,4 @@
+use cell_host::reason;
 use cell_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId,
     job::State,
@@ -11,10 +12,7 @@ use super::{
     receipts::{self, RequestKind},
     records,
 };
-use crate::{
-    drain::{self, Blocker, Mode, Phase, Policy},
-    reason,
-};
+use crate::drain::{self, Blocker, Mode, Phase, Policy};
 
 struct Drain {
     node: NodeId,

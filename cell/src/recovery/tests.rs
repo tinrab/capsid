@@ -1,8 +1,8 @@
+use cell_host::StateLayout;
 use rusqlite::Connection;
 
 use super::*;
 use crate::{
-    host::StateLayout,
     store::{self, NewInstance},
     testing::Result,
     worker::WorkerRecord,
@@ -76,7 +76,7 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> Result {
     let record = WorkerRecord {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
-        host_boot_id: host::boot_id()?,
+        host_boot_id: cell_host::boot_id()?,
         supervisor: None,
         observed: cell_model::ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
@@ -102,13 +102,13 @@ fn test_inventory_never_terminates_a_worker_after_its_guard_dies() -> Result {
         let id = PreparationId::new();
         let directory = root.path().preparation(id);
         fs::create_dir_all(&directory)?;
-        let mut dead_owner = host::process_identity(process::id())?;
+        let mut dead_owner = cell_host::process_identity(process::id())?;
         dead_owner.start_ticks += 1;
-        host::atomic_json(
+        cell_host::atomic_json(
             &directory.join("guard.json"),
             &serde_json::json!({
-                "schema_version":1,"id":id,"attempt":AttemptId::new(),"host_boot_id":host::boot_id()?,
-                "owner":dead_owner,"worker":host::process_identity(worker.id())?,
+                "schema_version":1,"id":id,"attempt":AttemptId::new(),"host_boot_id":cell_host::boot_id()?,
+                "owner":dead_owner,"worker":cell_host::process_identity(worker.id())?,
                 "deadline_uptime_ms":1,"outcome":null
             }),
         )?;
@@ -165,7 +165,7 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
     worker.put(&WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
-        host_boot_id: host::boot_id()?,
+        host_boot_id: cell_host::boot_id()?,
         supervisor: None,
         observed: cell_model::ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,

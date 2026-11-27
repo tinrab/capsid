@@ -4,6 +4,7 @@ use std::{
     sync::Arc,
 };
 
+use cell_client::Attachment;
 use cell_model::{NodeId, WorkloadId, publication::PublicationTarget, time::UnixMillis};
 use cell_protocol::forwarding;
 
@@ -14,8 +15,6 @@ use super::{
 use crate::{
     cluster::{p2p, pki, private_read},
     error::{Error, Result},
-    host,
-    net::Attachment,
     publication::routing::{Connecting, RemoteConnector, RemoteUpstream},
 };
 
@@ -84,7 +83,7 @@ impl Remote {
             .ports
             .get(&port)
             .ok_or_else(|| Error::denied("port not authorized by remote route"))?;
-        host::with_deadline(
+        cell_host::with_deadline(
             forwarding::CONNECT_TIMEOUT,
             "worker ingress connection",
             async {

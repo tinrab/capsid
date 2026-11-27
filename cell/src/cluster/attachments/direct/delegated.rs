@@ -1,6 +1,7 @@
 use std::{num::NonZeroU16, time::Duration};
 
-use cell_client::{Client, Delegate, DelegatedCopy, Handoff};
+use cell_client::{Attachment, Client, Delegate, DelegatedCopy, Handoff};
+use cell_host::net::{read_frame, write_frame};
 use cell_model::{InstanceId, api::CopyRequest};
 use tokio::io::AsyncReadExt as _;
 
@@ -9,8 +10,6 @@ use crate::{
     attachment::Operation,
     cluster::{connect_destination, peers::DATA_PROTOCOL},
     error::{Error, Result},
-    host,
-    net::{Attachment, read_frame, write_frame},
     node::NodeAddress,
 };
 
@@ -148,7 +147,7 @@ async fn copy(client: &Client, bytes: &[u8], expected: &CopyRequest) -> Result<D
             )
             .await?;
             let mut trailing = [0; 1];
-            if host::with_deadline(
+            if cell_host::with_deadline(
                 RECEIPT_ACK_TIMEOUT,
                 "remote copy receipt acknowledgement",
                 stream.read(&mut trailing),

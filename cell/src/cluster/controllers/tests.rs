@@ -5,13 +5,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::StateLayout;
 use cell_model::{InstanceSpec, RequestId, Valid, time::UnixMillis};
 use serde_json::json;
 
 use super::*;
 use crate::{
     cluster::Service,
-    host::StateLayout,
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
     store::{Authority, ControllerStore, NewInstance, StoreError},
     testing::{Result, free_address, valid_name},

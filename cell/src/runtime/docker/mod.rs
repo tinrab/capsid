@@ -23,6 +23,7 @@ use bollard::{
         RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
     },
 };
+use cell_host::{IMAGE_MANIFEST, IgnoreNotFound, StateLayout};
 use cell_model::{InstanceId, Isolation, PendingReason, VolumeId};
 use cell_protocol::{
     ContentDigest, ErrorReport,
@@ -34,7 +35,6 @@ use tokio_util::io::ReaderStream;
 
 use crate::{
     error::{Error, Result},
-    host::{self, IMAGE_MANIFEST, IgnoreNotFound, StateLayout},
     image::ContainerImage,
     runtime::{self, DiskSource, Exit, LaunchSpec},
 };
@@ -118,7 +118,7 @@ impl Engine {
         image: &ContainerImage,
     ) -> Result<()> {
         let channel = channel_directory(state, launch.instance);
-        host::private_directory(&channel)?;
+        cell_host::private_directory(&channel)?;
         for entry in fs::read_dir(&channel)? {
             let entry = entry?;
             if entry.file_type()?.is_socket() || entry.file_name() == BOOT_FILE {
@@ -126,7 +126,7 @@ impl Engine {
             }
         }
 
-        host::atomic_json(
+        cell_host::atomic_json(
             &channel.join(BOOT_FILE),
             &runtime::boot_config(launch, Platform::Container)?,
         )?;
@@ -613,7 +613,7 @@ pub(crate) fn forget_image(
     manifest: &ContentDigest,
 ) -> Result<()> {
     let directory = forgotten_images(state);
-    host::private_directory(&directory)?;
+    cell_host::private_directory(&directory)?;
     Ok(fs::write(directory.join(id.hex()), manifest.to_string())?)
 }
 
@@ -664,7 +664,7 @@ impl Container {
     }
 
     pub(crate) fn wait(&mut self) -> Result<Exit> {
-        host::poll_until(TIMEOUT, POLL, || self.try_wait())?
+        cell_host::poll_until(TIMEOUT, POLL, || self.try_wait())?
             .ok_or_else(|| Error::timed_out("container exit timed out"))
     }
 }

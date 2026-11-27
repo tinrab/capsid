@@ -1,5 +1,6 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
+use cell_host::ServiceTask;
 use cell_model::cluster::Endpoint;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -22,7 +23,6 @@ use crate::{
         pki::{self, Credentials},
     },
     error::{self, Error, Result},
-    host::{self, ServiceTask},
 };
 
 const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -66,7 +66,7 @@ async fn attachment_once(
 ) -> Result<TokioIo<Upgraded>> {
     let config = Arc::new(pki::client(info, Some(credentials))?);
     let body = serde_json::to_vec(claim)?;
-    host::with_deadline(ATTACHMENT_TIMEOUT, "worker attachment handshake", async {
+    cell_host::with_deadline(ATTACHMENT_TIMEOUT, "worker attachment handshake", async {
         let route = Route::Attachment;
         let stream = connect(info, target, route.traffic()).await?;
         let name = ServerName::IpAddress(target.address().ip().into());
@@ -74,10 +74,11 @@ async fn attachment_once(
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
             .await
             .map_err(HttpError::from)?;
-        let connection = ServiceTask::spawn("worker attachment connection", |_| async move {
-            let _ = connection.with_upgrades().await;
-            Ok(())
-        });
+        let connection =
+            ServiceTask::<Error>::spawn("worker attachment connection", |_| async move {
+                let _ = connection.with_upgrades().await;
+                Ok(())
+            });
         let request = Request::builder()
             .method(route.method())
             .uri(route.path())
@@ -230,7 +231,7 @@ async fn request_once(
         let (_, result) = tokio::join!(connection, operation);
         result
     };
-    host::with_deadline(
+    cell_host::with_deadline(
         REQUEST_TIMEOUT,
         "cluster request; retry with the retained enrollment or renewal state",
         exchange,

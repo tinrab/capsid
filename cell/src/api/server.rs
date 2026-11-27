@@ -29,7 +29,6 @@ use crate::{
     cluster::Service,
     controller::Channel,
     error::{Error, Result},
-    host,
     ledger::Commits,
     storage::ArtifactCache,
     store::Leadership,
@@ -91,7 +90,7 @@ pub(crate) async fn serve(
 // Replaces a stale socket left by a stopped daemon, never a live or foreign one.
 pub(crate) async fn bind(socket: &Path) -> Result<UnixListener> {
     if let Some(parent) = socket.parent() {
-        host::private_directory(parent)?;
+        cell_host::private_directory(parent)?;
     }
 
     if socket.exists() {

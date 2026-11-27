@@ -11,10 +11,7 @@ use cell_model::{
 };
 
 use super::{ApiState, control::secrets as control};
-use crate::{
-    error::{Error, Result},
-    secrets,
-};
+use crate::error::{Error, Result};
 
 pub(crate) async fn put(
     State(state): State<ApiState>,
@@ -47,7 +44,7 @@ pub(crate) async fn put(
         .map(str::parse)
         .transpose()
         .map_err(|_| Error::invalid("invalid expected secret reference"))?;
-    let value = secrets::Value::read_from(body.as_ref())?;
+    let value = cell_host::secret::Value::read_from(body.as_ref())?;
     state
         .call(control::Put {
             name,

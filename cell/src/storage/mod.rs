@@ -9,6 +9,7 @@ use std::{
     process, thread,
 };
 
+use cell_host::{IMAGE_MANIFEST, IgnoreNotFound, StateLayout};
 use cell_model::{
     AttemptId, Category, PreparationId, ProcessIdentity, TransferId,
     api::CacheUsage,
@@ -21,7 +22,6 @@ use uuid::Uuid;
 
 use crate::{
     error::{Error, Result},
-    host::{self, IMAGE_MANIFEST, IgnoreNotFound, StateLayout},
     image::{self, MAX_MANIFEST_BYTES},
     versions,
 };
@@ -108,7 +108,7 @@ impl CacheLease {
                 writer,
             } => {
                 host_boot_id == boot
-                    && host::process_is_live(owner)?
+                    && cell_host::process_is_live(owner)?
                     && (matches!(writer, WriterKind::Preparation) || !now.reached(*deadline_ms))
             }
             LeaseState::Ready { expires_ms } => !now.reached(*expires_ms),
@@ -144,11 +144,11 @@ impl ArtifactCache {
         let cache = Self {
             root: root.to_owned(),
         };
-        host::private_directory(&cache.directory())?;
-        host::private_directory(&cache.directory().join("leases"))?;
+        cell_host::private_directory(&cache.directory())?;
+        cell_host::private_directory(&cache.directory().join("leases"))?;
         let guard = cache.lock()?;
         let path = cache.directory().join("config.json");
-        let existing = host::read_json_optional::<Config>(&path)?;
+        let existing = cell_host::read_json_optional::<Config>(&path)?;
         if existing
             .as_ref()
             .is_some_and(|config| config.schema_version != versions::ARTIFACT_CACHE)
@@ -165,7 +165,7 @@ impl ArtifactCache {
             ));
         }
 
-        host::atomic_json(
+        cell_host::atomic_json(
             &path,
             &Config {
                 schema_version: versions::ARTIFACT_CACHE,
@@ -196,7 +196,7 @@ impl ArtifactCache {
     }
 
     pub fn try_lock(&self) -> Result<CacheLock> {
-        let file = host::try_lock_file(&self.directory().join("budget.lock"))?
+        let file = cell_host::try_lock_file(&self.directory().join("budget.lock"))?
             .ok_or_else(|| Error::busy("cache accounting is busy; retry the request"))?;
         Ok(CacheLock {
             cache: self.clone(),
@@ -293,8 +293,8 @@ impl CacheLock {
             objects,
             manifest,
             state: LeaseState::Writing {
-                owner: host::process_identity(process::id())?,
-                host_boot_id: host::boot_id()?,
+                owner: cell_host::process_identity(process::id())?,
+                host_boot_id: cell_host::boot_id()?,
                 deadline_ms: UnixMillis::now().after(UPLOAD_DEADLINE_MS).as_ms(),
                 writer: kind,
             },
@@ -325,9 +325,9 @@ impl CacheLock {
 
         let id = Uuid::new_v4();
         let directory = self.cache.directory().join("leases").join(id.to_string());
-        host::private_directory(&directory)?;
-        host::atomic_json(&directory.join("record.json"), &lease)?;
-        host::sync_directory(self.cache.directory().join("leases"))?;
+        cell_host::private_directory(&directory)?;
+        cell_host::atomic_json(&directory.join("record.json"), &lease)?;
+        cell_host::sync_directory(self.cache.directory().join("leases"))?;
         Ok(Writer {
             cache: self.cache.clone(),
             active: Some(directory),
@@ -360,7 +360,7 @@ impl CacheLock {
             }
 
             let directory = entry.path();
-            match host::read_json_optional(&directory.join("record.json"))? {
+            match cell_host::read_json_optional(&directory.join("record.json"))? {
                 Some(lease) => leases.push((directory, lease)),
                 // Reservation records are committed under this lock before a writer
                 // receives its staging directory. Missing records cannot own data.
@@ -371,7 +371,7 @@ impl CacheLock {
     }
 
     fn reap(&mut self) -> Result<()> {
-        let boot = host::boot_id()?;
+        let boot = cell_host::boot_id()?;
         let now = UnixMillis::now();
         for (directory, lease) in self.leases()? {
             if !lease.live(&boot, now)? {
@@ -405,7 +405,7 @@ impl CacheLock {
     }
 
     pub fn usage(&self) -> Result<CacheUsage> {
-        let config: Config = host::read_json(&self.cache.directory().join("config.json"))?;
+        let config: Config = cell_host::read_json(&self.cache.directory().join("config.json"))?;
         let mut inodes = HashSet::new();
         let mut used = 0u64;
         for parent in ["artifacts", "images"] {
@@ -438,7 +438,7 @@ impl CacheLock {
             }
         }
 
-        let boot = host::boot_id()?;
+        let boot = cell_host::boot_id()?;
         let now = UnixMillis::now();
         let leases = self
             .leases()?
@@ -488,8 +488,8 @@ impl Writer {
             .as_ref()
             .ok_or_else(|| Error::internal("cache writer is complete"))?;
         let _guard = self.cache.lock()?;
-        let lease: CacheLease = host::read_json(&directory.join("record.json"))?;
-        if !lease.live(&host::boot_id()?, UnixMillis::now())?
+        let lease: CacheLease = cell_host::read_json(&directory.join("record.json"))?;
+        if !lease.live(&cell_host::boot_id()?, UnixMillis::now())?
             || !lease.manifest.as_ref().is_some_and(|manifest| {
                 manifest.digest == *id
                     && fs::metadata(staging.join(IMAGE_MANIFEST))
@@ -515,8 +515,8 @@ impl Writer {
             fs::rename(staging, &target)?;
         }
 
-        host::sync_directory(self.cache.root.images())?;
-        Ok(host::sync_directory(directory)?)
+        cell_host::sync_directory(self.cache.root.images())?;
+        Ok(cell_host::sync_directory(directory)?)
     }
 
     pub fn staging(&self) -> Result<&Path> {
@@ -545,8 +545,8 @@ impl Writer {
 
         fs::set_permissions(&temporary, fs::Permissions::from_mode(0o444))?;
         let _guard = self.cache.lock()?;
-        let lease: CacheLease = host::read_json(&directory.join("record.json"))?;
-        if !lease.live(&host::boot_id()?, UnixMillis::now())?
+        let lease: CacheLease = cell_host::read_json(&directory.join("record.json"))?;
+        if !lease.live(&cell_host::boot_id()?, UnixMillis::now())?
             || !lease
                 .objects
                 .iter()
@@ -571,7 +571,7 @@ impl Writer {
             Err(error) => return Err(error.into()),
         }
 
-        host::sync_directory(self.cache.root.artifacts())?;
+        cell_host::sync_directory(self.cache.root.artifacts())?;
         fs::remove_file(temporary)?;
         Ok(())
     }
@@ -582,14 +582,14 @@ impl Writer {
             .as_ref()
             .ok_or_else(|| Error::internal("cache writer is complete"))?;
         let _guard = self.cache.lock()?;
-        let mut lease: CacheLease = host::read_json(&directory.join("record.json"))?;
-        if !lease.live(&host::boot_id()?, UnixMillis::now())? {
+        let mut lease: CacheLease = cell_host::read_json(&directory.join("record.json"))?;
+        if !lease.live(&cell_host::boot_id()?, UnixMillis::now())? {
             return Err(Error::internal("cache publication lease expired"));
         }
 
         let expires_ms = UnixMillis::now().after(TRANSFER_RETENTION_MS).as_ms();
         lease.state = LeaseState::Ready { expires_ms };
-        host::atomic_json(&directory.join("record.json"), &lease)?;
+        cell_host::atomic_json(&directory.join("record.json"), &lease)?;
         self.active.take();
         Ok(TransferReceipt {
             transfer: lease.transfer,

@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cell_host::reason;
 use cell_model::{
     Category, DesiredState, Instance, ObservedState, RequestId, WorkloadId,
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
@@ -11,7 +12,7 @@ use crate::{
     cluster,
     controller::Context,
     error::{Error, Result},
-    fault, host, reason,
+    fault,
     store::{ControllerStore, StoreError},
 };
 
@@ -138,7 +139,8 @@ fn inspect_autoscale(
     } else {
         None
     };
-    let mut inspection = autoscale::Inspection::new(control, queue, &host::boot_time()?, lifecycle);
+    let mut inspection =
+        autoscale::Inspection::new(control, queue, &cell_host::boot_time()?, lifecycle);
     inspection.http_lifecycle = http_lifecycle;
     Ok(inspection)
 }

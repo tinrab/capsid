@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    host, image,
+    image,
     preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation},
     pruning::{PruneOperation, PruneRequest},
     pull::{PullOperation, PullRequest},
@@ -35,7 +35,7 @@ pub(crate) async fn upload(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<ArtifactReceipt>> {
-    host::with_deadline(
+    cell_host::with_deadline(
         UPLOAD_TIMEOUT,
         "artifact upload",
         receive_artifact(state, id, headers, body),

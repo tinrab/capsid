@@ -1,5 +1,7 @@
 use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
+use cell_client::Attachment;
+use cell_host::net::hop;
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
     workspace::{self, DetachMode, Grant, Intent, MountState},
@@ -18,7 +20,6 @@ use crate::{
     attachment::{Broker, Operation, Target},
     cluster,
     error::{Error, Result},
-    net::{Attachment, hop},
     node::Capability,
     runtime::Channel,
     store::ControllerStore,

@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cell_host::StateLayout;
 use cell_model::{ClusterId, NodeId, cluster::Role};
 use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
@@ -7,8 +8,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cluster::{self, connectivity::Connectivity, membership, p2p::PeerTraffic, private_read},
     error::{Error, Result},
-    host,
-    host::StateLayout,
     versions,
 };
 
@@ -38,7 +37,7 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<cell_p2p::Memo
     };
     check_start(root, cluster.id, peer)?;
     let prepared = cluster::p2p::prepare_profile(profile, &cluster, peer, traffic)?;
-    host::atomic_json(&directory.join("config.json"), &prepared.config)?;
+    cell_host::atomic_json(&directory.join("config.json"), &prepared.config)?;
     Ok(prepared.memory)
 }
 
@@ -138,7 +137,7 @@ pub fn activate(
 
     // Persist intent before replacing the single identity file. Startup rejects
     // the old key while this intent is pending. A retry accepts only this pair.
-    host::atomic_json(&path, &desired)?;
+    cell_host::atomic_json(&path, &desired)?;
     store.replace(expected, &replacement)?;
     Ok(desired)
 }

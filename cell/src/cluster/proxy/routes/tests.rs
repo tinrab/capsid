@@ -1,10 +1,10 @@
+use cell_host::StateLayout;
 use cell_model::{AgentId, Category, RequestId, Valid, time::UnixMillis};
 
 use super::*;
 use crate::{
     cluster::{self, PeerDigest, dispatch::Worker, private_read, testing::Cluster},
-    error, host,
-    host::StateLayout,
+    error,
     node::NodeAddress,
     testing::{Result, free_address},
     versions,
@@ -39,7 +39,7 @@ impl Fixture {
             generation: 1,
             targets: Vec::new(),
         };
-        host::private_directory(&cluster.path().publisher(workload))?;
+        cell_host::private_directory(&cluster.path().publisher(workload))?;
         route.write(&cluster.path().publisher(workload).route())?;
         Ok(Self {
             cluster,

@@ -6,11 +6,11 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::host;
+use crate::with_deadline;
 
-pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub(crate) async fn splice<T, B>(
+pub async fn splice<T, B>(
     stream: &mut T,
     bridge: &mut B,
     stop_input: CancellationToken,
@@ -37,7 +37,7 @@ where
     tokio::try_join!(incoming, outgoing).map(|_| ())
 }
 
-pub(crate) async fn serve_bridged<T, F, E>(
+pub async fn serve_bridged<T, F, E>(
     mut stream: T,
     serve: impl FnOnce(UnixStream) -> F,
 ) -> Result<(), E>
@@ -63,7 +63,7 @@ where
             // Drain the final response without waiting for input from a peer
             // whose operation has ended. A non-reading peer has a finite lease.
             finished.cancel();
-            let drained = host::with_deadline(DRAIN_TIMEOUT, "outbound response drain", transfer);
+            let drained = with_deadline(DRAIN_TIMEOUT, "outbound response drain", transfer);
             result.and(drained.await?.map_err(E::from))
         },
         result = &mut transfer => serving.await.and(result.map_err(E::from)),

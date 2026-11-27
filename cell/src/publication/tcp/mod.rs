@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, net::TcpListener as StdTcpListener, num::NonZeroU16, sync::Arc};
 
+use cell_host::net;
 use cell_model::{AttemptId, PublishedPort};
 use cell_protocol::forwarding;
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
@@ -9,7 +10,7 @@ use super::{
     listener::{self, ServerThread},
     routing::{Backends, ConnectionCount, Connections, Endpoint, Routing, Upstream},
 };
-use crate::{error::Result, net, runtime::Channel};
+use crate::{error::Result, runtime::Channel};
 
 // Published TCP ports that relay each connection to one routed attempt.
 pub(crate) struct TcpPorts {
@@ -114,7 +115,7 @@ async fn serve_port(
     stop: CancellationToken,
 ) -> Result<()> {
     let mut cursor = 0;
-    net::serve_with_permits(
+    Ok(net::serve_with_permits(
         listener,
         permits,
         stop,
@@ -132,7 +133,7 @@ async fn serve_port(
             }
         },
     )
-    .await
+    .await?)
 }
 
 fn select(
@@ -154,7 +155,7 @@ async fn forward(
 ) -> Result<()> {
     stream.set_nodelay(true)?;
     let mut upstream = endpoint.connect(port).await?;
-    net::relay_framed(&mut stream, &mut upstream).await
+    Ok(net::relay_framed(&mut stream, &mut upstream).await?)
 }
 
 #[cfg(test)]

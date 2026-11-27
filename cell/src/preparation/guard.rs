@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{AttemptId, ProcessIdentity, RuntimeMode, time::BootId};
 use cell_protocol::image::{FailureCategory, ImageFailure};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
@@ -19,10 +20,7 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    host::{
-        self, IgnoreNotFound, StateLayout,
-        internal::{Invocation, Task},
-    },
+    internal::{Invocation, Task},
     recovery,
     supervisor::ProcessState,
     versions,
@@ -85,8 +83,8 @@ fn signal(result: rustix::io::Result<()>) -> Result<()> {
 // Starts the worker and waits for it to exit. Returns whether the deadline
 // expired first.
 fn watch(record: &mut Record, path: &Path, child: &mut Child, worker_pid: Pid) -> Result<bool> {
-    record.worker = Some(host::process_identity(child.id())?);
-    host::atomic_json(path, record)?;
+    record.worker = Some(cell_host::process_identity(child.id())?);
+    cell_host::atomic_json(path, record)?;
     if uptime_ms()? >= record.deadline_uptime_ms {
         return Ok(true);
     }
@@ -127,12 +125,12 @@ pub(crate) fn run(root: &Path, id: PreparationId) -> Result<()> {
         .checked_add(PIPELINE_SECONDS * 1000)
         .ok_or_else(|| Error::internal("preparation deadline overflow"))?;
     let directory = root.preparation(id);
-    let _lock = host::try_lock_file(&directory.lock())?
+    let _lock = cell_host::try_lock_file(&directory.lock())?
         .ok_or_else(|| Error::busy("image preparation is already supervised"))?;
-    let config: Config = host::read_json(&directory.config())?;
+    let config: Config = cell_host::read_json(&directory.config())?;
     if config.storage_version != versions::PREPARATION_STORAGE
         || config.id != id
-        || config.host_boot_id != host::boot_id()?
+        || config.host_boot_id != cell_host::boot_id()?
         || directory.status().exists()
         || directory.guard().exists()
     {
@@ -142,7 +140,7 @@ pub(crate) fn run(root: &Path, id: PreparationId) -> Result<()> {
     }
 
     if config.mode == RuntimeMode::DiagnosticUnjailed {
-        host::detach_supervisor_session()?;
+        cell_host::detach_supervisor_session()?;
     }
 
     // This process owns only this worker tree. Orphaned grandchildren become
@@ -153,13 +151,13 @@ pub(crate) fn run(root: &Path, id: PreparationId) -> Result<()> {
         id,
         attempt: config.attempt,
         host_boot_id: config.host_boot_id,
-        owner: host::process_identity(std::process::id())?,
+        owner: cell_host::process_identity(std::process::id())?,
         worker: None,
         deadline_uptime_ms,
         outcome: None,
     };
     let path = directory.guard();
-    host::atomic_json(&path, &record)?;
+    cell_host::atomic_json(&path, &record)?;
     let child = Invocation::new(
         root,
         Task::PrepareImageWorker {
@@ -178,7 +176,7 @@ pub(crate) fn run(root: &Path, id: PreparationId) -> Result<()> {
             record.outcome = Some(Outcome::Failed {
                 failure: ImageFailure::from_io(&error, FailureCategory::Interrupted),
             });
-            return Ok(host::atomic_json(&path, &record)?);
+            return Ok(cell_host::atomic_json(&path, &record)?);
         }
     };
     let worker_pid = pid(child.id())?;
@@ -197,7 +195,7 @@ pub(crate) fn run(root: &Path, id: PreparationId) -> Result<()> {
             failure: error.failure(FailureCategory::Interrupted),
         },
     });
-    Ok(host::atomic_json(&path, &record)?)
+    Ok(cell_host::atomic_json(&path, &record)?)
 }
 
 fn terminate_tree(worker: Pid) -> Result<Option<i32>> {
@@ -249,21 +247,21 @@ pub(crate) fn authorize_worker(
 ) -> Result<AttemptId> {
     rustix::process::set_parent_process_death_signal(Some(Signal::KILL))?;
     if rustix::process::getppid().map(|pid| pid.as_raw_pid() as u32) != Some(owner.pid)
-        || !host::process_is_live(owner)?
+        || !cell_host::process_is_live(owner)?
     {
         return Err(Error::internal("preparation lifetime guard changed"));
     }
 
-    host::detach_supervisor_session()?;
+    cell_host::detach_supervisor_session()?;
     let mut token = [0];
     io::stdin().read_exact(&mut token)?;
-    let record: Record = host::read_json(&root.preparation(id).guard())?;
+    let record: Record = cell_host::read_json(&root.preparation(id).guard())?;
     if token != *b"G"
         || record.schema_version != versions::PREPARATION_GUARD
         || record.id != id
-        || record.host_boot_id != host::boot_id()?
+        || record.host_boot_id != cell_host::boot_id()?
         || record.owner != *owner
-        || record.worker.as_ref() != Some(&host::process_identity(std::process::id())?)
+        || record.worker.as_ref() != Some(&cell_host::process_identity(std::process::id())?)
         || record.outcome.is_some()
         || uptime_ms()? >= record.deadline_uptime_ms
     {
@@ -281,7 +279,7 @@ pub(crate) fn observe(
     boot: &BootId,
 ) -> Result<Option<Observation>> {
     let directory = root.preparation(id);
-    let read = || -> Result<Record> { Ok(host::read_json(&directory.guard())?) };
+    let read = || -> Result<Record> { Ok(cell_host::read_json(&directory.guard())?) };
     let validate = |record: &Record| -> Result<()> {
         if record.schema_version != versions::PREPARATION_GUARD
             || record.id != id
@@ -294,7 +292,7 @@ pub(crate) fn observe(
         Ok(())
     };
     let read_snapshot = || -> Result<Option<Snapshot>> {
-        match host::read_json_optional::<Snapshot>(&directory.status())? {
+        match cell_host::read_json_optional::<Snapshot>(&directory.status())? {
             Some(snapshot) if snapshot.id == id && snapshot.attempt == attempt => {
                 Ok(Some(snapshot))
             }
@@ -318,7 +316,7 @@ pub(crate) fn observe(
         }));
     }
 
-    if host::process_is_live(&record.owner)? {
+    if cell_host::process_is_live(&record.owner)? {
         return Ok(Some(Observation::Active {
             snapshot: read_snapshot()?,
         }));
@@ -349,8 +347,8 @@ pub(crate) fn observe(
     }
 
     if let Some(worker) = &record.worker {
-        host::terminate_process(worker)?;
-        if !host::process_is_live(worker)? {
+        cell_host::terminate_process(worker)?;
+        if !cell_host::process_is_live(worker)? {
             // Freeze the writer's final child receipts before terminating them.
             if let Some(latest) = read_snapshot()? {
                 if latest.supervisor != *worker {
@@ -358,10 +356,10 @@ pub(crate) fn observe(
                 }
 
                 if let FormatterState::Running { process } = &latest.formatter {
-                    host::terminate_process(process)?;
+                    cell_host::terminate_process(process)?;
                 }
                 if let ProcessState::Running { process } = &latest.runtime {
-                    host::terminate_process(process)?;
+                    cell_host::terminate_process(process)?;
                 }
             }
         }
@@ -375,7 +373,7 @@ pub(crate) fn observe(
 
 pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, String)>> {
     let mut blocked = Vec::new();
-    let boot = host::boot_id()?;
+    let boot = cell_host::boot_id()?;
     for directory in recovery::entries(&root.preparations())? {
         let metadata = fs::symlink_metadata(&directory)?;
         if !metadata.is_dir() {
@@ -394,7 +392,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, Strin
         }
 
         recovery::regular(&path)?;
-        let mut record: Record = host::read_json(&path)?;
+        let mut record: Record = cell_host::read_json(&path)?;
         if record.schema_version != versions::PREPARATION_GUARD || record.id != id {
             return Err(Error::internal(
                 "preparation receipt identity or version mismatch",
@@ -405,12 +403,12 @@ pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, Strin
             continue;
         }
 
-        if host::process_is_live(&record.owner)? {
+        if cell_host::process_is_live(&record.owner)? {
             blocked.push((id, "preparation guard is alive".to_owned()));
             continue;
         }
 
-        let final_record: Record = host::read_json(&path)?;
+        let final_record: Record = cell_host::read_json(&path)?;
         if final_record.schema_version != versions::PREPARATION_GUARD
             || final_record.id != id
             || final_record.attempt != record.attempt

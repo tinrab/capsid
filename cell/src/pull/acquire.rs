@@ -5,6 +5,7 @@ use std::{
     sync::mpsc::{self, SyncSender},
 };
 
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_image::pack_layout;
 use cell_model::TransferId;
 use cell_protocol::ContentDigest;
@@ -14,7 +15,6 @@ use super::{PLAN_LIMIT, PullOperation, SOURCE_LIMIT, Selection, controller::Even
 use crate::{
     error::{Error, Result},
     fault,
-    host::{IgnoreNotFound, StateLayout},
     storage::{ArtifactCache, ObjectSpec, Writer, WriterKind},
 };
 

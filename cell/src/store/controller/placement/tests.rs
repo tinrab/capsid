@@ -5,6 +5,7 @@ use std::{
     slice,
 };
 
+use cell_host::StateLayout;
 use cell_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
     RunSpec, Runtime, SecretReference, Valid, VolumeId, cluster::Labels, job::Outcome,
@@ -14,7 +15,6 @@ use cell_model::{
 use super::*;
 use crate::{
     drain::DrainRequest,
-    host::StateLayout,
     node::{Capability, Capacity, Ingress, Report, Scheduling},
     placement::labels_match,
     runs::RunSource,
@@ -171,7 +171,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
         .pop()
         .ok_or("missing member")?;
     let run = store.find_job_run("member", workload.job.ok_or("missing run")?)?;
-    let now = crate::host::boot_time()?;
+    let now = cell_host::boot_time()?;
     store.reconcile_job_groups(
         &[Observation {
             member,

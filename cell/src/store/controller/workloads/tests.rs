@@ -1,3 +1,4 @@
+use cell_host::StateLayout;
 use cell_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
     OperationKind, PreparationId, ReplicaId, Source, Valid,
@@ -8,7 +9,6 @@ use serde_json::{Value, json};
 
 use super::{rollout::insert_launch, scaling::desired, *};
 use crate::{
-    host::StateLayout,
     ledger::{Limits, Query, Writer},
     runs::{self, RunSource, RunStage},
     store::{NewInstance, controller::ledgers::record_event},

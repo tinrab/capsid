@@ -19,6 +19,7 @@ sha2.workspace = true
 cell-protocol.workspace = true
 cell-client.workspace = true
 cell-files.workspace = true
+cell-host.workspace = true
 cell-image.workspace = true
 cell-model = { workspace = true, features = ["sql"] }
 cell-registry.workspace = true

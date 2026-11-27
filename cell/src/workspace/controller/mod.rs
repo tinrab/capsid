@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::reason;
 use cell_model::{
     AttemptId, Instance, WorkspaceId,
     workspace::{State, Workspace},
@@ -25,7 +26,6 @@ use crate::{
     error::{Error, Result},
     fault,
     node::Capability,
-    reason,
     runtime::Channel,
     store::ControllerStore,
 };

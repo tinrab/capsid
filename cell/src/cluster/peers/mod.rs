@@ -4,6 +4,7 @@ use std::{path::Path, time::Duration};
 
 pub(crate) use activation::check_start as check_activation;
 pub use activation::{Activation, activate, configure_profile};
+use cell_host::{IgnoreNotFound, StateLayout, reason};
 use cell_model::{
     ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},
@@ -23,9 +24,8 @@ use super::{
 use crate::{
     cluster::{PeerDigest, transport::Route},
     error::{Error, Result},
-    host::{self, IgnoreNotFound, StateLayout},
     node::NodeAddress,
-    reason, versions,
+    versions,
 };
 
 pub(crate) const CONTROL_PROTOCOL: &str = "cell-control-v1";
@@ -269,7 +269,7 @@ pub(crate) async fn bind_membership(
         _ => {
             let request =
                 BindRequest::sign(&identity, &member.certificate.member, RequestId::new())?;
-            host::atomic_json(&path, &request)?;
+            cell_host::atomic_json(&path, &request)?;
             request
         }
     };
@@ -295,8 +295,8 @@ pub(crate) async fn bind_membership(
         ));
     }
 
-    host::atomic_json(&root.join("peer-binding.json"), &binding)?;
-    host::atomic_json(&retained, &request)?;
+    cell_host::atomic_json(&root.join("peer-binding.json"), &binding)?;
+    cell_host::atomic_json(&retained, &request)?;
     if present(&path)? {
         membership::remove_synced(&path)?;
     }

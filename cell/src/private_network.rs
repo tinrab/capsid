@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cell_host::StateLayout;
 use cell_model::{
     AttemptId, Instance, InstanceId, ServiceId,
     private_network::{Attachment, Network},
@@ -12,7 +13,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    host::StateLayout,
     runtime::{Channel, Purpose},
 };
 
@@ -61,15 +61,12 @@ pub(crate) fn verify_source(
 ) -> Result<()> {
     use cell_model::{DesiredState, ObservedState, StartupStage};
 
-    use crate::{
-        host,
-        supervisor::{self, ProcessState, SupervisorConfig},
-    };
+    use crate::supervisor::{self, ProcessState, SupervisorConfig};
     let directory = root.attempt(request.attempt);
-    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
-    let status: supervisor::Snapshot = host::read_json(&directory.status())?;
+    let config: SupervisorConfig = cell_host::read_json(&directory.supervisor())?;
+    let status: supervisor::Snapshot = cell_host::read_json(&directory.status())?;
     let vmm_live = match &status.runtime {
-        ProcessState::Running { process } => host::process_is_live(process)?,
+        ProcessState::Running { process } => cell_host::process_is_live(process)?,
         _ => false,
     };
     if instance.id != request.instance
@@ -80,8 +77,8 @@ pub(crate) fn verify_source(
         || config.spec != instance.spec
         || !matches!(config.purpose, Purpose::Application)
         || status.attempt != request.attempt
-        || status.host_boot_id != host::boot_id()?
-        || !host::process_is_live(&status.supervisor)?
+        || status.host_boot_id != cell_host::boot_id()?
+        || !cell_host::process_is_live(&status.supervisor)?
         || !vmm_live
         || !matches!(
             status.observed,

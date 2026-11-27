@@ -6,6 +6,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use cell_host::net;
 use cell_model::{
     IdempotentRequest, WorkspaceAttachmentId,
     api::route,
@@ -15,7 +16,6 @@ use cell_model::{
 use super::{ApiState, Error, control::workspaces as control, switching_protocols};
 use crate::{
     error::Result,
-    net,
     workspace::data::{self, Source},
 };
 

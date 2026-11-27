@@ -23,7 +23,6 @@ use super::{
     StoreError, replica,
 };
 use crate::{
-    host,
     ledger::Commits,
     store::{Clock, authority::group::Proposal, schema},
 };
@@ -238,7 +237,7 @@ impl ReplicatedConnection {
             session.attach(Some(table.as_str()))?;
         }
 
-        let writer = host::lock(&self.replica.writers[self.database]);
+        let writer = cell_host::lock(&self.replica.writers[self.database]);
         self.replica.settle()?;
         let transaction =
             rusqlite::Transaction::new_unchecked(&self.projection, TransactionBehavior::Immediate)?;

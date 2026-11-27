@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::reason;
 use cell_model::{
     AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId,
     time::BootId,
@@ -19,7 +20,7 @@ use super::{check_backend, directory};
 use crate::{
     disk::{self, Disk, DiskClaims, Ext4},
     error::{Error, Result},
-    fault, host, reason,
+    fault,
 };
 
 // A provisioning worker and its formatter can coexist. Bound both processes
@@ -57,13 +58,13 @@ pub(crate) struct Publication {
 
 pub(crate) fn dead(root: &Path, volume: &Volume) -> Result<bool> {
     let path = directory(root, volume.id).join("worker.json");
-    let Some(status): Option<WorkerStatus> = host::read_json_optional(&path)? else {
+    let Some(status): Option<WorkerStatus> = cell_host::read_json_optional(&path)? else {
         return Ok(true);
     };
     if status.id != volume.id || status.attempt != volume.attempt {
         return Err(Error::internal("volume worker identity mismatch"));
     }
-    Ok(status.boot != host::boot_id()? || !host::process_is_live(&status.process)?)
+    Ok(status.boot != cell_host::boot_id()? || !cell_host::process_is_live(&status.process)?)
 }
 
 pub(crate) fn verify_publication(
@@ -94,7 +95,7 @@ pub(crate) fn run(root: &Path, id: VolumeId) -> Result<()> {
     limit_resources()?;
     let path = directory(root, id);
     check_backend(&path)?;
-    let config: Config = host::read_json(&path.join("config.json"))?;
+    let config: Config = cell_host::read_json(&path.join("config.json"))?;
     if config.id != id {
         return Err(Error::internal("volume configuration identity mismatch"));
     }
@@ -110,19 +111,19 @@ pub(crate) fn run(root: &Path, id: VolumeId) -> Result<()> {
         return Ok(());
     }
 
-    host::detach_supervisor_session()?;
-    host::atomic_json(
+    cell_host::detach_supervisor_session()?;
+    cell_host::atomic_json(
         &path.join("worker.json"),
         &WorkerStatus {
             id,
             attempt: config.attempt,
-            boot: host::boot_id()?,
-            process: host::process_identity(std::process::id())?,
+            boot: cell_host::boot_id()?,
+            process: cell_host::process_identity(std::process::id())?,
         },
     )?;
     let result = prepare(root, &config, &mut claims);
     if let Err(error) = &result {
-        host::atomic_json(&path.join("failed.json"), &reason::of(&error))?;
+        cell_host::atomic_json(&path.join("failed.json"), &reason::of(&error))?;
     }
     result
 }
@@ -164,13 +165,13 @@ fn prepare(root: &Path, config: &Config, claims: &mut DiskClaims) -> Result<()> 
         }
 
         let publication = format(root, config, claims, &stage)?;
-        host::atomic_json(&proof, &publication)?;
+        cell_host::atomic_json(&proof, &publication)?;
         fault::point(root, "volume_prepared", config.attempt)?;
     }
 
-    let publication: Publication = host::read_json(&proof)?;
+    let publication: Publication = cell_host::read_json(&proof)?;
     if !data.try_exists()? {
-        host::rename_durable(&stage, &data)?;
+        cell_host::rename_durable(&stage, &data)?;
     }
 
     verify_publication(
@@ -181,12 +182,12 @@ fn prepare(root: &Path, config: &Config, claims: &mut DiskClaims) -> Result<()> 
         &publication,
     )?;
     if config.mode == RuntimeMode::Jailed {
-        host::chown_nobody(&data)?;
+        cell_host::chown_nobody(&data)?;
     }
 
     File::open(&data)?.sync_all()?;
     claims.release()?;
-    host::atomic_json(&path.join("ready.json"), &publication)?;
+    cell_host::atomic_json(&path.join("ready.json"), &publication)?;
     fault::point(root, "volume_published", config.attempt)?;
     Ok(())
 }
@@ -239,13 +240,13 @@ fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Resu
         .name("volume-diagnostic".into())
         .stack_size(256 * 1024)
         .spawn(move || read_tail(&mut stderr))?;
-    let Some(status) = host::poll_until(FORMAT_TIMEOUT, FORMAT_POLL_INTERVAL, || {
+    let Some(status) = cell_host::poll_until(FORMAT_TIMEOUT, FORMAT_POLL_INTERVAL, || {
         formatter.try_wait()
     })?
     else {
         formatter.kill()?;
         formatter.wait()?;
-        return Err(host::timed_out("volume formatting"));
+        return Err(cell_host::timed_out("volume formatting").into());
     };
     let diagnostic = reader
         .join()

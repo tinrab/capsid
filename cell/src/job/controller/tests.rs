@@ -1,3 +1,4 @@
+use cell_host::StateLayout;
 use cell_model::{
     Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind, Valid,
     job::RetryPolicy,
@@ -11,7 +12,6 @@ use crate::{
         access::{Definition, Destination, Limits, Operation, Permission, Policy},
         grants::{Handle, Issue, Scope, Target},
     },
-    host::StateLayout,
     store::{NewInstance, Placement, controller::failure::WorkerPresence},
 };
 

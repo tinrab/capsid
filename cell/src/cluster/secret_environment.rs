@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::StateLayout;
 use cell_model::{
     AttemptId, Instance, InstanceId,
     cluster::{Role, WorkerSession},
@@ -16,7 +17,6 @@ use zeroize::Zeroizing;
 use crate::{
     cluster::transport::Route,
     error::{Error, Result},
-    host::{self, StateLayout},
     secrets::LaunchEnvironment,
     store::WorkerJournal,
 };
@@ -83,7 +83,7 @@ impl Source {
 
     pub(crate) fn update(&self, session: Option<WorkerSession>) {
         {
-            let mut state = host::lock(&self.state);
+            let mut state = cell_host::lock(&self.state);
             if state.session != session
                 || state
                     .delivery
@@ -98,7 +98,7 @@ impl Source {
     }
 
     pub(crate) fn error(&self) -> Option<String> {
-        host::lock(&self.state).error.clone()
+        cell_host::lock(&self.state).error.clone()
     }
 
     pub(crate) fn fetch(&self, instance: &Instance) -> Result<Option<LaunchEnvironment>> {
@@ -106,7 +106,7 @@ impl Source {
             return Ok(None);
         }
 
-        let mut state = host::lock(&self.state);
+        let mut state = cell_host::lock(&self.state);
         let Some(session) = state.session else {
             state.error = Some("secret launch is waiting for a current controller session".into());
             return Err(pending(

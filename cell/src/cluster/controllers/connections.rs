@@ -27,7 +27,6 @@ use crate::{
         transport::{self, HttpError, Route, Traffic},
     },
     error::{Error, Result},
-    host,
 };
 
 type Sender = SendRequest<Full<Bytes>>;
@@ -82,7 +81,7 @@ impl ControllerConnections {
 
     #[cfg(test)]
     pub(crate) fn idle(&self) -> usize {
-        host::lock(&self.idle).len()
+        cell_host::lock(&self.idle).len()
     }
 
     pub(crate) async fn request(
@@ -97,14 +96,14 @@ impl ControllerConnections {
             return Err(Error::invalid("controller request exceeds its size limit"));
         }
 
-        let idle = host::lock(&self.idle).remove(&address);
+        let idle = cell_host::lock(&self.idle).remove(&address);
         if let Some(sender) = idle
             && let Ok(result) = exchange(sender, route, body.clone()).await
         {
             return self.finish(address, result);
         }
 
-        let sender = host::with_deadline(
+        let sender = cell_host::with_deadline(
             transport::REQUEST_TIMEOUT,
             "controller connection",
             self.open(identity, address),
@@ -119,7 +118,7 @@ impl ControllerConnections {
         address: SocketAddr,
         (sender, status, bytes): (Sender, StatusCode, Bytes),
     ) -> Result<Vec<u8>> {
-        host::lock(&self.idle).insert(address, sender);
+        cell_host::lock(&self.idle).insert(address, sender);
         if status != StatusCode::OK {
             return Err(Error::response(status.as_u16(), &bytes));
         }
@@ -143,7 +142,7 @@ impl ControllerConnections {
 
     fn credentials(&self, identity: &Identity) -> Result<pki::Issued> {
         let current = UnixMillis::now();
-        let mut cached = host::lock(&self.credentials);
+        let mut cached = cell_host::lock(&self.credentials);
         if let Some(cached) = cached.as_ref()
             && cached.expires_at > current + CREDENTIAL_REFRESH
         {
@@ -175,7 +174,7 @@ async fn exchange(
     route: Route,
     body: Bytes,
 ) -> Result<(Sender, StatusCode, Bytes)> {
-    host::with_deadline(transport::REQUEST_TIMEOUT, "controller request", async {
+    cell_host::with_deadline(transport::REQUEST_TIMEOUT, "controller request", async {
         sender.ready().await.map_err(HttpError::from)?;
         let request = Request::builder()
             .method(route.method())

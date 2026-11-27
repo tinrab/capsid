@@ -11,7 +11,7 @@ const RECEIPT: &[u8; 4] = b"DONE";
 // Relays a raw byte stream over the guest forwarding protocol: length-prefixed
 // data frames, a zero-length frame for end of stream, then a completion
 // receipt in each direction once both directions have ended.
-pub(crate) async fn relay_framed<A, B>(raw: &mut A, framed: &mut B) -> Result<()>
+pub async fn relay_framed<A, B>(raw: &mut A, framed: &mut B) -> Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,

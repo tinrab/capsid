@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::{PublisherDir, StateLayout, reason};
 use cell_model::{
     AttemptId, Instance, PublishedPort, WorkloadId,
     publication::{HttpInspection, PublicationTarget},
@@ -22,8 +23,6 @@ use super::{
 use crate::{
     error::{Error, Result},
     fault,
-    host::{self, PublisherDir, StateLayout},
-    reason,
     runtime::{Channel, Purpose},
     supervisor::SupervisorConfig,
     versions,
@@ -44,12 +43,12 @@ pub(crate) fn serve_publisher(
 ) -> Result<()> {
     let root = fs::canonicalize(root)?;
     let dir = root.publisher(id);
-    host::private_directory(&dir)?;
-    let Some(lock) = host::try_lock_file(&dir.lock())? else {
+    cell_host::private_directory(&dir)?;
+    let Some(lock) = cell_host::try_lock_file(&dir.lock())? else {
         return Ok(());
     };
 
-    let config: Config = host::read_json(&dir.config())?;
+    let config: Config = cell_host::read_json(&dir.config())?;
     if config.version != versions::STATE_RECORD || config.workload != id {
         return Err(Error::internal(
             "publisher config identity or version mismatch",
@@ -57,22 +56,22 @@ pub(crate) fn serve_publisher(
     }
 
     PublishedPort::validate_all(&config.ports)?;
-    host::detach_supervisor_session()?;
+    cell_host::detach_supervisor_session()?;
     fault::point(&root, "publisher_claimed", id)?;
     let snapshot = Snapshot {
         http: None,
         metrics: None,
         version: versions::STATE_RECORD,
         workload: id,
-        host_boot_id: host::boot_id()?,
-        process: host::process_identity(std::process::id())?,
+        host_boot_id: cell_host::boot_id()?,
+        process: cell_host::process_identity(std::process::id())?,
         generation: 0,
         bound: false,
         targets: Vec::new(),
         connections: BTreeMap::new(),
         error: None,
     };
-    host::atomic_json(&dir.status(), &snapshot)?;
+    cell_host::atomic_json(&dir.status(), &snapshot)?;
     let mut publisher = Publisher {
         root,
         dir,
@@ -126,7 +125,7 @@ impl Ports {
             }
             Self::Http(ports) => {
                 ports.check()?;
-                ports.policy(&host::read_json(policy_path)?);
+                ports.policy(&cell_host::read_json(policy_path)?);
                 let sample = ports.snapshot();
                 Ok((sample.active.clone(), Some(sample)))
             }
@@ -161,7 +160,7 @@ impl Publisher<'_> {
 
         self.sample(&previous)?;
         if self.snapshot != previous {
-            host::atomic_json(&self.dir.status(), &self.snapshot)?;
+            cell_host::atomic_json(&self.dir.status(), &self.snapshot)?;
         }
         Ok(())
     }
@@ -248,7 +247,7 @@ impl Publisher<'_> {
 
         // Verify the immutable launch and current attempt even while the controller is down.
         let backend: SupervisorConfig =
-            host::read_json(&self.root.attempt(target.attempt).supervisor())?;
+            cell_host::read_json(&self.root.attempt(target.attempt).supervisor())?;
         if backend.publisher != Some(id)
             || backend.instance != target.instance
             || backend.attempt != target.attempt
@@ -288,7 +287,7 @@ impl Publisher<'_> {
             self.snapshot.connections = connections;
             self.snapshot.metrics = Some(ConnectionMetrics {
                 version: versions::STATE_RECORD,
-                collected_at: host::boot_time()?,
+                collected_at: cell_host::boot_time()?,
             });
             self.last_sample = Instant::now();
         }
@@ -303,7 +302,7 @@ impl Publisher<'_> {
         self.snapshot.connections.clear();
         self.snapshot.metrics = None;
         self.snapshot.error = None;
-        host::atomic_json(&self.dir.status(), &self.snapshot)?;
+        cell_host::atomic_json(&self.dir.status(), &self.snapshot)?;
         Ok(())
     }
 }

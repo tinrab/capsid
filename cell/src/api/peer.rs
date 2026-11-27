@@ -4,13 +4,11 @@ use axum::{
     extract::{Path, State},
     response::Response,
 };
+use cell_host::net::hop;
 use cell_model::{NodeId, api::PEER_DATA_PROTOCOL};
 
 use super::{ApiState, switching_protocols};
-use crate::{
-    error::{Error, Result},
-    net::hop,
-};
+use crate::error::{Error, Result};
 
 pub(crate) async fn data(
     State(state): State<ApiState>,

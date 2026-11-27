@@ -2,6 +2,7 @@ mod declarations;
 
 use std::fs;
 
+use cell_host::StateLayout;
 use cell_model::{
     NodeId, Valid, VolumeMount, WorkspaceGrantId,
     volume::{self, Filesystem},
@@ -12,7 +13,6 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    host::StateLayout,
     store::NewInstance,
     testing::{Result, spec, valid_name},
 };

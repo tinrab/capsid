@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use axum::response::Response;
+use cell_client::Stream;
 use cell_model::{RequestId, api::EXEC_PROTOCOL};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -9,8 +10,6 @@ use crate::{
     api::ApiState,
     attachment::{self, Operation},
     error::{Error, Result},
-    host,
-    net::Stream,
     runtime,
 };
 
@@ -35,7 +34,7 @@ pub(crate) async fn attach_session(
             }
 
             let mut channel = state.cluster.attachments.open(target, operation).await?;
-            let event = host::with_deadline(
+            let event = cell_host::with_deadline(
                 REMOTE_HANDSHAKE_TIMEOUT,
                 "remote exec attachment",
                 attachment::read(&mut channel),

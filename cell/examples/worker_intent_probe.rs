@@ -5,10 +5,10 @@ use std::{
 
 use cell::{
     execution::Delivery,
-    host::StateLayout,
     runtime::Channel,
     store::{ControllerStore, NewInstance, WorkerJournal},
 };
+use cell_host::StateLayout;
 use cell_model::{AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId};
 use serde::Deserialize;
 
@@ -100,7 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "guest" => {
             let request: Guest = serde_json::from_slice(&input)?;
             let config: cell::supervisor::SupervisorConfig =
-                cell::host::read_json(&root.attempt(request.attempt).supervisor())?;
+                cell_host::read_json(&root.attempt(request.attempt).supervisor())?;
             if config.attempt != request.attempt {
                 return Err("guest attempt mismatch".into());
             }

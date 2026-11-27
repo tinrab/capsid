@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use cell_host::StateLayout;
 use cell_model::{ClusterId, NodeId, RequestId, cluster::Role};
 use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
@@ -9,10 +10,7 @@ use super::{
     membership::{load_membership, lock, remove_synced, verify},
     pki, present, private_read,
 };
-use crate::{
-    error::{Error, Result},
-    host::{self, StateLayout},
-};
+use crate::error::{Error, Result};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,7 +77,7 @@ pub fn recovery_request(
             },
             key: key.serialize_pem(),
         };
-        host::atomic_json(&path, &pending)?;
+        cell_host::atomic_json(&path, &pending)?;
         pending
     };
     if pending.request.cluster != membership.cluster.id
@@ -134,7 +132,7 @@ pub async fn recover(root: &Path, response: RecoveryCertificate, role: Role) -> 
         }
 
         let result = verify(&membership, role).await?;
-        host::atomic_json(&root.membership(), &membership)?;
+        cell_host::atomic_json(&root.membership(), &membership)?;
         let renewal = root.renewal_pending();
         if present(&renewal)? {
             remove_synced(&renewal)?;

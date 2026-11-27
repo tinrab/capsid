@@ -1,5 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
+use cell_host::diagnostic;
 use cell_model::{AttemptId, api::CopyRequest};
 use cell_protocol::ErrorReport;
 use hyper_util::rt::TokioIo;
@@ -10,9 +11,8 @@ use super::{
     control::instances::{DisposeManagement, InspectManagement},
 };
 use crate::{
-    diagnostic,
     error::{Error, Result},
-    host, management,
+    management,
     runtime::Channel,
 };
 
@@ -83,7 +83,7 @@ impl management::transfer::Control for Local {
 }
 
 async fn wait_ready(state: &ApiState, id: AttemptId) -> Result<Channel> {
-    host::poll_until_async(STARTUP_TIMEOUT, POLL_INTERVAL, || async move {
+    cell_host::poll_until_async(STARTUP_TIMEOUT, POLL_INTERVAL, || async move {
         match management_state(state, id).await? {
             management::State::Ready { channel, .. } => Ok(Some(channel)),
             management::State::Terminated { error } => {
@@ -105,7 +105,7 @@ async fn close_and_wait(state: &ApiState, id: AttemptId) -> Result<()> {
             disposal: management::Disposal::Retain,
         })
         .await?;
-    host::poll_until_async(STOP_TIMEOUT, POLL_INTERVAL, || async move {
+    cell_host::poll_until_async(STOP_TIMEOUT, POLL_INTERVAL, || async move {
         match management_state(state, id).await? {
             management::State::Terminated { error: None } => Ok(Some(())),
             management::State::Terminated {

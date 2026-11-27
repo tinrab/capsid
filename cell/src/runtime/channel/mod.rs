@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::net;
 use cell_model::AttemptId;
 use cell_protocol::{
     GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION,
@@ -22,7 +23,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     error::{Error, Result},
-    host, net,
     runtime::{self, LaunchSpec, RuntimeConfig},
 };
 
@@ -184,7 +184,7 @@ impl Channel {
         attempt: AttemptId,
         port: NonZeroU16,
     ) -> Result<tokio::net::UnixStream> {
-        host::with_deadline(
+        cell_host::with_deadline(
             forwarding::CONNECT_TIMEOUT,
             "guest forwarding handshake",
             async {

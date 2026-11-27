@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::reason;
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId,
     workspace::{Attachment, DetachMode, Grant, Intent, MountState},
@@ -16,7 +17,7 @@ use super::{Broker, CAPACITY, RESPONSE_TIMEOUT, RETRY_DELAY, Route, exchange, se
 use crate::{
     controller::Context,
     error::{Error, Result},
-    fault, reason,
+    fault,
     store::{ControllerStore, GrantReport},
     workspace::client_ready,
 };

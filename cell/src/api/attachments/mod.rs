@@ -9,6 +9,8 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use cell_client::Stream;
+use cell_host::{StateLayout, net::hop};
 use cell_model::{AttemptId, Instance, NodeId, ObservedState, api::DELEGATION_HEADER};
 pub(crate) use copy::open_copy;
 use hyper::upgrade::OnUpgrade;
@@ -20,9 +22,7 @@ use crate::{
     attachment::{self, Access, Operation, Target},
     cluster::{self, attachments::direct, proxy::relay::Plan},
     error::{Error, Result},
-    host::{self, StateLayout},
     logs::LogStream,
-    net::{Stream, hop},
     node::Capability,
     runtime::Channel,
     store::{ControllerStore, PoolAccess},
@@ -73,7 +73,7 @@ pub(crate) fn select(
     purpose: Purpose,
 ) -> Result<Selection> {
     let instance = store.find_instance(target)?;
-    store.pool_access(instance.id, PoolAccess::Lease(&host::boot_time()?))?;
+    store.pool_access(instance.id, PoolAccess::Lease(&cell_host::boot_time()?))?;
     match purpose {
         Purpose::Logs { offset, stream } => {
             select_logs(store, root, &instance, attempt, offset, stream)
@@ -163,9 +163,10 @@ fn select_command(
         ));
     }
 
-    let channel =
-        host::read_json_optional::<SupervisorConfig>(&root.attempt(instance.attempt).supervisor())?
-            .map(|config| Channel::of(root, &config.launch()));
+    let channel = cell_host::read_json_optional::<SupervisorConfig>(
+        &root.attempt(instance.attempt).supervisor(),
+    )?
+    .map(|config| Channel::of(root, &config.launch()));
     Ok(Selection::Local {
         channel,
         attempt: instance.attempt,
@@ -205,7 +206,7 @@ impl ApiState {
             .attachments
             .open(target, Operation::Control { request_id, action })
             .await?;
-        let result: cell_protocol::GuestResult = host::with_deadline(
+        let result: cell_protocol::GuestResult = cell_host::with_deadline(
             REMOTE_RESPONSE_TIMEOUT,
             "remote command response (its outcome may be uncertain)",
             attachment::result(&mut channel),

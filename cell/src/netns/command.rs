@@ -9,10 +9,7 @@ use std::{
 
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::{
-    error::{Error, Result},
-    host,
-};
+use crate::error::{Error, Result};
 
 const MAX_OUTPUT: u64 = 512 * 1024;
 const MAX_ERROR_OUTPUT: u64 = 4096;
@@ -162,10 +159,10 @@ fn execute(
         })
         .stderr(stderr.try_clone()?)
         .spawn()?;
-    let Some(status) = host::poll_until(TIMEOUT, POLL_INTERVAL, || child.try_wait())? else {
+    let Some(status) = cell_host::poll_until(TIMEOUT, POLL_INTERVAL, || child.try_wait())? else {
         child.kill()?;
         child.wait()?;
-        return Err(host::timed_out(&format!("network command {name}")));
+        return Err(cell_host::timed_out(&format!("network command {name}")).into());
     };
     stdout.seek(SeekFrom::Start(0))?;
     stderr.seek(SeekFrom::Start(0))?;

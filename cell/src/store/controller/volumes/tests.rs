@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 
+use cell_host::StateLayout;
 use cell_model::{
     ClusterId, RequestId, Valid,
     cluster::WorkerSession,
@@ -8,7 +9,6 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    host::StateLayout,
     store::WorkerJournal,
     testing::{Result, enrolled_journal, valid_name},
     volume::{remote as protocol, remote::Snapshot},

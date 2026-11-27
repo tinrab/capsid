@@ -5,6 +5,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use cell_host::{diagnostic, reason};
 use cell_model::{
     AttemptId,
     api::{CopyRequest, FILES_PROTOCOL},
@@ -24,9 +25,7 @@ use crate::{
         files, proxy_session, switching_protocols,
     },
     attachment::{self, Operation, Target},
-    diagnostic,
     error::{Error, Result},
-    host, reason,
     runtime::CopyOpening,
 };
 
@@ -132,7 +131,7 @@ async fn remote(
     }
 
     let mut channel = state.cluster.attachments.open(target, operation).await?;
-    let response: copy::Response = host::with_deadline(
+    let response: copy::Response = cell_host::with_deadline(
         REMOTE_HANDSHAKE_TIMEOUT,
         "remote copy handshake (retry the original request identity to inspect its outcome)",
         attachment::read(&mut channel),
@@ -167,7 +166,7 @@ async fn acknowledge(channel: &mut attachment::Channel, receipt: &copy::Receipt)
     channel.write_all(&bytes).await?;
     channel.shutdown().await?;
     let mut trailing = [0; 1];
-    let count = host::with_deadline(
+    let count = cell_host::with_deadline(
         REMOTE_HANDSHAKE_TIMEOUT,
         "remote copy receipt acknowledgement",
         channel.read(&mut trailing),
@@ -219,12 +218,12 @@ impl Drop for ManagementScope {
             diagnostic::warning!("remote management close remains pending until grant expiry");
         }
 
-        host::lock(&self.state.management_attachments).remove(&self.id);
+        cell_host::lock(&self.state.management_attachments).remove(&self.id);
     }
 }
 
 fn management_scope(state: ApiState, id: AttemptId) -> Result<ManagementScope> {
-    if !host::lock(&state.management_attachments).insert(id) {
+    if !cell_host::lock(&state.management_attachments).insert(id) {
         return Err(Error::busy(
             "copy request already has an active attachment; retry its original identity after it ends",
         ));
@@ -291,7 +290,7 @@ async fn open_managed(
     target: Target,
     request: &CopyRequest,
 ) -> Result<attachment::Channel> {
-    host::poll_until_async(
+    cell_host::poll_until_async(
         MANAGEMENT_ACCEPT_TIMEOUT,
         MANAGEMENT_ACCEPT_INTERVAL,
         || async {
@@ -317,7 +316,7 @@ async fn open_managed(
             },
         )
         .await?;
-    let response: copy::Response = host::with_deadline(
+    let response: copy::Response = cell_host::with_deadline(
         copy::DEADLINE,
         "management asset or guest startup",
         attachment::read(&mut channel),

@@ -1,8 +1,8 @@
+use cell_host::StateLayout;
 use cell_model::{InstanceSpec, Name, NamedCreation, OperationKind, Runtime, StartupStage};
 
 use super::*;
 use crate::{
-    host::StateLayout,
     store::NewInstance,
     testing::{self, Result, valid_name},
 };

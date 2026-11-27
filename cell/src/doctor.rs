@@ -16,7 +16,7 @@ use cell_protocol::ErrorReport;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::{host, image::FIRECRACKER_VERSION, runtime::docker::Engine, versions};
+use crate::{image::FIRECRACKER_VERSION, runtime::docker::Engine, versions};
 
 #[derive(Debug)]
 pub struct DoctorOptions {
@@ -260,17 +260,18 @@ fn output(program: &Path, args: &[&str]) -> Result<String, ProbeError> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(failed(program.display().to_string()))?;
-    let status = match host::poll_until(OUTPUT_TIMEOUT, OUTPUT_POLL_INTERVAL, || child.try_wait()) {
-        Ok(Some(status)) => status,
-        result => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ProbeError::Unmet(format!(
-                "{} timed out or failed to wait: {result:?}",
-                program.display()
-            )));
-        }
-    };
+    let status =
+        match cell_host::poll_until(OUTPUT_TIMEOUT, OUTPUT_POLL_INTERVAL, || child.try_wait()) {
+            Ok(Some(status)) => status,
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ProbeError::Unmet(format!(
+                    "{} timed out or failed to wait: {result:?}",
+                    program.display()
+                )));
+            }
+        };
     if !status.success() {
         return Err(ProbeError::Unmet(format!(
             "{} exited with {status}",

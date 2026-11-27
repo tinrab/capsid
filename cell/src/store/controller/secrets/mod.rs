@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+use cell_host::secret::{MAX_SECRET_BYTES, Value};
 use cell_model::{RequestId, SECRET_NAME, SecretBindings, SecretReference, api::SecretMetadata};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -9,7 +10,7 @@ use super::{
     receipts::{self, RequestKind},
     records,
 };
-use crate::secrets::{Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Value};
+use crate::secrets::{Context, HostKey, LaunchEnvironment};
 
 const KEY_CHECK: &[u8] = b"cell-managed-secret-key-v1";
 

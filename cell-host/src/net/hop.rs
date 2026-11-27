@@ -24,7 +24,7 @@ const FRAMING: [&str; 5] = [
     "upgrade",
 ];
 
-pub(crate) fn requests_upgrade(headers: &HeaderMap, protocol: &str) -> bool {
+pub fn requests_upgrade(headers: &HeaderMap, protocol: &str) -> bool {
     headers
         .get(header::UPGRADE)
         .is_some_and(|value| value == protocol)
@@ -38,7 +38,7 @@ pub(crate) fn requests_upgrade(headers: &HeaderMap, protocol: &str) -> bool {
             })
 }
 
-pub(crate) fn is_hop_by_hop(name: &str) -> bool {
+pub fn is_hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP.contains(&name)
 }
 
@@ -49,7 +49,7 @@ fn invalid() -> Error {
 // Removes the hop-by-hop fields and every field that `Connection` nominates.
 // A nomination that cannot be parsed or that names a framing field is
 // ambiguous, so the message is rejected rather than forwarded.
-pub(crate) fn strip(headers: &mut HeaderMap) -> Result<()> {
+pub fn strip(headers: &mut HeaderMap) -> Result<()> {
     let mut nominated = Vec::new();
     for value in headers.get_all(header::CONNECTION) {
         for name in value.to_str().map_err(|_| invalid())?.split(',') {

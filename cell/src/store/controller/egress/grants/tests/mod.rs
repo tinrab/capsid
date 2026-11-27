@@ -2,6 +2,7 @@ mod inspection;
 
 use std::{fs, path::Path};
 
+use cell_host::StateLayout;
 use cell_model::{EgressPolicy, InstanceSpec, NodeId, Valid};
 
 use super::*;
@@ -10,7 +11,6 @@ use crate::{
         access::{Destination, Operation, Permission},
         grants::{Issue, OperationState, Outcome},
     },
-    host::StateLayout,
     store::NewInstance,
     testing::{self, Result},
 };

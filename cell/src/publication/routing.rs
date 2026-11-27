@@ -6,6 +6,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard},
 };
 
+use cell_client::Attachment;
+use cell_host::lock;
 use cell_model::{
     AttemptId, NodeId, PublishedPort, WorkloadId, publication::PublicationTarget,
     workload::MAX_REPLICAS,
@@ -13,8 +15,6 @@ use cell_model::{
 
 use crate::{
     error::{Error, Result},
-    host::lock,
-    net::Attachment,
     runtime::Channel,
 };
 

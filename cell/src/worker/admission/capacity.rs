@@ -1,5 +1,6 @@
 use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
 
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     Category, Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
     StartupStage,
@@ -10,7 +11,6 @@ use crate::{
     cluster,
     error::{Error, Result},
     fault,
-    host::{IgnoreNotFound, StateLayout},
     netns::protection,
     pull::ACQUISITION_RESERVATION,
     restart,

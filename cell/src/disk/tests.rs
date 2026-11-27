@@ -8,7 +8,7 @@ use crate::{supervisor, testing::Result, versions};
 fn departed_owner() -> io::Result<Owner> {
     Ok(Owner {
         attempt: AttemptId::new(),
-        host_boot_id: host::boot_id()?,
+        host_boot_id: cell_host::boot_id()?,
         supervisor: ProcessIdentity {
             pid: std::process::id(),
             start_ticks: 0,
@@ -28,18 +28,18 @@ fn test_stale_reserved_group_cannot_hide_a_formatter_published_before_parent_dea
         phase: GroupPhase::Reserved,
     };
     let path = group_path(root.path(), &owner);
-    host::private_directory(
+    cell_host::private_directory(
         path.parent()
             .ok_or_else(|| io::Error::other("missing parent"))?,
     )?;
-    host::atomic_json(
+    cell_host::atomic_json(
         &path,
         &GroupRecord {
             version: versions::STATE_RECORD,
             owner,
             disks,
             phase: GroupPhase::Formatting {
-                process: host::process_identity(std::process::id())?,
+                process: cell_host::process_identity(std::process::id())?,
             },
         },
     )?;
@@ -55,8 +55,8 @@ fn test_stale_single_disk_reservation_cannot_hide_its_live_child() -> Result {
     let stale = State::Reserved {
         owner: owner.clone(),
     };
-    host::private_directory(&root.path().join("disk-leases"))?;
-    host::atomic_json(
+    cell_host::private_directory(&root.path().join("disk-leases"))?;
+    cell_host::atomic_json(
         &root
             .path()
             .join("disk-leases")
@@ -66,11 +66,11 @@ fn test_stale_single_disk_reservation_cannot_hide_its_live_child() -> Result {
             disk,
             state: State::Running {
                 owner,
-                vmm: host::process_identity(std::process::id())?,
+                vmm: cell_host::process_identity(std::process::id())?,
             },
         },
     )?;
-    assert!(!stale.available(root.path(), &host::boot_id()?, disk)?);
+    assert!(!stale.available(root.path(), &cell_host::boot_id()?, disk)?);
     Ok(())
 }
 
@@ -111,7 +111,7 @@ fn test_historical_receipts_are_retired_without_erasing_a_new_live_owner() -> Re
     old.record.owner.supervisor.start_ticks = 0;
     let dead_owner = old.record.owner.clone();
     let dead_path = group_path(root.path(), &dead_owner);
-    host::atomic_json(&dead_path, &old.record)?;
+    cell_host::atomic_json(&dead_path, &old.record)?;
     old.leases[0].save(State::Grouped {
         owner: dead_owner.clone(),
     })?;
@@ -140,7 +140,7 @@ fn test_historical_receipt_collection_clears_old_disk_references_before_unlinkin
     let old_path = old.path.clone();
     old.record.owner.supervisor.start_ticks = 0;
     let path = group_path(root.path(), &old.record.owner);
-    host::atomic_json(&path, &old.record)?;
+    cell_host::atomic_json(&path, &old.record)?;
     old.leases[0].save(State::Grouped {
         owner: old.record.owner.clone(),
     })?;
@@ -181,7 +181,7 @@ fn test_one_process_receipt_fences_every_disk_after_group_handles_are_lost() -> 
     let mut group = DiskClaims::acquire(root.path(), disks.clone(), attempt)?;
     let mut child = ChildGuard(group.spawn(&mut sleeping())?);
     assert!(group.release().is_err());
-    let record: GroupRecord = host::read_json(&group.path)?;
+    let record: GroupRecord = cell_host::read_json(&group.path)?;
     assert!(
         matches!(&record.phase, GroupPhase::Running { process } if process.pid == child.0.id())
     );
@@ -238,9 +238,9 @@ fn test_missing_or_inconsistent_shared_receipts_never_authorize_attachment() -> 
     group.release()?;
     let path = group.path.clone();
     drop(group);
-    let mut record: GroupRecord = host::read_json(&path)?;
+    let mut record: GroupRecord = cell_host::read_json(&path)?;
     record.disks.clear();
-    host::atomic_json(&path, &record)?;
+    cell_host::atomic_json(&path, &record)?;
     assert!(DiskLease::acquire(root.path(), disk, AttemptId::new()).is_err());
     fs::remove_file(path)?;
     assert!(DiskLease::acquire(root.path(), disk, AttemptId::new()).is_err());
@@ -255,11 +255,11 @@ fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disk
     let mut parent = ChildGuard(sleeping().spawn()?);
     let owner = Owner {
         attempt,
-        host_boot_id: host::boot_id()?,
-        supervisor: host::process_identity(parent.0.id())?,
+        host_boot_id: cell_host::boot_id()?,
+        supervisor: cell_host::process_identity(parent.0.id())?,
     };
     let old_path = group_path(root.path(), &owner);
-    host::private_directory(
+    cell_host::private_directory(
         old_path
             .parent()
             .ok_or_else(|| io::Error::other("no parent"))?,
@@ -270,7 +270,7 @@ fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disk
         disks: vec![disk],
         phase: GroupPhase::Reserved,
     };
-    host::atomic_json(&old_path, &old)?;
+    cell_host::atomic_json(&old_path, &old)?;
     let mut lease = DiskLease::locked(root.path(), disk)?;
     lease.save(State::Grouped { owner })?;
     drop(lease);
@@ -282,22 +282,25 @@ fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disk
         version: versions::STATE_RECORD,
         owner: Owner {
             attempt,
-            host_boot_id: host::boot_id()?,
-            supervisor: host::process_identity(std::process::id())?,
+            host_boot_id: cell_host::boot_id()?,
+            supervisor: cell_host::process_identity(std::process::id())?,
         },
         disks: vec![disk],
         phase: GroupPhase::Reserved,
     };
     let next_path = group_path(root.path(), &next.owner);
     assert_ne!(old_path, next_path);
-    host::atomic_json(&next_path, &next)?;
+    cell_host::atomic_json(&next_path, &next)?;
     assert_eq!(
         DiskLease::ownership(root.path(), disk)?,
         Ownership::Available
     );
     let mut recovered = DiskClaims::acquire(root.path(), vec![disk], attempt)?;
     recovered.release()?;
-    assert_eq!(host::read_json::<GroupRecord>(&old_path)?.owner, old.owner);
+    assert_eq!(
+        cell_host::read_json::<GroupRecord>(&old_path)?.owner,
+        old.owner
+    );
     Ok(())
 }
 
@@ -398,7 +401,7 @@ fn test_dead_reservation_owner_can_be_reclaimed_without_spawning_a_vm() -> Resul
     let State::Reserved { mut owner } = lease.record.state.clone() else {
         return Err("missing reservation".into());
     };
-    owner.supervisor = host::process_identity(owner_process.0.id())?;
+    owner.supervisor = cell_host::process_identity(owner_process.0.id())?;
     let attempt = owner.attempt;
     lease.save(State::Starting {
         owner: owner.clone(),

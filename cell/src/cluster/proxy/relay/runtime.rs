@@ -13,6 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_client::Stream;
+use cell_host::{
+    StateLayout,
+    net::{self, ErrorLog, SESSION_LIFETIME},
+    reason,
+};
 use cell_model::{AgentTag, Category, NodeId, ProcessIdentity, cluster::Role, time::BootId};
 use cell_p2p::Incoming;
 use serde::{Deserialize, Serialize};
@@ -35,10 +41,7 @@ use crate::{
         transport::{self, Route},
     },
     error::{Error, Result},
-    host::{self, StateLayout},
-    net::{self, ErrorLog, SESSION_LIFETIME, Stream},
     node::{Ingress, NodeAddress},
-    reason,
     store::WorkerJournal,
     versions,
 };
@@ -109,7 +112,7 @@ pub fn status(root: &Path) -> Result<RelayStatus> {
         return Err(Error::internal("relay status belongs to another node"));
     }
 
-    if value.host_boot_id != host::boot_id()? || !host::process_is_live(&value.process)? {
+    if value.host_boot_id != cell_host::boot_id()? || !cell_host::process_is_live(&value.process)? {
         value.connected = false;
         value.connections = 0;
         value.error = Some("relay process is not running".into());
@@ -186,7 +189,7 @@ impl Drop for Count {
 }
 
 async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Result<()> {
-    let hello = host::with_deadline(
+    let hello = cell_host::with_deadline(
         HELLO_TIMEOUT,
         "relay TLS hello",
         tokio_rustls::LazyConfigAcceptor::new(
@@ -239,7 +242,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     upstream.flush().await?;
     let prefix = hello.io.bytes.len() as u64;
     let mut socket = hello.io.stream;
-    let (sent, received) = host::with_deadline(
+    let (sent, received) = cell_host::with_deadline(
         SESSION_LIFETIME,
         "relay session",
         net::copy(&mut socket, &mut upstream),
@@ -280,7 +283,7 @@ pub async fn serve(root: &Path, connectivity: RelayConnectivity) -> Result<()> {
         active: Arc::clone(&relay.active),
         data_limit: endpoint.data_limit,
     };
-    let mut shutdown = host::Shutdown::listen()?;
+    let mut shutdown = cell_host::Shutdown::listen()?;
     let mut tick = tokio::time::interval(POLL_INTERVAL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let serving = async {
@@ -327,7 +330,7 @@ fn claim_definition(root: &Path, connectivity: RelayConnectivity) -> Result<()> 
             ));
         }
     } else {
-        host::atomic_json(&definition, &connectivity)?;
+        cell_host::atomic_json(&definition, &connectivity)?;
     }
     Ok(())
 }
@@ -403,8 +406,8 @@ impl<'a> Relay<'a> {
         let status = RelayStatus {
             node: renewer.membership().certificate.member.node,
             agent: started.tag,
-            host_boot_id: host::boot_id()?,
-            process: host::process_identity(std::process::id())?,
+            host_boot_id: cell_host::boot_id()?,
+            process: cell_host::process_identity(std::process::id())?,
             destination,
             controller_epoch: started.controller_epoch,
             connected: false,
@@ -514,7 +517,7 @@ impl<'a> Relay<'a> {
         status.connections = self.active.load(Ordering::Relaxed);
         status.bytes_from_clients = self.traffic.0.load(Ordering::Relaxed);
         status.bytes_from_workers = self.traffic.1.load(Ordering::Relaxed);
-        Ok(host::atomic_json(&self.root.join(STATUS), &status)?)
+        Ok(cell_host::atomic_json(&self.root.join(STATUS), &status)?)
     }
 
     fn stop(&mut self, result: &Result<()>) -> Result<()> {

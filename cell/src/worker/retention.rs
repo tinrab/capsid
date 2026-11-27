@@ -1,14 +1,14 @@
 use std::{fs, io, path::Path};
 
+use cell_host::{StateLayout, diagnostic};
 use cell_model::Attempt;
 use cell_protocol::ErrorReport;
 
 use super::Worker;
 use crate::{
-    diagnostic, disk,
+    disk,
     error::{Error, Result},
-    fault, host,
-    host::StateLayout,
+    fault,
     store::{ControllerStore, WorkerJournal},
     supervisor::{ProcessState, Snapshot},
     versions,
@@ -98,7 +98,7 @@ impl Worker {
         }
 
         let directory = self.root.attempt(attempt.id);
-        if let Some(snapshot) = host::read_json_optional::<Snapshot>(&directory.status())? {
+        if let Some(snapshot) = cell_host::read_json_optional::<Snapshot>(&directory.status())? {
             if snapshot.attempt != attempt.id || snapshot.schema_version != versions::STATE_RECORD {
                 return Err(Error::internal(
                     "historical snapshot identity or version mismatch",
@@ -106,10 +106,10 @@ impl Worker {
             }
             if snapshot.host_boot_id == self.boot {
                 let vmm_live = match &snapshot.runtime {
-                    ProcessState::Running { process } => host::process_is_live(process)?,
+                    ProcessState::Running { process } => cell_host::process_is_live(process)?,
                     _ => false,
                 };
-                if host::process_is_live(&snapshot.supervisor)? || vmm_live {
+                if cell_host::process_is_live(&snapshot.supervisor)? || vmm_live {
                     return Err(Error::busy("historical execution is still live"));
                 }
             }
@@ -120,11 +120,11 @@ impl Worker {
         for parent in [self.root.attempts(), self.root.join("jails/firecracker")] {
             let path = parent.join(attempt.id.to_string());
             match fs::remove_dir_all(&path) {
-                Ok(()) => host::sync_directory(&parent)?,
+                Ok(()) => cell_host::sync_directory(&parent)?,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     // A prior deletion may have crashed before syncing its parent.
                     if parent.exists() {
-                        host::sync_directory(&parent)?;
+                        cell_host::sync_directory(&parent)?;
                     }
                 }
                 Err(error) => return Err(error.into()),
@@ -160,7 +160,7 @@ mod tests {
     -> Result {
         let directory = tempfile::tempdir()?;
         let state = directory.path().join("state");
-        host::private_directory(&state)?;
+        cell_host::private_directory(&state)?;
         let root = state.as_path();
         let mut store = ControllerStore::open(&root.controller_db())?;
         let mut worker = Worker::open(WorkerConfig::new(
@@ -209,12 +209,12 @@ mod tests {
             schema_version: versions::STATE_RECORD,
             attempt: attempt.id,
             host_boot_id: worker.boot.clone(),
-            supervisor: host::process_identity(std::process::id())?,
+            supervisor: cell_host::process_identity(std::process::id())?,
             runtime: ProcessState::NotStarted,
             disk_claims: supervisor::DiskClaimState::Unclaimed,
             observed: ObservedState::Stopped { outcome: None },
         };
-        host::atomic_json(&path.status(), &snapshot)?;
+        cell_host::atomic_json(&path.status(), &snapshot)?;
         assert!(worker.collect_attempt(&mut store, &attempt).is_err());
         assert!(path.join("sentinel").exists());
         snapshot.supervisor = ProcessIdentity {
@@ -223,9 +223,9 @@ mod tests {
         };
         let mut child = Command::new("sleep").arg("30").spawn()?;
         snapshot.runtime = ProcessState::Running {
-            process: host::process_identity(child.id())?,
+            process: cell_host::process_identity(child.id())?,
         };
-        host::atomic_json(&path.status(), &snapshot)?;
+        cell_host::atomic_json(&path.status(), &snapshot)?;
         let blocked = worker.collect_attempt(&mut store, &attempt);
         child.kill()?;
         child.wait()?;

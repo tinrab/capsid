@@ -1,12 +1,11 @@
 use std::path::Path;
 
+use cell_host::{StateLayout, diagnostic};
 use cell_model::TransferId;
 use cell_protocol::{ContentDigest, ErrorReport};
 
 use crate::{
-    diagnostic,
     error::{Error, Result},
-    host::StateLayout,
     image::{self, ManagementRuntime, PreparedImage},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
 };

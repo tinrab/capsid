@@ -1,11 +1,11 @@
 use std::fs;
 
+use cell_host::StateLayout;
 use cell_model::{NamedCreation, PreparationId, SecretReference, workload::Spec};
 
 use super::*;
 use crate::{
     egress::access::{Destination, Limits, Operation, Permission, Policy},
-    host::StateLayout,
     store::NewInstance,
     testing::{self, Result},
     workload::AcquisitionState,

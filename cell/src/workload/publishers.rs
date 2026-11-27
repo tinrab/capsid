@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::diagnostic;
 use cell_model::{
     InstanceId, WorkloadId,
     publication::{Publication, PublicationTarget},
@@ -15,9 +16,8 @@ use cell_protocol::ErrorReport;
 use crate::{
     cluster::{self, proxy::routes},
     controller::Context,
-    diagnostic,
     error::Result,
-    host::internal::{Invocation, Task},
+    internal::{Invocation, Task},
     publication,
     store::ControllerStore,
 };
@@ -246,11 +246,11 @@ pub(crate) fn withdrawn(
 mod tests {
     use std::{collections::BTreeMap, fs::OpenOptions, io};
 
+    use cell_host::StateLayout;
     use cell_model::{AttemptId, RevisionId};
 
     use super::*;
     use crate::{
-        host::{self, StateLayout},
         publication::wire::{Route, Snapshot},
         testing::Result,
         versions,
@@ -286,7 +286,7 @@ mod tests {
     {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
-        host::private_directory(&root.path().publisher(id))?;
+        cell_host::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, vec![target(), target()])?;
         let route = Route::read(&root.path().publisher(id).route())?;
         let snapshot = Snapshot {
@@ -294,8 +294,8 @@ mod tests {
             metrics: None,
             version: versions::STATE_RECORD,
             workload: id,
-            host_boot_id: host::boot_id()?,
-            process: host::process_identity(std::process::id())?,
+            host_boot_id: cell_host::boot_id()?,
+            process: cell_host::process_identity(std::process::id())?,
             generation: route.generation,
             bound: true,
             targets: route.targets.clone(),
@@ -303,9 +303,9 @@ mod tests {
             error: None,
         };
         let path = root.path().publisher(id).status();
-        host::atomic_json(&path, &snapshot)?;
+        cell_host::atomic_json(&path, &snapshot)?;
         assert!(acknowledged(root.path(), id)?.is_some());
-        host::atomic_json(
+        cell_host::atomic_json(
             &path,
             &Snapshot {
                 targets: vec![snapshot.targets[0].clone()],
@@ -313,7 +313,7 @@ mod tests {
             },
         )?;
         assert!(acknowledged(root.path(), id)?.is_none());
-        host::atomic_json(
+        cell_host::atomic_json(
             &path,
             &Snapshot {
                 generation: snapshot.generation + 1,
@@ -321,7 +321,7 @@ mod tests {
             },
         )?;
         assert!(acknowledged(root.path(), id)?.is_none());
-        host::atomic_json(
+        cell_host::atomic_json(
             &path,
             &Snapshot {
                 error: Some("route resolution failed".into()),
@@ -337,7 +337,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         let removed = target();
-        host::private_directory(&root.path().publisher(id))?;
+        cell_host::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, Vec::new())?;
         let route = Route::read(&root.path().publisher(id).route())?;
         let path = root.path().publisher(id).status();
@@ -346,15 +346,15 @@ mod tests {
             metrics: None,
             version: versions::STATE_RECORD,
             workload: id,
-            host_boot_id: host::boot_id()?,
-            process: host::process_identity(std::process::id())?,
+            host_boot_id: cell_host::boot_id()?,
+            process: cell_host::process_identity(std::process::id())?,
             generation: route.generation,
             bound: false,
             targets: Vec::new(),
             connections: BTreeMap::from([(removed.attempt, 2)]),
             error: Some("listener bind failed".into()),
         };
-        host::atomic_json(&path, &snapshot)?;
+        cell_host::atomic_json(&path, &snapshot)?;
         assert_eq!(
             withdrawn(root.path(), id, &[removed.instance])?
                 .ok_or_else(|| io::Error::other("missing withdrawal"))?
@@ -373,7 +373,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         let removed = target();
-        host::private_directory(&root.path().publisher(id))?;
+        cell_host::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, vec![removed.clone()])?;
         assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
         desired_route(root.path(), id, Vec::new())?;

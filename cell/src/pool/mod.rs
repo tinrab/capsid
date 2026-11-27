@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use pending::Pending;
 
-use crate::{error::Result, host, runs::RunIntent};
+use crate::{error::Result, runs::RunIntent};
 
 const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 
 pub fn read_definition(path: &Path) -> Result<Spec> {
-    let spec: Spec = host::read_toml(path, MAX_DEFINITION_BYTES)?;
+    let spec: Spec = cell_host::read_toml(path, MAX_DEFINITION_BYTES)?;
     spec.validate()?;
     Ok(spec)
 }

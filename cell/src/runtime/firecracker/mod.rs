@@ -9,6 +9,7 @@ use std::{
 };
 
 pub(crate) use api::{VmState, create_snapshot, load_snapshot, set_state, state};
+use cell_host::{StateLayout, systemd};
 use cell_model::{AttemptId, RuntimeMode};
 use cell_protocol::boot::{Network, Platform};
 pub(crate) use config::{Drive, VmConfig};
@@ -16,7 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    host::{self, StateLayout, systemd},
     runtime::{self, BootFiles, LaunchSpec},
 };
 
@@ -71,7 +71,7 @@ pub(crate) fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
 // Creates the VM root with its boot files and returns it.
 pub(crate) fn stage(state: &Path, launch: &LaunchSpec<'_>, files: &BootFiles) -> Result<PathBuf> {
     let root = directory(state, launch);
-    host::private_directory(&root)?;
+    cell_host::private_directory(&root)?;
     for (artifact, name) in [
         (&files.kernel, "vmlinux"),
         (&files.runtime, "runtime.ext4"),
@@ -174,9 +174,9 @@ impl Firecracker {
                     .arg("--exec-file")
                     .arg(&self.firecracker)
                     .arg("--uid")
-                    .arg(host::NOBODY.to_string())
+                    .arg(cell_host::NOBODY.to_string())
                     .arg("--gid")
-                    .arg(host::NOBODY.to_string())
+                    .arg(cell_host::NOBODY.to_string())
                     .args(["--cgroup-version", "2", "--parent-cgroup"])
                     .arg(systemd::slice_cgroup(attempt))
                     .arg("--chroot-base-dir")

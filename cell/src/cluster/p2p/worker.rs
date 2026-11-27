@@ -1,5 +1,9 @@
 use std::path::PathBuf;
 
+use cell_host::{
+    ServiceTask,
+    net::{self, ErrorLog},
+};
 use cell_model::cluster::WorkerSession;
 use cell_p2p::{Incoming, PeerId};
 use tokio::{
@@ -12,8 +16,6 @@ use super::Network;
 use crate::{
     cluster::{self, attachments::direct, peers},
     error::{Error, Result},
-    host::ServiceTask,
-    net::{self, ErrorLog},
     node::Ingress,
     versions,
 };
@@ -22,7 +24,7 @@ static STREAM_ERRORS: ErrorLog = ErrorLog::new("worker peer stream");
 
 pub(crate) struct PeerIngress {
     peer: PeerId,
-    task: ServiceTask,
+    task: ServiceTask<Error>,
 }
 
 impl PeerIngress {
@@ -74,7 +76,7 @@ impl PeerIngress {
     }
 
     pub(crate) fn check(&self) -> Result<()> {
-        self.task.check()
+        Ok(self.task.check()?)
     }
 
     pub(crate) async fn shutdown(self) -> Result<()> {

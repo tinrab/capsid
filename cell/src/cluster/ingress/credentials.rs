@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     AttemptId, Category, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
     publication::PublicationTarget, time::UnixMillis,
@@ -20,7 +21,6 @@ use crate::{
         private_read,
     },
     error::{Error, Result},
-    host::{self, IgnoreNotFound, StateLayout},
     node::Ingress,
     versions,
 };
@@ -96,13 +96,13 @@ impl Configuration {
     pub(crate) fn install(&self, root: &Path) -> Result<()> {
         self.validate()?;
         let file = path(root, self.workload, self.target.attempt);
-        host::private_directory(
+        cell_host::private_directory(
             file.parent()
                 .ok_or_else(|| Error::internal("ingress route has no parent"))?,
         )?;
         let bytes = serde_json::to_vec(self)?;
         if fs::read(&file).ok().as_deref() != Some(bytes.as_slice()) {
-            host::atomic_json(&file, self)?;
+            cell_host::atomic_json(&file, self)?;
         }
         Ok(())
     }
@@ -219,7 +219,7 @@ pub(crate) fn retain(
             fs::remove_file(file)?;
         }
     }
-    Ok(host::sync_directory(directory)?)
+    Ok(cell_host::sync_directory(directory)?)
 }
 
 pub(crate) fn prepare(
@@ -269,11 +269,11 @@ pub(crate) fn prepare(
         );
     }
 
-    host::private_directory(
+    cell_host::private_directory(
         path.parent()
             .ok_or_else(|| Error::internal("ingress credential has no parent"))?,
     )?;
-    Ok(host::atomic_json(
+    Ok(cell_host::atomic_json(
         &path,
         &Configuration {
             cluster: identity.info,

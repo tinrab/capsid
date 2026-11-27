@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_host::{PreparationDir, StateLayout};
 use cell_image::{ImageLimits, VerifiedImage};
 use cell_model::{
     AttemptId, Category, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
@@ -34,7 +35,6 @@ use crate::{
     disk::{self, Ext4},
     error::{Error, Result},
     fault,
-    host::{self, PreparationDir, StateLayout},
     image::{self, Artifact},
     logs::RetainedLog,
     runtime::{
@@ -140,11 +140,11 @@ pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
 pub(crate) fn run(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
     let authorized_attempt = super::guard::authorize_worker(root, id, &owner)?;
     let directory = root.preparation(id);
-    let config: Config = host::read_json(&directory.config())?;
+    let config: Config = cell_host::read_json(&directory.config())?;
     if config.storage_version != versions::PREPARATION_STORAGE
         || config.id != id
         || config.attempt != authorized_attempt
-        || config.host_boot_id != host::boot_id()?
+        || config.host_boot_id != cell_host::boot_id()?
         || directory.status().exists()
     {
         return Err(Error::internal(
@@ -156,7 +156,7 @@ pub(crate) fn run(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Res
         id,
         attempt: config.attempt,
         host_boot_id: config.host_boot_id.clone(),
-        supervisor: host::process_identity(std::process::id())?,
+        supervisor: cell_host::process_identity(std::process::id())?,
         runtime: ProcessState::NotStarted,
         formatter: FormatterState::NotStarted,
         state: ExecutionState::Preparing {
@@ -164,7 +164,7 @@ pub(crate) fn run(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Res
         },
         resolution: None,
     };
-    host::atomic_json(&directory.status(), &snapshot)?;
+    cell_host::atomic_json(&directory.status(), &snapshot)?;
     fault::point(root, "builder_preparation", config.attempt)?;
     let result = match config.request.runtime {
         Runtime::Firecracker => execute(root, &directory, &config, &mut snapshot),
@@ -198,7 +198,7 @@ pub(crate) fn run(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Res
             (None, None)
         }
     };
-    host::atomic_json(&directory.status(), &snapshot)?;
+    cell_host::atomic_json(&directory.status(), &snapshot)?;
     if let Some(publication) = publication {
         let receipt = publication.finish()?;
         ArtifactCache::open(root)
@@ -234,7 +234,7 @@ fn execute(
     snapshot.state = ExecutionState::Preparing {
         stage: "publishing".to_owned(),
     };
-    host::atomic_json(&directory.status(), snapshot)?;
+    cell_host::atomic_json(&directory.status(), snapshot)?;
     fault::point(root, "builder_publication", config.attempt)?;
     match (result.outcome, selected.cached) {
         (Outcome::Reused, Some(image)) => Ok(Completed {
@@ -265,7 +265,7 @@ fn stage_vm(
     snapshot: &mut Snapshot,
     vm: &Path,
 ) -> Result<()> {
-    host::private_directory(vm)?;
+    cell_host::private_directory(vm)?;
     Channel::in_directory(vm).check()?;
     for (asset, name) in [
         (&config.assets.kernel, "vmlinux"),
@@ -277,7 +277,7 @@ fn stage_vm(
     }
 
     let input = directory.input();
-    host::private_directory(&input)?;
+    cell_host::private_directory(&input)?;
     let source = root.artifact(&config.request.archive);
     if ContentDigest::read(File::open(&source)?)? != config.request.archive {
         return Err(Error::from(ImageFailure::new(
@@ -315,7 +315,7 @@ fn stage_vm(
     disk::allocate(&vm.join("application.ext4"), disk::mib(disks.output_mib))?;
     for name in ["input.ext4", "work.ext4", "application.ext4"] {
         if config.mode == RuntimeMode::Jailed {
-            host::chown_nobody(&vm.join(name))?;
+            cell_host::chown_nobody(&vm.join(name))?;
         }
 
         let mode = if name == "input.ext4" { 0o444 } else { 0o600 };
@@ -384,12 +384,12 @@ fn run_builder(
     let deadline = Instant::now() + PREPARATION_TIMEOUT;
     let execution = (|| -> Result<()> {
         snapshot.runtime = ProcessState::Running {
-            process: host::process_identity(child.id())?,
+            process: cell_host::process_identity(child.id())?,
         };
         snapshot.state = ExecutionState::Preparing {
             stage: "validating".to_owned(),
         };
-        host::atomic_json(&directory.status(), snapshot)?;
+        cell_host::atomic_json(&directory.status(), snapshot)?;
         let stdout = child
             .stdout
             .take()
@@ -425,7 +425,7 @@ fn run_builder(
 }
 
 fn reported_failure(directory: &PreparationDir, config: &Config) -> Option<ImageFailure> {
-    let serial = host::read_json::<RetainedLog>(&directory.serial()).ok()?;
+    let serial = cell_host::read_json::<RetainedLog>(&directory.serial()).ok()?;
     String::from_utf8_lossy(&serial.bytes)
         .lines()
         .rev()
@@ -448,7 +448,7 @@ fn builder_report(
         return Err(Error::internal(format!("builder VMM exited: {status}")));
     }
 
-    let serial = host::read_json::<RetainedLog>(&directory.serial())?;
+    let serial = cell_host::read_json::<RetainedLog>(&directory.serial())?;
     let serial = String::from_utf8_lossy(&serial.bytes);
     if serial.contains("Kernel panic")
         || !serial
@@ -571,7 +571,7 @@ fn prepare_container(
     snapshot.state = ExecutionState::Preparing {
         stage: "publishing".to_owned(),
     };
-    host::atomic_json(&directory.status(), snapshot)?;
+    cell_host::atomic_json(&directory.status(), snapshot)?;
     let manifest = image::container_manifest(
         &resolved.manifest,
         &Artifact::cached(config.request.archive.clone(), size_bytes),
@@ -634,7 +634,7 @@ fn negotiate(
     snapshot.state = ExecutionState::Preparing {
         stage: "resolved".to_owned(),
     };
-    host::atomic_json(&directory.status(), snapshot)?;
+    cell_host::atomic_json(&directory.status(), snapshot)?;
     // The selected digest is durable before the first materialization side effect.
     fault::point(root, "builder_resolved", config.attempt)?;
     let conversion = claim_conversion(root, &key, child, deadline)?;
@@ -656,7 +656,7 @@ fn negotiate(
         }
         .to_owned(),
     };
-    host::atomic_json(&directory.status(), snapshot)?;
+    cell_host::atomic_json(&directory.status(), snapshot)?;
     write_frame(
         &mut stream,
         &Decision {
@@ -736,7 +736,7 @@ fn claim_conversion(
 }
 
 fn wait(child: &mut Child, deadline: Instant, what: &str) -> Result<()> {
-    host::poll_until(
+    cell_host::poll_until(
         deadline.saturating_duration_since(Instant::now()),
         POLL_INTERVAL,
         || Ok::<_, io::Error>(child.try_wait()?.map(drop)),
@@ -789,26 +789,26 @@ fn format_disk(
         stage: "formatting".to_owned(),
     };
     snapshot.formatter = FormatterState::Starting;
-    host::atomic_json(&directory.status(), snapshot)?;
+    cell_host::atomic_json(&directory.status(), snapshot)?;
     fault::point(root, "builder_formatter_authorized", config.attempt)?;
     let deadline = Instant::now() + FORMAT_TIMEOUT;
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             snapshot.formatter = FormatterState::Exited { code: None };
-            host::atomic_json(&directory.status(), snapshot)?;
+            cell_host::atomic_json(&directory.status(), snapshot)?;
             return Err(error.into());
         }
     };
     let execution = (|| {
         fault::point(root, "builder_formatter_spawned", config.attempt)?;
-        let process = match host::process_identity(child.id()) {
+        let process = match cell_host::process_identity(child.id()) {
             Ok(process) => process,
             Err(_) if child.try_wait()?.is_some() => return Ok(()),
             Err(error) => return Err(error.into()),
         };
         snapshot.formatter = FormatterState::Running { process };
-        host::atomic_json(&directory.status(), snapshot)?;
+        cell_host::atomic_json(&directory.status(), snapshot)?;
         fault::point(root, "builder_formatter_recorded", config.attempt)?;
         wait(
             &mut child,
@@ -824,7 +824,7 @@ fn format_disk(
     snapshot.formatter = FormatterState::Exited {
         code: status.code(),
     };
-    host::atomic_json(&directory.status(), snapshot)?;
+    cell_host::atomic_json(&directory.status(), snapshot)?;
     fault::point(root, "builder_formatter_reaped", config.attempt)?;
     execution?;
     if !status.success() {

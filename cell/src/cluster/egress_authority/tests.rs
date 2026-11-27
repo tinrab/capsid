@@ -1,5 +1,6 @@
 use std::mem;
 
+use cell_host::StateLayout;
 use cell_model::{
     AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState,
     OperationKind, RequestId, Valid, time::UnixMillis,
@@ -16,8 +17,6 @@ use crate::{
     egress::access,
     error,
     execution::{self, Command},
-    host,
-    host::StateLayout,
     node::{Capability, Capacity},
     store::NewInstance,
     testing::{self, Result, spec, valid_name},
@@ -38,7 +37,7 @@ impl Fixture {
     fn create() -> Result<Self> {
         let cluster = Cluster::create()?;
         let mut report = reporting(&[Capability::Execution, Capability::RestrictedEgress]);
-        report.boot_id = host::boot_id()?;
+        report.boot_id = cell_host::boot_id()?;
         report.capacity = Capacity {
             logical_cpus: 2,
             memory_total_mib: 2048,
@@ -203,7 +202,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     fixture.accept()?;
     let replacement: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
     let replacement_before = fixture.store.find_egress_grant(replacement.grant)?;
-    let boot = host::boot_id()?;
+    let boot = cell_host::boot_id()?;
     let terminated = |owner| Action::Terminated {
         owner,
         proof: Termination {
@@ -350,7 +349,7 @@ fn test_confirmed_termination_fences_a_delayed_launch_even_without_a_grant() -> 
             proof: Termination {
                 instance: owner.instance,
                 attempt: owner.attempt,
-                host_boot_id: host::boot_id()?,
+                host_boot_id: cell_host::boot_id()?,
                 supervisor: None,
                 cleanup: CleanupState::TerminationConfirmed,
             },
@@ -376,7 +375,7 @@ fn test_termination_fences_a_committed_grant_without_replacing_or_restoring_it()
         proof: Termination {
             instance: handle.scope.instance,
             attempt: handle.scope.attempt,
-            host_boot_id: host::boot_id()?,
+            host_boot_id: cell_host::boot_id()?,
             supervisor: None,
             cleanup: CleanupState::TerminationConfirmed,
         },
@@ -405,7 +404,7 @@ fn test_replaced_worker_session_cannot_issue_a_grant() -> Result {
                 id: AgentId::new(),
                 generation: NonZeroU64::new(2).ok_or("zero generation")?,
             },
-            boot_id: host::boot_id()?,
+            boot_id: cell_host::boot_id()?,
             last_controller_epoch: fixture.epoch.get(),
         },
         fixture.epoch,
@@ -459,7 +458,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
             &sessions::Connect {
                 protocol: versions::CLUSTER_PROTOCOL,
                 agent: fixture.session.agent,
-                boot_id: host::boot_id()?,
+                boot_id: cell_host::boot_id()?,
                 last_controller_epoch: previous.get(),
             },
             epoch,
@@ -483,7 +482,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         },
         epoch,
         UnixMillis::now(),
-        host::boot_time()?.ms,
+        cell_host::boot_time()?.ms,
     )?;
     drop(registry);
     let grant: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;

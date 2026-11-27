@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use cell_host::net::hop;
 use cell_model::NAME;
 use hyper::{
     Method, Uri,
@@ -12,7 +13,6 @@ use crate::{
         grants::Target,
     },
     error::{Error, Result},
-    net::hop,
 };
 
 const MAX_HEADERS: usize = 64;

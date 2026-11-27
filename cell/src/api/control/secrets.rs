@@ -1,9 +1,9 @@
+use cell_host::secret::Value;
 use cell_model::{RequestId, SecretReference, api::SecretMetadata};
 
 use crate::{
     controller::{Context, Request},
     error::{Error, Result},
-    secrets::Value,
 };
 
 pub(crate) struct Put {

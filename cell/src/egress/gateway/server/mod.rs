@@ -11,6 +11,12 @@ use std::{
     time::Duration,
 };
 
+use cell_client::Attachment;
+use cell_host::{
+    lock,
+    net::{self, Activity, Tracked},
+    secret::Value,
+};
 use cell_model::{Category, RequestId};
 use futures_util::stream;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
@@ -41,9 +47,6 @@ use crate::{
         resolver::Resolver,
     },
     error::{Error, Result, retained_category},
-    host::{self, lock},
-    net::{self, Activity, Attachment, Tracked},
-    secrets::Value,
 };
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
@@ -163,7 +166,7 @@ async fn cleanup<A: Authority>(authority: &A, pending: &Pending) -> Result<()> {
             target: pending.target.clone(),
         }
     };
-    let response = host::with_deadline(
+    let response = cell_host::with_deadline(
         AUTHORITY_TIMEOUT,
         "gateway cleanup authority",
         authority.request(action),
@@ -477,7 +480,7 @@ impl<A: Authority> Owner<A> {
         let deadline = self.reserve(id, &prepared.target).await?;
         let credential = match &prepared.broker {
             Some(_) => Some(
-                host::with_deadline(
+                cell_host::with_deadline(
                     AUTHORITY_TIMEOUT,
                     "broker credential authority",
                     self.authority.credential(id),
@@ -742,11 +745,11 @@ async fn relay<S: AsyncRead + AsyncWrite + Unpin, T: AsyncRead + AsyncWrite + Un
     tokio::select! {
         result = &mut outbound => {
             result?;
-            host::with_deadline(TUNNEL_DRAIN, "tunnel drain", &mut inbound).await?
+            cell_host::with_deadline(TUNNEL_DRAIN, "tunnel drain", &mut inbound).await?
         }
         result = &mut inbound => {
             result?;
-            host::with_deadline(TUNNEL_DRAIN, "tunnel drain", &mut outbound).await?
+            cell_host::with_deadline(TUNNEL_DRAIN, "tunnel drain", &mut outbound).await?
         }
     }
 }

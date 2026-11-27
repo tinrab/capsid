@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{AttemptDir, StateLayout};
 use cell_model::{AttemptId, ProcessIdentity};
 use cell_protocol::network;
 use rustix::process::{Resource, Rlimit};
@@ -16,10 +17,7 @@ use rustix::process::{Resource, Rlimit};
 use super::lease::LeaseRecord;
 use crate::{
     error::{Error, Result},
-    host::{
-        self, AttemptDir, StateLayout,
-        internal::{Invocation, Task},
-    },
+    internal::{Invocation, Task},
     logs::RetainedLog,
     supervisor,
 };
@@ -107,7 +105,7 @@ impl Daemon {
                 Error::internal("network helper has no output pipes"),
             ));
         };
-        let identity = match host::process_identity(child.id()) {
+        let identity = match cell_host::process_identity(child.id()) {
             Ok(identity) => identity,
             Err(error) => return Err(abandon(child, error.into())),
         };
@@ -132,7 +130,7 @@ impl Daemon {
         }
 
         self.finish_log()?;
-        let detail = host::read_json::<RetainedLog>(&self.log_path)
+        let detail = cell_host::read_json::<RetainedLog>(&self.log_path)
             .map(|log| {
                 let start = log.bytes.len().saturating_sub(MAX_LOG_DETAIL);
                 String::from_utf8_lossy(&log.bytes[start..])
@@ -147,7 +145,7 @@ impl Daemon {
     }
 
     pub(crate) fn wait_for_exit(&mut self, timeout: Duration) -> Result<Option<ExitStatus>> {
-        Ok(host::poll_until(timeout, POLL_INTERVAL, || {
+        Ok(cell_host::poll_until(timeout, POLL_INTERVAL, || {
             self.child.try_wait()
         })?)
     }
@@ -205,8 +203,8 @@ pub(crate) fn owned_lease(root: &Path, attempt: AttemptId) -> Result<LeaseRecord
         .ok_or_else(|| Error::not_found("network lease is missing"))?;
     let parent = rustix::process::getppid().map(|pid| pid.as_raw_pid().unsigned_abs());
     if lease.attempt != attempt
-        || lease.host_boot_id != host::boot_id()?
-        || !host::process_is_live(&lease.supervisor)?
+        || lease.host_boot_id != cell_host::boot_id()?
+        || !cell_host::process_is_live(&lease.supervisor)?
         || parent != Some(lease.supervisor.pid)
         || namespace("/proc/thread-self/ns/net")?
             != namespace(&format!("/proc/{}/ns/net", lease.supervisor.pid))?

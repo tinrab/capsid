@@ -10,10 +10,7 @@ use cell_model::{
 };
 use serde::Serialize;
 
-use crate::{
-    error::{Error, Result},
-    host,
-};
+use crate::error::{Error, Result};
 
 const ENABLED: bool = cfg!(feature = "fault-injection");
 const HOLD_INTERVAL: Duration = Duration::from_millis(10);
@@ -104,10 +101,10 @@ impl Fault {
     fn reach(&self, record: Record) -> Result<()> {
         let reached = Reached {
             record,
-            process: host::process_identity(process::id())?,
-            host_boot_id: host::boot_id()?,
+            process: cell_host::process_identity(process::id())?,
+            host_boot_id: cell_host::boot_id()?,
         };
-        Ok(host::atomic_json(&self.reached(), &reached)?)
+        Ok(cell_host::atomic_json(&self.reached(), &reached)?)
     }
 
     fn reach_once(&self, record: Record) -> Result<()> {

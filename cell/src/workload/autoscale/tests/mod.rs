@@ -1,9 +1,10 @@
 mod zero;
 
+use cell_host::StateLayout;
 use cell_model::{Name, ProcessIdentity, Valid, WorkloadId, autoscale::Policy};
 
 use super::*;
-use crate::{host::StateLayout, store::NewInstance, testing::Result};
+use crate::{store::NewInstance, testing::Result};
 
 fn time(millis: u64) -> BootTime {
     BootTime {

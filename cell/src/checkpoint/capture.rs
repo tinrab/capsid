@@ -20,7 +20,6 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    host,
     image::PreparedImage,
     runtime::{
         Channel,
@@ -70,7 +69,7 @@ pub(crate) fn capture(
     }
 
     let sources = inspect_sources(root, config)?;
-    host::private_directory(&destination)?;
+    cell_host::private_directory(&destination)?;
     let stage = create_stage(config, vm)?;
     quiesce(config, vm, intent)?;
     snapshot_machine(config, vm, &stage, &destination)?;
@@ -90,9 +89,9 @@ pub(crate) fn capture(
         runtime: sources.runtime,
         application: sources.application,
     };
-    host::atomic_json(&destination.join("manifest.json"), &manifest)?;
-    host::sync_directory(&destination)?;
-    host::sync_directory(&checkpoints)?;
+    cell_host::atomic_json(&destination.join("manifest.json"), &manifest)?;
+    cell_host::sync_directory(&destination)?;
+    cell_host::sync_directory(&checkpoints)?;
     Ok(manifest)
 }
 
@@ -108,7 +107,7 @@ fn reserve(
         .saturating_mul(2)
         .saturating_add(private_bytes.saturating_mul(2))
         .saturating_add(RESERVE_SLACK_BYTES);
-    host::private_directory(checkpoints)?;
+    cell_host::private_directory(checkpoints)?;
     quota::reserve(root, reserved)
 }
 
@@ -130,9 +129,9 @@ fn create_stage(config: &SupervisorConfig, vm: &Path) -> Result<PathBuf> {
         ));
     }
 
-    host::private_directory(&stage)?;
+    cell_host::private_directory(&stage)?;
     if config.mode == RuntimeMode::Jailed {
-        host::chown_nobody(&stage)?;
+        cell_host::chown_nobody(&stage)?;
     }
     Ok(stage)
 }

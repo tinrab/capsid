@@ -1,10 +1,10 @@
 use std::{fs, os::unix::fs::PermissionsExt};
 
+use cell_host::{StateLayout, private_directory};
 use cell_model::{InstanceId, Runtime, time::UnixMillis};
 
 use super::*;
 use crate::{
-    host::{self, StateLayout, private_directory},
     runtime::{Firecracker, RuntimeConfig},
     testing::{Result, valid_name},
 };
@@ -53,8 +53,8 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             jailer: "/does/not/exist/jailer".into(),
         }),
     };
-    host::atomic_json(&directory.supervisor(), &config)?;
-    host::atomic_json(
+    cell_host::atomic_json(&directory.supervisor(), &config)?;
+    cell_host::atomic_json(
         &directory.stop(),
         &StopIntent {
             requested_ms: UnixMillis::now().as_ms(),
@@ -62,7 +62,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
         },
     )?;
     run_supervisor(temporary.path(), attempt)?;
-    let snapshot: Snapshot = host::read_json(&directory.status())?;
+    let snapshot: Snapshot = cell_host::read_json(&directory.status())?;
     assert!(matches!(
         snapshot.runtime,
         ProcessState::Exited { code: None }

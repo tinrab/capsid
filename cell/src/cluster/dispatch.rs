@@ -6,6 +6,7 @@ use std::{
     sync::Arc,
 };
 
+use cell_host::StateLayout;
 use cell_model::{
     AttemptId, ClusterId, DesiredState, InstanceId, NodeId,
     cluster::{Labels, Role, WorkerSession},
@@ -31,7 +32,6 @@ use crate::{
     error::{Error, Result},
     execution::{Delivery, Observation, Receipt},
     guest::{self, GuestReply},
-    host::{self, StateLayout},
     image,
     management::remote::Desired,
     node::{Capability, Report},
@@ -292,7 +292,7 @@ pub(crate) fn worker_inventory(root: &Path) -> Result<Option<(u64, Vec<super::No
     };
     let registry = Registry::open(root, identity)?;
     let epoch = registry::accepted_epoch(&registry.connection)?;
-    let nodes = registry.nodes(epoch, host::boot_time()?.ms)?;
+    let nodes = registry.nodes(epoch, cell_host::boot_time()?.ms)?;
     Ok(Some((epoch.get(), nodes)))
 }
 

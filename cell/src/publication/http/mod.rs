@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use cell_host::{lock, net};
 use cell_model::{
     AttemptId, PublishedPort,
     publication::{Http, HttpInspection},
@@ -30,11 +31,7 @@ use super::{
     listener::{self, ServerThread},
     routing::{Endpoint, MAX_ROUTED_ATTEMPTS, Routing},
 };
-use crate::{
-    error::{Error, Result},
-    host::lock,
-    net,
-};
+use crate::error::{Error, Result};
 
 type Clock = Arc<Mutex<Instant>>;
 
@@ -314,7 +311,7 @@ async fn serve_port(
     stop: CancellationToken,
 ) -> Result<()> {
     let limited = Arc::clone(&shared);
-    net::serve_with_permits(
+    Ok(net::serve_with_permits(
         listener,
         connections,
         stop,
@@ -325,11 +322,11 @@ async fn serve_port(
             let binding = binding.clone();
             async move {
                 connection(stream, shared, binding).await;
-                Ok(())
+                Ok::<_, Error>(())
             }
         },
     )
-    .await
+    .await?)
 }
 
 async fn connection(stream: TcpStream, shared: Arc<Shared>, binding: PublishedPort) {

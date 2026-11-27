@@ -1,13 +1,13 @@
 use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 
+use cell_host::{StateLayout, reason};
 use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use super::{CatalogEntry, State};
 use crate::{
     error::{Error, Result},
-    host::StateLayout,
-    image, reason,
+    image,
 };
 
 const PLATFORM: &str = "linux/amd64";

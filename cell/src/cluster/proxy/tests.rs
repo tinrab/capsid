@@ -1,5 +1,6 @@
 use std::fs;
 
+use cell_host::StateLayout;
 use cell_model::{
     Category, NodeId, RequestId,
     cluster::{Endpoint, Role},
@@ -14,7 +15,6 @@ use crate::{
         digest, membership, pki, pki::Credentials, private_read, registry::Registry, transport,
         transport::Route,
     },
-    host::{self, StateLayout},
     store::WorkerJournal,
     testing::{Result, free_address},
 };
@@ -32,7 +32,7 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
         .await?;
     let grant = service.token(Role::Proxy, 900).await?;
     let file = root.path().join("proxy-grant.json");
-    host::atomic_json(&file, &grant)?;
+    cell_host::atomic_json(&file, &grant)?;
     let state = root.path().join("proxy");
     let wrong = root.path().join("wrong");
     assert!(
@@ -111,9 +111,9 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         .await?;
     let grant = service.token(Role::Proxy, 900).await?;
     let file = root.path().join("grant.json");
-    host::atomic_json(&file, &grant)?;
+    cell_host::atomic_json(&file, &grant)?;
     let state = root.path().join("proxy");
-    host::private_directory(&state)?;
+    cell_host::private_directory(&state)?;
     let mut journal = WorkerJournal::open(&state.worker_db())?;
     let node = journal.node_id()?;
     journal.join_cluster(
@@ -124,7 +124,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     drop(journal);
     let key = KeyPair::generate()?;
     let csr = pki::csr(&key)?;
-    host::atomic_json(
+    cell_host::atomic_json(
         &state.enrollment_pending(),
         &serde_json::json!({
             "grant": grant,
@@ -153,7 +153,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         request_id: RequestId::new(),
         csr: pki::csr(&new_key)?,
     };
-    host::atomic_json(
+    cell_host::atomic_json(
         &state.renewal_pending(),
         &serde_json::json!({"request":renewal,"key":new_key.serialize_pem()}),
     )?;
@@ -193,13 +193,13 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     let worker_grant = service.token(Role::Worker, 900).await?;
     let proxy_file = root.path().join("proxy.json");
     let worker_file = root.path().join("worker.json");
-    host::atomic_json(&proxy_file, &proxy_grant)?;
-    host::atomic_json(&worker_file, &worker_grant)?;
+    cell_host::atomic_json(&proxy_file, &proxy_grant)?;
+    cell_host::atomic_json(&worker_file, &worker_grant)?;
     let state = root.path().join("proxy");
     let first = cluster::join(&state, &proxy_file, None, Role::Proxy).await?;
     let mut member: serde_json::Value = private_read(&state.membership())?;
     member["certificate"]["member"]["role"] = serde_json::json!("worker");
-    host::atomic_json(&state.membership(), &member)?;
+    cell_host::atomic_json(&state.membership(), &member)?;
     assert!(cluster::probe(&state, Role::Worker).await.is_err());
     fs::remove_file(state.membership())?;
     assert!(

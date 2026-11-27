@@ -5,6 +5,8 @@ use std::{
     sync::Arc,
 };
 
+use cell_client::Stream;
+use cell_host::{ServiceTask, net};
 use cell_model::{
     cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
@@ -28,9 +30,6 @@ use crate::{
         private_services,
     },
     error::{Error, Result},
-    host::{self, ServiceTask},
-    net,
-    net::Stream,
     runtime::Purpose,
 };
 
@@ -49,7 +48,7 @@ pub(crate) async fn listen(
     endpoint: Endpoint,
     direct: Option<direct::worker::Context>,
     private: Option<watch::Receiver<Option<WorkerSession>>>,
-) -> Result<ServiceTask> {
+) -> Result<ServiceTask<Error>> {
     if !server_capable(&root)? {
         return Err(Error::unsupported(
             "worker certificate lacks ingress identity; upgrade the controller and renew credentials",
@@ -57,15 +56,19 @@ pub(crate) async fn listen(
     }
 
     let listener = TcpListener::bind(SocketAddr::from(endpoint)).await?;
-    Ok(ServiceTask::spawn("worker ingress listener", move |stop| {
-        net::serve_connections(
-            listener,
-            MAX_CONNECTIONS,
-            stop,
-            "worker ingress",
-            move |socket| serve(root.clone(), socket, direct.clone(), private.clone(), None),
-        )
-    }))
+    Ok(ServiceTask::spawn(
+        "worker ingress listener",
+        move |stop| async move {
+            Ok(net::serve_connections(
+                listener,
+                MAX_CONNECTIONS,
+                stop,
+                "worker ingress",
+                move |socket| serve(root.clone(), socket, direct.clone(), private.clone(), None),
+            )
+            .await?)
+        },
+    ))
 }
 
 pub(crate) async fn serve<T>(
@@ -93,7 +96,7 @@ where
         config.alpn_protocols.push(direct::ALPN.to_vec());
     }
 
-    let stream = host::with_deadline(
+    let stream = cell_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "ingress TLS accept",
         TlsAcceptor::from(Arc::new(config)).accept(socket),

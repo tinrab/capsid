@@ -263,7 +263,7 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
     );
     assert_eq!(worker.reserved_cpus(slice::from_ref(&failed), None)?, 0);
     let directory = worker.root.attempt(failed.attempt);
-    host::private_directory(&directory)?;
+    cell_host::private_directory(&directory)?;
     fs::write(directory.launch_intent(), "uncertain process creation")?;
     assert_eq!(
         worker.reserved_cpus(slice::from_ref(&failed), None)?,

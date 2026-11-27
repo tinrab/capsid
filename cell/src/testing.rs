@@ -8,6 +8,7 @@ use std::{
     sync::atomic::{AtomicU16, Ordering},
 };
 
+use cell_host::StateLayout;
 use cell_model::{
     ClusterId, InstanceSpec, Name, Resources, Runtime, RuntimeMode,
     cluster::{Role, WorkerSession},
@@ -17,7 +18,6 @@ use cell_protocol::ContentDigest;
 
 use crate::{
     controller::Core,
-    host::StateLayout,
     management::{self, Disposal},
     preparation::{self, BuilderConcurrency},
     pruning, pull,

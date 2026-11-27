@@ -1,3 +1,4 @@
+use cell_host::reason;
 use cell_model::{
     DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, WorkloadId,
     publication::PublicationTarget,
@@ -15,7 +16,7 @@ use super::{
 };
 use crate::{
     drain::Mode,
-    reason, runs,
+    runs,
     store::{
         authority::Transaction,
         controller::{drain, find_instance, find_intent, save_intent},

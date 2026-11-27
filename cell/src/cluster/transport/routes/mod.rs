@@ -37,7 +37,7 @@ use crate::{
     controller,
     error::{self, Error, Result},
     guest::{attach, decide_waiting},
-    host, versions,
+    versions,
 };
 
 struct SecretBytes {
@@ -315,7 +315,7 @@ async fn registry(
                         &request,
                         epoch,
                         current,
-                        host::boot_time()?.ms,
+                        cell_host::boot_time()?.ms,
                     )?)
                 }
                 Route::Disconnect => {
