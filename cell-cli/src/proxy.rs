@@ -8,11 +8,7 @@ use cell_model::{PublishedPort, cluster::Role};
 use clap::Subcommand;
 use serde::Serialize;
 
-use crate::{
-    cli::StateDirArgs,
-    membership,
-    output,
-};
+use crate::{cli::StateDirArgs, membership, output};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {

@@ -4,8 +4,8 @@ use cell::{
     client::Client,
     error::{Error, Result},
 };
-use clap::Subcommand;
 use cell_model::api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route};
+use clap::Subcommand;
 
 use crate::output;
 

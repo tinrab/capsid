@@ -88,7 +88,10 @@ fn object_reply(status: ObjectStatus, bytes: &[u8]) -> Vec<u8> {
 
 pub(crate) fn object_payload(response: &[u8]) -> io::Result<&[u8]> {
     let invalid = |reason: &'static str| {
-        io::Error::new(io::ErrorKind::InvalidData, cell::error::Error::invalid(reason))
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            cell::error::Error::invalid(reason),
+        )
     };
     let Some((status, payload)) = response
         .strip_prefix(OBJECT_RESPONSE)

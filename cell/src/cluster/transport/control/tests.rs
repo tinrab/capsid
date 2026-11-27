@@ -95,7 +95,8 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
             }
         })
         .await?;
-        Registry::open(&context.root, context.identity.clone())?.revoke(certificate.member.node)?;
+        Registry::open(&context.root, Arc::clone(&context.identity))?
+            .revoke(certificate.member.node)?;
         let mut byte = [0];
         let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
         assert!(closed.is_err() || matches!(closed, Ok(0)));
@@ -118,7 +119,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
         .as_ref()
         .ok_or("missing test transport")?;
     peer.arm(
-        Registry::open(&context.root, context.identity.clone())?
+        Registry::open(&context.root, Arc::clone(&context.identity))?
             .binding_for_peer(peer.id, now()?)?,
     );
     let replacement = cell_p2p::Identity::create(&root.path().join("replacement"))?;
@@ -138,7 +139,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
         // Retain an upgrade without polling its reads or writes. Fencing must
         // still close the actual peer, rather than wait for this handler.
         let mut held = receiver.await?;
-        Registry::open(&context.root, context.identity.clone())?.replace_peer(
+        Registry::open(&context.root, Arc::clone(&context.identity))?.replace_peer(
             peer.id,
             &proof,
             now()?,

@@ -119,7 +119,9 @@ pub(crate) async fn follow(client: &Client, target: &str, options: Follow) -> Re
         offset = print(client, &path, offset, options.serial, Some(attempt))
             .await?
             .next;
-        let record: Attempt = client.get(&route::instance_attempt(instance.id, attempt)).await?;
+        let record: Attempt = client
+            .get(&route::instance_attempt(instance.id, attempt))
+            .await?;
         match record.observed {
             ObservedState::Stopped { outcome } => {
                 drain(client, &path, offset, options.serial, attempt).await?;

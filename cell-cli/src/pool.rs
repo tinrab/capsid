@@ -154,7 +154,11 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-async fn release(client: &Client, lease: RequestId, expected_attempt: Option<AttemptId>) -> Result<()> {
+async fn release(
+    client: &Client,
+    lease: RequestId,
+    expected_attempt: Option<AttemptId>,
+) -> Result<()> {
     let path = route::claim(lease);
     let claim: Claim = client.get(&path).await?;
     let selection = match &claim.state {

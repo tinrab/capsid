@@ -163,7 +163,12 @@ async fn attempts(client: &Client, args: TargetArgs, json: bool) -> Result<()> {
     Ok(())
 }
 
-async fn inspect(client: &Client, target: String, request: bool, attempt: Option<AttemptId>) -> Result<()> {
+async fn inspect(
+    client: &Client,
+    target: String,
+    request: bool,
+    attempt: Option<AttemptId>,
+) -> Result<()> {
     if request {
         let id: RequestId = target
             .parse()
@@ -234,9 +239,7 @@ async fn start(
     if json {
         output::print_json(&operation)?;
     } else {
-        let instance: Instance = client
-            .get(&route::instance(operation.instance))
-            .await?;
+        let instance: Instance = client.get(&route::instance(operation.instance)).await?;
         writeln!(output::stdout(), "{}", instance.spec.name)?;
     }
     Ok(ExitCode::SUCCESS)
@@ -325,10 +328,7 @@ async fn launch_failure(
     code: Option<Category>,
 ) -> Error {
     if let Some(attempt) = operation.attempt {
-        let path = format!(
-            "{}/attempts/{attempt}",
-            route::instance(operation.instance)
-        );
+        let path = format!("{}/attempts/{attempt}", route::instance(operation.instance));
         if let Ok(record) = client.get::<Attempt>(&path).await
             && let ObservedState::Failed {
                 stage,

@@ -545,10 +545,10 @@ fn test_capture_rejects_a_source_that_can_restart_or_has_external_state() -> Res
         input[key] = value;
         let spec: InstanceSpec = serde_json::from_value(input)?;
         assert!(
-            crate::template::validate_source(&spec).is_err(),
+            validate_source(&spec).is_err(),
             "accepted source policy {key}"
         );
     }
-    assert!(crate::template::validate_source(&instance.spec).is_ok());
+    assert!(validate_source(&instance.spec).is_ok());
     Ok(())
 }

@@ -130,17 +130,17 @@ mod tests {
         }
         let disk = ContentDigest::read(b"test artifact".as_slice())?;
         fs::write(root.path().artifact(&disk), b"test artifact")?;
-        let bytes = crate::image::test_manifest(disk.hex(), &disk, 13, "/echo");
+        let bytes = image::test_manifest(disk.hex(), &disk, 13, "/echo");
         let id = ContentDigest::of(&bytes);
         let cache = crate::storage::ArtifactCache::configure(root.path(), None)?;
-        let (objects, metadata) = crate::image::manifest_requirements(&id, &bytes)?;
+        let (objects, metadata) = image::manifest_requirements(&id, &bytes)?;
         let publication = cache.reserve(
             cell_model::TransferId::new(),
             objects,
             Some(metadata),
             crate::storage::WriterKind::Transfer,
         )?;
-        crate::image::import_manifest(root.path(), &id, &bytes, &publication)?;
+        image::import_manifest(root.path(), &id, &bytes, &publication)?;
         publication.finish()?;
         let manifest = ContentDigest::read(b"source manifest".as_slice())?;
         let key = ConversionKey::create(&manifest, "assets")?;

@@ -94,7 +94,9 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         } => create(client, name, max_entries, max_bytes, request, json).await?,
         Command::Ls => list(client, json).await?,
         Command::Inspect(args) => {
-            let ledger: Ledger = client.get(&route::ledger(route::ledger_target(&args.target)?)).await?;
+            let ledger: Ledger = client
+                .get(&route::ledger(route::ledger_target(&args.target)?))
+                .await?;
             output::print_json(&ledger)?;
         }
         Command::Rm { target, request } => remove(client, target, request, json).await?,
@@ -119,7 +121,14 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-async fn snapshot(client: &Client, target: String, index: u64, data: Option<String>, request: RequestArgs, json: bool) -> Result<()> {
+async fn snapshot(
+    client: &Client,
+    target: String,
+    index: u64,
+    data: Option<String>,
+    request: RequestArgs,
+    json: bool,
+) -> Result<()> {
     let request = SnapshotRequest {
         request_id: request.announce("ledger snapshot", json),
         index,
@@ -133,7 +142,14 @@ async fn snapshot(client: &Client, target: String, index: u64, data: Option<Stri
     Ok(())
 }
 
-async fn append(client: &Client, target: String, data: Option<String>, expect_next: Option<u64>, request: RequestArgs, json: bool) -> Result<()> {
+async fn append(
+    client: &Client,
+    target: String,
+    data: Option<String>,
+    expect_next: Option<u64>,
+    request: RequestArgs,
+    json: bool,
+) -> Result<()> {
     let request = AppendRequest {
         request_id: request.announce("ledger append", json),
         data: json_argument(data)?,
@@ -173,7 +189,14 @@ async fn list(client: &Client, json: bool) -> Result<()> {
     Ok(())
 }
 
-async fn create(client: &Client, name: String, max_entries: Option<u64>, max_bytes: Option<u64>, request: RequestArgs, json: bool) -> Result<()> {
+async fn create(
+    client: &Client,
+    name: String,
+    max_entries: Option<u64>,
+    max_bytes: Option<u64>,
+    request: RequestArgs,
+    json: bool,
+) -> Result<()> {
     let defaults = Limits::default();
     let spec = Spec {
         name: name.parse()?,

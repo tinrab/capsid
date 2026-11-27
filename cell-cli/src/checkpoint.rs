@@ -128,7 +128,10 @@ async fn checkpoint(client: &Client, command: CheckpointCommand, json: bool) -> 
                 request_id: request.announce("checkpoint removal", json),
             };
             let record: Checkpoint = client
-                .post(&route::checkpoint_remove(route::selector(&target)?), &request)
+                .post(
+                    &route::checkpoint_remove(route::selector(&target)?),
+                    &request,
+                )
                 .await?;
             let record = settle(
                 client,
@@ -169,7 +172,10 @@ async fn restore(client: &Client, args: RestoreArgs, json: bool) -> Result<()> {
         request_id: args.request.announce("restore", json),
     };
     let first: RestoreReply = client
-        .post(&route::checkpoint_restore(route::selector(&args.target)?), &request)
+        .post(
+            &route::checkpoint_restore(route::selector(&args.target)?),
+            &request,
+        )
         .await?;
     let checkpoint = route::checkpoint(first.checkpoint.id);
     let operation = route::operation(first.operation.id);

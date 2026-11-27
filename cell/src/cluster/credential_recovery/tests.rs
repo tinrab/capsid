@@ -357,8 +357,8 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
     .into_iter()
     .collect::<std::result::Result<Vec<_>, _>>()?;
     assert!(cluster::probe(&proxy, Role::Proxy).await.is_err());
-    let request = cluster::recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)?;
-    assert!(cluster::recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)? == request);
+    let request = recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)?;
+    assert!(recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)? == request);
     assert!(!serde_json::to_string(&request)?.contains("PRIVATE KEY"));
     assert!(cluster::renew(&proxy, Role::Proxy).await.is_err());
     let response = service.recover_credentials(request.clone()).await?;
@@ -367,7 +367,7 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
         response.certificate.certificate,
         replay.certificate.certificate
     );
-    let recovered = cluster::recover(&proxy, replay, Role::Proxy).await?;
+    let recovered = recover(&proxy, replay, Role::Proxy).await?;
     assert_eq!(recovered.node, before.certificate.member.node);
     assert_eq!(recovered.role, Role::Proxy);
     assert_ne!(
@@ -386,7 +386,7 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
         assert_eq!(fs::read(proxy.join(name))?, bytes);
     }
     assert_eq!(
-        cluster::recover(&proxy, response, Role::Proxy)
+        recover(&proxy, response, Role::Proxy)
             .await?
             .certificate_sha256,
         recovered.certificate_sha256
@@ -420,10 +420,10 @@ async fn test_proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_a
     let (_root, service, proxy) = fixture_as(0, Role::Proxy).await?;
     let original = fs::read(proxy.membership())?;
     let guard = lock(&proxy)?;
-    assert!(cluster::recovery_request(&proxy, PendingRequest::Resume, Role::Proxy).is_err());
+    assert!(recovery_request(&proxy, PendingRequest::Resume, Role::Proxy).is_err());
     drop(guard);
     assert!(recovery_request(&proxy, PendingRequest::Resume, Role::Worker).is_err());
-    let request = cluster::recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)?;
+    let request = recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)?;
     let response = service.recover_credentials(request).await?;
     assert!(
         recover(&proxy, response.clone(), Role::Worker)
@@ -432,16 +432,16 @@ async fn test_proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_a
     );
     let mut forged = response.clone();
     forged.certificate.member.role = Role::Worker;
-    assert!(cluster::recover(&proxy, forged, Role::Proxy).await.is_err());
+    assert!(recover(&proxy, forged, Role::Proxy).await.is_err());
     assert_eq!(fs::read(proxy.membership())?, original);
     let guard = lock(&proxy)?;
     assert!(
-        cluster::recover(&proxy, response.clone(), Role::Proxy)
+        recover(&proxy, response.clone(), Role::Proxy)
             .await
             .is_err()
     );
     drop(guard);
-    cluster::recover(&proxy, response, Role::Proxy).await?;
+    recover(&proxy, response, Role::Proxy).await?;
     service.shutdown().await;
     Ok(())
 }
@@ -449,13 +449,13 @@ async fn test_proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_a
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_superseded_proxy_recovery_and_revocation_never_reactivate_old_keys() -> Result {
     let (_root, service, proxy) = fixture_as(0, Role::Proxy).await?;
-    let first_request = cluster::recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)?;
+    let first_request = recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)?;
     let first = service.recover_credentials(first_request.clone()).await?;
-    let next = cluster::recovery_request(&proxy, PendingRequest::Replace, Role::Proxy)?;
+    let next = recovery_request(&proxy, PendingRequest::Replace, Role::Proxy)?;
     let second = service.recover_credentials(next.clone()).await?;
     assert!(service.recover_credentials(first_request).await.is_err());
-    assert!(cluster::recover(&proxy, first, Role::Proxy).await.is_err());
-    cluster::recover(&proxy, second, Role::Proxy).await?;
+    assert!(recover(&proxy, first, Role::Proxy).await.is_err());
+    recover(&proxy, second, Role::Proxy).await?;
     service.revoke(next.node).await?;
     assert!(service.recover_credentials(next).await.is_err());
     assert!(cluster::probe(&proxy, Role::Proxy).await.is_err());

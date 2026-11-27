@@ -393,7 +393,7 @@ fn check_empty_state(root: &Path, grant: &Grant) -> Result<()> {
 fn check_pending(root: &Path, grant: &Grant) -> Result<()> {
     let pending_path = root.enrollment_pending();
     if !present(&pending_path)? {
-        if grant.expires_at <= super::now()? {
+        if grant.expires_at <= now()? {
             return Err(Error::denied("enrollment credential has expired"));
         }
         return Ok(());

@@ -117,12 +117,13 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
                 Access::ReadOnly
             };
             let request_id = request.announce("workspace attachment", json);
-            attach(client, workspace, instance, attempt, target, access, request_id).await?;
+            attach(
+                client, workspace, instance, attempt, target, access, request_id,
+            )
+            .await?;
         }
         Command::Attachment { id } => {
-            let value: Attachment = client
-                .get(&route::workspace_attachment(id))
-                .await?;
+            let value: Attachment = client.get(&route::workspace_attachment(id)).await?;
             output::print_json(&value)?;
         }
         Command::Detach {
@@ -145,7 +146,13 @@ async fn remove(client: &Client, target: String, request: RequestArgs, json: boo
     Ok(())
 }
 
-async fn detach(client: &Client, id: WorkspaceAttachmentId, revoke: bool, request: RequestArgs, json: bool) -> Result<()> {
+async fn detach(
+    client: &Client,
+    id: WorkspaceAttachmentId,
+    revoke: bool,
+    request: RequestArgs,
+    json: bool,
+) -> Result<()> {
     let request = DetachRequest {
         request_id: request.announce("workspace detachment", json),
         mode: if revoke {
@@ -160,7 +167,15 @@ async fn detach(client: &Client, id: WorkspaceAttachmentId, revoke: bool, reques
     Ok(())
 }
 
-async fn attach(client: &Client, workspace: String, instance: String, attempt: AttemptId, target: String, access: Access, request_id: RequestId) -> Result<()> {
+async fn attach(
+    client: &Client,
+    workspace: String,
+    instance: String,
+    attempt: AttemptId,
+    target: String,
+    access: Access,
+    request_id: RequestId,
+) -> Result<()> {
     cell_protocol::workspace::validate_target(&target)?;
     let request = AttachRequest {
         request_id,
@@ -175,7 +190,15 @@ async fn attach(client: &Client, workspace: String, instance: String, attempt: A
     Ok(())
 }
 
-async fn create(client: &Client, name: String, storage: String, size_mib: u64, inodes: u64, request: RequestArgs, json: bool) -> Result<()> {
+async fn create(
+    client: &Client,
+    name: String,
+    storage: String,
+    size_mib: u64,
+    inodes: u64,
+    request: RequestArgs,
+    json: bool,
+) -> Result<()> {
     let bytes = size_mib
         .checked_mul(MIB)
         .ok_or_else(|| Error::invalid("workspace size overflows"))?;

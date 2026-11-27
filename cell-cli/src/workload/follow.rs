@@ -33,9 +33,7 @@ pub(crate) async fn submission(
     }
 
     let result = job(client, inspection.workload.id, selected.id).await?;
-    inspection = client
-        .get(&route::workload(inspection.workload.id))
-        .await?;
+    inspection = client.get(&route::workload(inspection.workload.id)).await?;
     inspection.job_submission = Some(result.clone());
     display::workload(&inspection, json)?;
     Ok(job_exit(&result))

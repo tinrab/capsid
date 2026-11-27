@@ -69,9 +69,9 @@ def main():
         old = json.loads((output / "builder.json").read_text())
         if old["inputs"] == fingerprint:
             for artifact in old["artifacts"].values():
-                assert f"sha256:{digest(output / artifact['path'])}" == artifact["digest"], (
-                    "corrupt builder artifact"
-                )
+                assert (
+                    f"sha256:{digest(output / artifact['path'])}" == artifact["digest"]
+                ), "corrupt builder artifact"
             print(output / "builder.json")
             return
     with scratch.TemporaryDirectory(prefix=".builder-", dir=output.parent) as temporary:

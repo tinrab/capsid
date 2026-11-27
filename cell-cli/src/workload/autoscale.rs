@@ -9,9 +9,6 @@ use cell::{
     error::{Error, Result},
     workload::Inspection,
 };
-use cell_protocol::read_bounded;
-use clap::{Args, Subcommand};
-use serde::de::DeserializeOwned;
 use cell_model::{
     api::route,
     autoscale::{
@@ -19,6 +16,9 @@ use cell_model::{
         queue::{Mutation as QueueMutation, Report, State},
     },
 };
+use cell_protocol::read_bounded;
+use clap::{Args, Subcommand};
+use serde::de::DeserializeOwned;
 
 use crate::{
     cli::{RequestArgs, TargetArgs},

@@ -463,7 +463,9 @@ class Coordinator:
         for instance, task in list(self.active.items()):
             state = self.task_state(task)
             if state["kind"] == "exited":
-                assert base64.b64decode(state["stdout"]).decode().strip() == task["id"], state
+                assert (
+                    base64.b64decode(state["stdout"]).decode().strip() == task["id"]
+                ), state
                 self.completed.append(task["id"])
                 del self.active[instance]
             else:

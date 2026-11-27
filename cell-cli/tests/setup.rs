@@ -161,8 +161,7 @@ fn test_installed_local_context_discovers_its_socket() -> Result {
 }
 
 #[test]
-fn test_up_uses_installed_service_and_ignores_active_remote_context() -> Result
-{
+fn test_up_uses_installed_service_and_ignores_active_remote_context() -> Result {
     let installed = Installed::create()?;
     assert!(
         installed

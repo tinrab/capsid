@@ -550,7 +550,7 @@ mod tests {
         let (cancel, _cancelled) = tokio::sync::oneshot::channel();
         let disconnected = Arc::new(AtomicBool::new(false));
         let observed = Arc::clone(&disconnected);
-        let worker = thread::spawn(move || -> crate::error::Result<()> {
+        let worker = thread::spawn(move || -> error::Result<()> {
             let (accepted, acknowledgement) = mpsc::sync_channel(1);
             sender
                 .send(Event::Resolved(selection, accepted))

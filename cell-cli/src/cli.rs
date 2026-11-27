@@ -5,9 +5,9 @@ use cell_model::RequestId;
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    checkpoint, cluster, context, daemon, doctor, egress, image, instance, job_group, ledger,
-    node, output, peer, pool, private_network, proxy, recovery, registry, secret, service, ssh,
-    template, volume, workload, workspace,
+    checkpoint, cluster, context, daemon, doctor, egress, image, instance, job_group, ledger, node,
+    output, peer, pool, private_network, proxy, recovery, registry, secret, service, ssh, template,
+    volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\

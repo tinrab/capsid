@@ -9,8 +9,7 @@ use cell::{
     error::{Error, Result},
 };
 use cell_model::{
-    EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId,
-    api::route,
+    EgressGrantId, EgressPolicy, IdempotentRequest, NAME, PolicyReference, RequestId, api::route,
 };
 use cell_protocol::read_bounded;
 use clap::Subcommand;
@@ -126,7 +125,12 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-async fn remove(client: &Client, reference: PolicyReference, request: RequestArgs, json: bool) -> Result<()> {
+async fn remove(
+    client: &Client,
+    reference: PolicyReference,
+    request: RequestArgs,
+    json: bool,
+) -> Result<()> {
     let request = RemoveRequest {
         request_id: request.announce("egress removal", json),
         reference,
@@ -149,7 +153,14 @@ async fn list(client: &Client, after: Option<String>) -> Result<()> {
     Ok(())
 }
 
-async fn put(client: &Client, name: String, file: PathBuf, expect: Option<PolicyReference>, request: RequestArgs, json: bool) -> Result<()> {
+async fn put(
+    client: &Client,
+    name: String,
+    file: PathBuf,
+    expect: Option<PolicyReference>,
+    request: RequestArgs,
+    json: bool,
+) -> Result<()> {
     NAME.validate(&name)?;
     let bytes = read_bounded(File::open(file)?, MAX_DEFINITION_BYTES)?;
     let definition: Definition = serde_json::from_slice(&bytes)
@@ -166,7 +177,12 @@ async fn put(client: &Client, name: String, file: PathBuf, expect: Option<Policy
     Ok(())
 }
 
-async fn revoke(client: &Client, id: EgressGrantId, request: RequestArgs, json: bool) -> Result<()> {
+async fn revoke(
+    client: &Client,
+    id: EgressGrantId,
+    request: RequestArgs,
+    json: bool,
+) -> Result<()> {
     let request = IdempotentRequest {
         request_id: request.announce("egress revocation", json),
     };
@@ -176,11 +192,13 @@ async fn revoke(client: &Client, id: EgressGrantId, request: RequestArgs, json: 
     Ok(())
 }
 
-async fn operations(client: &Client, id: EgressGrantId, after: Option<RequestId>, state: OperationFilter) -> Result<()> {
-    let mut path = format!(
-        "{}/operations?state={state}",
-        route::egress_grant(id)
-    );
+async fn operations(
+    client: &Client,
+    id: EgressGrantId,
+    after: Option<RequestId>,
+    state: OperationFilter,
+) -> Result<()> {
+    let mut path = format!("{}/operations?state={state}", route::egress_grant(id));
     if let Some(after) = after {
         path.push_str(&format!("&after={after}"));
     }

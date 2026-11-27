@@ -299,7 +299,9 @@ async fn stream(directory: &Path, request: &LocalRequest) -> Result<()> {
 fn response_bytes(reply: LocalReply) -> Result<Vec<u8>> {
     match reply {
         LocalReply::Response { bytes } => Ok(bytes),
-        _ => Err(Error::internal("local peer API answered a request without a response")),
+        _ => Err(Error::internal(
+            "local peer API answered a request without a response",
+        )),
     }
 }
 

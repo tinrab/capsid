@@ -77,9 +77,7 @@ pub(crate) fn read(connection: &Connection) -> Result<Option<Receipt>, StoreErro
     )?;
     match (sequence, digest) {
         (0, None) => Ok(None),
-        (sequence, Some(digest))
-            if sequence > 0 && cell_protocol::ContentDigest::from_hex(&digest).is_ok() =>
-        {
+        (sequence, Some(digest)) if sequence > 0 && ContentDigest::from_hex(&digest).is_ok() => {
             Ok(Some(Receipt {
                 sequence: positive(sequence)?,
                 digest,

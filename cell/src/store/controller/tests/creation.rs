@@ -36,7 +36,7 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> R
     assert_eq!(retry.instance.creation_input.as_ref(), Some(&input));
     // The transactional recheck must also ignore a newly resolved image.
     let mut changed_resolution = spec("original");
-    changed_resolution.image = crate::testing::image_id('f');
+    changed_resolution.image = testing::image_id('f');
     let mut changed_selection = input.clone();
     changed_selection.manifest = cell_protocol::ContentDigest::read(b"new manifest".as_slice())?;
     let retried = reopened

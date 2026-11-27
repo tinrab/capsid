@@ -502,15 +502,9 @@ fn test_publisher_ownership_and_memory_survive_deleting_until_removed() -> Resul
         Some(workload.id)
     );
     assert_eq!(publisher(&store.connection, RequestId::new())?, None);
-    assert_eq!(
-        store.publication_memory_mib()?,
-        crate::worker::admission::PUBLISHER_MEMORY_MIB
-    );
+    assert_eq!(store.publication_memory_mib()?, PUBLISHER_MEMORY_MIB);
     let deleting = store.remove_workload("web", RequestId::new())?;
-    assert_eq!(
-        store.publication_memory_mib()?,
-        crate::worker::admission::PUBLISHER_MEMORY_MIB
-    );
+    assert_eq!(store.publication_memory_mib()?, PUBLISHER_MEMORY_MIB);
     store.observe_replica(
         workload.id,
         workload.replicas[0].id,

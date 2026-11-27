@@ -219,7 +219,12 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-async fn fence_proxy(client: &Client, node: NodeId, expected_sha256: String, evidence: String) -> Result<()> {
+async fn fence_proxy(
+    client: &Client,
+    node: NodeId,
+    expected_sha256: String,
+    evidence: String,
+) -> Result<()> {
     let request = FenceRequest {
         expected_sha256,
         evidence,

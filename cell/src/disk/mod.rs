@@ -727,7 +727,7 @@ fn busy(disk: Disk) -> Error {
 }
 
 pub(crate) struct RecoveryInventory {
-    pub disks: Vec<(Disk, cell_model::volume::Ownership)>,
+    pub disks: Vec<(Disk, Ownership)>,
     pub unresolved_groups: Vec<AttemptId>,
 }
 

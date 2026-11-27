@@ -41,12 +41,12 @@ Local deviations to keep:
 - The rules `require-tests-module-last` and `require-mods-before-imports`, copied from Singe's installed copy of the scanner on 2026-11-16.
 - `super::super::` paths in the rule modules are written from `crate::no_slop::` instead, which `no-super-super-paths` requires.
 - Local rules, one module each with unit tests that run through `testing::findings`:
-  - `no-path-attributes` (`rules/path_attributes.rs`) rejects `#[path]` on a module.
-  - `no-super-super-paths` (`rules/super_paths.rs`) rejects paths and imports that start with `super::super`.
-  - `no-literal-io-errors` (`rules/literal_io_errors.rs`) rejects `io::Error::other(message)` and `io::Error::new(kind, message)` when the message is a string literal or `format!`, outside tests; it skips `examples/`, whose fixture programs report failures to their driver as text.
-    A bare `Error::new` counts only when its first argument names an `ErrorKind`, so other types' `new` constructors are not reported.
-    Where a trait fixes the return type to `io::Result`, wrap the crate's typed error, as in `io::Error::new(io::ErrorKind::InvalidData, Error::FrameLength)`.
-  - `no-inline-duration-literals` (`rules/duration_literals.rs`) rejects `Duration::from_*` with a literal argument outside `const` and `static` items and tests.
-    Like every rule, it reads expressions outside macro calls only, so a literal inside `select!` or `assert!` is not reported.
-  - `no-inline-crate-paths` (`rules/inline_crate_paths.rs`) rejects a path of three or more segments that starts with `crate::` inside a function body, outside tests.
-    Signatures, `use` declarations, and two-segment paths such as `crate::Error` are accepted.
+    - `no-path-attributes` (`rules/path_attributes.rs`) rejects `#[path]` on a module.
+    - `no-super-super-paths` (`rules/super_paths.rs`) rejects paths and imports that start with `super::super`.
+    - `no-literal-io-errors` (`rules/literal_io_errors.rs`) rejects `io::Error::other(message)` and `io::Error::new(kind, message)` when the message is a string literal or `format!`, outside tests; it skips `examples/`, whose fixture programs report failures to their driver as text.
+      A bare `Error::new` counts only when its first argument names an `ErrorKind`, so other types' `new` constructors are not reported.
+      Where a trait fixes the return type to `io::Result`, wrap the crate's typed error, as in `io::Error::new(io::ErrorKind::InvalidData, Error::FrameLength)`.
+    - `no-inline-duration-literals` (`rules/duration_literals.rs`) rejects `Duration::from_*` with a literal argument outside `const` and `static` items and tests.
+      Like every rule, it reads expressions outside macro calls only, so a literal inside `select!` or `assert!` is not reported.
+    - `no-inline-crate-paths` (`rules/inline_crate_paths.rs`) rejects a path of three or more segments that starts with `crate::` inside a function body, outside tests.
+      Signatures, `use` declarations, and two-segment paths such as `crate::Error` are accepted.

@@ -192,7 +192,7 @@ pub fn unpack_transport(
         let mut buffer = [0_u8; 64 * 1024];
         loop {
             let count = match body.read(&mut buffer) {
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 result => result.map_err(input_error)?,
             };
             if count == 0 {
@@ -203,7 +203,7 @@ pub fn unpack_transport(
         }
         Ok(())
     })?;
-    std::io::copy(&mut source, &mut std::io::sink()).map_err(input_error)?;
+    io::copy(&mut source, &mut io::sink()).map_err(input_error)?;
     if maximum - source.limit() > limits.source_bytes {
         return Err(Error::Limit("the transport byte limit"));
     }
@@ -326,8 +326,8 @@ mod tests {
         struct FailedRead;
 
         impl Read for FailedRead {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::from_raw_os_error(5))
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::from_raw_os_error(5))
             }
         }
         let root = tempfile::tempdir()?;

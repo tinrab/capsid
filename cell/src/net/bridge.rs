@@ -40,10 +40,10 @@ where
 pub(crate) async fn serve_bridged<T, F, E>(
     mut stream: T,
     serve: impl FnOnce(UnixStream) -> F,
-) -> std::result::Result<(), E>
+) -> Result<(), E>
 where
     T: AsyncRead + AsyncWrite + Unpin,
-    F: Future<Output = std::result::Result<(), E>>,
+    F: Future<Output = Result<(), E>>,
     E: From<io::Error>,
 {
     let (socket, mut bridge) = UnixStream::pair()?;

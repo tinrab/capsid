@@ -126,7 +126,9 @@ async fn store(client: &Client, command: StoreCommand, json: bool) -> Result<Exi
             })?;
         }
         StoreCommand::Inspect { name } => {
-            let metadata: SecretMetadata = client.get(&route::secret(route::secret_name(&name)?)).await?;
+            let metadata: SecretMetadata = client
+                .get(&route::secret(route::secret_name(&name)?))
+                .await?;
             output::print_json(&metadata)?;
         }
     }

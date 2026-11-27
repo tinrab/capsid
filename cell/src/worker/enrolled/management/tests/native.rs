@@ -256,7 +256,7 @@ fn native_drivers() -> Result<Drivers> {
     })
 }
 
-fn start_runtime(worker_root: &Path, drivers: &Drivers) -> crate::error::Result<Enrolled> {
+fn start_runtime(worker_root: &Path, drivers: &Drivers) -> error::Result<Enrolled> {
     Enrolled::start(
         Worker::open(WorkerConfig::new(
             worker_root.to_owned(),

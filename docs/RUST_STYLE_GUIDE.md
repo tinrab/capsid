@@ -100,7 +100,7 @@ Keep responsibilities in the existing workspace packages:
 | ---------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `cell-cli`       | CLI parsing, output, executable entry points, and startup wiring.                                                   |
 | `cell`           | Host control API, persistence, reconciliation, workers, supervision, storage, networking, and cluster coordination. |
-| `cell-model`     | Identities, instance specs, lifecycle types, error categories, and their validation, shared by the CLI and host.   |
+| `cell-model`     | Identities, instance specs, lifecycle types, error categories, and their validation, shared by the CLI and host.    |
 | `cell-protocol`  | Bounded, versioned messages shared by the host and guests.                                                          |
 | `cell-relay`     | Thread-based relays for forwarded TCP streams, shared by the host and the guest agent.                              |
 | `cell-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                |
@@ -380,7 +380,7 @@ Keep required inputs explicit. Use an options struct or builder when the caller 
 
 ### Represent distinct meanings with distinct types
 
-Reuse cell's existing identity types, including `InstanceId`, `AttemptId`, and `NodeId` in [cell-model/src/ids.rs](../cell-model/src/ids.rs). Keep an instance's identity distinct from one execution attempt, worker incarnation, or guest session. Convert external representations at the boundary that owns validation.
+Reuse cell's existing identity types, including `InstanceId`, `AttemptId`, and `NodeId` in [cell-protocol/src/ids.rs](../cell-protocol/src/ids.rs). Keep an instance's identity distinct from one execution attempt, worker incarnation, or guest session. Convert external representations at the boundary that owns validation.
 
 Use a newtype when two values have different meanings, when an invariant deserves enforcement, or when a representation should be hidden. A type alias creates another name for the same type; it does not prevent values from being mixed.
 

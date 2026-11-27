@@ -3,11 +3,9 @@ use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 use cell::{
     client::Client,
     error::{Error, Result},
-    preparation::{
-        Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, self,
-    },
-    pruning::{PruneOperation, PruneRequest, self},
-    pull::{PullOperation, PullRequest, self},
+    preparation::{self, Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation},
+    pruning::{self, PruneOperation, PruneRequest},
+    pull::{self, PullOperation, PullRequest},
 };
 use cell_model::{
     Category, IMAGE_ALIAS, RequestId, Runtime,
@@ -128,9 +126,7 @@ async fn pull(client: &Client, args: PullArgs, json: bool) -> Result<()> {
     let id = operation
         .preparation
         .ok_or_else(|| Error::internal("completed pull is missing its preparation"))?;
-    let preparation: Preparation = client
-        .get(&route::image_preparation(id))
-        .await?;
+    let preparation: Preparation = client.get(&route::image_preparation(id)).await?;
     if preparation.availability == Availability::Evicted {
         return Err(Error::conflict(
             "this pull completed but its cache was evicted; use a new request ID to prepare it again",

@@ -4,11 +4,11 @@ use cell::{
     error::Result,
     workload::{AcquisitionState, Inspection, RevisionInspection},
 };
-use cell_protocol::ExitOutcome;
 use cell_model::{
     job::{Outcome, Run, State as JobState},
     workload::{Lifecycle, State, UpdatePhase, Workload},
 };
+use cell_protocol::ExitOutcome;
 
 use crate::output;
 

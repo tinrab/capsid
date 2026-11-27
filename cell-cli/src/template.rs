@@ -109,11 +109,7 @@ async fn capture(client: &Client, request: &CreateRequest) -> Result<Inspection>
         TIMEOUT,
         async || {
             let inspection: Inspection = match &accepted {
-                Some(inspection) => {
-                    client
-                        .get(&route::template(inspection.record.id))
-                        .await?
-                }
+                Some(inspection) => client.get(&route::template(inspection.record.id)).await?,
                 None => match client.post(route::TEMPLATES, request).await {
                     Ok(inspection) => inspection,
                     Err(error) if error.category() == Category::Busy => {

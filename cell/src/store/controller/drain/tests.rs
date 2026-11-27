@@ -92,7 +92,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     let volume_request = RequestId::new();
     let volume_spec = volume::Spec {
         runtime: Default::default(),
-        filesystem: cell_model::volume::Filesystem::Ext4,
+        filesystem: volume::Filesystem::Ext4,
         name: valid_name("data"),
         size_mib: 32,
         uid: 0,

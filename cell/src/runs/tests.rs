@@ -236,7 +236,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
         run.clone(),
         RunSource::Template {
             template: captured.id,
-            manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
+            manifest: ContentDigest::read(b"manifest".as_slice())?,
             spec: Box::new(spec),
         },
     )?;

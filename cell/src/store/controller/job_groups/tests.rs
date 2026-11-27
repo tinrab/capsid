@@ -398,7 +398,7 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
     let run = revision.spec.run(revision.id);
     let launch = workload.job_replica().ok_or("missing replica")?.run_request;
     store.cancel_job_group("batch", RequestId::new())?;
-    let resolved = crate::testing::small_spec(run.name.as_str());
+    let resolved = testing::small_spec(run.name.as_str());
     assert!(
         store
             .create_instance(

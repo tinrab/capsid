@@ -488,7 +488,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     let workers = [candidate(2), candidate(8)];
     let volume_spec = volume::Spec {
         runtime: Default::default(),
-        filesystem: cell_model::volume::Filesystem::Ext4,
+        filesystem: volume::Filesystem::Ext4,
         name: valid_name("data"),
         size_mib: 32,
         uid: 0,
@@ -635,7 +635,7 @@ fn candidate(cpu: usize) -> Candidate {
 }
 
 fn input(name: &str) -> Result<(NamedCreation, InstanceSpec)> {
-    let spec: InstanceSpec = crate::testing::small_spec(name);
+    let spec: InstanceSpec = testing::small_spec(name);
     let run: RunSpec = serde_json::from_value(
         serde_json::json!({"name":name,"image":"test","resources":spec.resources}),
     )?;

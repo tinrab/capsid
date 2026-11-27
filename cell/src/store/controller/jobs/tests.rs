@@ -39,7 +39,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         let mut store = testing::store()?;
         let node = cell_model::NodeId::new();
         let (_, workload, instance) = setup_on(&mut store, true, Some(node))?;
-        let now = crate::host::boot_time()?;
+        let now = host::boot_time()?;
         let command = store.worker_command(node, None)?.ok_or("missing command")?;
         store.worker_command(node, Some(&crate::execution::command_receipt(&command)?))?;
         store.worker_observation(
@@ -172,7 +172,7 @@ fn setup_on(
     let workload = if grouped {
         store.create_job_group(
             RequestId::new(),
-            crate::job::group::Spec {
+            job::group::Spec {
                 name: valid_name("group"),
                 concurrency: 1.try_into()?,
             },
@@ -190,7 +190,7 @@ fn setup_on(
                 instance: None,
                 terminated: true,
             }],
-            &crate::host::boot_time()?,
+            &host::boot_time()?,
         )?;
         workload
     } else {
@@ -198,7 +198,7 @@ fn setup_on(
     };
     let revision = store.find_workload_revision(workload.revision)?;
     let run = revision.spec.run(revision.id);
-    let resolved = crate::testing::small_spec(run.name.as_str());
+    let resolved = testing::small_spec(run.name.as_str());
     let instance = store
         .create_instance(NewInstance {
             placement: Placement::from_worker(worker),
@@ -249,7 +249,7 @@ fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_ca
             .request_operation(instance.id, RequestId::new(), OperationKind::Stop)
             .is_err()
     );
-    let now = crate::host::boot_time()?;
+    let now = host::boot_time()?;
     let pending = store.retry_job("batch", &retry(RequestId::new()), &now)?;
     let pending_run = store.find_job_run("batch", pending.job.ok_or("missing pending run")?)?;
     let first = RequestId::new();
@@ -308,7 +308,7 @@ fn test_group_cancellation_suppresses_an_already_accepted_retry_without_replacin
 -> Result {
     let mut store = testing::store()?;
     let (_, initial, instance) = setup_job(&mut store, true)?;
-    let now = crate::host::boot_time()?;
+    let now = host::boot_time()?;
     let selected = store.retry_job("batch", &retry(RequestId::new()), &now)?;
     let run = store.find_job_run("batch", selected.job.ok_or("missing run")?)?;
     let State::Retrying { plan, .. } = &run.state else {
@@ -343,7 +343,7 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
     let mut store = testing::store()?;
     let node = cell_model::NodeId::new();
     let (_, _, instance) = setup_on(&mut store, true, Some(node))?;
-    let now = crate::host::boot_time()?;
+    let now = host::boot_time()?;
     let workload = store.retry_job("batch", &retry(RequestId::new()), &now)?;
     let run = store.find_job_run("batch", workload.job.ok_or("missing run")?)?;
     let State::Retrying { plan, .. } = &run.state else {
@@ -374,10 +374,10 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
 fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts() -> Result {
     let mut store = testing::store()?;
     let (deploy, initial, instance) = setup_job(&mut store, true)?;
-    let now = crate::host::boot_time()?;
+    let now = host::boot_time()?;
     let mut selected = initial;
     let mut last_request = deploy;
-    for _ in 1..crate::job::group::MAX_RETAINED_RUNS {
+    for _ in 1..job::group::MAX_RETAINED_RUNS {
         last_request = RequestId::new();
         selected = store.retry_job("batch", &retry(last_request), &now)?;
         let run = store.find_job_run("batch", selected.job.ok_or("missing run")?)?;
@@ -398,7 +398,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     assert_eq!(store.find_workload("batch")?, selected);
     assert_eq!(
         store.list_job_runs("batch")?.len(),
-        crate::job::group::MAX_RETAINED_RUNS
+        job::group::MAX_RETAINED_RUNS
     );
     assert!(
         receipts::get::<workloads::Request>(&store.connection, RequestKind::Workload, rejected)?

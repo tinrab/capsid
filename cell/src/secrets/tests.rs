@@ -33,7 +33,7 @@ fn key_file() -> Result<(tempfile::TempDir, PathBuf)> {
         .create_new(true)
         .mode(0o600)
         .open(&path)?;
-    io::Write::write_all(&mut file, &[7; 32])?;
+    Write::write_all(&mut file, &[7; 32])?;
     Ok((directory, path))
 }
 
@@ -191,7 +191,7 @@ fn test_special_file_is_rejected_without_waiting_for_a_writer() -> testing::Resu
         rustix::fs::CWD,
         &path,
         rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        Mode::RUSR | Mode::WUSR,
         0,
     )?;
     assert!(HostKey::load(&path).is_err());

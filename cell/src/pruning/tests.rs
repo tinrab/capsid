@@ -53,7 +53,7 @@ fn catalog(root: &Path) -> Result<preparation::Controller> {
         None,
         RuntimeMode::DiagnosticUnjailed,
         crate::testing::drivers(),
-        crate::preparation::BuilderConcurrency::default(),
+        preparation::BuilderConcurrency::default(),
     )?)
 }
 
@@ -171,7 +171,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
 fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
-    let key = crate::preparation::ConversionKey::create(
+    let key = preparation::ConversionKey::create(
         &ContentDigest::read(b"manifest".as_slice())?,
         "assets",
     )?;

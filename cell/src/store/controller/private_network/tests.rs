@@ -453,7 +453,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         egress: Default::default(),
         published_ports: vec![],
         name: valid_name("db"),
-        image: crate::testing::image_id('a'),
+        image: testing::image_id('a'),
         argv: vec!["postgres".into()],
         environment: Default::default(),
         process: Default::default(),

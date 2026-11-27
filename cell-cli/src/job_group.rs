@@ -102,15 +102,8 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
     Ok(ExitCode::SUCCESS)
 }
 
-async fn finish(
-    client: &Client,
-    path: &str,
-    request_id: RequestId,
-    json: bool,
-) -> Result<()> {
-    let response: Inspection = client
-        .post(path, &IdempotentRequest { request_id })
-        .await?;
+async fn finish(client: &Client, path: &str, request_id: RequestId, json: bool) -> Result<()> {
+    let response: Inspection = client.post(path, &IdempotentRequest { request_id }).await?;
     show(&response, json)?;
     Ok(())
 }
@@ -131,7 +124,13 @@ async fn list(client: &Client, json: bool) -> Result<()> {
     Ok(())
 }
 
-async fn submit(client: &Client, target: String, file: PathBuf, request: RequestArgs, json: bool) -> Result<()> {
+async fn submit(
+    client: &Client,
+    target: String,
+    file: PathBuf,
+    request: RequestArgs,
+    json: bool,
+) -> Result<()> {
     let request = SubmitRequest {
         spec: read_definition(&file)?,
         request_id: request.announce("job group submission", json),
@@ -148,7 +147,13 @@ async fn submit(client: &Client, target: String, file: PathBuf, request: Request
     Ok(())
 }
 
-async fn create(client: &Client, name: String, concurrency: NonZeroU16, request: RequestArgs, json: bool) -> Result<()> {
+async fn create(
+    client: &Client,
+    name: String,
+    concurrency: NonZeroU16,
+    request: RequestArgs,
+    json: bool,
+) -> Result<()> {
     let spec = Spec {
         name: name.parse()?,
         concurrency,

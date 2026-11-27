@@ -83,13 +83,13 @@ impl WorkerJournal {
 
     fn begin_node_agent(&mut self, role: Role) -> Result<StartedAgent, StoreError> {
         let tx = self.connection.write()?;
-        if super::node::read_role(&tx)? != role {
+        if node::read_role(&tx)? != role {
             return Err(StoreError::conflict(
                 "node role cannot run the requested agent",
             ));
         }
 
-        if super::node::read_cluster(&tx)?.is_none() {
+        if node::read_cluster(&tx)?.is_none() {
             return Err(StoreError::conflict(
                 "worker agent requires enrolled cluster ownership",
             ));

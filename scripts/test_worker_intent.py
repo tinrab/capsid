@@ -376,7 +376,9 @@ def main():
         )
         assert completed["instance"]["desired"] == "running"
         assert (worker / "instances" / auto_id / "private.ext4").exists()
-        assert b"completed" in base64.b64decode(completed["completion"]["application"]["bytes"])
+        assert b"completed" in base64.b64decode(
+            completed["completion"]["application"]["bytes"]
+        )
         deliver(step(auto_id, "remove", observed=completed["instance"]["observed"]))
         removed = wait(lambda: observation(auto_id, "removed"))
         assert removed["completion"] and not (worker / "instances" / auto_id).exists()
