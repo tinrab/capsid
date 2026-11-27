@@ -207,7 +207,7 @@ impl Request for WorkspaceDataCheck {
     fn run(self, context: Context<'_>) -> Result<()> {
         let registry = Registry::load(context.root)?;
         if registry
-            .authenticate(&self.peer, super::now()?, Role::Worker)?
+            .authenticate(&self.peer, UnixMillis::now(), Role::Worker)?
             .node
             != self.node
         {

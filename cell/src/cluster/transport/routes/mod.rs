@@ -5,9 +5,9 @@ mod workspaces;
 use std::path::Path;
 use std::sync::Arc;
 
-#[cfg(feature = "fault-injection")]
-use cell_model::AttemptId;
 use cell_model::Category;
+#[cfg(feature = "fault-injection")]
+use cell_model::{AttemptId, time::UnixMillis};
 use cell_protocol::ErrorReport;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -29,7 +29,7 @@ use crate::{
         Enrollment, PeerDigest, Renewal,
         controllers::{self, artifacts},
         dispatch::{Call, Caller, Reply, WorkerRequest},
-        egress_authority, guest_calls, now, peers,
+        egress_authority, guest_calls, peers,
         proxy::relay,
         registry::Registry,
         sessions::{Connect, Disconnect, Heartbeat},
@@ -107,7 +107,7 @@ pub(crate) async fn handle(
                 Registry::open(&root, identity)?.authorize_transport_peer(
                     transport_peer,
                     &certificate,
-                    now()?,
+                    UnixMillis::now(),
                 )
             })
             .await;
@@ -254,7 +254,7 @@ async fn enroll(request: Request<Incoming>, context: &Context) -> Result<Vec<u8>
         .operations
         .run(move || {
             let request: Enrollment = parse(&body, "invalid enrollment request")?;
-            json(&Registry::open(&root, identity)?.enroll(&request, now()?)?)
+            json(&Registry::open(&root, identity)?.enroll(&request, UnixMillis::now())?)
         })
         .await
 }
@@ -278,7 +278,7 @@ async fn registry(
         .operations
         .run(move || {
             let mut registry = Registry::open(&root, identity)?;
-            let current = now()?;
+            let current = UnixMillis::now();
             match route {
                 Route::ProxyRelay => {
                     let request = parse(&body, "invalid proxy relay poll")?;

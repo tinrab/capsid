@@ -1,5 +1,6 @@
 use std::{path::Path, time::Duration};
 
+use cell_model::time::UnixMillis;
 use cell_p2p::PeerId;
 
 use crate::{
@@ -68,7 +69,7 @@ impl Origin {
     pub(crate) fn attachment(
         &self,
         certificate: &[u8],
-    ) -> Result<(cluster::attachments::direct::DirectGrant, i64)> {
+    ) -> Result<(cluster::attachments::direct::DirectGrant, UnixMillis)> {
         let (grant, expires) = cluster::attachments::direct::DirectGrant::read(certificate)?;
         self.proxy(Some(grant.proxy))?;
         Ok((grant, expires))
@@ -125,7 +126,7 @@ mod tests {
             role,
             peer: PeerId::random(),
             certificate_sha256: PeerDigest::of(b"a"),
-            expires_at: i64::MAX,
+            expires_at: UnixMillis::MAX,
             generation: 1,
             revoked: false,
         }))

@@ -5,14 +5,17 @@ use std::{
     sync::Arc,
 };
 
-use cell_model::cluster::{Endpoint, Role, WorkerSession};
+use cell_model::{
+    cluster::{Endpoint, Role, WorkerSession},
+    time::UnixMillis,
+};
 use cell_protocol::forwarding;
 use tokio::{net::TcpListener, sync::watch};
 use tokio_rustls::TlsAcceptor;
 
 use super::{
     ALPN,
-    credentials::{IngressGrant, TTL},
+    credentials::{CLOCK_SKEW, GRANT_TTL, IngressGrant},
 };
 use crate::{
     cluster::{
@@ -20,7 +23,6 @@ use crate::{
         attachments::direct,
         backend::Backend,
         membership::load_membership,
-        now,
         p2p::Origin,
         pki::{self, ScopedGrant},
         private_services,
@@ -139,8 +141,8 @@ where
         ));
     }
 
-    let remaining = expires - now()?;
-    if remaining <= 0 || remaining > TTL + 30 {
+    let remaining = expires.duration_since(UnixMillis::now());
+    if remaining.is_zero() || remaining > GRANT_TTL + CLOCK_SKEW {
         return Err(Error::denied("ingress grant lifetime is invalid"));
     }
 

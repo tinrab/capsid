@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use cell_model::time::UnixMillis;
+
 use super::*;
 
 #[test]
@@ -10,12 +14,14 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
         ControlTransport::Tcp,
     )?;
     let mut registry = Registry::open(root.path(), identity.clone())?;
-    let current = now()?;
+    let current = UnixMillis::now();
     let grant = registry.token(Role::Worker, 60, current)?;
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     let accepted = registry.enroll(&request, current)?;
     assert_eq!(
-        registry.enroll(&request, current + 120)?.certificate,
+        registry
+            .enroll(&request, current + Duration::from_secs(120))?
+            .certificate,
         accepted.certificate
     );
     assert_eq!(
@@ -37,7 +43,7 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
         registry
             .enroll(
                 &enrollment(&expired, NodeId::new(), Role::Worker)?,
-                current + 1
+                current + Duration::from_secs(1)
             )
             .is_err()
     );
@@ -69,7 +75,7 @@ fn test_rejected_certificates_do_not_consume_tokens_or_leave_partial_node_owners
     )?;
     let directory = root.path().to_owned();
     let mut registry = Registry::open(&directory, identity.clone())?;
-    let current = now()?;
+    let current = UnixMillis::now();
     let grant = registry.token(Role::Worker, 60, current)?;
     let request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     let mut corrupt = enrollment(&grant, NodeId::new(), Role::Worker)?;
@@ -107,7 +113,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
         ControlTransport::Tcp,
     )?;
     let mut registry = Registry::open(root.path(), identity.clone())?;
-    let current = now()?;
+    let current = UnixMillis::now();
     let grant = registry.token(Role::Worker, 60, current)?;
     let request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     let first = registry.enroll(&request, current)?;
@@ -118,7 +124,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
     let second = registry.renew(
         &first.member.certificate_sha256,
         &renewal,
-        current + 1,
+        current + Duration::from_secs(1),
         Role::Worker,
     )?;
     assert_ne!(
@@ -130,7 +136,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
             .renew(
                 &first.member.certificate_sha256,
                 &renewal,
-                current + 2,
+                current + Duration::from_secs(2),
                 Role::Worker
             )?
             .certificate,
@@ -142,7 +148,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
             .renew(
                 &first.member.certificate_sha256,
                 &renewal,
-                current + 2,
+                current + Duration::from_secs(2),
                 Role::Worker
             )
             .is_err()
@@ -154,7 +160,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
             registry
                 .authenticate(
                     &certificate.member.certificate_sha256,
-                    current + 2,
+                    current + Duration::from_secs(2),
                     Role::Worker
                 )
                 .is_err()
@@ -164,12 +170,16 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
                 .renew(
                     &certificate.member.certificate_sha256,
                     &renewal,
-                    current + 2,
+                    current + Duration::from_secs(2),
                     Role::Worker,
                 )
                 .is_err()
         );
     }
-    assert!(registry.enroll(&request, current + 2).is_err());
+    assert!(
+        registry
+            .enroll(&request, current + Duration::from_secs(2))
+            .is_err()
+    );
     Ok(())
 }

@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use cell_model::time::UnixMillis;
+
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -210,7 +214,7 @@ async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -
             &Grant {
                 cluster: info,
                 role: Role::Worker,
-                expires_at: now()? + 900,
+                expires_at: UnixMillis::now() + Duration::from_secs(900),
                 token: "invalid-trust-never-dispatched".into(),
             },
         )?;

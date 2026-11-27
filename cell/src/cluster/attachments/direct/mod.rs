@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession};
+use cell_model::{
+    AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession, time::UnixMillis,
+};
 use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
@@ -29,10 +31,10 @@ use crate::{
 
 pub(crate) const ALPN: &[u8] = b"cell-attachment-v3";
 pub(crate) const HEADER: &str = "x-cell-attachment-route";
-const CERT_TTL: i64 = 60;
+const GRANT_TTL: Duration = Duration::from_secs(60);
 
-// Seconds a grant certificate's validity may lead or trail this host's clock.
-const CLOCK_SKEW: i64 = 30;
+// How far a grant certificate's validity may lead or trail this host's clock.
+const CLOCK_SKEW: Duration = Duration::from_secs(30);
 
 const DRAIN: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -137,10 +139,11 @@ impl Delegation {
             .first()
             .ok_or_else(|| Error::internal("attachment certificate is empty"))?;
         let (grant, expires) = DirectGrant::read(leaf.as_ref())?;
+        let now = UnixMillis::now();
         if self.version != versions::CLUSTER_PROTOCOL
             || grant != DirectGrant::create(self.cluster.id, &self.ticket, self.proxy)?
-            || expires <= cluster::now()?
-            || expires > cluster::now()? + CERT_TTL + CLOCK_SKEW
+            || expires <= now
+            || expires > now + GRANT_TTL + CLOCK_SKEW
             || self.destination.validate().is_err()
         {
             return Err(Error::denied(
@@ -235,12 +238,12 @@ impl Broker {
             target,
             operation,
         };
-        let current = cluster::now()?;
+        let current = UnixMillis::now();
         let issued = pki::issue_grant(
             identity,
             DirectGrant::create(identity.info.id, &ticket, plan.proxy)?.uri(),
             current - CLOCK_SKEW,
-            current + CERT_TTL,
+            current + GRANT_TTL,
         )?;
         let fingerprint = issued.fingerprint()?;
         let delegation = Delegation {

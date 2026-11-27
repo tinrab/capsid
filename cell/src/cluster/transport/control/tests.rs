@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{Category, NodeId, RequestId, cluster::Role};
+use cell_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::oneshot,
@@ -13,7 +13,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use super::{Peer, bridge, serve};
 use crate::{
     cluster::{
-        self, now,
+        self,
         peers::BindRequest,
         pki::{self, Credentials},
         registry::Registry,
@@ -32,7 +32,7 @@ fn fixture() -> Result<(tempfile::TempDir, Context, cluster::Certificate, String
     let identity = authority()?;
     Registry::initialize(&directory, &identity)?;
     let mut registry = Registry::open(&directory, identity.clone())?;
-    let current = now()?;
+    let current = UnixMillis::now();
     let grant = registry.token(Role::Worker, 900, current)?;
     let key = rcgen::KeyPair::generate()?;
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
@@ -67,7 +67,7 @@ fn fixture() -> Result<(tempfile::TempDir, Context, cluster::Certificate, String
 #[tokio::test]
 async fn test_partial_management_request_closes_after_node_revocation() -> Result {
     let (_root, context, certificate, key) = fixture()?;
-    let acceptor = TlsAcceptor::from(Arc::new(pki::server(&context.identity, now()?)?));
+    let acceptor = TlsAcceptor::from(Arc::new(pki::server(&context.identity, UnixMillis::now())?));
     let config = pki::client(
         &context.identity.info,
         Some(Credentials {
@@ -120,7 +120,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
         .ok_or("missing test transport")?;
     peer.arm(
         Registry::open(&context.root, Arc::clone(&context.identity))?
-            .binding_for_peer(peer.id, now()?)?,
+            .binding_for_peer(peer.id, UnixMillis::now())?,
     );
     let replacement = cell_p2p::Identity::create(&root.path().join("replacement"))?;
     let proof = BindRequest::sign(&replacement, &certificate.member, RequestId::new())?;
@@ -142,7 +142,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
         Registry::open(&context.root, Arc::clone(&context.identity))?.replace_peer(
             peer.id,
             &proof,
-            now()?,
+            UnixMillis::now(),
         )?;
         let closed = tokio::time::timeout(Duration::from_secs(5), client.read_u8()).await?;
         assert!(closed.is_err());

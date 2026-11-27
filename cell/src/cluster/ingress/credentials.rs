@@ -4,17 +4,18 @@ use std::{
     fs,
     num::NonZeroU16,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use cell_model::{
     AttemptId, Category, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
-    publication::PublicationTarget,
+    publication::PublicationTarget, time::UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{
-        Identity, Info, now,
+        Identity, Info,
         pki::{self, ScopedGrant},
         private_read,
     },
@@ -24,7 +25,13 @@ use crate::{
     versions,
 };
 
-pub(crate) const TTL: i64 = 300;
+pub(crate) const GRANT_TTL: Duration = Duration::from_secs(300);
+
+// How far a grant certificate's validity may lead or trail another host's clock.
+pub(crate) const CLOCK_SKEW: Duration = Duration::from_secs(30);
+
+// A prepared route is reissued once less than this is left of its grant.
+const REISSUE_BEFORE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct IngressGrant {
@@ -81,7 +88,7 @@ pub(crate) struct Configuration {
     pub(crate) ingress: Ingress,
     pub(crate) workload: WorkloadId,
     pub(crate) target: PublicationTarget,
-    pub(crate) expires: i64,
+    pub(crate) expires: UnixMillis,
     pub(crate) ports: BTreeMap<NonZeroU16, pki::Issued>,
 }
 
@@ -145,7 +152,10 @@ pub(crate) fn export(
 ) -> Result<Configuration> {
     let mut config: Configuration = private_read(&path(root, workload, target.attempt))?;
     config.validate()?;
-    if config.workload != workload || config.target != *target || config.expires <= now()? {
+    if config.workload != workload
+        || config.target != *target
+        || config.expires <= UnixMillis::now()
+    {
         return Err(Error::internal(
             "proxy ingress route is stale or belongs to another target",
         ));
@@ -221,7 +231,7 @@ pub(crate) fn prepare(
     ports: &[PublishedPort],
 ) -> Result<()> {
     let identity = Identity::load(root)?;
-    let current = now()?;
+    let current = UnixMillis::now();
     let path = path(root, workload, target.attempt);
     let wanted: BTreeSet<_> = ports.iter().map(|p| p.guest_port).collect();
     match private_read::<Configuration>(&path) {
@@ -231,7 +241,7 @@ pub(crate) fn prepare(
                 && old.ingress == ingress
                 && old.workload == workload
                 && old.target == *target
-                && old.expires > current + 60
+                && old.expires > current + REISSUE_BEFORE
                 && old.ports.keys().copied().collect::<BTreeSet<_>>() == wanted =>
         {
             return Ok(());
@@ -241,6 +251,7 @@ pub(crate) fn prepare(
         Err(error) => return Err(error),
     }
 
+    let expires = pki::whole_seconds(current + GRANT_TTL);
     let mut credentials = BTreeMap::new();
     for port in wanted {
         let grant = IngressGrant {
@@ -254,7 +265,7 @@ pub(crate) fn prepare(
         };
         credentials.insert(
             port,
-            pki::issue_grant(&identity, grant.uri(), current - 30, current + TTL)?,
+            pki::issue_grant(&identity, grant.uri(), current - CLOCK_SKEW, expires)?,
         );
     }
 
@@ -270,7 +281,7 @@ pub(crate) fn prepare(
             ingress,
             workload,
             target: target.clone(),
-            expires: current + TTL,
+            expires,
             ports: credentials,
         },
     )?)

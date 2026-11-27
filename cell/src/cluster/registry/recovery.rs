@@ -1,4 +1,4 @@
-use cell_model::{NodeId, cluster::Role};
+use cell_model::{NodeId, cluster::Role, time::UnixMillis};
 use rusqlite::{OptionalExtension, params};
 
 use super::{Registry, certificates::Receipt, ensure_capacity};
@@ -15,7 +15,7 @@ impl Registry {
     pub(crate) fn recover_credentials(
         &mut self,
         request: &RecoveryRequest,
-        current: i64,
+        current: UnixMillis,
     ) -> Result<RecoveryCertificate> {
         if request.cluster != self.identity.info.id || request.csr.len() > MAX_CSR_BYTES {
             return Err(Error::invalid("invalid credential recovery request"));

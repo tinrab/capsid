@@ -7,6 +7,7 @@ use std::{
 use cell_model::{
     NodeId,
     cluster::{Endpoint, Role},
+    time::UnixMillis,
 };
 use cell_p2p::PeerId;
 use hyper::upgrade::OnUpgrade;
@@ -24,7 +25,7 @@ use crate::{
         ConfigurePeer, ControlTransport, Grant, Identity, Info, Node, RecoveryCertificate,
         RecoveryRequest,
         attachments::direct::Delegation,
-        initialize, now, p2p, peers, present, private_read,
+        initialize, p2p, peers, present, private_read,
         proxy::{self, FenceReceipt, FenceRequest, Ownership, relay},
         registry::Registry,
     },
@@ -101,7 +102,7 @@ impl Service {
             let (root, identity) = (root.clone(), Arc::clone(&identity));
             move || {
                 let registry = Registry::open(&root, identity)?;
-                let binding = registry.binding_for_peer(peer, now()?)?;
+                let binding = registry.binding_for_peer(peer, UnixMillis::now())?;
                 if binding.role != Role::Proxy || binding.node != proxy {
                     return Err(Error::denied(
                         "peer attachment destination is not an enrolled proxy",
@@ -180,7 +181,7 @@ impl Service {
         expected: PeerId,
         request: peers::BindRequest,
     ) -> Result<peers::Binding> {
-        self.registry(move |registry| registry.replace_peer(expected, &request, now()?))
+        self.registry(move |registry| registry.replace_peer(expected, &request, UnixMillis::now()))
             .await
     }
 
@@ -188,7 +189,7 @@ impl Service {
         &self,
         request: RecoveryRequest,
     ) -> Result<RecoveryCertificate> {
-        self.registry(move |registry| registry.recover_credentials(&request, now()?))
+        self.registry(move |registry| registry.recover_credentials(&request, UnixMillis::now()))
             .await
     }
 
@@ -260,7 +261,7 @@ impl Service {
     }
 
     pub async fn token(&self, role: Role, ttl: u32) -> Result<Grant> {
-        self.registry(move |registry| registry.token(role, ttl, now()?))
+        self.registry(move |registry| registry.token(role, ttl, UnixMillis::now()))
             .await
     }
 

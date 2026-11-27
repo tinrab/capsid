@@ -29,12 +29,13 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     str::FromStr,
-    time::{SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use cell_model::{
     ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},
+    time::UnixMillis,
 };
 use cell_protocol::{ContentDigest, read_bounded};
 pub(crate) use control_addresses::protected_addresses;
@@ -62,7 +63,7 @@ use crate::{
 };
 
 const BODY_LIMIT: usize = 32 * 1024;
-const CERT_SECONDS: i64 = 24 * 60 * 60;
+const CERT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 const MAX_CREDENTIAL_FILE_BYTES: u64 = 64 * 1024;
 
@@ -160,7 +161,7 @@ pub struct Grant {
 
     pub role: Role,
 
-    pub expires_at: i64,
+    pub expires_at: UnixMillis,
 
     pub token: String,
 }
@@ -193,7 +194,7 @@ pub struct MemberInfo {
 
     pub role: Role,
 
-    pub expires_at: i64,
+    pub expires_at: UnixMillis,
 
     pub certificate_sha256: PeerDigest,
 }
@@ -246,16 +247,6 @@ pub(crate) struct Renewal {
 pub(crate) struct Certificate {
     member: MemberInfo,
     certificate: String,
-}
-
-fn now() -> Result<i64> {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| {
-            Error::internal("system clock is before the Unix epoch").with_source(error)
-        })?;
-    i64::try_from(elapsed.as_secs())
-        .map_err(|error| Error::internal("system clock is out of range").with_source(error))
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -349,7 +340,7 @@ fn initialize(
             ));
         }
 
-        let mut identity = pki::bootstrap(node, endpoint, now()?)?;
+        let mut identity = pki::bootstrap(node, endpoint, UnixMillis::now())?;
         identity.info.control_transport = control_transport;
         if p2p::configured(root)? {
             identity.info.libp2p =

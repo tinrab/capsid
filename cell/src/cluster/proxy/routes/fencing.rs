@@ -1,10 +1,10 @@
 use std::num::NonZeroU64;
 
-use cell_model::{AgentTag, NodeId, WorkloadId};
+use cell_model::{AgentTag, NodeId, WorkloadId, time::UnixMillis};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Registry, digest, load, now};
+use super::{Registry, digest, load};
 use crate::error::{Error, Result};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -50,7 +50,7 @@ pub struct FenceReceipt {
 
     pub evidence: String,
 
-    pub fenced_at: i64,
+    pub fenced_at: UnixMillis,
 }
 
 fn proxy(tx: &Transaction<'_>, node: NodeId) -> Result<bool> {
@@ -159,7 +159,7 @@ pub(crate) fn fence(
         agent: record.agent,
         expected_sha256: request.expected_sha256,
         evidence: request.evidence,
-        fenced_at: now()?,
+        fenced_at: UnixMillis::now(),
     };
     record.closed = true;
     tx.execute("UPDATE nodes SET revoked=1 WHERE id=?1", [node.to_string()])?;

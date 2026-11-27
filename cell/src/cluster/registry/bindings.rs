@@ -1,4 +1,4 @@
-use cell_model::{ClusterId, NodeId, cluster::Role};
+use cell_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis};
 use cell_p2p::PeerId;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -22,7 +22,7 @@ pub(crate) fn authorize_peer(
     cluster: ClusterId,
     peer: PeerId,
     certificate: &PeerDigest,
-    current: i64,
+    current: UnixMillis,
 ) -> Result<Binding> {
     let record: Option<String> = connection
         .query_row(
@@ -55,7 +55,7 @@ impl Registry {
         &self,
         peer: PeerId,
         certificate: &PeerDigest,
-        current: i64,
+        current: UnixMillis,
     ) -> Result<Binding> {
         authorize_peer(
             &self.connection,
@@ -66,7 +66,7 @@ impl Registry {
         )
     }
 
-    pub(crate) fn binding_for_peer(&self, peer: PeerId, current: i64) -> Result<Binding> {
+    pub(crate) fn binding_for_peer(&self, peer: PeerId, current: UnixMillis) -> Result<Binding> {
         let record: Option<String> = self
             .connection
             .query_row(
@@ -86,7 +86,7 @@ impl Registry {
         certificate: &PeerDigest,
         role: Role,
         request: &BindRequest,
-        current: i64,
+        current: UnixMillis,
     ) -> Result<Binding> {
         let member = authorize(&self.connection, certificate, current, node_role(role)?)?;
         request.verify(&member)?;
@@ -97,7 +97,7 @@ impl Registry {
         &mut self,
         expected: PeerId,
         request: &BindRequest,
-        current: i64,
+        current: UnixMillis,
     ) -> Result<Binding> {
         let member = authorize(
             &self.connection,
@@ -113,7 +113,7 @@ impl Registry {
         &mut self,
         request: &BindRequest,
         member: &MemberInfo,
-        current: i64,
+        current: UnixMillis,
         replace: Option<PeerId>,
     ) -> Result<Binding> {
         if self.identity.info.libp2p == Some(request.peer) {
@@ -237,7 +237,7 @@ fn retained_receipt(
     Ok(Some(serde_json::from_str(&record)?))
 }
 
-fn reserve_receipt(tx: &Transaction<'_>, node: NodeId, current: i64) -> Result<()> {
+fn reserve_receipt(tx: &Transaction<'_>, node: NodeId, current: UnixMillis) -> Result<()> {
     tx.execute(
         "DELETE FROM peer_binding_receipts WHERE expires<=?1",
         [current],

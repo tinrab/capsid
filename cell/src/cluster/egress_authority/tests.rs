@@ -409,7 +409,7 @@ fn test_replaced_worker_session_cannot_issue_a_grant() -> Result {
             last_controller_epoch: fixture.epoch.get(),
         },
         fixture.epoch,
-        cluster::now()?,
+        UnixMillis::now(),
     )?;
     drop(registry);
     let stale = fixture
@@ -463,7 +463,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
                 last_controller_epoch: previous.get(),
             },
             epoch,
-            cluster::now()?,
+            UnixMillis::now(),
         )?
         .session;
     drop(registry);
@@ -482,7 +482,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
             report,
         },
         epoch,
-        cluster::now()?,
+        UnixMillis::now(),
         host::boot_time()?.ms,
     )?;
     drop(registry);

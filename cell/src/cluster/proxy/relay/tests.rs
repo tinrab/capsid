@@ -1,4 +1,8 @@
-use cell_model::{AgentId, RequestId, cluster::WorkerSession, time::BootId};
+use cell_model::{
+    AgentId, RequestId,
+    cluster::WorkerSession,
+    time::{BootId, UnixMillis},
+};
 use rcgen::KeyPair;
 
 use super::*;
@@ -112,9 +116,9 @@ fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replaceme
     };
     assert!(fixture.send(&poll).is_err());
     let mut registry = fixture.cluster.registry()?;
-    let member = registry.authenticate(&fixture.proxy_peer, now()?, Role::Proxy)?;
+    let member = registry.authenticate(&fixture.proxy_peer, UnixMillis::now(), Role::Proxy)?;
     let proof = peers::BindRequest::sign(&peer, &member, RequestId::new())?;
-    registry.bind_peer(&fixture.proxy_peer, Role::Proxy, &proof, now()?)?;
+    registry.bind_peer(&fixture.proxy_peer, Role::Proxy, &proof, UnixMillis::now())?;
     fixture.send(&poll)?;
     let next = cell_p2p::Identity::create(&fixture.cluster.path().join("next-peer"))?;
     let proof = peers::BindRequest::sign(&next, &member, RequestId::new())?;
@@ -122,7 +126,7 @@ fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replaceme
         peer: next.peer_id(),
     };
     assert!(fixture.send(&poll).is_err());
-    registry.replace_peer(peer.peer_id(), &proof, now()?)?;
+    registry.replace_peer(peer.peer_id(), &proof, UnixMillis::now())?;
     assert!(fixture.send(&poll).is_err());
     poll.agent = tag(2)?;
     poll.sequence = NonZeroU64::MIN;
@@ -195,7 +199,7 @@ fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_c
         &f.worker_peer,
         &f.report,
         f.epoch,
-        now()?,
+        UnixMillis::now(),
         host::boot_time()?.ms,
     )?;
     assert!(select(&registry, f.worker).is_err());
@@ -275,7 +279,7 @@ fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_work
         &f.worker_peer,
         &f.report,
         f.epoch,
-        now()?,
+        UnixMillis::now(),
         host::boot_time()?.ms,
     )?;
     assert!(select(&registry, f.worker).is_err());
@@ -298,7 +302,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         .await?;
     let identity: cluster::Identity = cluster::private_read(&root.path().cluster_identity())?;
     let mut registry = Registry::open(root.path(), identity.clone())?;
-    let token = registry.token(Role::Proxy, 900, now()?)?;
+    let token = registry.token(Role::Proxy, 900, UnixMillis::now())?;
     let node = NodeId::new();
     let key = KeyPair::generate()?;
     let cert = registry.enroll(
@@ -309,7 +313,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
             token: token.token,
             csr: pki::csr(&key)?,
         },
-        now()?,
+        UnixMillis::now(),
     )?;
     let request = RelayPoll {
         version: versions::CLUSTER_PROTOCOL,

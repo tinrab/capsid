@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use cell_model::{
     AgentTag, Category, NodeId,
     cluster::{Role, WorkerSession},
-    time::BootId,
+    time::{BootId, UnixMillis},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::{Registry, authorize, authorize_peer, controller_epoch, controllers};
 use crate::{
     cluster::{
-        Identity, MemberInfo, PeerDigest, digest, now,
+        Identity, MemberInfo, PeerDigest, digest,
         proxy::relay,
         sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node},
     },
@@ -115,7 +115,7 @@ impl Registry {
         peer: &PeerDigest,
         session: WorkerSession,
         epoch: NonZeroU64,
-        current: i64,
+        current: UnixMillis,
     ) -> Result<(MemberInfo, Stored)> {
         check_epoch(tx, epoch)?;
         let member = authorize(tx, peer, current, Role::Worker)?;
@@ -155,7 +155,7 @@ impl Registry {
     ) -> Result<T> {
         let tx = self.connection.write()?;
         let (_, stored) =
-            Self::authorize_session(&self.identity, &tx, peer, session, epoch, now()?)
+            Self::authorize_session(&self.identity, &tx, peer, session, epoch, UnixMillis::now())
                 .map_err(execution_pending)?;
         if let Some(proxy) = proxy {
             relay::check(&tx, proxy)?;
@@ -201,7 +201,7 @@ impl Registry {
         peer: &PeerDigest,
         request: &Connect,
         epoch: NonZeroU64,
-        current: i64,
+        current: UnixMillis,
     ) -> Result<Connected> {
         protocol(request.protocol)?;
         if request.agent.generation.get() > i64::MAX as u64 {
@@ -264,7 +264,7 @@ impl Registry {
         peer: &PeerDigest,
         request: &Heartbeat,
         epoch: NonZeroU64,
-        current: i64,
+        current: UnixMillis,
         seen_ms: u64,
     ) -> Result<Ack> {
         protocol(request.protocol)?;
@@ -327,7 +327,7 @@ impl Registry {
         member: &MemberInfo,
         stored: &Stored,
         report: &Report,
-        current: i64,
+        current: UnixMillis,
     ) -> Result<()> {
         if let Some(Ingress::Libp2p {
             peer: transport_peer,
@@ -355,7 +355,7 @@ impl Registry {
         peer: &PeerDigest,
         request: &Disconnect,
         epoch: NonZeroU64,
-        current: i64,
+        current: UnixMillis,
     ) -> Result<Ack> {
         protocol(request.protocol)?;
         let tx = self.connection.write()?;

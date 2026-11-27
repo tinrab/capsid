@@ -3,9 +3,10 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
-use cell_model::cluster::Role;
+use cell_model::{cluster::Role, time::UnixMillis};
 use cell_raft::{BasicNode, NodeId as MemberId, Request as RaftRequest, Response as RaftResponse};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -22,7 +23,7 @@ use tokio_rustls::TlsConnector;
 use super::{BODY_LIMIT, controller_address, peer_info};
 use crate::{
     cluster::{
-        Identity, now, pki,
+        Identity, pki,
         transport::{self, HttpError, Route, Traffic},
     },
     error::{Error, Result},
@@ -33,11 +34,11 @@ type Sender = SendRequest<Full<Bytes>>;
 
 // Controller client certificates outlive many Raft messages; reissue one shortly
 // before it expires.
-const CREDENTIAL_REFRESH_SECONDS: i64 = 60;
+const CREDENTIAL_REFRESH: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct Cached {
-    expires_at: i64,
+    expires_at: UnixMillis,
     issued: pki::Issued,
 }
 
@@ -141,10 +142,10 @@ impl ControllerConnections {
     }
 
     fn credentials(&self, identity: &Identity) -> Result<pki::Issued> {
-        let current = now()?;
+        let current = UnixMillis::now();
         let mut cached = host::lock(&self.credentials);
         if let Some(cached) = cached.as_ref()
-            && cached.expires_at > current + CREDENTIAL_REFRESH_SECONDS
+            && cached.expires_at > current + CREDENTIAL_REFRESH
         {
             return Ok(cached.issued.clone());
         }

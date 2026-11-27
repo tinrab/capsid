@@ -8,7 +8,7 @@ use std::{
 use cell_model::{
     AgentTag, Category, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
     cluster::{Labels, Role, WorkerSession},
-    time::BootId,
+    time::{BootId, UnixMillis},
 };
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
@@ -87,7 +87,7 @@ pub struct Record {
 
     pub certificate_sha256: PeerDigest,
 
-    pub certificate_expires_at: i64,
+    pub certificate_expires_at: UnixMillis,
 
     pub renewal_error: Option<String>,
 

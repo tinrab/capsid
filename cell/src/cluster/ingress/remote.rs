@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use cell_model::{NodeId, WorkloadId, publication::PublicationTarget};
+use cell_model::{NodeId, WorkloadId, publication::PublicationTarget, time::UnixMillis};
 use cell_protocol::forwarding;
 
 use super::{
@@ -12,7 +12,7 @@ use super::{
     credentials::{Configuration, path},
 };
 use crate::{
-    cluster::{now, p2p, pki, private_read},
+    cluster::{p2p, pki, private_read},
     error::{Error, Result},
     host,
     net::Attachment,
@@ -69,7 +69,7 @@ impl Remote {
         if config.workload != self.workload
             || config.target != self.target
             || config.node != self.node
-            || config.expires <= now()?
+            || config.expires <= UnixMillis::now()
         {
             return Err(Error::denied(
                 "remote route capability expired or changed identity",

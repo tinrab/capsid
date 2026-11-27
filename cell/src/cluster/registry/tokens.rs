@@ -1,11 +1,11 @@
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 
-use cell_model::{NodeId, cluster::Role};
+use cell_model::{NodeId, cluster::Role, time::UnixMillis};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{Registry, certificates::Receipt, ensure_capacity};
 use crate::{
-    cluster::{CERT_SECONDS, Certificate, Enrollment, Grant, Identity, digest, pki},
+    cluster::{CERT_TTL, Certificate, Enrollment, Grant, Identity, digest, pki},
     error::{Error, Result},
 };
 
@@ -19,7 +19,7 @@ const TOKEN_LENGTH: usize = 64;
 
 struct TokenRecord {
     role: Role,
-    expires: i64,
+    expires: UnixMillis,
     accepted: Option<Accepted>,
 }
 
@@ -59,7 +59,7 @@ impl Registry {
         token: &str,
         node: NodeId,
         address: SocketAddr,
-        current: i64,
+        current: UnixMillis,
     ) -> Result<u64> {
         let hash = digest(token.as_bytes());
         let tx = self.connection.write()?;
@@ -113,7 +113,7 @@ impl Registry {
         Ok(member as u64)
     }
 
-    pub(crate) fn token(&mut self, role: Role, ttl: u32, current: i64) -> Result<Grant> {
+    pub(crate) fn token(&mut self, role: Role, ttl: u32, current: UnixMillis) -> Result<Grant> {
         if !(1..=MAX_TOKEN_TTL_SECONDS).contains(&ttl) {
             return Err(Error::invalid("enrollment TTL must be 1..=3600 seconds"));
         }
@@ -123,12 +123,9 @@ impl Registry {
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        let expires_at = current + i64::from(ttl);
+        let expires_at = current + Duration::from_secs(u64::from(ttl));
         let tx = self.connection.write()?;
-        tx.execute(
-            "DELETE FROM tokens WHERE expires<?1",
-            [current - CERT_SECONDS],
-        )?;
+        tx.execute("DELETE FROM tokens WHERE expires<?1", [current - CERT_TTL])?;
         ensure_capacity(
             &tx,
             "SELECT count(*) FROM tokens",
@@ -151,7 +148,11 @@ impl Registry {
         })
     }
 
-    pub(crate) fn enroll(&mut self, request: &Enrollment, current: i64) -> Result<Certificate> {
+    pub(crate) fn enroll(
+        &mut self,
+        request: &Enrollment,
+        current: UnixMillis,
+    ) -> Result<Certificate> {
         if request.cluster != self.identity.info.id || request.token.len() != TOKEN_LENGTH {
             return Err(Error::denied("enrollment cluster or credential is invalid"));
         }
@@ -198,7 +199,7 @@ impl Registry {
         identity: &Identity,
         tx: &Transaction<'_>,
         request: &Enrollment,
-        current: i64,
+        current: UnixMillis,
     ) -> Result<Certificate> {
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM nodes WHERE id=?1)",

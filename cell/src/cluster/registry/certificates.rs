@@ -1,4 +1,4 @@
-use cell_model::{NodeId, RequestId, cluster::Role};
+use cell_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
 use rusqlite::{Connection, OptionalExtension, ToSql, params, types::ToSqlOutput};
 
 use super::{Registry, ensure_capacity};
@@ -34,7 +34,7 @@ struct AcceptedRenewal {
 pub(crate) fn authorize(
     connection: &Connection,
     peer: &PeerDigest,
-    current: i64,
+    current: UnixMillis,
     role: Role,
 ) -> Result<MemberInfo> {
     let record: Option<String> = connection
@@ -58,7 +58,7 @@ impl Registry {
     pub(crate) fn authenticate(
         &self,
         peer: &PeerDigest,
-        current: i64,
+        current: UnixMillis,
         role: Role,
     ) -> Result<MemberInfo> {
         authorize(&self.connection, peer, current, role)
@@ -68,7 +68,7 @@ impl Registry {
         &mut self,
         peer: &PeerDigest,
         request: &Renewal,
-        current: i64,
+        current: UnixMillis,
         role: Role,
     ) -> Result<Certificate> {
         let tx = self.connection.write()?;

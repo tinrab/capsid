@@ -7,6 +7,7 @@ use std::{
 use cell_model::{
     Category, NodeId, RequestId,
     cluster::{Endpoint, Role},
+    time::UnixMillis,
 };
 use cell_p2p::{Config, Identity, PeerId};
 use cell_protocol::ErrorReport;
@@ -14,7 +15,7 @@ use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Certificate, Enrollment, Grant, Info, MemberInfo, Renewal, digest, now,
+    Certificate, Enrollment, Grant, Info, MemberInfo, Renewal, digest,
     p2p::{Network, PeerTraffic},
     pki, present, private_read, transport,
 };
@@ -117,15 +118,14 @@ impl Renewer {
 
     pub(crate) async fn renew(&mut self) -> Result<&Membership> {
         let expires_at = self.membership.certificate.member.expires_at;
-        let remaining = expires_at.saturating_sub(now()?);
-        if remaining <= 0 {
+        let remaining = expires_at.duration_since(UnixMillis::now());
+        if remaining.is_zero() {
             return Err(Error::denied(
                 "node certificate expired; recover credentials with the operator before restarting",
             ));
         }
 
-        let due = remaining.unsigned_abs() <= RENEW_BEFORE.as_secs()
-            || present(&self.root.renewal_pending())?;
+        let due = remaining <= RENEW_BEFORE || present(&self.root.renewal_pending())?;
         if !due || Instant::now() < self.retry_at {
             return Ok(&self.membership);
         }
@@ -393,7 +393,7 @@ fn check_empty_state(root: &Path, grant: &Grant) -> Result<()> {
 fn check_pending(root: &Path, grant: &Grant) -> Result<()> {
     let pending_path = root.enrollment_pending();
     if !present(&pending_path)? {
-        if grant.expires_at <= now()? {
+        if grant.expires_at <= UnixMillis::now() {
             return Err(Error::denied("enrollment credential has expired"));
         }
         return Ok(());

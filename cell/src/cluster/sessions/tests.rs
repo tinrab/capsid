@@ -1,10 +1,13 @@
 use std::collections::BTreeSet;
 
-use cell_model::{AgentId, Category, RequestId, Runtime, time::BootId};
+use cell_model::{
+    AgentId, Category, RequestId, Runtime,
+    time::{BootId, UnixMillis},
+};
 
 use super::*;
 use crate::{
-    cluster::{PeerDigest, now, peers, testing::Cluster},
+    cluster::{PeerDigest, peers, testing::Cluster},
     error::Error,
     host::StateLayout,
     node::Ingress,
@@ -52,13 +55,13 @@ struct Fixture {
     peer: PeerDigest,
     node: NodeId,
     tag: AgentTag,
-    current: i64,
+    current: UnixMillis,
 }
 
 impl Fixture {
     fn create() -> Result<Self> {
         let cluster = Cluster::create()?;
-        let current = now()?;
+        let current = UnixMillis::now();
         let worker = cluster.worker()?;
         Ok(Self {
             peer: worker.peer,

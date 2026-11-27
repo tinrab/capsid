@@ -4,10 +4,13 @@ use std::{
     time::Duration,
 };
 
-use cell_model::cluster::{Role, WorkerSession};
+use cell_model::{
+    cluster::{Role, WorkerSession},
+    time::UnixMillis,
+};
 use tokio::sync::watch;
 
-use super::{Action, CERT_TTL, CLOCK_SKEW, DirectGrant, DirectRequest, Reply};
+use super::{Action, CLOCK_SKEW, DirectGrant, DirectRequest, GRANT_TTL, Reply};
 use crate::{
     attachment::{Operation, Ticket},
     cluster::{
@@ -80,12 +83,12 @@ async fn admit<T: Stream>(
         None => DirectGrant::read(certificate.as_ref())?,
     };
     let fingerprint = PeerDigest::of(certificate.as_ref());
-    let current = cluster::now()?;
+    let current = UnixMillis::now();
     if grant.cluster != member.cluster.id
         || grant.node != member.certificate.member.node
         || grant.node != session.node
         || expires <= current
-        || expires > current + CERT_TTL + CLOCK_SKEW
+        || expires > current + GRANT_TTL + CLOCK_SKEW
     {
         return Err(Error::denied(
             "attachment certificate differs from this worker or its admission lifetime",

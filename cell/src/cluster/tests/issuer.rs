@@ -1,3 +1,5 @@
+use cell_model::time::UnixMillis;
+
 use super::*;
 
 #[test]
@@ -15,7 +17,7 @@ fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_ver
         "spiffe://cell/attacker/controller/root".try_into()?,
     )];
     let csr = parameters.serialize_request(&key)?.der().to_vec();
-    let certificate = pki::sign(&identity, node, Role::Worker, &csr, now()?)?;
+    let certificate = pki::sign(&identity, node, Role::Worker, &csr, UnixMillis::now())?;
     let der = pki::certificates(&certificate.certificate)?;
     let (_, parsed) = x509_parser::parse_x509_certificate(der[0].as_ref())
         .map_err(|_| "certificate parsing failed")?;
@@ -50,7 +52,7 @@ fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_ver
         node,
         Role::Worker,
         &csr,
-        now()? - 3 * CERT_SECONDS,
+        UnixMillis::now() - 3 * CERT_TTL,
     )?;
     assert!(
         verifier

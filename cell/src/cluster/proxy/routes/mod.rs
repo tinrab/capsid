@@ -6,6 +6,7 @@ use cell_model::{
     AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId,
     cluster::{Endpoint, Role},
     publication::Publication,
+    time::UnixMillis,
     workload::{Kind, Lifecycle, Placement, Workload},
 };
 use rusqlite::{OptionalExtension, params};
@@ -16,7 +17,7 @@ use crate::{
         Certificate, Identity, PeerDigest, digest,
         dispatch::Worker,
         ingress::{self, Configuration},
-        now, registry,
+        registry,
         registry::{Registry, controllers},
     },
     error::{Error, Result},
@@ -187,7 +188,7 @@ pub(crate) fn execute(worker: Worker<'_>, request: RoutePoll) -> Result<Snapshot
         ..
     } = worker;
     let tx = registry.connection.write()?;
-    let member = registry::authorize(&tx, peer, now()?, Role::Proxy)?;
+    let member = registry::authorize(&tx, peer, UnixMillis::now(), Role::Proxy)?;
     let relay: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM proxy_relays WHERE node=?1)",
         [member.node.to_string()],
@@ -424,7 +425,7 @@ pub(crate) fn close(
         .query_row(
             "SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node WHERE
             c.hash=?1 AND c.expires>?2 AND n.role='proxy'",
-            params![peer, now()?],
+            params![peer, UnixMillis::now()],
             |r| r.get(0),
         )
         .optional()?;

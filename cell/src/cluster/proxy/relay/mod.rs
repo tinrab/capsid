@@ -2,14 +2,14 @@ mod runtime;
 
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use cell_model::{AgentTag, NodeId, cluster::Role};
+use cell_model::{AgentTag, NodeId, cluster::Role, time::UnixMillis};
 pub use runtime::{RelayConnectivity, RelayStatus, serve, status};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{
-        MemberInfo, PeerDigest, digest, now,
+        MemberInfo, PeerDigest, digest,
         registry::{self, Registry, authorize, authorize_peer},
     },
     error::{Error, Result},
@@ -91,7 +91,7 @@ fn current(connection: &rusqlite::Connection) -> Result<NonZeroU64> {
 }
 
 fn authorize_proxy(connection: &rusqlite::Connection, peer: &PeerDigest) -> Result<MemberInfo> {
-    authorize(connection, peer, now()?, Role::Proxy)
+    authorize(connection, peer, UnixMillis::now(), Role::Proxy)
 }
 
 fn fresh(record: &Record, epoch: NonZeroU64, millis: u64) -> bool {
@@ -114,7 +114,13 @@ pub(crate) fn execute(
         peer: transport_peer,
     } = request.destination
     {
-        let binding = authorize_peer(&tx, registry.identity.info.id, transport_peer, peer, now()?)?;
+        let binding = authorize_peer(
+            &tx,
+            registry.identity.info.id,
+            transport_peer,
+            peer,
+            UnixMillis::now(),
+        )?;
         if binding.node != member.node || binding.role != Role::Proxy {
             return Err(Error::conflict(
                 "relay peer destination belongs to another node",

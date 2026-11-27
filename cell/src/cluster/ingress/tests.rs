@@ -1,9 +1,10 @@
-use std::{fs, net::TcpListener, slice};
+use std::{fs, net::TcpListener, slice, time::Duration};
 
 use cell_model::{
     AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId,
     cluster::{Endpoint, Role},
     publication::PublicationTarget,
+    time::UnixMillis,
 };
 use rcgen::KeyPair;
 
@@ -13,7 +14,7 @@ use super::{
 };
 use crate::{
     cluster::{
-        ControlTransport, Identity, initialize, now,
+        ControlTransport, Identity, initialize,
         pki::{self, ScopedGrant},
         private_read,
     },
@@ -117,7 +118,7 @@ fn test_changing_any_cached_route_identity_cannot_reuse_a_certificate_for_a_diff
             3 => changed.target.revision = RevisionId::new(),
             4 => changed.target.instance = InstanceId::new(),
             5 => changed.target.attempt = AttemptId::new(),
-            6 => changed.expires += 1,
+            6 => changed.expires = changed.expires + Duration::from_secs(1),
             _ => {
                 let credential = changed
                     .ports
@@ -145,7 +146,7 @@ fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped
         config.node,
         Role::Worker,
         &pki::csr(&key)?,
-        now()?,
+        UnixMillis::now(),
     )?;
     let der = pki::certificates(&ordinary.certificate)?;
     assert!(IngressGrant::read(der[0].as_ref()).is_err());

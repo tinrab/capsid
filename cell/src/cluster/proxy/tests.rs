@@ -3,6 +3,7 @@ use std::fs;
 use cell_model::{
     Category, NodeId, RequestId,
     cluster::{Endpoint, Role},
+    time::UnixMillis,
 };
 use cell_protocol::encoding;
 use rcgen::KeyPair;
@@ -10,8 +11,8 @@ use rcgen::KeyPair;
 use crate::{
     cluster::{
         self, Certificate, ControlTransport, Enrollment, Identity, MemberInfo, Renewal, Service,
-        digest, membership, now, pki, pki::Credentials, private_read, registry::Registry,
-        transport, transport::Route,
+        digest, membership, pki, pki::Credentials, private_read, registry::Registry, transport,
+        transport::Route,
     },
     host::{self, StateLayout},
     store::WorkerJournal,
@@ -224,7 +225,11 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     let identity = Identity::load(root.path())?;
     assert_eq!(
         Registry::open(root.path(), identity.clone())?
-            .authenticate(&worker_member.certificate_sha256, now()?, Role::Worker)?
+            .authenticate(
+                &worker_member.certificate_sha256,
+                UnixMillis::now(),
+                Role::Worker
+            )?
             .node,
         worker_member.node
     );

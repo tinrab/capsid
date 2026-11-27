@@ -1,4 +1,6 @@
-use cell_model::{RequestId, cluster::Role};
+use std::time::Duration;
+
+use cell_model::{RequestId, cluster::Role, time::UnixMillis};
 
 use super::{BindRequest, PeerIdentity};
 use crate::{
@@ -18,7 +20,7 @@ fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> R
     let authority = authority()?;
     Registry::initialize(&directory, &authority)?;
     let mut registry = Registry::open(&directory, authority.clone())?;
-    let current = crate::cluster::now()?;
+    let current = UnixMillis::now();
     let first = enroll(&mut registry, Role::Worker, current)?;
     let second = enroll(&mut registry, Role::Worker, current)?;
     let identity = PeerIdentity::create(&temporary.path().peer_directory())?;
@@ -79,7 +81,7 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
     let authority = authority()?;
     Registry::initialize(&directory, &authority)?;
     let mut registry = Registry::open(&directory, authority.clone())?;
-    let current = crate::cluster::now()?;
+    let current = UnixMillis::now();
     let member = enroll(&mut registry, Role::Worker, current)?;
     let identity = PeerIdentity::create(&temporary.path().peer_directory())?;
     let request = BindRequest::sign(&identity, &member.member, RequestId::new())?;
@@ -96,7 +98,7 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
             request_id: RequestId::new(),
             csr: pki::csr(&new_key)?,
         },
-        current + 1,
+        current + Duration::from_secs(1),
         Role::Worker,
     )?;
     let request = BindRequest::sign(&identity, &renewed.member, RequestId::new())?;
@@ -104,7 +106,7 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
         &renewed.member.certificate_sha256,
         Role::Worker,
         &request,
-        current + 1,
+        current + Duration::from_secs(1),
     )?;
     assert_eq!(binding.peer, identity.peer_id());
     assert_eq!(binding.generation, 2);
@@ -126,7 +128,7 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
                 &renewed.member.certificate_sha256,
                 Role::Worker,
                 &request,
-                current + 2
+                current + Duration::from_secs(2)
             )
             .is_err()
     );
@@ -146,7 +148,7 @@ fn test_peer_key_replacement_requires_explicit_expected_identity_and_retires_old
     let authority = authority()?;
     Registry::initialize(&directory, &authority)?;
     let mut registry = Registry::open(&directory, authority.clone())?;
-    let current = crate::cluster::now()?;
+    let current = UnixMillis::now();
     let member = enroll(&mut registry, Role::Worker, current)?;
     let old = PeerIdentity::create(&temporary.path().join("old"))?;
     let new = PeerIdentity::create(&temporary.path().join("new"))?;

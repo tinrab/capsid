@@ -22,13 +22,14 @@ use tokio::{
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
+use cell_model::time::UnixMillis;
+
 use super::{Context, HttpError, Operations, control, routes::handle};
 use crate::{
     attachment::Broker,
     cluster::{
         ControlTransport, Identity, PeerDigest,
         controllers::{self, artifacts},
-        now,
         p2p::{self, Network, PeerTraffic},
         peers, pki,
         registry::Registry,
@@ -89,7 +90,7 @@ impl Listener {
             .await?;
         protection::publish(&root, [], None)?;
         let network = Network::start(&root, &identity.info, PeerTraffic::Control)?;
-        let acceptor = TlsAcceptor::from(Arc::new(pki::server(&identity, now()?)?));
+        let acceptor = TlsAcceptor::from(Arc::new(pki::server(&identity, UnixMillis::now())?));
         let tcp = if identity.info.control_transport == ControlTransport::Libp2p {
             None
         } else {

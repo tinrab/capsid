@@ -2,9 +2,12 @@ use std::{
     net::IpAddr,
     num::NonZeroU64,
     sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 
-use cell_model::{AgentId, AgentTag, AttemptId, Category, InstanceId, cluster::Role};
+use cell_model::{
+    AgentId, AgentTag, AttemptId, Category, InstanceId, cluster::Role, time::UnixMillis,
+};
 use rcgen::KeyPair;
 
 use super::*;
@@ -28,7 +31,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
     let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let delegation = fixture.delegate(&broker, Box::new(()))?;
-    let server = pki::server(&fixture.cluster.identity, cluster::now()?)?;
+    let server = pki::server(&fixture.cluster.identity, UnixMillis::now())?;
     let client = pki::client(
         &fixture.cluster.identity.info,
         Some(delegation.credentials()),
@@ -56,7 +59,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
                 role,
                 peer: cell_p2p::PeerId::random(),
                 certificate_sha256: PeerDigest::of(b"a"),
-                expires_at: cluster::now()? + 60,
+                expires_at: UnixMillis::now() + Duration::from_secs(60),
                 generation: 1,
                 revoked: false,
             });
@@ -204,7 +207,7 @@ async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticke
         NodeId::new(),
         Role::Worker,
         &pki::csr(&KeyPair::generate()?)?,
-        cluster::now()?,
+        UnixMillis::now(),
     )?;
     assert!(DirectGrant::read(pki::certificates(&ordinary.certificate)?[0].as_ref()).is_err());
     broker.shutdown().await;

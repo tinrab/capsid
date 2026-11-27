@@ -7,6 +7,7 @@ pub use activation::{Activation, activate, configure_profile};
 use cell_model::{
     ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},
+    time::UnixMillis,
 };
 use cell_p2p::{Identity as PeerIdentity, PeerId};
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     ControlTransport, MemberInfo,
     connectivity::Connectivity,
-    membership, now,
+    membership,
     p2p::{self, Network},
     present, private_read,
     proxy::relay,
@@ -167,7 +168,7 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
     let binding_state = match &binding {
         None => BindingState::Missing,
         Some(binding) if binding.revoked => BindingState::Revoked,
-        Some(binding) if binding.expires_at <= now()? => BindingState::Expired,
+        Some(binding) if binding.expires_at <= UnixMillis::now() => BindingState::Expired,
         Some(binding)
             if Some(binding.peer) != local_peer
                 || binding.certificate_sha256 != member.certificate.member.certificate_sha256 =>
@@ -287,7 +288,7 @@ pub(crate) async fn bind_membership(
         || binding.revoked
         || binding.certificate_sha256 != request.certificate_sha256
         || binding.expires_at != member.certificate.member.expires_at
-        || binding.expires_at <= now()?
+        || binding.expires_at <= UnixMillis::now()
     {
         return Err(Error::denied(
             "controller peer binding reply changed the accepted identity",
@@ -409,7 +410,7 @@ pub struct Binding {
 
     pub certificate_sha256: PeerDigest,
 
-    pub expires_at: i64,
+    pub expires_at: UnixMillis,
 
     pub generation: u64,
 
@@ -441,7 +442,7 @@ pub(crate) async fn current_binding(
         || binding.cluster != member.cluster.id
         || binding.peer != peer
         || binding.revoked
-        || binding.expires_at <= now()?
+        || binding.expires_at <= UnixMillis::now()
     {
         return Err(Error::denied("invalid node peer authority reply"));
     }

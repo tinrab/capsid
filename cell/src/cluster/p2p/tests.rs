@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, fs, future, io, time::Duration};
 
-use cell_model::{Category, NodeId, RequestId, cluster::Role};
+use cell_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
 use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, install_peer_profile};
@@ -350,7 +350,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let grant = cluster::Grant {
         cluster: authority.info,
         role: Role::Worker,
-        expires_at: cluster::now()? + 900,
+        expires_at: UnixMillis::now() + Duration::from_secs(900),
         token: "a".repeat(64),
     };
     let file = temporary.path().join("grant.json");
@@ -403,7 +403,7 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
     let grant = cluster::Grant {
         cluster: authority.info,
         role: Role::Worker,
-        expires_at: cluster::now()? + 900,
+        expires_at: UnixMillis::now() + Duration::from_secs(900),
         token: "b".repeat(64),
     };
     let file = temporary.path().join("grant.json");

@@ -3,6 +3,7 @@ use std::{fmt::Display, str::FromStr, sync::Arc};
 use cell_model::{
     Category, ClusterId, NodeId,
     cluster::{Endpoint, Role},
+    time::UnixMillis,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
@@ -17,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use x509_parser::extensions::GeneralName;
 
-use super::{CERT_SECONDS, Certificate, Identity, Info, MemberInfo, PeerDigest};
+use super::{CERT_TTL, Certificate, Identity, Info, MemberInfo, PeerDigest};
 use crate::versions;
 
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
@@ -69,12 +70,12 @@ impl From<Error> for crate::error::Error {
     }
 }
 
-pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint, current: i64) -> Result<Identity> {
+pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint, current: UnixMillis) -> Result<Identity> {
     let key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    let current = time::OffsetDateTime::from_unix_timestamp(current)?;
+    let current = certificate_time(current)?;
     params.not_before = current - time::Duration::minutes(5);
     params.not_after = current + time::Duration::days(365 * 5);
     let certificate = params.self_signed(&key)?;
@@ -113,7 +114,7 @@ pub(crate) fn sign(
     node: NodeId,
     role: Role,
     csr: &[u8],
-    current: i64,
+    current: UnixMillis,
 ) -> Result<Certificate> {
     let mut request =
         CertificateSigningRequestParams::from_der(&csr.into()).map_err(|_| Error::Request)?;
@@ -140,9 +141,10 @@ pub(crate) fn sign(
         .subject_alt_names
         .push(SanType::DnsName(name.try_into()?));
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    let current = time::OffsetDateTime::from_unix_timestamp(current)?;
+    let current = certificate_time(current)?;
     params.not_before = current - time::Duration::minutes(5);
-    params.not_after = current + time::Duration::seconds(CERT_SECONDS);
+    params.not_after = current + CERT_TTL;
+    let expires_at = unix_millis(params.not_after);
     request.params = params;
     let certificate = request.signed_by(&issuer(identity)?)?;
     Ok(Certificate {
@@ -150,7 +152,7 @@ pub(crate) fn sign(
             cluster: identity.info.id,
             node,
             role,
-            expires_at: (current + time::Duration::seconds(CERT_SECONDS)).unix_timestamp(),
+            expires_at,
             certificate_sha256: PeerDigest::of(certificate.der()),
         },
         certificate: certificate.pem(),
@@ -205,7 +207,7 @@ pub(crate) fn node_server(
     Ok(config)
 }
 
-pub(crate) fn server(identity: &Identity, current: i64) -> Result<rustls::ServerConfig> {
+pub(crate) fn server(identity: &Identity, current: UnixMillis) -> Result<rustls::ServerConfig> {
     let key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
     params.subject_alt_names = vec![SanType::IpAddress(identity.endpoint.address().ip())];
@@ -217,7 +219,7 @@ pub(crate) fn server(identity: &Identity, current: i64) -> Result<rustls::Server
     params.use_authority_key_identifier_extension = true;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    let current = time::OffsetDateTime::from_unix_timestamp(current)?;
+    let current = certificate_time(current)?;
     params.not_before = current - time::Duration::minutes(5);
     params.not_after = current + time::Duration::days(90);
     let certificate = params.signed_by(&key, &issuer(identity)?)?;
@@ -288,6 +290,21 @@ impl Issued {
     }
 }
 
+// X.509 validity has whole-second precision; a caller that records a
+// certificate's expiry next to it records this truncated time.
+pub(crate) fn whole_seconds(at: UnixMillis) -> UnixMillis {
+    UnixMillis::from_secs(at.as_secs())
+}
+
+fn certificate_time(at: UnixMillis) -> Result<time::OffsetDateTime> {
+    let seconds = i64::try_from(at.as_secs()).unwrap_or(i64::MAX);
+    Ok(time::OffsetDateTime::from_unix_timestamp(seconds)?)
+}
+
+fn unix_millis(at: time::OffsetDateTime) -> UnixMillis {
+    UnixMillis::from_secs(u64::try_from(at.unix_timestamp()).unwrap_or(0))
+}
+
 pub(crate) fn grant_uri(cluster: ClusterId, scope: &str, fields: &[&dyn Display]) -> String {
     let mut uri = format!("{GRANT_PREFIX}{cluster}/{scope}");
     for field in fields {
@@ -300,16 +317,16 @@ pub(crate) fn grant_uri(cluster: ClusterId, scope: &str, fields: &[&dyn Display]
 pub(crate) fn issue_grant(
     identity: &Identity,
     uri: String,
-    not_before: i64,
-    not_after: i64,
+    not_before: UnixMillis,
+    not_after: UnixMillis,
 ) -> Result<Issued> {
     let key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
     params.subject_alt_names = vec![SanType::URI(uri.try_into()?)];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    params.not_before = time::OffsetDateTime::from_unix_timestamp(not_before)?;
-    params.not_after = time::OffsetDateTime::from_unix_timestamp(not_after)?;
+    params.not_before = certificate_time(not_before)?;
+    params.not_after = certificate_time(not_after)?;
     let certificate = params.signed_by(&key, &issuer(identity)?)?;
     Ok(Issued {
         certificate: certificate.pem(),
@@ -332,7 +349,7 @@ pub(crate) trait ScopedGrant: Sized {
         grant_uri(self.cluster(), Self::SCOPE, &self.fields())
     }
 
-    fn read(der: &[u8]) -> Result<(Self, i64)> {
+    fn read(der: &[u8]) -> Result<(Self, UnixMillis)> {
         let certificate = CertificateGrant::read(der)?;
         let (cluster, fields) = certificate.fields(Self::SCOPE)?;
         let grant = Self::from_fields(cluster, &fields)?;
@@ -345,7 +362,7 @@ pub(crate) trait ScopedGrant: Sized {
 
 pub(crate) struct CertificateGrant {
     pub(crate) uri: String,
-    pub(crate) expires_at: i64,
+    pub(crate) expires_at: UnixMillis,
 }
 
 impl CertificateGrant {
@@ -362,7 +379,9 @@ impl CertificateGrant {
         };
         Ok(Self {
             uri: (*uri).to_owned(),
-            expires_at: certificate.validity().not_after.timestamp(),
+            expires_at: UnixMillis::from_secs(
+                u64::try_from(certificate.validity().not_after.timestamp()).unwrap_or(0),
+            ),
         })
     }
 
@@ -443,10 +462,12 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::testing;
 
-    const NOW: i64 = 1_700_000_000;
+    const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
 
     fn identity() -> testing::Result<Identity> {
         let endpoint = Endpoint::try_from("10.0.0.10:7000".parse::<std::net::SocketAddr>()?)?;
@@ -461,7 +482,7 @@ mod tests {
         let certificate = sign(&identity, node, Role::Worker, &csr(&key)?, NOW)?;
         assert_eq!(certificate.member.node, node);
         assert_eq!(certificate.member.cluster, identity.info.id);
-        assert_eq!(certificate.member.expires_at, NOW + CERT_SECONDS);
+        assert_eq!(certificate.member.expires_at, NOW + CERT_TTL);
         assert!(serves_worker_name(&certificate.certificate, node)?);
         assert!(!serves_worker_name(
             &certificate.certificate,
@@ -485,10 +506,10 @@ mod tests {
         let identity = identity()?;
         let node = NodeId::new();
         let uri = grant_uri(identity.info.id, "enroll", &[&node, &"worker"]);
-        let issued = issue_grant(&identity, uri, NOW, NOW + 60)?;
+        let issued = issue_grant(&identity, uri, NOW, NOW + Duration::from_secs(60))?;
         let der = certificates(&issued.certificate)?;
         let grant = CertificateGrant::read(der[0].as_ref())?;
-        assert_eq!(grant.expires_at, NOW + 60);
+        assert_eq!(grant.expires_at, NOW + Duration::from_secs(60));
         let (cluster, fields) = grant.fields("enroll")?;
         assert_eq!(cluster, identity.info.id);
         assert_eq!(field::<NodeId>(fields[0])?, node);

@@ -3,11 +3,12 @@ use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU64, path::Path};
 use cell_model::{
     AgentId, AgentTag, NodeId, Runtime,
     cluster::{Endpoint, Role, WorkerSession},
+    time::UnixMillis,
 };
 use rcgen::KeyPair;
 
 use super::{
-    Certificate, ControlTransport, Enrollment, Grant, Identity, PeerDigest, initialize, now, pki,
+    Certificate, ControlTransport, Enrollment, Grant, Identity, PeerDigest, initialize, pki,
     registry::Registry,
     sessions::{Connect, Heartbeat},
 };
@@ -23,7 +24,7 @@ const LOOPBACK: &str = "127.0.0.1:19000";
 const CONTROLLER: &str = "127.0.0.1:39999";
 
 pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> Result<Identity> {
-    Ok(pki::bootstrap(node, endpoint, now()?)?)
+    Ok(pki::bootstrap(node, endpoint, UnixMillis::now())?)
 }
 
 pub(crate) fn authority() -> Result<Identity> {
@@ -43,7 +44,11 @@ pub(crate) fn enrollment(grant: &Grant, node: NodeId, role: Role) -> Result<Enro
     })
 }
 
-pub(crate) fn enroll(registry: &mut Registry, role: Role, current: i64) -> Result<Certificate> {
+pub(crate) fn enroll(
+    registry: &mut Registry,
+    role: Role,
+    current: UnixMillis,
+) -> Result<Certificate> {
     let grant = registry.token(role, 900, current)?;
     registry.enroll(&enrollment(&grant, NodeId::new(), role)?, current)
 }
@@ -126,7 +131,7 @@ impl Cluster {
     pub(crate) fn member(&self, role: Role) -> Result<Member> {
         let mut registry = self.registry()?;
         let node = NodeId::new();
-        let current = now()?;
+        let current = UnixMillis::now();
         let grant = registry.token(role, 900, current)?;
         let certificate = registry.enroll(&enrollment(&grant, node, role)?, current)?;
         Ok(Member {
@@ -150,7 +155,7 @@ impl Cluster {
     ) -> Result<ConnectedWorker> {
         let member = self.worker()?;
         let mut registry = self.registry()?;
-        let current = now()?;
+        let current = UnixMillis::now();
         let session = registry
             .connect(
                 &member.peer,

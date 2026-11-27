@@ -8,9 +8,11 @@ use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
+use cell_model::time::UnixMillis;
+
 use super::{Context, REQUEST_TIMEOUT, listener::serve_connection};
 use crate::{
-    cluster::{now, peers::Binding, registry::Registry},
+    cluster::{peers::Binding, registry::Registry},
     error::{Error, Result},
     host,
     net::{DRAIN_TIMEOUT, Stream, splice},
@@ -56,7 +58,7 @@ impl Peer {
                     Registry::open(&root, identity)?.authorize_transport_peer(
                         peer,
                         &certificate,
-                        now()?,
+                        UnixMillis::now(),
                     )
                 }),
             )

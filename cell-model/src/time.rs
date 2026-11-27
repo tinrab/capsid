@@ -1,6 +1,7 @@
 use std::{
     fmt,
-    time::{SystemTime, UNIX_EPOCH},
+    ops::{Add, Sub},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub struct UnixMillis(u64);
 
 impl UnixMillis {
+    pub const MAX: Self = Self(u64::MAX);
+
     pub fn now() -> Self {
         let elapsed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -25,6 +28,18 @@ impl UnixMillis {
 
     pub const fn as_ms(self) -> u64 {
         self.0
+    }
+
+    pub const fn from_secs(secs: u64) -> Self {
+        Self(secs.saturating_mul(1000))
+    }
+
+    pub const fn as_secs(self) -> u64 {
+        self.0 / 1000
+    }
+
+    pub fn duration_since(self, earlier: Self) -> Duration {
+        Duration::from_millis(self.0.saturating_sub(earlier.0))
     }
 
     pub fn after(self, delay_ms: u64) -> Self {
@@ -41,6 +56,24 @@ impl UnixMillis {
 
     pub fn reached(self, deadline_ms: u64) -> bool {
         self.0 >= deadline_ms
+    }
+}
+
+impl Add<Duration> for UnixMillis {
+    type Output = Self;
+
+    fn add(self, duration: Duration) -> Self {
+        let ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        Self(self.0.saturating_add(ms))
+    }
+}
+
+impl Sub<Duration> for UnixMillis {
+    type Output = Self;
+
+    fn sub(self, duration: Duration) -> Self {
+        let ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        Self(self.0.saturating_sub(ms))
     }
 }
 
@@ -183,5 +216,18 @@ mod tests {
         assert_eq!(now.until(1500), 500);
         assert!(now.reached(1000));
         assert!(!now.reached(1001));
+    }
+
+    #[test]
+    fn test_unix_millis_adds_durations_and_converts_whole_seconds() {
+        let now = UnixMillis::from_ms(1999);
+        assert_eq!((now + Duration::from_secs(1)).as_ms(), 2999);
+        assert_eq!((now - Duration::from_secs(5)).as_ms(), 0);
+        assert_eq!(now.as_secs(), 1);
+        assert_eq!(
+            UnixMillis::from_secs(2).duration_since(now),
+            Duration::from_millis(1)
+        );
+        assert_eq!(now.duration_since(UnixMillis::from_secs(2)), Duration::ZERO);
     }
 }

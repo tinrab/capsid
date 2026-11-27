@@ -6,15 +6,14 @@ use std::{net::SocketAddr, path::Path, sync::Arc};
 use cell_model::{
     NodeId,
     cluster::{Endpoint, Role},
+    time::UnixMillis,
 };
 use cell_raft::Request;
 pub(crate) use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
 use x509_parser::extensions::GeneralName;
 
-use super::{
-    ControlTransport, Identity, now, present, private_read, registry::Registry, transport,
-};
+use super::{ControlTransport, Identity, present, private_read, registry::Registry, transport};
 use crate::{
     cluster::transport::Route,
     error::{Error, Result},
@@ -122,7 +121,12 @@ pub(crate) fn join(root: &Path, identity: &Arc<Identity>, body: &[u8]) -> Result
     }
 
     let mut registry = Registry::open(root, Arc::clone(identity))?;
-    let member = registry.join_controller(&request.token, request.node, request.address, now()?)?;
+    let member = registry.join_controller(
+        &request.token,
+        request.node,
+        request.address,
+        UnixMillis::now(),
+    )?;
     registry
         .connection
         .add_learner(member, &request.address.to_string())?;
