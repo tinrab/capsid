@@ -5,9 +5,9 @@ mod workspaces;
 use std::path::Path;
 use std::sync::Arc;
 
-use cell_model::Category;
 #[cfg(feature = "fault-injection")]
-use cell_model::{AttemptId, time::UnixMillis};
+use cell_model::AttemptId;
+use cell_model::{Category, api::NOT_LEADER, time::UnixMillis};
 use cell_protocol::ErrorReport;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -482,7 +482,7 @@ fn text(status: StatusCode, message: &'static str) -> Response<Full<Bytes>> {
 
 fn misdirected(context: &Context) -> Response<Full<Bytes>> {
     // Only the leading controller serves nodes; followers replicate.
-    let mut response = text(StatusCode::MISDIRECTED_REQUEST, crate::store::NOT_LEADER);
+    let mut response = text(StatusCode::MISDIRECTED_REQUEST, NOT_LEADER);
     if let Some(leader) = context
         .leader
         .as_deref()

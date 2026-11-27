@@ -2,8 +2,6 @@ pub const CLUSTER_PROTOCOL: u32 = 3;
 
 pub const STATE_RECORD: u32 = 3;
 
-pub const API: u32 = 1;
-
 pub const DOCTOR_REPORT: u32 = 1;
 
 pub(crate) const ARTIFACT_CACHE: u32 = 1;

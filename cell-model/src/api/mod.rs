@@ -1,12 +1,21 @@
 pub mod route;
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Instance, InstanceSpec, NodeId, Operation, RequestId, RunSpec, SecretReference,
+    AttemptId, Category, Instance, InstanceSpec, NodeId, Operation, RequestId, RunSpec,
+    SecretReference,
 };
 
+pub const VERSION: u32 = 1;
+
 pub const VERSION_HEADER: &str = "x-cell-api";
+
+pub const NOT_LEADER: &str = "this controller is not the leader; retry against the leader";
+
+pub const DELEGATION_HEADER: &str = "x-cell-attachment-route";
 
 pub const FOLLOWER_HEADER: &str = "x-cell-follower";
 
@@ -21,6 +30,16 @@ pub const FILES_PROTOCOL: &str = "cell-files-v1";
 pub const EXEC_PROTOCOL: &str = "cell-exec-v1";
 
 pub const TCP_PROTOCOL: &str = "cell-tcp-v1";
+
+pub const PEER_DATA_PROTOCOL: &str = "cell-peer-data-v1";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorBody<'a> {
+    pub error: Cow<'a, str>,
+
+    pub code: Category,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -4,11 +4,10 @@ use axum::{
     extract::{Path, State},
     response::Response,
 };
-use cell_model::NodeId;
+use cell_model::{NodeId, api::PEER_DATA_PROTOCOL};
 
 use super::{ApiState, switching_protocols};
 use crate::{
-    client::PEER_DATA_UPGRADE,
     error::{Error, Result},
     net::hop,
 };
@@ -18,7 +17,7 @@ pub(crate) async fn data(
     Path((node, peer)): Path<(NodeId, cell_p2p::PeerId)>,
     mut request: axum::extract::Request,
 ) -> Result<Response> {
-    if !hop::requests_upgrade(request.headers(), PEER_DATA_UPGRADE) {
+    if !hop::requests_upgrade(request.headers(), PEER_DATA_PROTOCOL) {
         return Err(Error::invalid(
             "peer data requires its versioned HTTP upgrade",
         ));
@@ -29,5 +28,5 @@ pub(crate) async fn data(
         .map_err(|_| Error::busy("streaming attachment limit reached"))?;
     let upgrade = hyper::upgrade::on(&mut request);
     state.cluster.peer_data(node, peer, upgrade, permit).await?;
-    Ok(switching_protocols(PEER_DATA_UPGRADE))
+    Ok(switching_protocols(PEER_DATA_PROTOCOL))
 }

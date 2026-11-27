@@ -7,11 +7,11 @@ use std::{
 };
 
 use cell::{
-    client::Client,
     error::Result,
     job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
     workload::{Inspection as WorkloadInspection, read_definition},
 };
+use cell_client::Client;
 use cell_model::{IdempotentRequest, RequestId, Validate, api::route};
 use clap::Subcommand;
 

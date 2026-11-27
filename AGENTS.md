@@ -46,6 +46,8 @@ Run Python through `uv`; the justfile does this for every script.
 
 - `cell`: the host service: the HTTP API on a Unix socket, controllers, workers, admission, networking and egress, volumes, images, and the Firecracker and Docker runtimes.
 - `cell-cli`: the `cell` binary, which holds the CLI, the daemon, and the VM supervisor.
+- `cell-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
+  The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `cell::cluster::Delegator` implements.
 - `cell-agent`: the guest init and supervisor, PID 1 in every guest.
 - `cell-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `cell-workspace`: the guest service behind shared workspaces.

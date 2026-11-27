@@ -5,7 +5,7 @@ use std::{
     thread,
 };
 
-use cell::{client::Client, error::Result};
+use cell_client::{Client, Result};
 use cell_files::{Root, Snapshot};
 use cell_model::{
     RequestId,

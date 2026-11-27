@@ -1,6 +1,7 @@
 use std::{io::Write, process::ExitCode};
 
 use cell::{error::Result, versions};
+use cell_model::api;
 use serde::Serialize;
 
 use crate::output;
@@ -26,7 +27,7 @@ pub(crate) fn run(json: bool) -> Result<ExitCode> {
         schema_version: SCHEMA_VERSION,
         version: VERSION,
         fault_injection: cfg!(feature = "fault-injection"),
-        api_version: versions::API,
+        api_version: api::VERSION,
         cluster_protocol_version: versions::CLUSTER_PROTOCOL,
         state_version: versions::STATE_RECORD,
         guest_protocol_version: cell_protocol::VERSION,

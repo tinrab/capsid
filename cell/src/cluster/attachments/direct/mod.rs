@@ -30,7 +30,6 @@ use crate::{
 };
 
 pub(crate) const ALPN: &[u8] = b"cell-attachment-v3";
-pub(crate) const HEADER: &str = "x-cell-attachment-route";
 const GRANT_TTL: Duration = Duration::from_secs(60);
 
 // How far a grant certificate's validity may lead or trail this host's clock.

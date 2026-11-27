@@ -1,9 +1,7 @@
 use std::{io::Write, process::ExitCode};
 
-use cell::{
-    client::Client,
-    error::{Error, Result},
-};
+use cell::error::{Error, Result};
+use cell_client::Client;
 use cell_model::{Attempt, AttemptId, Instance, ObservedState, RequestId, api::route};
 use cell_protocol::{GuestResult, LOG_RETENTION_BYTES};
 use clap::Args;

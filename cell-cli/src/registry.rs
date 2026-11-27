@@ -1,9 +1,7 @@
 use std::{io::Write, process::ExitCode};
 
-use cell::{
-    client::Client,
-    error::{Error, Result},
-};
+use cell::error::{Error, Result};
+use cell_client::Client;
 use cell_model::api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route};
 use clap::Subcommand;
 

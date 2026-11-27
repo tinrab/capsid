@@ -7,10 +7,11 @@ use std::{
 };
 
 use cell::{
-    client::Client,
     error::{Error, Result},
+    image::PreparedImage,
     runs::{self, RunResponse, RunStage},
 };
+use cell_client::Client;
 use cell_model::{
     EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation, Launch, Name, NodeId,
     ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime,
@@ -364,7 +365,7 @@ fn run_spec(
 
 // A prepared image carries its own process defaults; flags override them.
 async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<InstanceSpec> {
-    let (image, prepared) = client.import(path).await?;
+    let (image, prepared) = PreparedImage::import(client, path).await?;
     let mut process = prepared.process;
     if settings.readiness.is_some() {
         process.readiness = settings.readiness;

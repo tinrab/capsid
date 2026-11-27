@@ -1,9 +1,7 @@
 use std::{ffi::OsString, os::unix::ffi::OsStrExt, path::PathBuf, str};
 
-use cell::{
-    client::Client,
-    error::{Error, Result},
-};
+use cell::error::{Error, Result};
+use cell_client::Client;
 use cell_model::{AttemptId, Instance, api::route};
 use clap::Args;
 

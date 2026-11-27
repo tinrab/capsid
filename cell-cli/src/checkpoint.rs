@@ -4,10 +4,8 @@ use std::{
     time::Duration,
 };
 
-use cell::{
-    client::Client,
-    error::{Error, Result},
-};
+use cell::error::{Error, Result};
+use cell_client::Client;
 use cell_model::{
     Category, IdempotentRequest, OperationState, RequestId,
     api::route,

@@ -15,7 +15,7 @@ use axum::{
 };
 use cell_model::{
     RuntimeMode,
-    api::{FOLLOWER_HEADER, VERSION_HEADER},
+    api::{FOLLOWER_HEADER, VERSION, VERSION_HEADER},
 };
 use rustix::fs::{FileTypeExt, MetadataExt};
 use serde::Serialize;
@@ -33,7 +33,6 @@ use crate::{
     ledger::Commits,
     storage::ArtifactCache,
     store::Leadership,
-    versions,
 };
 
 const MAX_EGRESS_CALLS: usize = 16;
@@ -162,7 +161,7 @@ struct VersionMismatch {
 
 async fn require_version(request: Request, next: Next) -> Response {
     let version = request.headers().get(VERSION_HEADER);
-    if version.is_some_and(|value| value.to_str().ok() != Some(&versions::API.to_string())) {
+    if version.is_some_and(|value| value.to_str().ok() != Some(&VERSION.to_string())) {
         return (
             StatusCode::BAD_REQUEST,
             Json(VersionMismatch {

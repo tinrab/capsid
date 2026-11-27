@@ -1,10 +1,10 @@
 use std::{process::ExitCode, time::Duration};
 
 use cell::{
-    client::Client,
     error::{Error, Result},
     workload::Inspection,
 };
+use cell_client::Client;
 use cell_model::{
     JobRunId, ObservedState, WorkloadId,
     api::route,

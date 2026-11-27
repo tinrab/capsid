@@ -11,7 +11,7 @@ use cell_model::{
     Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
     api::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
-        FILES_PROTOCOL, InstanceRequest, RunRequest, route,
+        FILES_PROTOCOL, InstanceRequest, RunRequest, VERSION, route,
     },
 };
 use serde::Deserialize;
@@ -30,7 +30,6 @@ use crate::{
     publication::routing::MAX_ROUTED_ATTEMPTS,
     runs::{RunIntent, RunResponse},
     runtime::label,
-    versions,
     worker::HISTORY_CAPACITY,
 };
 
@@ -44,7 +43,7 @@ const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) async fn health(State(state): State<ApiState>) -> Json<Health> {
     Json(Health {
-        api_version: versions::API,
+        api_version: VERSION,
         mode: state.mode,
         managed_secret_key_configured: state.secret_key_configured,
         remote_attachment_channels: state.cluster.attachments.usage().ok(),

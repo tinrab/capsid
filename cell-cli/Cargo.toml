@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 cell.workspace = true
+cell-client.workspace = true
 cell-model.workspace = true
 cell-p2p.workspace = true
 cell-registry.workspace = true

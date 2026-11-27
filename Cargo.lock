@@ -643,6 +643,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "bollard",
+ "cell-client",
  "cell-files",
  "cell-image",
  "cell-model",
@@ -719,6 +720,7 @@ name = "cell-cli"
 version = "0.1.0-alpha.3"
 dependencies = [
  "cell",
+ "cell-client",
  "cell-model",
  "cell-p2p",
  "cell-protocol",
@@ -731,6 +733,29 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "cell-client"
+version = "0.1.0"
+dependencies = [
+ "cell-files",
+ "cell-image",
+ "cell-model",
+ "cell-protocol",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

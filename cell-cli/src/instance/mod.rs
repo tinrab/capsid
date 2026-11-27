@@ -8,10 +8,10 @@ mod terminal;
 use std::{io::Write, process::ExitCode, time::Duration};
 
 use cell::{
-    client::Client,
     error::{Error, Result},
     runs::{self, RunIntent, RunResponse},
 };
+use cell_client::Client;
 use cell_model::{
     Attempt, AttemptId, Category, Instance, Isolation, ObservedState, Operation, OperationKind,
     OperationState, RequestId, StartupStage,

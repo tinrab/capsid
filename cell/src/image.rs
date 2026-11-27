@@ -7,6 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use cell_client::Client;
 use cell_model::{
     Category, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings,
 };
@@ -14,7 +15,7 @@ use cell_protocol::{ContentDigest, DigestError, image::ImageFailure, read_bounde
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    error::io_category,
+    error::{self, io_category},
     host::{self, IMAGE_MANIFEST, StateLayout},
     storage::{ManifestSpec, ObjectSpec, Writer},
 };
@@ -335,6 +336,21 @@ impl PreparedImage {
             env: manifest.env,
             process: manifest.process,
         })
+    }
+
+    // Uploads a prepared image directory to the daemon, artifacts first.
+    pub async fn import(client: &Client, path: &Path) -> error::Result<(ContentDigest, Self)> {
+        let image = Self::load(path)?;
+        for artifact in [&image.kernel, &image.runtime, &image.application] {
+            client
+                .upload_artifact(&artifact.digest, &artifact.path, artifact.size_bytes)
+                .await?;
+        }
+
+        let id = client
+            .publish_prepared_image(image.transfer_manifest()?)
+            .await?;
+        Ok((id, image))
     }
 }
 

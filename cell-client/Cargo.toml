@@ -1,0 +1,33 @@
+[package]
+name = "cell-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The HTTP client for the Cell daemon API over its Unix socket or SSH."
+repository.workspace = true
+license-file.workspace = true
+
+[dependencies]
+cell-files.workspace = true
+cell-image.workspace = true
+cell-model.workspace = true
+cell-protocol.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+rustix = { workspace = true, features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "time"] }
+tokio-util = { workspace = true, features = ["io", "io-util", "rt"] }
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

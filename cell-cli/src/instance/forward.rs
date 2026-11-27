@@ -4,10 +4,8 @@ use std::{
     str::FromStr,
 };
 
-use cell::{
-    client::Client,
-    error::{Error, Result},
-};
+use cell::error::{Error, Result};
+use cell_client::Client;
 use cell_model::{DesiredState, Instance, InstanceId, ObservedState};
 use cell_protocol::ErrorReport;
 use clap::Args;

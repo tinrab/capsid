@@ -1,9 +1,7 @@
 use std::{path::Path, process::ExitCode};
 
-use cell::{
-    client::Client,
-    error::{Error, Result},
-};
+use cell::error::{Error, Result};
+use cell_client::Client;
 use cell_protocol::ErrorReport;
 
 use crate::context::{self, Endpoint};

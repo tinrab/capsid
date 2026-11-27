@@ -1,13 +1,15 @@
 use std::path::PathBuf;
 
+use cell_client::Client;
 use cell_model::{RequestId, api::route};
 use tokio::time::Instant;
 
 use crate::{
-    client::Client,
     egress::{
         gateway::{AUTHORITY_TIMEOUT, Authority, Authorized, authority_error},
-        grants::{Action, CredentialRequest, Handle, Reply, Request, Response},
+        grants::{
+            Action, CredentialRequest, Handle, MAX_CREDENTIAL_BYTES, Reply, Request, Response,
+        },
     },
     error::{Error, Result},
     secrets::Value,
@@ -31,14 +33,20 @@ impl LocalAuthority {
 
 impl Authority for LocalAuthority {
     async fn credential(&self, operation: RequestId) -> Result<Value> {
-        self.client
-            .egress_credential(&CredentialRequest {
-                version: versions::CLUSTER_PROTOCOL,
-                handle: self.handle.clone(),
-                operation,
-            })
+        let credential = self
+            .client
+            .egress_credential(
+                &CredentialRequest {
+                    version: versions::CLUSTER_PROTOCOL,
+                    handle: self.handle.clone(),
+                    operation,
+                },
+                AUTHORITY_TIMEOUT,
+                MAX_CREDENTIAL_BYTES,
+            )
             .await
-            .map_err(authority_error)
+            .map_err(|error| authority_error(error.into()))?;
+        Value::read_from(credential.as_slice())
     }
 
     async fn request(&self, action: Action) -> Result<Authorized> {
@@ -55,7 +63,7 @@ impl Authority for LocalAuthority {
         )
         .await
         .map_err(|_| Error::timed_out("gateway accounting authority unavailable"))?
-        .map_err(authority_error)?;
+        .map_err(|error| authority_error(error.into()))?;
         let valid = match &response.reply {
             Reply::Grant(grant) => {
                 grant.id == self.handle.grant && grant.scope == self.handle.scope

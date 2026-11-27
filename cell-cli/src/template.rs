@@ -4,10 +4,8 @@ use std::{
     time::Duration,
 };
 
-use cell::{
-    client::Client,
-    error::{Error, Result},
-};
+use cell::error::{Error, Result};
+use cell_client::Client;
 use cell_model::{
     Category, IdempotentRequest,
     api::route,
@@ -119,7 +117,7 @@ async fn capture(client: &Client, request: &CreateRequest) -> Result<Inspection>
                         }
                         return Ok(None);
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.into()),
                 },
             };
             if inspection.record.state == State::Creating {

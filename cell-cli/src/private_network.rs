@@ -1,6 +1,7 @@
 use std::process::ExitCode;
 
-use cell::{client::Client, error::Result};
+use cell::error::Result;
+use cell_client::Client;
 use cell_model::{
     IdempotentRequest, Validate,
     api::route,

@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use cell_client::Client;
 use cell_model::{
     AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime, RuntimeMode, api::route,
     cluster::WorkerSession,
@@ -28,7 +29,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
 use crate::{
-    client::Client,
     cluster::guest_calls,
     diagnostic,
     error::{Error, Result},

@@ -1,11 +1,11 @@
 use std::{borrow::Cow, error::Error as StdError, io};
 
-use cell_model::{Category, PendingReason};
+use cell_model::{Category, PendingReason, api::ErrorBody};
 use cell_protocol::{
     ErrorReport,
     image::{FailureCategory, ImageFailure},
 };
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 
 use crate::{image::ImageError, store::StoreError};
 
@@ -27,6 +27,13 @@ pub(crate) fn retained_category(error: &(dyn StdError + 'static)) -> Option<Cate
 
         if let Some(model) = error.downcast_ref::<cell_model::Error>() {
             return Some(model.category());
+        }
+
+        if let Some(client) = error.downcast_ref::<cell_client::Error>() {
+            return match client {
+                cell_client::Error::Io(_) => None,
+                client => Some(client.category()),
+            };
         }
 
         match error.downcast_ref::<Error>()? {
@@ -80,6 +87,10 @@ pub(crate) fn leader<'a>(error: &'a (dyn StdError + 'static)) -> Option<Option<&
             return Some(None);
         }
 
+        if let Some(cell_client::Error::NotLeader) = error.downcast_ref::<cell_client::Error>() {
+            return Some(None);
+        }
+
         match error.downcast_ref::<cell_raft::Error>() {
             Some(cell_raft::Error::NotLeader { leader }) => Some(leader.as_deref()),
             _ => None,
@@ -102,7 +113,7 @@ pub enum Error {
         source: Box<dyn StdError + Send + Sync>,
     },
 
-    #[error("{}", crate::store::NOT_LEADER)]
+    #[error("{}", cell_model::api::NOT_LEADER)]
     NotLeader { leader: Option<String> },
 
     #[error(transparent)]
@@ -140,6 +151,9 @@ pub enum Error {
 
     #[error(transparent)]
     Docker(#[from] bollard::errors::Error),
+
+    #[error(transparent)]
+    Client(#[from] cell_client::Error),
 }
 
 impl From<cell_image::Error> for Error {
@@ -252,6 +266,7 @@ impl Error {
                 _ => Category::Internal,
             },
             Self::Docker(_) => Category::Internal,
+            Self::Client(error) => error.category(),
         }
     }
 
@@ -271,6 +286,7 @@ impl Error {
             Self::Raft(error) => Some(error),
             Self::Peer(error) => Some(error),
             Self::Docker(error) => Some(error),
+            Self::Client(error) => Some(error),
         }
     }
 
@@ -296,8 +312,8 @@ impl Error {
             return Self::NotLeader { leader: None };
         }
 
-        match serde_json::from_slice::<Body>(bytes) {
-            Ok(body) => Self::new(body.code, body.error),
+        match serde_json::from_slice::<ErrorBody<'_>>(bytes) {
+            Ok(body) => Self::new(body.code, body.error.into_owned()),
             Err(_) => Self::new(
                 Category::from_status(status),
                 String::from_utf8_lossy(bytes).into_owned(),
@@ -376,23 +392,26 @@ impl From<Error> for io::Error {
     }
 }
 
+// A delegated operation reports its failure to the client with the category
+// it had in the host.
+impl From<Error> for cell_client::Error {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Client(error) => error,
+            error => Self::new(error.category(), error.to_string()).with_source(error),
+        }
+    }
+}
+
 impl From<StoreError> for io::Error {
     fn from(error: StoreError) -> Self {
         Error::from(error).into()
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Body<'a> {
-    error: Cow<'a, str>,
-
-    code: Category,
-}
-
 impl Serialize for Error {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        Body {
+        ErrorBody {
             error: self.report().to_string().into(),
             code: self.category(),
         }
@@ -417,6 +436,15 @@ mod tests {
             io_category(&io::Error::other("unclassified")),
             Category::Internal
         );
+    }
+
+    #[test]
+    fn test_a_wrapped_client_error_keeps_its_category() {
+        let wrapped = io::Error::other(cell_client::Error::new(Category::Conflict, "taken"));
+        assert_eq!(io_category(&wrapped), Category::Conflict);
+        let moved = Error::from(cell_client::Error::NotLeader);
+        assert_eq!(moved.category(), Category::Busy);
+        assert_eq!(leader(&moved), Some(None));
     }
 
     #[test]

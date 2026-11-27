@@ -50,8 +50,6 @@ const SNAPSHOT_ENTRIES: u64 = 1024;
 #[cfg(test)]
 const SNAPSHOT_ENTRIES: u64 = 128;
 
-pub(crate) const NOT_LEADER: &str = "this controller is not the leader; retry against the leader";
-
 pub(crate) fn log_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".raft");

@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use cell_model::{AttemptId, Instance, NodeId, ObservedState};
+use cell_model::{AttemptId, Instance, NodeId, ObservedState, api::DELEGATION_HEADER};
 pub(crate) use copy::open_copy;
 use hyper::upgrade::OnUpgrade;
 use serde::{Deserialize, Serialize};
@@ -246,13 +246,13 @@ impl ApiState {
 }
 
 pub(crate) fn accepts_proxy(headers: &HeaderMap) -> bool {
-    headers.get(direct::HEADER).is_some_and(|v| v == "1")
+    headers.get(DELEGATION_HEADER).is_some_and(|v| v == "1")
 }
 
 pub(crate) fn delegated(value: direct::Delegation) -> Response {
     (
         StatusCode::ACCEPTED,
-        [(direct::HEADER, "1"), ("cache-control", "no-store")],
+        [(DELEGATION_HEADER, "1"), ("cache-control", "no-store")],
         Json(value),
     )
         .into_response()

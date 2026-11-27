@@ -1,6 +1,7 @@
 use std::{num::NonZeroU16, time::Duration};
 
-use cell_model::{InstanceId, NodeId, api::CopyRequest};
+use cell_client::{Client, Delegate, DelegatedCopy, Handoff};
+use cell_model::{InstanceId, api::CopyRequest};
 use tokio::io::AsyncReadExt as _;
 
 use super::Delegation;
@@ -15,15 +16,37 @@ use crate::{
 
 const RECEIPT_ACK_TIMEOUT: Duration = Duration::from_secs(2);
 
-// The CLI has no peer runtime of its own, so a caller outside the daemon
-// reaches libp2p destinations through the local daemon.
-pub(crate) trait PeerDialer {
-    async fn peer_data(&self, proxy: NodeId, peer: cell_p2p::PeerId) -> Result<Attachment>;
-}
+// Completes the operations the daemon hands to a peer worker by connecting
+// to that worker directly with the delegated credentials.
+pub struct Delegator;
 
-pub(crate) enum Copy {
-    Stream(Attachment),
-    Complete(cell_protocol::copy::Receipt),
+impl Delegate for Delegator {
+    fn control<'a>(&'a self, client: &'a Client, delegation: &'a [u8]) -> Handoff<'a, Vec<u8>> {
+        Box::pin(async move { Ok(control(client, delegation).await?) })
+    }
+
+    fn attach<'a>(&'a self, client: &'a Client, delegation: &'a [u8]) -> Handoff<'a, Attachment> {
+        Box::pin(async move { Ok(attach(client, delegation).await?) })
+    }
+
+    fn tcp<'a>(
+        &'a self,
+        client: &'a Client,
+        delegation: &'a [u8],
+        instance: InstanceId,
+        port: NonZeroU16,
+    ) -> Handoff<'a, Attachment> {
+        Box::pin(async move { Ok(tcp(client, delegation, instance, port).await?) })
+    }
+
+    fn copy<'a>(
+        &'a self,
+        client: &'a Client,
+        delegation: &'a [u8],
+        request: &'a CopyRequest,
+    ) -> Handoff<'a, DelegatedCopy> {
+        Box::pin(async move { Ok(copy(client, delegation, request).await?) })
+    }
 }
 
 fn incompatible(what: &str) -> Error {
@@ -32,7 +55,7 @@ fn incompatible(what: &str) -> Error {
     ))
 }
 
-pub(crate) async fn control(dialer: &impl PeerDialer, bytes: &[u8]) -> Result<Vec<u8>> {
+async fn control(client: &Client, bytes: &[u8]) -> Result<Vec<u8>> {
     let delegation: Delegation = serde_json::from_slice(bytes)?;
     if !matches!(
         delegation.ticket.operation,
@@ -41,13 +64,13 @@ pub(crate) async fn control(dialer: &impl PeerDialer, bytes: &[u8]) -> Result<Ve
         return Err(incompatible("control"));
     }
 
-    let mut stream = connect(dialer, &delegation).await?;
+    let mut stream = connect(client, &delegation).await?;
     let result: cell_protocol::GuestResult = read_frame(&mut stream).await?;
     result.validate()?;
     Ok(serde_json::to_vec(&result)?)
 }
 
-pub(crate) async fn attach(dialer: &impl PeerDialer, bytes: &[u8]) -> Result<Attachment> {
+async fn attach(client: &Client, bytes: &[u8]) -> Result<Attachment> {
     use cell_protocol::session::{Event, Rejection};
 
     let delegation: Delegation = serde_json::from_slice(bytes)?;
@@ -55,7 +78,7 @@ pub(crate) async fn attach(dialer: &impl PeerDialer, bytes: &[u8]) -> Result<Att
         return Err(incompatible("terminal"));
     }
 
-    let mut stream = connect(dialer, &delegation).await?;
+    let mut stream = connect(client, &delegation).await?;
     match read_frame(&mut stream).await? {
         Event::Attached => Ok(Box::new(stream)),
         Event::Rejected {
@@ -74,8 +97,8 @@ pub(crate) async fn attach(dialer: &impl PeerDialer, bytes: &[u8]) -> Result<Att
     }
 }
 
-pub(crate) async fn tcp(
-    dialer: &impl PeerDialer,
+async fn tcp(
+    client: &Client,
     bytes: &[u8],
     instance: InstanceId,
     port: NonZeroU16,
@@ -88,14 +111,10 @@ pub(crate) async fn tcp(
             "TCP delegation differs from the selected instance or port",
         ));
     }
-    Ok(Box::new(connect(dialer, &delegation).await?))
+    Ok(Box::new(connect(client, &delegation).await?))
 }
 
-pub(crate) async fn copy(
-    dialer: &impl PeerDialer,
-    bytes: &[u8],
-    expected: &CopyRequest,
-) -> Result<Copy> {
+async fn copy(client: &Client, bytes: &[u8], expected: &CopyRequest) -> Result<DelegatedCopy> {
     use cell_protocol::copy::{Ack, Response};
 
     let delegation: Delegation = serde_json::from_slice(bytes)?;
@@ -113,9 +132,9 @@ pub(crate) async fn copy(
         ));
     }
 
-    let mut stream = connect(dialer, &delegation).await?;
+    let mut stream = connect(client, &delegation).await?;
     match read_frame(&mut stream).await? {
-        Response::Ready => Ok(Copy::Stream(Box::new(stream))),
+        Response::Ready => Ok(DelegatedCopy::Stream(Box::new(stream))),
         Response::Complete { receipt } => {
             if receipt.request_id != expected.request_id {
                 return Err(Error::conflict("remote copy receipt identity mismatch"));
@@ -141,7 +160,7 @@ pub(crate) async fn copy(
                     "unexpected bytes after remote copy receipt",
                 ));
             }
-            Ok(Copy::Complete(receipt))
+            Ok(DelegatedCopy::Complete(receipt))
         }
         Response::Rejected { message } => Err(Error::internal(format!(
             "copy rejected before publication: {message}"
@@ -153,12 +172,12 @@ pub(crate) async fn copy(
 }
 
 async fn connect(
-    dialer: &impl PeerDialer,
+    client: &Client,
     delegation: &Delegation,
 ) -> Result<tokio_rustls::client::TlsStream<Attachment>> {
     delegation.validate()?;
     let socket = match delegation.destination {
-        NodeAddress::Libp2p { peer } => dialer.peer_data(delegation.proxy, peer).await?,
+        NodeAddress::Libp2p { peer } => client.peer_data(delegation.proxy, peer).await?,
         destination => connect_destination(None, destination, DATA_PROTOCOL).await?,
     };
     super::connect(delegation, socket).await

@@ -8,11 +8,14 @@ use std::{
 
 use cell::{
     api::Health,
-    client::Client,
     error::{Error, Result},
-    preparation, versions,
+    preparation,
 };
-use cell_model::{RuntimeMode, api::route};
+use cell_client::Client;
+use cell_model::{
+    RuntimeMode,
+    api::{self, route},
+};
 use clap::Args;
 use serde::Deserialize;
 
@@ -171,20 +174,20 @@ async fn readiness(
         let client = Client::for_local_process(socket.to_owned(), pid);
         let health: Health = match client.get(route::HEALTH).await {
             Ok(health) => health,
-            Err(Error::Io(error)) if not_listening(&error) => return Ok(false),
+            Err(cell_client::Error::Io(error)) if not_listening(&error) => return Ok(false),
             Err(error) => {
-                return Err(error.context(format!(
+                return Err(Error::from(error).context(format!(
                     "health probe of the Cell service at {}",
                     socket.display()
                 )));
             }
         };
-        if health.api_version != versions::API {
+        if health.api_version != api::VERSION {
             return Err(Error::unsupported(format!(
                 "unsupported Cell API version {} at {}; expected version {}",
                 health.api_version,
                 socket.display(),
-                versions::API
+                api::VERSION
             )));
         }
 

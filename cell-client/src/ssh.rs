@@ -12,11 +12,9 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 
-pub use crate::net::Framed;
-use crate::{
-    error::{Error, Result},
-    versions,
-};
+use cell_model::api;
+
+use crate::{Error, Framed, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -93,7 +91,7 @@ impl Endpoint {
             "exec {} --socket {} transport --protocol {}",
             quote(&self.remote_cell),
             quote(&self.socket.to_string_lossy()),
-            versions::API
+            api::VERSION
         )
     }
 }

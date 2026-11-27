@@ -7,7 +7,6 @@ use std::{
 };
 
 use cell::{
-    client::Client,
     cluster::{
         Availability, ControlTransport, Grant, Info, InitRequest, Node, RecoveryCertificate,
         RecoveryRequest, TokenRequest,
@@ -18,6 +17,7 @@ use cell::{
     error::{Error, Result},
     store::ControllerStatus,
 };
+use cell_client::Client;
 use cell_model::{
     IdempotentRequest, NodeId, RequestId,
     api::{Revocation, route},

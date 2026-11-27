@@ -35,7 +35,8 @@ mod workspace;
 
 use std::{path::Path, process::ExitCode};
 
-use cell::{client::Client, error::Result, host::internal};
+use cell::{error::Result, host::internal};
+use cell_client::Client;
 use cell_protocol::ErrorReport;
 use clap::Parser;
 use cli::{Cli, Commands};

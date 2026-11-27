@@ -5,7 +5,6 @@ mod acquisition;
 pub mod api;
 mod attachment;
 pub mod checkpoint;
-pub mod client;
 pub mod cluster;
 mod controller;
 pub mod daemon;

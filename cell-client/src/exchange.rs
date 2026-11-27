@@ -12,13 +12,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use tokio::task::AbortHandle;
 
-use super::Client;
-use crate::{
-    cluster::attachments::direct,
-    error::{Error, Result},
-    net::Attachment,
-    versions,
-};
+use crate::{Attachment, Client, Error, Result};
 
 pub(crate) const MAX_DELEGATION_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_ERROR_BYTES: usize = 64 * 1024;
@@ -27,7 +21,7 @@ pub(crate) const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 // A response together with the task that drives its connection. Dropping the
 // reply, or the call that holds it, drops the connection.
 pub(crate) struct Reply {
-    pub response: Response<Incoming>,
+    pub(crate) response: Response<Incoming>,
     _driver: Driver,
 }
 
@@ -42,12 +36,16 @@ impl Drop for Driver {
 impl Client {
     // A request to the daemon that accepts a delegated reply.
     pub(crate) fn request(&self, method: Method, path: &str) -> Builder {
-        Request::builder()
+        let builder = Request::builder()
             .method(method)
             .uri(path)
             .header(HOST, "cell")
-            .header(api::VERSION_HEADER, versions::API)
-            .header(direct::HEADER, "1")
+            .header(api::VERSION_HEADER, api::VERSION);
+        if self.delegate.is_some() {
+            builder.header(api::DELEGATION_HEADER, "1")
+        } else {
+            builder
+        }
     }
 
     // Sends one request on a fresh connection.
@@ -88,7 +86,7 @@ impl Reply {
     pub(crate) fn delegated(&self) -> bool {
         self.response
             .headers()
-            .get(direct::HEADER)
+            .get(api::DELEGATION_HEADER)
             .is_some_and(|value| value == "1")
     }
 
@@ -109,7 +107,7 @@ impl Reply {
 
     // The error a non-success reply carries.
     pub(crate) async fn rejection(self) -> Error {
-        let status = self.status().as_u16();
+        let status = self.status();
         match self.body(MAX_ERROR_BYTES).await {
             Ok(bytes) => Error::response(status, &bytes),
             Err(error) => error,

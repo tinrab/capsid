@@ -31,13 +31,7 @@ use tokio_util::{
     sync::{CancellationToken, WaitForCancellationFutureOwned},
 };
 
-use super::{Client, exchange};
-use crate::{
-    cluster::attachments::direct::delegated,
-    error::{Error, Result},
-    host,
-    net::Attachment,
-};
+use crate::{Attachment, Client, DelegatedCopy, Error, Result, exchange, with_deadline};
 
 const COPY_SETUP_TIMEOUT: Duration = Duration::from_secs(45);
 const UPLOAD_STACK_BYTES: usize = 256 * 1024;
@@ -150,18 +144,18 @@ impl Client {
     async fn copy_connection(&self, resource: &str, request: &CopyRequest) -> Result<Connection> {
         match self.copy_response(resource, request).await? {
             CopyResponse::Local(connection) => Ok(connection),
-            CopyResponse::Proxy(bytes) => match host::with_deadline(
+            CopyResponse::Proxy(bytes) => match with_deadline(
                 COPY_SETUP_TIMEOUT,
                 "delegated copy setup",
-                delegated::copy(self, &bytes, request),
+                self.delegate()?.copy(self, &bytes, request),
             )
-            .await??
+            .await?
             {
-                delegated::Copy::Stream(stream) => Ok(Connection::Stream {
+                DelegatedCopy::Stream(stream) => Ok(Connection::Stream {
                     stream,
                     drain: true,
                 }),
-                delegated::Copy::Complete(receipt) => Ok(Connection::Complete(receipt)),
+                DelegatedCopy::Complete(receipt) => Ok(Connection::Complete(receipt)),
             },
         }
     }
@@ -175,7 +169,7 @@ impl Client {
                 .header(CONTENT_LENGTH, bytes.len()),
             Full::new(Bytes::from(bytes)),
         )?;
-        host::with_deadline(
+        with_deadline(
             COPY_SETUP_TIMEOUT,
             "copy setup (retry the original request ID to inspect its receipt)",
             async {
@@ -201,7 +195,7 @@ impl Client {
                 }
             },
         )
-        .await?
+        .await
     }
 }
 

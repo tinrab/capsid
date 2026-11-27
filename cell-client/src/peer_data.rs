@@ -1,35 +1,37 @@
-use std::time::Duration;
+use std::{fmt::Display, time::Duration};
 
-use cell_model::{NodeId, api::route};
+use cell_model::{
+    NodeId,
+    api::{PEER_DATA_PROTOCOL, route},
+};
 use http_body_util::Full;
 use hyper::{Method, Request, StatusCode, body::Bytes, header::HOST};
 
-use super::{Client, PEER_DATA_UPGRADE, exchange};
-use crate::{
-    cluster::attachments::direct::delegated::PeerDialer, error::Result, host, net::Attachment,
-};
+use crate::{Attachment, Client, Result, exchange, with_deadline};
 
 const PEER_DATA_TIMEOUT: Duration = Duration::from_secs(5);
 
-impl PeerDialer for Client {
-    async fn peer_data(&self, proxy: NodeId, peer: cell_p2p::PeerId) -> Result<Attachment> {
+impl Client {
+    // A data stream to a libp2p peer, relayed by the local daemon, which runs
+    // the peer networking the CLI lacks.
+    pub async fn peer_data(&self, proxy: NodeId, peer: impl Display) -> Result<Attachment> {
         let request = exchange::build(
             exchange::upgrade_request(
                 Request::builder()
                     .method(Method::GET)
                     .uri(route::peer_data(proxy, peer))
                     .header(HOST, "cell"),
-                PEER_DATA_UPGRADE,
+                PEER_DATA_PROTOCOL,
             ),
             Full::new(Bytes::new()),
         )?;
-        host::with_deadline(PEER_DATA_TIMEOUT, "peer data connection", async {
+        with_deadline(PEER_DATA_TIMEOUT, "peer data connection", async {
             let reply = self.exchange(request).await?;
             if reply.status() != StatusCode::SWITCHING_PROTOCOLS {
                 return Err(reply.rejection().await);
             }
-            reply.upgraded(PEER_DATA_UPGRADE).await
+            reply.upgraded(PEER_DATA_PROTOCOL).await
         })
-        .await?
+        .await
     }
 }

@@ -1,5 +1,6 @@
 use std::{io, net::Ipv4Addr, num::NonZeroU16, path::Path, sync::Arc, time::Duration};
 
+use cell_client::Client;
 use cell_model::{AttemptId, api::route};
 use cell_protocol::{forwarding, network};
 use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
@@ -7,7 +8,6 @@ use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    client::Client,
     error::{Error, Result},
     host, net, netns,
     private_network::{ConnectRequest, Context, GatewayKind, Route},

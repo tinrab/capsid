@@ -32,6 +32,7 @@ use std::{
     time::Duration,
 };
 
+pub use attachments::direct::delegated::Delegator;
 use cell_model::{
     ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},

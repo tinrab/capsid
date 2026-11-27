@@ -6,10 +6,10 @@ use std::{
 
 use cell::{
     api::Health,
-    client::Client,
     error::{Error, Result},
     secrets::{HostKey, Value},
 };
+use cell_client::Client;
 use cell_model::{
     SECRET_NAME, SecretBindings, SecretReference,
     api::{SecretMetadata, route},
@@ -111,7 +111,9 @@ async fn store(client: &Client, command: StoreCommand, json: bool) -> Result<Exi
 
             let value = Value::read_from(io::stdin().lock())?;
             let request = request.announce("secret", json);
-            let metadata = client.put_secret(&name, request, expect, &value).await?;
+            let metadata = client
+                .put_secret(&name, request, expect, value.expose())
+                .await?;
             output::show(json, &metadata, |out| {
                 writeln!(out, "{} {}", metadata.name, metadata.reference)
             })?;

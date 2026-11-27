@@ -1,12 +1,12 @@
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Duration};
 
 use cell::{
-    client::Client,
     error::{Error, Result},
     preparation::{self, Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation},
     pruning::{self, PruneOperation, PruneRequest},
     pull::{self, PullOperation, PullRequest},
 };
+use cell_client::Client;
 use cell_model::{
     Category, IMAGE_ALIAS, RequestId, Runtime,
     api::{CacheUsage, route},

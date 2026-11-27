@@ -5,10 +5,10 @@ mod follow;
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use cell::{
-    client::Client,
     error::{Error, Result},
     workload::{Inspection, RevisionInspection, read_definition},
 };
+use cell_client::Client;
 use cell_model::{
     IdempotentRequest, JobRunId, RevisionId,
     api::route,

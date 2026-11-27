@@ -5,10 +5,10 @@ use std::{
 };
 
 use cell::{
-    client::Client,
     error::{Error, Result},
     workload::Inspection,
 };
+use cell_client::Client;
 use cell_model::{
     api::route,
     autoscale::{

@@ -1,24 +1,30 @@
-mod egress;
+mod credential;
+mod error;
 mod exchange;
 mod files;
+mod framed;
 mod peer_data;
 pub mod ssh;
+#[cfg(test)]
+mod testing;
 
 use std::{
     fs::File,
+    future::Future,
     io::{self, Seek},
     num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    pin::Pin,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use cell_image::{MAX_SOURCE_BYTES, pack_layout};
 use cell_model::{
     Category, InstanceId, RequestId, TransferId,
-    api::{self, SecretMetadata, route},
+    api::{self, CopyRequest, SecretMetadata, route},
 };
-use cell_protocol::ContentDigest;
+use cell_protocol::{ContentDigest, copy::Receipt};
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -27,26 +33,59 @@ use hyper::{
     header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::net::UnixStream;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::UnixStream,
+};
 use tokio_util::io::ReaderStream;
 
-use crate::{
-    cluster::attachments::direct::delegated,
+pub use crate::{
     error::{Error, Result},
-    host,
-    image::PreparedImage,
-    net::Attachment,
-    secrets,
+    framed::Framed,
 };
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
+
+pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+
+pub type Attachment = Box<dyn Stream>;
+
+pub type Handoff<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+pub enum DelegatedCopy {
+    Stream(Attachment),
+    Complete(Receipt),
+}
+
+// Completes an operation the daemon handed to a peer worker. Only a client
+// with a delegate asks the daemon for such a reply; the others are proxied.
+pub trait Delegate: Send + Sync {
+    fn control<'a>(&'a self, client: &'a Client, delegation: &'a [u8]) -> Handoff<'a, Vec<u8>>;
+
+    fn attach<'a>(&'a self, client: &'a Client, delegation: &'a [u8]) -> Handoff<'a, Attachment>;
+
+    fn tcp<'a>(
+        &'a self,
+        client: &'a Client,
+        delegation: &'a [u8],
+        instance: InstanceId,
+        port: NonZeroU16,
+    ) -> Handoff<'a, Attachment>;
+
+    fn copy<'a>(
+        &'a self,
+        client: &'a Client,
+        delegation: &'a [u8],
+        request: &'a CopyRequest,
+    ) -> Handoff<'a, DelegatedCopy>;
+}
 
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 const ATTACH_RETRY_DELAY: Duration = Duration::from_millis(50);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const IMAGE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
-
-pub(crate) const PEER_DATA_UPGRADE: &str = "cell-peer-data-v1";
 
 #[derive(Clone, Copy)]
 enum Upgrade {
@@ -78,6 +117,7 @@ pub struct Client {
     endpoint: Endpoint,
     transfer: TransferId,
     leader: LeaderNotice,
+    delegate: Option<Arc<dyn Delegate>>,
 }
 
 #[derive(Clone, Default)]
@@ -85,12 +125,26 @@ pub struct LeaderNotice(Arc<Mutex<Option<String>>>);
 
 impl LeaderNotice {
     pub fn get(&self) -> Option<String> {
-        host::lock(&self.0).clone()
+        lock(&self.0).clone()
     }
 
     fn set(&self, leader: String) {
-        *host::lock(&self.0) = Some(leader);
+        *lock(&self.0) = Some(leader);
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) async fn with_deadline<T>(
+    timeout: Duration,
+    what: &str,
+    future: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::time::timeout(timeout, future)
+        .await
+        .map_err(|_| Error::timed_out(format!("{what} timed out")))?
 }
 
 impl Client {
@@ -99,6 +153,18 @@ impl Client {
             endpoint: Endpoint::Ssh(ssh::Transport::create(endpoint)?),
             transfer: TransferId::new(),
             leader: LeaderNotice::default(),
+            delegate: None,
+        })
+    }
+
+    pub fn delegating(mut self, delegate: Arc<dyn Delegate>) -> Self {
+        self.delegate = Some(delegate);
+        self
+    }
+
+    fn delegate(&self) -> Result<&dyn Delegate> {
+        self.delegate.as_deref().ok_or_else(|| {
+            Error::internal("daemon delegated an operation this client did not accept")
         })
     }
 
@@ -146,7 +212,7 @@ impl Client {
     }
 
     async fn attach_stream(&self, path: &str, kind: Upgrade) -> Result<Attachment> {
-        host::with_deadline(
+        with_deadline(
             ATTACH_TIMEOUT,
             "attachment handshake (the command was not rerun)",
             async {
@@ -165,7 +231,7 @@ impl Client {
                 }
             },
         )
-        .await?
+        .await
     }
 
     async fn attach_once(&self, path: &str, kind: Upgrade) -> Result<Attachment> {
@@ -184,8 +250,10 @@ impl Client {
 
         let bytes = reply.delegation().await?;
         match kind {
-            Upgrade::Exec => delegated::attach(self, &bytes).await,
-            Upgrade::Tcp { instance, port } => delegated::tcp(self, &bytes, instance, port).await,
+            Upgrade::Exec => self.delegate()?.attach(self, &bytes).await,
+            Upgrade::Tcp { instance, port } => {
+                self.delegate()?.tcp(self, &bytes, instance, port).await
+            }
         }
     }
 
@@ -194,7 +262,7 @@ impl Client {
         let (file, digest, length) = tokio::task::spawn_blocking(move || -> Result<_> {
             let mut file = if path.is_dir() {
                 let mut file = tempfile::tempfile()?;
-                pack_layout(&path, &mut file, MAX_SOURCE_BYTES).map_err(Error::from)?;
+                pack_layout(&path, &mut file, MAX_SOURCE_BYTES)?;
                 file.rewind()?;
                 file
             } else {
@@ -239,6 +307,7 @@ impl Client {
             },
             transfer: TransferId::new(),
             leader: LeaderNotice::default(),
+            delegate: None,
         }
     }
 
@@ -250,6 +319,7 @@ impl Client {
             },
             transfer: TransferId::new(),
             leader: LeaderNotice::default(),
+            delegate: None,
         }
     }
 
@@ -284,7 +354,7 @@ impl Client {
             body,
         )?;
         request.headers_mut().extend(headers);
-        let delegation = host::with_deadline(
+        let delegation = with_deadline(
             deadline,
             "daemon response (the mutation outcome may be uncertain)",
             async {
@@ -308,10 +378,10 @@ impl Client {
                 Ok(Ok(reply.body(exchange::MAX_REPLY_BYTES).await?))
             },
         )
-        .await??;
+        .await?;
         match delegation {
             Ok(bytes) => Ok(bytes.to_vec()),
-            Err(delegation) => delegated::control(self, &delegation).await,
+            Err(delegation) => self.delegate()?.control(self, &delegation).await,
         }
     }
 
@@ -337,7 +407,7 @@ impl Client {
         name: &str,
         request: RequestId,
         expected: Option<cell_model::SecretReference>,
-        value: &secrets::Value,
+        value: &[u8],
     ) -> Result<SecretMetadata> {
         let path = route::secret(route::secret_name(name)?);
         let mut headers = HeaderMap::new();
@@ -356,17 +426,11 @@ impl Client {
             );
         }
 
-        let body = Full::new(Bytes::copy_from_slice(value.expose()))
+        let body = Full::new(Bytes::copy_from_slice(value))
             .map_err(|never| match never {})
             .boxed_unsync();
         let reply = self
-            .send_with_headers(
-                Method::POST,
-                &path,
-                body,
-                value.expose().len() as u64,
-                headers,
-            )
+            .send_with_headers(Method::POST, &path, body, value.len() as u64, headers)
             .await?;
         Ok(serde_json::from_slice(&reply)?)
     }
@@ -381,24 +445,25 @@ impl Client {
         )?)
     }
 
-    pub async fn import(&self, path: &Path) -> Result<(ContentDigest, PreparedImage)> {
-        let image = PreparedImage::load(path)?;
-        for artifact in [&image.kernel, &image.runtime, &image.application] {
-            let file = tokio::fs::File::open(&artifact.path).await?;
-            let body = StreamBody::new(ReaderStream::new(file).map_ok(Frame::data)).boxed_unsync();
-            self.send(
-                Method::PUT,
-                &route::artifact(&artifact.digest),
-                body,
-                artifact.size_bytes,
-            )
+    pub async fn upload_artifact(
+        &self,
+        digest: &ContentDigest,
+        path: &Path,
+        length: u64,
+    ) -> Result<()> {
+        let file = tokio::fs::File::open(path).await?;
+        let body = StreamBody::new(ReaderStream::new(file).map_ok(Frame::data)).boxed_unsync();
+        self.send(Method::PUT, &route::artifact(digest), body, length)
             .await?;
-        }
+        Ok(())
+    }
 
-        let bytes = image.transfer_manifest()?;
-        let id = ContentDigest::of(&bytes);
-        let _: serde_json::Value = self.post_bytes(&route::prepared_image(&id), bytes).await?;
-        Ok((id, image))
+    pub async fn publish_prepared_image(&self, manifest: Vec<u8>) -> Result<ContentDigest> {
+        let id = ContentDigest::of(&manifest);
+        let _: serde_json::Value = self
+            .post_bytes(&route::prepared_image(&id), manifest)
+            .await?;
+        Ok(id)
     }
 }
 

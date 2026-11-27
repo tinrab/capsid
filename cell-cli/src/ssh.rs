@@ -3,11 +3,9 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use cell::{
-    client::ssh::{Endpoint, Framed},
-    error::{Error, Result},
-    versions,
-};
+use cell::error::{Error, Result};
+use cell_client::{Framed, ssh::Endpoint};
+use cell_model::api;
 use clap::Args;
 
 use crate::{context, exit};
@@ -73,7 +71,7 @@ pub(crate) fn run(args: SshArgs, context: Option<&str>) -> Result<ExitCode> {
 // The remote end of an SSH context: relays framed stdin and stdout to the
 // local daemon socket.
 pub(crate) async fn transport(args: TransportArgs, socket: Option<&Path>) -> Result<ExitCode> {
-    if args.protocol != versions::API {
+    if args.protocol != api::VERSION {
         return Err(Error::unsupported(
             "unsupported SSH transport protocol; upgrade the client and remote helper together",
         ));

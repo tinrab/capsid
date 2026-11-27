@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use cell_client::Framed;
 use cell_model::PublishedPort;
 use http_body_util::{BodyExt, Full};
 use hyper::{
@@ -21,7 +22,7 @@ use super::{Admission, Clock, Failure, Shared};
 use crate::{
     error::{Error, Result},
     host::lock,
-    net::{Framed, hop},
+    net::hop,
     publication::routing::{Endpoint, Upstream},
 };
 

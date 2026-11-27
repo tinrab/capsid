@@ -1,9 +1,7 @@
 use std::time::Duration;
 
-use cell::{
-    client::Client,
-    error::{Error, Result},
-};
+use cell::error::{Error, Result};
+use cell_client::Client;
 use serde::de::DeserializeOwned;
 use tokio::time::{Instant, sleep};
 
@@ -60,7 +58,7 @@ impl<'a, T: DeserializeOwned> Observed<'a, T> {
     pub(crate) async fn next(&mut self) -> Result<T> {
         match self.first.take() {
             Some(value) => Ok(value),
-            None => self.client.get(&self.path).await,
+            None => Ok(self.client.get(&self.path).await?),
         }
     }
 }

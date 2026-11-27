@@ -6,12 +6,14 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::Arc,
 };
 
 use cell::{
-    client::{Client, ssh},
+    cluster::Delegator,
     error::{Error, Result},
 };
+use cell_client::{Client, ssh};
 use cell_protocol::read_bounded;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -56,8 +58,9 @@ impl Endpoint {
     pub(crate) fn client(&self) -> Result<Client> {
         match self {
             Self::Unix { socket } => Ok(Client::new(socket.clone())),
-            Self::Ssh { endpoint } => Client::ssh(endpoint.clone()),
+            Self::Ssh { endpoint } => Ok(Client::ssh(endpoint.clone())?),
         }
+        .map(|client| client.delegating(Arc::new(Delegator)))
     }
 }
 

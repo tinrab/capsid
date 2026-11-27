@@ -1,10 +1,10 @@
 use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use cell::{
-    client::Client,
     error::{Error, Result},
     pool::{Inspection, read_definition},
 };
+use cell_client::Client;
 use cell_model::{
     AttemptId, RequestId,
     api::{ClaimRelease, route},

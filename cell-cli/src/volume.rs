@@ -1,9 +1,7 @@
 use std::{io::Write, process::ExitCode, time::Duration};
 
-use cell::{
-    client::Client,
-    error::{Error, Result},
-};
+use cell::error::{Error, Result};
+use cell_client::Client;
 use cell_model::{
     IdempotentRequest, NodeId, Runtime, Validate,
     api::route,

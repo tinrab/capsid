@@ -1,11 +1,11 @@
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
-use crate::testing::Result;
+use crate::testing;
 
 #[tokio::test]
 async fn test_complete_control_reply_does_not_wait_for_a_peer_that_keeps_its_write_half_open()
--> Result {
+-> testing::Result {
     let root = tempfile::tempdir()?;
     let socket = root.path().join("api.sock");
     let listener = tokio::net::UnixListener::bind(&socket)?;
