@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use cell_model::{
     AttemptId, Instance, InstanceId, ObservedState, RequestId, StartupStage, VolumeId, WorkloadId,
     WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    Name,
 };
 
 pub(crate) fn client_ready(instance: &Instance) -> bool {
@@ -38,7 +39,7 @@ pub const METADATA_BYTES: u64 = 4 * 1024 * 1024;
 pub struct CreateRequest {
     pub request_id: RequestId,
 
-    pub name: String,
+    pub name: Name,
 
     pub storage: String,
 
@@ -94,7 +95,7 @@ pub struct Workspace {
 
     pub creation_request: RequestId,
 
-    pub name: String,
+    pub name: Name,
 
     pub storage: InstanceId,
 

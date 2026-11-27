@@ -27,7 +27,7 @@ fn schedule(store: &mut ControllerStore, instance: &Instance) -> Result<Plan, St
         delay_ms,
         not_before: BootTime {
             boot_id: "test".into(),
-            millis: delay_ms,
+            ms: delay_ms,
         },
     };
     control.phase = Phase::Backoff {
@@ -60,7 +60,7 @@ fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attemp
         &plan,
         &BootTime {
             boot_id: "test".into(),
-            millis: 999
+            ms: 999
         },
         &[]
     )?);
@@ -149,10 +149,10 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -
 }
 
 fn worker(node: cell_model::NodeId) -> Candidate {
-    use crate::node::{Capability, Capacity, Inspection, Scheduling};
+    use crate::node::{Capability, Capacity, Report, Scheduling};
     Candidate {
         node,
-        report: Inspection {
+        report: Report {
             peer_network: None,
             ingress: None,
             capabilities: [Capability::Execution].into(),

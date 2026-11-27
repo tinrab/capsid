@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{AgentTag, Category, ClusterId, NodeId, ProcessIdentity};
+use cell_model::{AgentTag, Category, ClusterId, NodeId, ProcessIdentity, time::BootId};
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
@@ -31,7 +31,7 @@ use crate::{
     guest,
     host::{self, ServiceTask, StateLayout},
     netns::{NetworkOptions, protection},
-    node::{Capability, Ingress, Inspection},
+    node::{Capability, Ingress, Report},
     private_network::GatewayKind,
     reason, recovery,
     runtime::RuntimeMode,
@@ -81,7 +81,7 @@ pub struct Record {
 
     pub agent: AgentTag,
 
-    pub host_boot_id: String,
+    pub host_boot_id: BootId,
 
     pub process: ProcessIdentity,
 
@@ -98,7 +98,7 @@ pub struct Record {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Status {
+pub struct AgentStatus {
     pub record: Record,
 
     pub process_live: bool,
@@ -106,12 +106,12 @@ pub struct Status {
     pub connectivity: Connectivity,
 }
 
-pub fn status(root: &Path) -> Result<Status> {
+pub fn status(root: &Path) -> Result<AgentStatus> {
     let record: Record = private_read(&root.join(STATUS))?;
     let process_live =
         record.host_boot_id == host::boot_id()? && host::process_is_live(&record.process)?;
     let connectivity = Connectivity::load(root)?;
-    Ok(Status {
+    Ok(AgentStatus {
         record,
         process_live,
         connectivity,
@@ -147,7 +147,7 @@ impl ClientState {
         })
     }
 
-    async fn tick(&mut self, report: Inspection) -> Result<Ack> {
+    async fn tick(&mut self, report: Report) -> Result<Ack> {
         let membership = self.renewed_membership().await?;
         let session = self.connect(&membership, &report).await?;
         if self.pending.is_none() {
@@ -239,7 +239,7 @@ impl ClientState {
         }
     }
 
-    async fn connect(&mut self, membership: &Membership, report: &Inspection) -> Result<Session> {
+    async fn connect(&mut self, membership: &Membership, report: &Report) -> Result<Session> {
         if let Some(session) = self.session {
             return Ok(session);
         }
@@ -475,7 +475,7 @@ impl Agent {
         self.save()
     }
 
-    fn report(&self, services: &Services) -> Result<Inspection> {
+    fn report(&self, services: &Services) -> Result<Report> {
         services.check()?;
         let mut report = services.worker.inspect()?;
         if self.connectivity.ingress() {

@@ -53,6 +53,17 @@ fn next<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + '
     }
 }
 
+fn files_category(error: &cell_files::Error) -> Category {
+    match error {
+        cell_files::Error::Io(error) => io_category(error),
+        cell_files::Error::Json(_) | cell_files::Error::Nul(_) | cell_files::Error::Invalid(_) => {
+            Category::InvalidInput
+        }
+        cell_files::Error::Source(_) => Category::Internal,
+        cell_files::Error::Interrupted { source, .. } => files_category(source),
+    }
+}
+
 pub(crate) fn find<'a, T: StdError + 'static>(
     error: &'a (dyn StdError + 'static),
 ) -> Option<&'a T> {
@@ -226,7 +237,7 @@ impl Error {
             Self::Registry(error) => Category::from_failure(error.category()),
             Self::Protocol(cell_protocol::Error::Rejected) => Category::Internal,
             Self::Protocol(_) | Self::Digest(_) => Category::InvalidInput,
-            Self::Files(error) => Category::from_io_kind(error.kind()),
+            Self::Files(error) => files_category(error),
             Self::Raft(cell_raft::Error::NotLeader { .. }) => Category::Busy,
             Self::Raft(_) | Self::Peer(_) => Category::Internal,
             Self::Docker(bollard::errors::Error::DockerResponseServerError {

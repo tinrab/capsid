@@ -5,7 +5,7 @@ use std::{
     thread,
 };
 
-use cell::{api::CopyRequest, client::Client};
+use cell::{api::CopyRequest, client::Client, error::Result};
 use cell_files::{Root, Snapshot};
 use cell_model::RequestId;
 use cell_protocol::{
@@ -15,7 +15,7 @@ use cell_protocol::{
 
 #[tokio::test]
 async fn test_a_peer_cannot_substitute_a_source_basename_to_overwrite_another_host_file()
--> io::Result<()> {
+-> Result<()> {
     let state = tempfile::tempdir()?;
     let malicious = state.path().join("malicious");
     fs::create_dir(&malicious)?;
@@ -26,7 +26,7 @@ async fn test_a_peer_cannot_substitute_a_source_basename_to_overwrite_another_ho
     let snapshot = Snapshot::capture(&Root::open(&malicious)?, b"sentinel", state.path())?;
     let socket = state.path().join("api.sock");
     let listener = UnixListener::bind(&socket)?;
-    let server = thread::spawn(move || -> io::Result<()> {
+    let server = thread::spawn(move || -> Result<()> {
         let (mut stream, request) = connection(&listener)?;
         snapshot.send(&mut stream)?;
         let _ = write_frame(
@@ -62,14 +62,14 @@ async fn test_a_peer_cannot_substitute_a_source_basename_to_overwrite_another_ho
 
 #[tokio::test]
 async fn test_upload_sender_runs_outside_runtime_threads_and_receives_a_confirmed_result()
--> io::Result<()> {
+-> Result<()> {
     let state = tempfile::tempdir()?;
     let source = state.path().join("source");
     fs::write(&source, vec![17; 8 * 1024 * 1024])?;
     let scratch = tempfile::tempdir()?;
     let socket = state.path().join("api.sock");
     let listener = UnixListener::bind(&socket)?;
-    let server = thread::spawn(move || -> io::Result<()> {
+    let server = thread::spawn(move || -> Result<()> {
         let (mut stream, request) = connection(&listener)?;
         let snapshot = Snapshot::receive(&mut stream, scratch.path())?;
         assert_eq!(snapshot.size_bytes(), 8 * 1024 * 1024);
@@ -106,13 +106,13 @@ async fn test_upload_sender_runs_outside_runtime_threads_and_receives_a_confirme
 
 #[tokio::test]
 async fn test_receiver_rejection_cancels_a_backpressured_upload_without_hiding_its_diagnostic()
--> io::Result<()> {
+-> Result<()> {
     let state = tempfile::tempdir()?;
     let source = state.path().join("source");
     fs::write(&source, vec![0; 8 * 1024 * 1024])?;
     let socket = state.path().join("api.sock");
     let listener = UnixListener::bind(&socket)?;
-    let server = thread::spawn(move || -> io::Result<()> {
+    let server = thread::spawn(move || -> Result<()> {
         let (mut stream, _) = connection(&listener)?;
         let header: serde_json::Value = read_frame(&mut stream)?;
         assert_eq!(header["kind"], "header");

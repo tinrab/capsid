@@ -81,7 +81,7 @@ impl Role {
 
 fn guest_attempt() -> Result<String> {
     let attempt = cell_guest::boot::load()
-        .map_err(|_| Error::Rejected("workspace runtime requires a Cell guest boot"))?
+        .map_err(|_| Error::Invalid("workspace runtime requires a Cell guest boot"))?
         .attempt;
     cell_guest::canonical_id(&attempt)?;
     Ok(attempt)
@@ -90,7 +90,7 @@ fn guest_attempt() -> Result<String> {
 fn check_parent(parent: u32, message: &'static str) -> Result<()> {
     set_parent_process_death_signal(Some(Signal::KILL))?;
     if unistd::getppid().as_raw() as u32 != parent {
-        return Err(Error::Rejected(message));
+        return Err(Error::Conflict(message));
     }
     Ok(())
 }
@@ -103,12 +103,12 @@ fn session(arguments: &SessionArguments) -> Result<()> {
     let mut token = [0];
     io::stdin().read_exact(&mut token)?;
     if token != [SESSION_GATE] {
-        return Err(Error::Rejected("invalid storage session authorization"));
+        return Err(Error::Invalid("invalid storage session authorization"));
     }
 
     let uid = arguments.uid;
     if !is_storage_uid(uid) {
-        return Err(Error::Rejected("invalid storage session authority"));
+        return Err(Error::Invalid("invalid storage session authority"));
     }
 
     SigSet::empty().thread_set_mask()?;
@@ -157,7 +157,7 @@ fn session(arguments: &SessionArguments) -> Result<()> {
 fn run(arguments: Arguments) -> Result<()> {
     let attempt = guest_attempt()?;
     if unistd::getpid() == Pid::from_raw(1) || !unistd::geteuid().is_root() {
-        return Err(Error::Rejected(
+        return Err(Error::Invalid(
             "workspace service must run as a root application inside its guest",
         ));
     }

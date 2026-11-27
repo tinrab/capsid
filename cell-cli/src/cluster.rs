@@ -151,13 +151,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             let bindings: Vec<Binding> = client.get(route::CLUSTER_PEERS).await?;
             output::print_json(&bindings)?;
         }
-        Command::ReplacePeer { expected, proof } => {
-            let binding: BindRequest = serde_json::from_slice(&fs::read(proof)?)
-                .map_err(|error| Error::invalid("invalid peer proof").with_source(error))?;
-            let request = ReplaceRequest { expected, binding };
-            let binding: Binding = client.post(route::CLUSTER_PEER_REPLACE, &request).await?;
-            output::print_json(&binding)?;
-        }
+        Command::ReplacePeer { expected, proof } => replace_peer(client, expected, proof).await?,
         Command::Init {
             endpoint,
             peer_config,
@@ -189,15 +183,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             node,
             expected_sha256,
             evidence,
-        } => {
-            let request = FenceRequest {
-                expected_sha256,
-                evidence,
-            };
-            let path = format!("{}/fence-proxy", node_path(node));
-            let receipt: FenceReceipt = client.post(&path, &request).await?;
-            output::print_json(&receipt)?;
-        }
+        } => fence_proxy(client, node, expected_sha256, evidence).await?,
         Command::Revoke { node } => {
             let path = format!("{}/revoke", node_path(node));
             let revocation: Revocation = client.post(&path, &()).await?;
@@ -207,17 +193,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             let drain: Drain = client.get(&format!("{}/drain", node_path(node))).await?;
             output::print_json(&drain)?;
         }
-        Command::Resume { node, request } => {
-            let request_id = request.announce("node scheduling", json);
-            let path = format!("{}/resume", node_path(node));
-            let drain: Drain = client
-                .post(&path, &IdempotentRequest { request_id })
-                .await?;
-            output::print_json(&drain)?;
-            if superseded(&drain, request_id) {
-                return Ok(ExitCode::FAILURE);
-            }
-        }
+        Command::Resume { node, request } => return resume(client, node, request, json).await,
         Command::Drain {
             node,
             timeout_seconds,
@@ -237,6 +213,45 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         } => recover(client, node, &request, &output).await?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn fence_proxy(client: &Client, node: NodeId, expected_sha256: String, evidence: String) -> Result<()> {
+    let request = FenceRequest {
+        expected_sha256,
+        evidence,
+    };
+    let path = format!("{}/fence-proxy", node_path(node));
+    let receipt: FenceReceipt = client.post(&path, &request).await?;
+    output::print_json(&receipt)?;
+    Ok(())
+}
+
+async fn replace_peer(client: &Client, expected: cell_p2p::PeerId, proof: PathBuf) -> Result<()> {
+    let binding: BindRequest = serde_json::from_slice(&fs::read(proof)?)
+        .map_err(|error| Error::invalid("invalid peer proof").with_source(error))?;
+    let request = ReplaceRequest { expected, binding };
+    let binding: Binding = client.post(route::CLUSTER_PEER_REPLACE, &request).await?;
+    output::print_json(&binding)?;
+    Ok(())
+}
+
+async fn resume(
+    client: &Client,
+    node: NodeId,
+    request: RequestArgs,
+    json: bool,
+) -> Result<ExitCode> {
+    let request_id = request.announce("node scheduling", json);
+    let path = format!("{}/resume", node_path(node));
+    let drain: Drain = client
+        .post(&path, &IdempotentRequest { request_id })
+        .await?;
+    output::print_json(&drain)?;
+    Ok(if superseded(&drain, request_id) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 async fn init(

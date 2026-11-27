@@ -58,7 +58,7 @@ enum Mode {
 
 fn run() -> Result<()> {
     if std::process::id() != 1 {
-        return Err(Error::Rejected(
+        return Err(Error::Invalid(
             "cell-agent must run as PID 1 inside the guest",
         ));
     }
@@ -92,9 +92,7 @@ fn run() -> Result<()> {
     Control::start(&boot, &transport, &mut agent)?.serve()?;
     let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
     sync();
-    if let Some(volumes) = &mut agent.volumes {
-        volumes.unmount()?;
-    }
+    agent.unmount_volumes()?;
     platform::shutdown()
 }
 

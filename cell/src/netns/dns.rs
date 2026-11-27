@@ -1,6 +1,7 @@
 use std::{os::unix::process::CommandExt, path::Path, process::Command};
 
 use cell_model::AttemptId;
+use cell_protocol::network;
 use rustix::process::Resource;
 
 use super::{Budget, daemons};
@@ -37,7 +38,6 @@ pub fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
             "--no-resolv",
             "--no-poll",
             "--no-ident",
-            "--listen-address=172.30.0.1",
             "--bind-interfaces",
             "--cache-size=256",
             "--dns-forward-max=16",
@@ -45,6 +45,7 @@ pub fn run_dns(root: &Path, attempt: AttemptId) -> Result<()> {
             "--fast-dns-retry=1000,3000",
             "--log-facility=-",
         ])
+        .arg(format!("--listen-address={}", network::HOST_ADDRESS))
         .arg(format!("--max-tcp-connections={}", budget.dns_tcp_workers));
     if lease.uplink.public() {
         command.arg(format!("--server={}#53", lease.options.dns_upstream));

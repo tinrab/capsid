@@ -72,7 +72,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     let route = Route::read(&directory(root.path(), id).join("route.json"))?;
     let now = BootTime {
         boot_id: host::boot_id()?,
-        millis: 1_000,
+        ms: 1_000,
     };
     let mut snapshot = Snapshot {
         http: None,

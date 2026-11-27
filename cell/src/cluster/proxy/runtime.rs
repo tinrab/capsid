@@ -2,13 +2,14 @@ use std::{collections::BTreeMap, num::NonZeroU64, path::Path, time::Duration};
 
 use cell_model::{
     AgentTag, AttemptId, Category, NodeId, ProcessIdentity, PublishedPort, WorkloadId,
+    time::BootId,
 };
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
 
 use super::{
     super::{Role, membership, now, private_read, transport},
-    routes::{Close, Observation, Poll, Released, Snapshot},
+    routes::{Close, Observation, Released, RoutePoll, Snapshot},
 };
 use crate::{
     cluster::{
@@ -45,12 +46,12 @@ struct Definition {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Status {
+pub struct ProxyStatus {
     pub node: NodeId,
 
     pub agent: AgentTag,
 
-    pub host_boot_id: String,
+    pub host_boot_id: BootId,
 
     pub process: ProcessIdentity,
 
@@ -69,9 +70,9 @@ pub struct Status {
     pub error: Option<String>,
 }
 
-pub fn status(root: &Path) -> Result<Status> {
+pub fn status(root: &Path) -> Result<ProxyStatus> {
     let member = membership::load_membership_as(root, Role::Proxy)?;
-    let mut status: Status = private_read(&root.join(STATUS))?;
+    let mut status: ProxyStatus = private_read(&root.join(STATUS))?;
     if status.node != member.certificate.member.node {
         return Err(Error::internal("proxy status belongs to another node"));
     }
@@ -87,7 +88,7 @@ pub fn status(root: &Path) -> Result<Status> {
 pub async fn release(root: &Path) -> Result<()> {
     let _lock = membership::lock(root)?;
     let member = membership::load_membership_as(root, Role::Proxy)?;
-    let mut status: Status = private_read(&root.join(STATUS))?;
+    let mut status: ProxyStatus = private_read(&root.join(STATUS))?;
     if status.node != member.certificate.member.node
         || status.host_boot_id == host::boot_id()? && host::process_is_live(&status.process)?
     {
@@ -212,13 +213,13 @@ struct ServiceProxy<'a> {
     agent: AgentTag,
     epoch: u64,
     sequence: NonZeroU64,
-    pending: Option<Poll>,
+    pending: Option<RoutePoll>,
     observation: Observation,
     routing: Routing,
     publications: Option<TcpPorts>,
     accepted: Option<Snapshot>,
     previous: Option<Snapshot>,
-    status: Status,
+    status: ProxyStatus,
 }
 
 enum Next {
@@ -241,7 +242,7 @@ impl<'a> ServiceProxy<'a> {
             }
         }
 
-        let status = Status {
+        let status = ProxyStatus {
             node: member.certificate.member.node,
             agent: started.tag,
             host_boot_id: host::boot_id()?,
@@ -362,7 +363,7 @@ impl<'a> ServiceProxy<'a> {
                 || self.definition.service.clone(),
                 |s| s.workload.to_string(),
             );
-        let request = self.pending.get_or_insert_with(|| Poll {
+        let request = self.pending.get_or_insert_with(|| RoutePoll {
             version: versions::CLUSTER_PROTOCOL,
             agent: self.agent,
             sequence: self.sequence,

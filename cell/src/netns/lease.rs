@@ -8,7 +8,8 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, ProcessIdentity};
+use cell_model::{AttemptId, ProcessIdentity, time::BootId};
+use cell_protocol::network;
 use nix::sched::{CloneFlags, setns, unshare};
 use serde::{Deserialize, Serialize};
 
@@ -101,7 +102,7 @@ impl NetworkPlan {
 pub(crate) struct LeaseRecord {
     pub schema_version: u32,
     pub attempt: AttemptId,
-    pub host_boot_id: String,
+    pub host_boot_id: BootId,
     pub parent_namespace: u64,
     pub supervisor: ProcessIdentity,
     pub slot: u16,
@@ -379,17 +380,17 @@ fn create_tap(tap_uid: u32) -> Result<()> {
     command::ip(current, &["link", "set", "lo", "up"])?;
     command::ip(
         current,
-        &["link", "set", "guest0", "address", "02:fc:00:00:00:01"],
+        &["link", "set", "guest0", "address", network::HOST_MAC],
     )?;
-    command::ip(current, &["addr", "add", "172.30.0.1/30", "dev", "guest0"])?;
+    command::ip(current, &["addr", "add", network::HOST_CIDR, "dev", "guest0"])?;
     command::ip(
         current,
         &[
             "neigh",
             "replace",
-            "172.30.0.2",
+            network::GUEST_ADDRESS,
             "lladdr",
-            "02:fc:00:00:00:02",
+            network::GUEST_MAC,
             "nud",
             "permanent",
             "dev",

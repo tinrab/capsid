@@ -11,8 +11,8 @@ fn test_half_close_preserves_full_request_and_reverse_response() -> io::Result<(
     let (mut client, left) = UnixStream::pair()?;
     let (right, mut server) = UnixStream::pair()?;
     let (host_wire, guest_wire) = UnixStream::pair()?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let guest_stop = Arc::clone(&stop);
+    let stop = StopFlag::new();
+    let guest_stop = stop.clone();
     let host = thread::spawn(move || relay(socket(left), socket(host_wire), stop));
     let guest = thread::spawn(move || relay(socket(right), socket(guest_wire), guest_stop));
     let producer = thread::spawn(move || -> io::Result<Vec<u8>> {
@@ -45,13 +45,13 @@ fn test_half_close_preserves_full_request_and_reverse_response() -> io::Result<(
 fn test_cancellation_interrupts_two_idle_directions() -> io::Result<()> {
     let (_client, left) = UnixStream::pair()?;
     let (right, _server) = UnixStream::pair()?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&stop);
+    let stop = StopFlag::new();
+    let flag = stop.clone();
     let worker = thread::spawn(move || relay(socket(left), socket(right), flag));
     thread::sleep(Duration::from_millis(50));
     assert!(!worker.is_finished());
     let started = Instant::now();
-    stop.store(true, Ordering::Release);
+    stop.stop();
     let result = worker
         .join()
         .map_err(|_| io::Error::other("relay panicked"))?;
@@ -88,7 +88,7 @@ fn test_connection_limit_includes_workers_that_are_waiting_for_input() -> io::Re
     let mut pool = Connections::default();
     for _ in 0..MAX_CONNECTIONS {
         assert!(pool.spawn(|stop| {
-            while !stop.load(Ordering::Acquire) {
+            while !stop.is_stopped() {
                 thread::sleep(Duration::from_millis(10));
             }
             Ok(())

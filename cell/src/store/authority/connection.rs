@@ -23,12 +23,12 @@ use super::{
     AuthorityEpoch, CONTROLLER, HISTORY_TABLE, Leadership, REGISTRY, Shared, StoreError, shared,
 };
 use crate::{
-    cluster::controllers::Status,
+    cluster::controllers::ControllerStatus,
     ledger::Commits,
     store::{authority::group::Proposal, schema},
 };
 
-pub(crate) struct Connection {
+pub(crate) struct ReplicatedConnection {
     pub(crate) projection: Sqlite,
     pub(crate) shared: Arc<Shared>,
     database: &'static str,
@@ -55,15 +55,15 @@ pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>, Sto
         .transpose()
 }
 
-impl Connection {
+impl ReplicatedConnection {
     pub(crate) fn epoch(&self) -> Result<AuthorityEpoch, StoreError> {
         Ok(self.shared.epoch.clone())
     }
 
-    pub(crate) fn status(&self) -> Status {
+    pub(crate) fn status(&self) -> ControllerStatus {
         let metrics = self.shared.group.raft.metrics().borrow().clone();
         let membership = metrics.membership_config.membership();
-        Status {
+        ControllerStatus {
             member: metrics.id,
             role: format!("{:?}", metrics.state).to_lowercase(),
             term: metrics.current_term,
@@ -309,7 +309,7 @@ impl Drop for MutationPermit {
     }
 }
 
-impl Deref for Connection {
+impl Deref for ReplicatedConnection {
     type Target = Sqlite;
 
     fn deref(&self) -> &Self::Target {

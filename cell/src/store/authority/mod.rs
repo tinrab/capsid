@@ -205,7 +205,7 @@ impl Leadership {
         self.0.group.leading()
     }
 
-    pub(crate) fn connections(&self) -> Arc<Connections> {
+    pub(crate) fn connections(&self) -> Arc<ControllerConnections> {
         self.0.group.connections()
     }
 
@@ -323,10 +323,10 @@ mod connection;
 mod group;
 
 use connection::history;
-pub(crate) use connection::{Connection, Transaction};
+pub(crate) use connection::{ReplicatedConnection, Transaction};
 use group::{Group, Mode};
 
-use crate::cluster::controllers::Connections;
+use crate::cluster::controllers::ControllerConnections;
 
 #[cfg(test)]
 mod tests;

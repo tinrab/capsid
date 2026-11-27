@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use cell_model::{AgentId, RequestId, Runtime};
+use cell_model::{AgentId, RequestId, Runtime, time::BootId};
 use rcgen::KeyPair;
 
 use super::*;
@@ -12,7 +12,7 @@ use crate::{
         transport::Route,
     },
     error::Error,
-    node::{Capability, Capacity, Ingress, Inspection, NodeAddress},
+    node::{Capability, Capacity, Ingress, NodeAddress, Report},
     testing::{Result, free_address},
     versions,
 };
@@ -57,7 +57,7 @@ impl Fixture {
         };
         let (proxy, proxy_peer) = enroll(Role::Proxy)?;
         let (worker, worker_peer) = enroll(Role::Worker)?;
-        let boot_id = RequestId::new().to_string();
+        let boot_id = BootId::from(RequestId::new().to_string());
         let session = registry
             .connect(
                 &worker_peer,
@@ -75,7 +75,7 @@ impl Fixture {
             protocol: versions::CLUSTER_PROTOCOL,
             session,
             sequence: NonZeroU64::MIN,
-            report: Inspection {
+            report: Report {
                 peer_network: None,
                 ingress: Some(Ingress::Direct {
                     version: versions::CLUSTER_PROTOCOL,
@@ -113,7 +113,7 @@ impl Fixture {
             &report,
             epoch,
             now()?,
-            host::boot_time()?.millis,
+            host::boot_time()?.ms,
         )?;
         Ok(Self {
             root,
@@ -128,8 +128,8 @@ impl Fixture {
         })
     }
 
-    fn poll(&self) -> Result<Poll> {
-        Ok(Poll {
+    fn poll(&self) -> Result<RelayPoll> {
+        Ok(RelayPoll {
             version: versions::CLUSTER_PROTOCOL,
             agent: tag(1)?,
             sequence: NonZeroU64::MIN,
@@ -147,7 +147,7 @@ impl Fixture {
         })
     }
 
-    fn send(&self, poll: &Poll) -> Result<Snapshot> {
+    fn send(&self, poll: &RelayPoll) -> Result<Snapshot> {
         let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
         Ok(serde_json::from_slice(&execute(
             &mut registry,
@@ -259,7 +259,7 @@ fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_c
         &f.report,
         f.epoch,
         now()?,
-        host::boot_time()?.millis,
+        host::boot_time()?.ms,
     )?;
     assert!(select(&registry, f.worker).is_err());
     poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
@@ -339,7 +339,7 @@ fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_work
         &f.report,
         f.epoch,
         now()?,
-        host::boot_time()?.millis,
+        host::boot_time()?.ms,
     )?;
     assert!(select(&registry, f.worker).is_err());
     poll.workers
@@ -380,7 +380,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         },
         now()?,
     )?;
-    let request = Poll {
+    let request = RelayPoll {
         version: versions::CLUSTER_PROTOCOL,
         agent: tag(1)?,
         sequence: NonZeroU64::MIN,

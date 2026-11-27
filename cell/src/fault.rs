@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, Category, ProcessIdentity, RequestId, TransferId, WorkloadId};
+use cell_model::{AttemptId, Category, ProcessIdentity, RequestId, TransferId, WorkloadId, time::BootId};
 use serde::Serialize;
 
 use crate::{
@@ -43,7 +43,7 @@ struct Reached {
 
     process: ProcessIdentity,
 
-    host_boot_id: String,
+    host_boot_id: BootId,
 }
 
 pub(crate) trait Subject: Display {

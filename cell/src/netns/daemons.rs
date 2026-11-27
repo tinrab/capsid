@@ -10,6 +10,7 @@ use std::{
 };
 
 use cell_model::{AttemptId, ProcessIdentity};
+use cell_protocol::network;
 use rustix::process::{Resource, Rlimit};
 
 use super::lease::LeaseRecord;
@@ -28,9 +29,6 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
 const PROXY_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_PROBE_TIMEOUT: Duration = Duration::from_millis(20);
 const MAX_LOG_DETAIL: usize = 4096;
-
-pub(crate) const DNS_ADDRESS: &str = "172.30.0.1:53";
-pub(crate) const PRIVATE_GATEWAY_ADDRESS: &str = "172.30.0.1:1054";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -66,9 +64,9 @@ impl Kind {
 
     pub(crate) fn address(self) -> &'static str {
         match self {
-            Self::Dns => DNS_ADDRESS,
-            Self::Gateway => PRIVATE_GATEWAY_ADDRESS,
-            Self::Proxy => crate::egress::gateway::PROXY_ADDRESS,
+            Self::Dns => network::DNS_ADDRESS,
+            Self::Gateway => network::PRIVATE_GATEWAY_ADDRESS,
+            Self::Proxy => network::PROXY_ADDRESS,
         }
     }
 

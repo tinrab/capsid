@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use cell_model::restart::BootTime;
+use cell_model::time::BootTime;
 
 use super::{Control, Demand, Direction, Progress, Source, ready_targets, step};
 use crate::{
@@ -32,7 +32,7 @@ pub(crate) fn observe(
         || sample.report.authority.policy_generation != control.generation
         || Some(sample.observer) != control.observer
         || !sample.received_at.reached_by(now)
-        || now.millis - sample.received_at.millis > report_ttl_ms
+        || now.ms - sample.received_at.ms > report_ttl_ms
     {
         return Err(Error::internal(
             "queue report unavailable, expired, or from a previous controller or reporter",
@@ -130,8 +130,8 @@ fn demand_changed(old: Option<&Demand>, sample: &Observation, report_ttl_ms: u64
         || old.received_at.boot_id != sample.received_at.boot_id
         || sample
             .received_at
-            .millis
-            .saturating_sub(old.received_at.millis)
+            .ms
+            .saturating_sub(old.received_at.ms)
             > report_ttl_ms
 }
 

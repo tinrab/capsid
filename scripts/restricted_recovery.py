@@ -72,7 +72,7 @@ def run(
         session.wait(
             lambda: (
                 value
-                if (value := inspect())["grant"]["deadline_millis"] / 1000 - time.time()
+                if (value := inspect())["grant"]["deadline_ms"] / 1000 - time.time()
                 > 15
                 else None
             ),
@@ -93,17 +93,17 @@ def run(
         operation = before["open_operations"][0]
         assert operation["state"]["kind"] == "dispatched"
         assert broker_count() == count + 1
-        assert before["grant"]["deadline_millis"] / 1000 - time.time() > 10
+        assert before["grant"]["deadline_ms"] / 1000 - time.time() > 10
         path_before = peer_path.observe()
         peer_path.partition()
         try:
             wait_for(lambda: (root / "broker-stall-closed").exists(), timeout=8)
-            expired_at = before["grant"]["deadline_millis"] / 1000
+            expired_at = before["grant"]["deadline_ms"] / 1000
             # The controller's Unix API remains reachable while all selected
             # peer TCP traffic is dropped. It cannot contact the worker.
             wait_for(lambda: time.time() >= expired_at + 5, timeout=70)
             offline = inspect()
-            assert time.time() * 1000 > offline["grant"]["deadline_millis"]
+            assert time.time() * 1000 > offline["grant"]["deadline_ms"]
             assert (
                 offline["grant"]["usage"]["requests"]
                 == before["grant"]["usage"]["requests"]
@@ -167,7 +167,7 @@ def run(
             "egress", "operations", after["grant"]["id"], "--state", "uncertain"
         )["operations"]
         prior = next(value for value in retained if value["id"] == operation["id"])
-        assert prior["deadline_millis"] == operation["deadline_millis"]
+        assert prior["deadline_ms"] == operation["deadline_ms"]
         assert after["grant"]["id"] == before["grant"]["id"]
         assert (
             after["grant"]["usage"]["requests"] >= before["grant"]["usage"]["requests"]

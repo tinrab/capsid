@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AttemptId, ObservedState, RequestId,
     error::{Error, Result},
+    time::BootTime,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,26 +56,6 @@ impl FromStr for Policy {
                 "restart policy requires never, on_failure, or unless_stopped",
             )),
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BootTime {
-    pub boot_id: String,
-
-    pub millis: u64,
-}
-
-impl BootTime {
-    pub fn after(&self, delay_ms: u64) -> Self {
-        Self {
-            boot_id: self.boot_id.clone(),
-            millis: self.millis.saturating_add(delay_ms),
-        }
-    }
-
-    pub fn reached_by(&self, now: &Self) -> bool {
-        self.boot_id == now.boot_id && self.millis <= now.millis
     }
 }
 
@@ -156,25 +137,5 @@ impl Control {
 
     pub fn is_disabled(&self) -> bool {
         self == &Self::default()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_boot_relative_deadlines_never_compare_different_host_boots() {
-        let now = BootTime {
-            boot_id: "one".into(),
-            millis: 1000,
-        };
-        let due = now.after(1000);
-        assert!(!due.reached_by(&now));
-        assert!(due.reached_by(&now.after(1000)));
-        assert!(!due.reached_by(&BootTime {
-            boot_id: "two".into(),
-            millis: 9999
-        }));
     }
 }

@@ -1,7 +1,13 @@
-use cell_model::{Instance, InstanceSpec, OperationKind, RunSpec};
+use cell_model::{Instance, InstanceSpec, Name, OperationKind, RunSpec};
 
 use super::*;
-use crate::{host::StateLayout, store::NewInstance, template::Manifest, testing::Result, versions};
+use crate::{
+    host::StateLayout,
+    store::NewInstance,
+    template::Manifest,
+    testing::{Result, valid_name},
+    versions,
+};
 
 fn stopped(store: &mut ControllerStore) -> Result<Instance> {
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -94,7 +100,7 @@ fn test_deletion_preserves_accepted_consumer_and_rejects_new_consumers() -> Resu
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let mut spec = store.find_instance("source")?.spec;
-    spec.name = "clone".into();
+    spec.name = valid_name("clone");
     spec.environment.clear();
     let source = RunSource::Template {
         template: record.id,
@@ -112,7 +118,7 @@ fn test_deletion_preserves_accepted_consumer_and_rejects_new_consumers() -> Resu
             .request_id,
         request
     );
-    run.name = "second".into();
+    run.name = valid_name("second");
     assert!(store.begin_run(RequestId::new(), run, source).is_err());
     store.cancel_run(request)?;
     assert!(store.inspect_template("python")?.consumers.is_empty());
@@ -184,7 +190,7 @@ fn test_created_and_stopped_clones_pin_template_until_instance_removal() -> Resu
     let (_, record) = capture(&mut store)?;
     ready(&mut store, &record)?;
     let mut spec = store.find_instance("source")?.spec;
-    spec.name = "clone".into();
+    spec.name = valid_name("clone");
     let run: RunSpec = serde_json::from_value(serde_json::json!({
         "name":"clone", "template":"python",
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -230,7 +236,7 @@ fn job_source(
         "argv":["/bin/true"],"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let mut spec = store.find_instance("source")?.spec;
-    spec.name = name.into();
+    spec.name = valid_name(name);
     spec.environment.clear();
     spec.argv = vec!["/bin/true".into()];
     Ok((
@@ -336,7 +342,7 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
     let group = store.create_job_group(
         RequestId::new(),
         crate::job::group::Spec {
-            name: "batch".into(),
+            name: valid_name("batch"),
             concurrency: 1.try_into()?,
         },
     )?;
@@ -471,7 +477,7 @@ fn test_job_template_reference_survives_stopping_and_releases_after_removal() ->
     };
     let request = workload.job_replica().ok_or("missing replica")?.run_request;
     let mut run = revision.spec.run(revision.id);
-    run.name = format!("wl-{request}");
+    run.name = Name::workload_run(request.as_uuid());
     resolved.name = run.name.clone();
     store.remove_template("python", RequestId::new())?;
     let instance = store

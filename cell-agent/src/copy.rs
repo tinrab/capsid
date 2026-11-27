@@ -5,10 +5,7 @@ use std::{
     io::{self, Read, Write},
     os::fd::AsRawFd,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -19,7 +16,7 @@ use cell_protocol::{
     copy::{self, Ack, Action, Receipt, Request, Response},
     ports, read_frame, write_frame,
 };
-use cell_relay::Handshake;
+use cell_relay::{Handshake, StopFlag};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +52,7 @@ struct Disk {
 
 impl Disk {
     fn open() -> Result<Self> {
-        let data = Root::open(platform::data_root()).map_err(io::Error::from)?;
+        let data = Root::open(platform::data_root())?;
         let private = private_directory(&data, c".cell-copy")?;
         let journal = private_directory(&private, c"journal")?;
         let scratch = private_directory(&private, c"scratch")?;
@@ -74,15 +71,14 @@ impl Disk {
                     .iter()
                     .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
             {
-                return Err(Error::Rejected("unrecognized private copy scratch entry"));
+                return Err(Error::Corrupt("unrecognized private copy scratch entry"));
             }
 
             let directory = Root::open(&PathBuf::from(format!(
                 "/proc/self/fd/{}/{}",
                 scratch.as_raw_fd(),
                 name.to_string_lossy()
-            )))
-            .map_err(io::Error::from)?;
+            )))?;
             let mut files = Vec::new();
             for child in fs::Dir::read_from(&directory)? {
                 let child = child?;
@@ -95,7 +91,7 @@ impl Disk {
                 if !name.to_bytes().iter().all(u8::is_ascii_digit)
                     || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
                 {
-                    return Err(Error::Rejected(
+                    return Err(Error::Corrupt(
                         "unrecognized copy scratch payload; collection refused",
                     ));
                 }
@@ -123,7 +119,7 @@ impl Disk {
 
             let stat = fs::statat(&self.journal, name, AtFlags::SYMLINK_NOFOLLOW)?;
             if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
-                return Err(Error::Rejected(
+                return Err(Error::Corrupt(
                     "invalid copy journal ownership or entry type",
                 ));
             }
@@ -134,12 +130,12 @@ impl Disk {
             }
 
             if !name.to_bytes().ends_with(b".json") {
-                return Err(Error::Rejected("invalid copy journal name"));
+                return Err(Error::Invalid("invalid copy journal name"));
             }
 
             count += 1;
             if count > copy::MAX_HISTORY {
-                return Err(Error::Rejected("copy journal exceeds its history limit"));
+                return Err(Error::Conflict("copy journal exceeds its history limit"));
             }
         }
         Ok(count)
@@ -158,7 +154,7 @@ impl Disk {
         };
         let stat = fs::fstat(&fd)?;
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_uid != 0 {
-            return Err(Error::Rejected("invalid copy journal record"));
+            return Err(Error::Corrupt("invalid copy journal record"));
         }
 
         let mut bytes = Vec::new();
@@ -166,12 +162,12 @@ impl Disk {
             .take(cell_protocol::MAX_FRAME_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() > cell_protocol::MAX_FRAME_BYTES {
-            return Err(Error::Rejected("copy journal record exceeds its limit"));
+            return Err(Error::Corrupt("copy journal record exceeds its limit"));
         }
 
         let record: Record = serde_json::from_slice(&bytes)?;
         if record.version != cell_protocol::VERSION {
-            return Err(Error::Rejected("unsupported copy journal version"));
+            return Err(Error::Corrupt("unsupported copy journal version"));
         }
         Ok(Some(record))
     }
@@ -179,7 +175,7 @@ impl Disk {
     fn save(&self, id: &str, record: &Record) -> Result<()> {
         let bytes = serde_json::to_vec(record)?;
         if bytes.len() > cell_protocol::MAX_FRAME_BYTES {
-            return Err(Error::Rejected("copy journal record exceeds its limit"));
+            return Err(Error::Corrupt("copy journal record exceeds its limit"));
         }
 
         cell_guest::files::write_atomic(&self.journal, &format!("{id}.json"), &bytes, 0o600)
@@ -196,11 +192,10 @@ fn private_directory(parent: &Root, name: &CStr) -> Result<Root> {
         "/proc/self/fd/{}/{}",
         parent.as_raw_fd(),
         name.to_string_lossy()
-    )))
-    .map_err(io::Error::from)?;
+    )))?;
     let stat = fs::fstat(&directory)?;
     if stat.st_uid != 0 || stat.st_mode & 0o077 != 0 {
-        return Err(Error::Rejected(
+        return Err(Error::Corrupt(
             "copy state directory must be private and owned by guest root",
         ));
     }
@@ -229,13 +224,13 @@ impl Drop for Slot {
 struct Wire {
     socket: socket2::Socket,
     deadline: Instant,
-    stop: Arc<AtomicBool>,
+    stop: StopFlag,
 }
 
 impl Wire {
     fn budget(&self) -> io::Result<Duration> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() || self.stop.load(Ordering::Acquire) {
+        if remaining.is_zero() || self.stop.is_stopped() {
             return Err(io::ErrorKind::TimedOut.into());
         }
         Ok(remaining.min(WIRE_POLL))
@@ -293,7 +288,7 @@ fn complete(wire: &mut Wire, receipt: Receipt) -> Result<()> {
     write_frame(wire, &Response::Complete { receipt })?;
     let ack: Ack = read_frame(wire)?;
     if ack.request_id != id {
-        return Err(Error::Rejected("copy receipt acknowledgement mismatch"));
+        return Err(Error::Invalid("copy receipt acknowledgement mismatch"));
     }
     Ok(())
 }
@@ -341,7 +336,7 @@ fn transfer(
     owner: &Mutex<Option<Owner>>,
     disk: &Disk,
     live: Arc<Mutex<Live>>,
-    stop: Arc<AtomicBool>,
+    stop: StopFlag,
 ) -> Result<()> {
     let request: Request = read_frame(&mut handshake)?;
     let owner = *cell_guest::lock(owner, "copy context")?;
@@ -372,7 +367,7 @@ fn transfer(
         deadline: Instant::now() + copy::DEADLINE,
         stop,
     };
-    let root = Root::open(platform::application_root()).map_err(io::Error::from)?;
+    let root = Root::open(platform::application_root())?;
     let scratch = PathBuf::from(format!("/proc/self/fd/{}", disk.scratch.as_raw_fd()));
     match &request.action {
         Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
@@ -405,7 +400,7 @@ fn download(
     };
     let receipt = Receipt {
         request_id,
-        identity: snapshot.tree().identity().map_err(io::Error::from)?,
+        identity: snapshot.tree().identity()?,
         entries: snapshot.tree().entries.len(),
         bytes: snapshot.size_bytes(),
     };
@@ -492,7 +487,7 @@ impl Upload<'_> {
             Ok(snapshot) => snapshot,
             Err(error) => return reject(wire, &rejected(&cell_guest::diagnostic(&error))),
         };
-        if snapshot.tree().identity().map_err(io::Error::from)? != *self.identity {
+        if snapshot.tree().identity()? != *self.identity {
             return reject(
                 wire,
                 &rejected("received copy differs from the original upload identity"),

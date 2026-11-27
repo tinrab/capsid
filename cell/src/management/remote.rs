@@ -1,4 +1,4 @@
-use cell_model::{AttemptId, InstanceId, RequestId};
+use cell_model::{AttemptId, InstanceId, RequestId, time::UnixMillis};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -24,7 +24,7 @@ pub struct Request {
 
     pub temporary_bytes: u64,
 
-    pub now_ms: u64,
+    pub now_ms: UnixMillis,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

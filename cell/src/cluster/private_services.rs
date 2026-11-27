@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cell_model::{AttemptId, InstanceId, NodeId, ServiceId};
+use cell_model::{AttemptId, InstanceId, NodeId, ServiceId, time::UnixMillis};
 use cell_protocol::forwarding;
 use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};
@@ -19,13 +19,13 @@ use crate::{
     error::{Error, Result},
     host::{self, ServiceTask, StateLayout},
     net::{self, read_frame, write_frame},
-    node::{Capability, Ingress, Inspection},
+    node::{Capability, Ingress, Report},
     private_network::{self, ConnectRequest},
     store::{Backends, ControllerStore, WorkerJournal},
 };
 
 pub(crate) const ALPN: &[u8] = b"cell-private-service-v1";
-const PLAN_MILLIS: u64 = 5_000;
+const PLAN_MS: u64 = 5_000;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +42,7 @@ pub(crate) struct Dial {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Request {
+pub(crate) enum PrivateServiceRequest {
     Connect {
         session: Session,
         source: ConnectRequest,
@@ -54,7 +54,7 @@ pub(crate) enum Request {
     },
 }
 
-pub(crate) fn capable(report: &Inspection) -> bool {
+pub(crate) fn capable(report: &Report) -> bool {
     report.has(Capability::PrivateNetworks) && ingress::capable(report)
 }
 
@@ -79,7 +79,7 @@ pub(crate) fn execute(
     registry: &mut Registry<'_>,
     peer: &PeerDigest,
     epoch: NonZeroU64,
-    request: Request,
+    request: PrivateServiceRequest,
 ) -> Result<Vec<u8>> {
     let authenticate = |registry: &mut Registry<'_>, peer: &PeerDigest, session| {
         registry.with_execution(peer, session, epoch, |report| {
@@ -93,7 +93,7 @@ pub(crate) fn execute(
         })
     };
     match request {
-        Request::Connect { session, source } => {
+        PrivateServiceRequest::Connect { session, source } => {
             authenticate(registry, peer, session)?;
             let Backends {
                 service,
@@ -139,10 +139,10 @@ pub(crate) fn execute(
                 instance: target.id,
                 attempt: target.attempt,
                 ingress,
-                expires_ms: host::unix_millis()?.saturating_add(PLAN_MILLIS),
+                expires_ms: UnixMillis::now().after(PLAN_MS).as_ms(),
             })?)
         }
-        Request::Check {
+        PrivateServiceRequest::Check {
             session,
             source_peer,
             dial,
@@ -155,8 +155,8 @@ pub(crate) fn execute(
                 ));
             }
 
-            let remaining = dial.expires_ms.saturating_sub(host::unix_millis()?);
-            if remaining == 0 || remaining > PLAN_MILLIS {
+            let remaining = UnixMillis::now().until(dial.expires_ms);
+            if remaining == 0 || remaining > PLAN_MS {
                 return Err(Error::denied("private connection authorization expired"));
             }
 
@@ -175,7 +175,7 @@ pub(crate) fn execute(
     }
 }
 
-async fn control<T: serde::de::DeserializeOwned>(root: &Path, request: &Request) -> Result<T> {
+async fn control<T: serde::de::DeserializeOwned>(root: &Path, request: &PrivateServiceRequest) -> Result<T> {
     let member = load_membership(root)?;
     tokio::time::timeout(
         forwarding::CONNECT_TIMEOUT,
@@ -257,7 +257,7 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
     private_network::verify_source(root, &instance, &source)?;
     let dial: Dial = control(
         root,
-        &Request::Connect {
+        &PrivateServiceRequest::Connect {
             session,
             source: source.clone(),
         },
@@ -332,7 +332,7 @@ where
     .await??;
     control::<()>(
         &root,
-        &Request::Check {
+        &PrivateServiceRequest::Check {
             session,
             source_peer,
             dial: Box::new(dial.clone()),

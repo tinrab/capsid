@@ -100,14 +100,7 @@ pub(crate) enum Command {
 
 pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
     match command {
-        Command::Create { file, request } => {
-            let request = CreateRequest {
-                spec: Spec::read(&file)?,
-                request_id: request.announce("pool", json),
-            };
-            let result: Inspection = client.post(route::POOLS, &request).await?;
-            output::print_json(&result)?;
-        }
+        Command::Create { file, request } => create(client, file, request, json).await?,
         Command::Ls => {
             let result: Vec<Pool> = client.get(route::POOLS).await?;
             output::print_json(&result)?;
@@ -151,24 +144,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         Command::Release {
             lease,
             expected_attempt,
-        } => {
-            let path = route::item(route::POOL_CLAIMS, lease);
-            let claim: Claim = client.get(&path).await?;
-            let selection = match &claim.state {
-                ClaimState::Active { selection }
-                | ClaimState::Reserved { selection }
-                | ClaimState::Retiring { selection, .. } => Some(selection),
-                ClaimState::Ended { selection, .. } => selection.as_ref(),
-                ClaimState::Waiting { .. } => None,
-            };
-            let captured = selection
-                .ok_or_else(|| Error::invalid("claim has no selected member; cancel it instead"))?;
-            let release = ClaimRelease {
-                expected_attempt: expected_attempt.unwrap_or(captured.attempt),
-            };
-            let released: Claim = client.post(&format!("{path}/release"), &release).await?;
-            output::print_json(&released)?;
-        }
+        } => release(client, lease, expected_attempt).await?,
         Command::Cancel { lease } => {
             let path = format!("{}/cancel", route::item(route::POOL_CLAIMS, lease));
             let result: Claim = client.post(&path, &()).await?;
@@ -176,6 +152,36 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn release(client: &Client, lease: RequestId, expected_attempt: Option<AttemptId>) -> Result<()> {
+    let path = route::item(route::POOL_CLAIMS, lease);
+    let claim: Claim = client.get(&path).await?;
+    let selection = match &claim.state {
+        ClaimState::Active { selection }
+        | ClaimState::Reserved { selection }
+        | ClaimState::Retiring { selection, .. } => Some(selection),
+        ClaimState::Ended { selection, .. } => selection.as_ref(),
+        ClaimState::Waiting { .. } => None,
+    };
+    let captured = selection
+        .ok_or_else(|| Error::invalid("claim has no selected member; cancel it instead"))?;
+    let release = ClaimRelease {
+        expected_attempt: expected_attempt.unwrap_or(captured.attempt),
+    };
+    let released: Claim = client.post(&format!("{path}/release"), &release).await?;
+    output::print_json(&released)?;
+    Ok(())
+}
+
+async fn create(client: &Client, file: PathBuf, request: RequestArgs, json: bool) -> Result<()> {
+    let request = CreateRequest {
+        spec: Spec::read(&file)?,
+        request_id: request.announce("pool", json),
+    };
+    let result: Inspection = client.post(route::POOLS, &request).await?;
+    output::print_json(&result)?;
+    Ok(())
 }
 
 async fn change(

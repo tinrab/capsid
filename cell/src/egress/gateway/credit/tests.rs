@@ -50,7 +50,7 @@ impl Authority for Fixture {
         Ok(Authorized {
             sent_at: Instant::now(),
             response: Response {
-                now_millis: 1000,
+                now_ms: 1000,
                 reply: Reply::Reservation(reservation),
             },
         })
@@ -68,7 +68,7 @@ fn fixture(limit: u64) -> io::Result<Arc<Fixture>> {
             },
             bytes: 0,
             state: OperationState::Dispatched,
-            deadline_millis: 31_000,
+            deadline_ms: 31_000,
             idle_seconds: 5,
         },
         limit,
@@ -158,7 +158,7 @@ fn test_network_latency_consumes_deadline_without_relying_on_worker_wall_clock()
     let authorized = Authorized {
         sent_at: Instant::now() - Duration::from_secs(2),
         response: Response {
-            now_millis: 1000,
+            now_ms: 1000,
             reply: Reply::Reservation(fixture.reservation.clone()),
         },
     };

@@ -24,7 +24,7 @@ pub(crate) const TTL: i64 = 300;
 const SCOPE: &str = "ingress";
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Grant {
+pub(crate) struct IngressGrant {
     pub(crate) cluster: ClusterId,
     pub(crate) node: NodeId,
     pub(crate) workload: WorkloadId,
@@ -34,7 +34,7 @@ pub(crate) struct Grant {
     pub(crate) port: NonZeroU16,
 }
 
-impl Grant {
+impl IngressGrant {
     fn uri(&self) -> String {
         pki::grant_uri(
             self.cluster,
@@ -51,7 +51,7 @@ impl Grant {
     }
 
     pub(crate) fn from_certificate(der: &[u8]) -> Result<(Self, i64)> {
-        let certificate = pki::Grant::read(der)?;
+        let certificate = pki::CertificateGrant::read(der)?;
         let (cluster, fields) = certificate.fields(SCOPE)?;
         let [node, workload, revision, instance, attempt, port] = fields.as_slice() else {
             return Err(Error::denied(
@@ -116,9 +116,9 @@ impl Configuration {
             let leaf = der
                 .first()
                 .ok_or_else(|| Error::internal("ingress route has no certificate"))?;
-            let (grant, expires) = Grant::from_certificate(leaf.as_ref())?;
+            let (grant, expires) = IngressGrant::from_certificate(leaf.as_ref())?;
             if grant
-                != (Grant {
+                != (IngressGrant {
                     cluster: self.cluster.id,
                     node: self.node,
                     workload: self.workload,
@@ -248,7 +248,7 @@ pub(crate) fn prepare(
 
     let mut credentials = BTreeMap::new();
     for port in wanted {
-        let grant = Grant {
+        let grant = IngressGrant {
             cluster: identity.info.id,
             node,
             workload,

@@ -7,14 +7,13 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 use zeroize::Zeroizing;
 
 use crate::{
-    egress::access::BrokerRoute,
+    egress::{access::BrokerRoute, grants::MAX_CREDENTIAL_BYTES},
     error::{Error, Result, retained_category},
     host,
     secrets::Value,
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
-const MAX_CREDENTIAL_BYTES: usize = 4096;
 
 pub(crate) fn connector() -> Result<TlsConnector> {
     let certificates = rustls_native_certs::load_native_certs();

@@ -18,7 +18,7 @@ use crate::{
     cluster::sessions::Session,
     error::{Error, Result},
     host,
-    node::Inspection,
+    node::Report,
 };
 
 pub(crate) struct Entry {
@@ -54,7 +54,7 @@ impl Drop for DataPermit {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Usage {
+pub struct AttachmentUsage {
     pub(crate) controller_streams: usize,
     pub(crate) delegated_streams: usize,
     pub(crate) pending: usize,
@@ -96,7 +96,7 @@ impl Broker {
         })
     }
 
-    pub(crate) fn usage(&self) -> Result<Usage> {
+    pub(crate) fn usage(&self) -> Result<AttachmentUsage> {
         let entries = host::lock(&self.entries);
         let pending = entries
             .values()
@@ -108,7 +108,7 @@ impl Broker {
                             .is_some_and(|d| d.claim == direct::ClaimState::Pending))
             })
             .count();
-        Ok(Usage {
+        Ok(AttachmentUsage {
             controller_streams: entries
                 .values()
                 .filter(|e| e.direct.is_none() && !e.ticket.operation.is_data())
@@ -198,7 +198,7 @@ impl Broker {
         Ok(Channel::new(stream, &cancel, registration))
     }
 
-    pub(crate) fn poll(&self, session: Session, worker: &Inspection) -> Result<Vec<u8>> {
+    pub(crate) fn poll(&self, session: Session, worker: &Report) -> Result<Vec<u8>> {
         let mut entries = host::lock(&self.entries);
         let now = Instant::now();
         let mut tickets = Vec::new();

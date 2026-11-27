@@ -4,10 +4,10 @@ use cell_model::{ClusterId, NodeId, ObservedState};
 
 use super::{ControllerStore, StoreError, management_reservations, records, reservations};
 use crate::{
-    node::Inspection,
+    node::Report,
     store::worker::volumes::compatible,
     versions,
-    volume::remote::{self as protocol, Report, Snapshot},
+    volume::remote::{self as protocol, Snapshot},
     worker::admission::Reservations,
 };
 
@@ -20,7 +20,7 @@ impl ControllerStore {
     pub(crate) fn admit_remote_volume(
         &self,
         node: NodeId,
-        report: &Inspection,
+        report: &Report,
         size_mib: u64,
     ) -> Result<(), StoreError> {
         records::ensure_capacity(
@@ -93,7 +93,7 @@ impl ControllerStore {
     pub(crate) fn observe_volumes(
         &mut self,
         snapshot: &Snapshot,
-        report: &Report,
+        report: &protocol::Report,
     ) -> Result<(), StoreError> {
         if report.protocol != versions::CLUSTER_PROTOCOL
             || report.volumes.len() > protocol::CAPACITY

@@ -47,24 +47,6 @@ impl Validate for ErrorInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RepositoryList {
-    #[serde(rename = "repositories")]
-    pub repositories: Vec<String>,
-
-    #[serde(flatten, default)]
-    pub extensions: crate::Extensions,
-}
-impl Validate for RepositoryList {
-    fn validate(&self) -> Result<(), ValidationError> {
-        crate::validation::extensions(&self.extensions, &["repositories"])?;
-        self.repositories
-            .validate()
-            .map_err(|error| error.at("repositories"))?;
-        validate_repository_list(self)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TagList {
     #[serde(rename = "name")]
     pub name: String,

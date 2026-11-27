@@ -9,7 +9,7 @@ use crate::{
     host::StateLayout,
     recovery::{self, Blocker, tests},
     store::{ControllerStore, NewInstance},
-    testing::{Result, small_spec},
+    testing::{Result, small_spec, valid_name},
     volume::{Filesystem, VolumeSpec, VolumeState},
     worker::{CleanupState, WorkerRecord},
 };
@@ -97,7 +97,7 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
         VolumeSpec {
             runtime: Default::default(),
             filesystem: Filesystem::Ext4,
-            name: "data".into(),
+            name: valid_name("data"),
             size_mib: 32,
             uid: 0,
             gid: 0,
@@ -136,7 +136,7 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
         VolumeSpec {
             runtime: Default::default(),
             filesystem: Filesystem::Ext4,
-            name: "failed".into(),
+            name: valid_name("failed"),
             size_mib: 32,
             uid: 0,
             gid: 0,
@@ -173,7 +173,7 @@ fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> R
         VolumeSpec {
             runtime: Default::default(),
             filesystem: Filesystem::Ext4,
-            name: "remote".into(),
+            name: valid_name("remote"),
             size_mib: 32,
             uid: 0,
             gid: 0,

@@ -6,6 +6,7 @@ use std::{
 use cell_model::{
     AttemptId, Category, DesiredState, Instance, ObservedState, PendingReason, Runtime,
     StartupStage,
+    time::UnixMillis,
 };
 use cell_protocol::ErrorReport;
 
@@ -738,7 +739,7 @@ impl Worker {
             host::atomic_json(
                 &directory.stop(),
                 &StopIntent {
-                    requested_ms: host::unix_millis()?,
+                    requested_ms: UnixMillis::now().as_ms(),
                     grace_ms: 1500,
                 },
             )?;

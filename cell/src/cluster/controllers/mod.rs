@@ -6,9 +6,9 @@ use std::{net::SocketAddr, path::Path};
 
 use cell_model::NodeId;
 use cell_raft::Request;
-pub(crate) use connections::Connections;
+pub(crate) use connections::ControllerConnections;
 use serde::{Deserialize, Serialize};
-pub use status::Status;
+pub use status::ControllerStatus;
 use x509_parser::extensions::GeneralName;
 
 use super::{
@@ -18,7 +18,7 @@ use crate::{
     cluster::transport::Route,
     error::{Error, Result},
     host::{self, StateLayout},
-    store::{ControllerStore, Replicated, WorkerJournal, has_local_instances, prepare_join},
+    store::{ControllerStore, ReplicatedConnection, WorkerJournal, has_local_instances, prepare_join},
 };
 
 pub(crate) const BODY_LIMIT: usize = 64 * 1024 * 1024;
@@ -99,7 +99,7 @@ pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> Result<Vec<
     let request: JoinRequest =
         serde_json::from_slice(body).map_err(|_| Error::invalid("invalid join request"))?;
     Endpoint::try_from(request.address)?;
-    let controller = Replicated::open_registry(&root.controller_db())?;
+    let controller = ReplicatedConnection::open_registry(&root.controller_db())?;
     if !controller.leader() {
         return Err(Error::not_leader(None));
     }
@@ -112,7 +112,7 @@ pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> Result<Vec<
     }
 
     // Another leader could not reach instances on this controller's host.
-    let state = Replicated::open_controller(&root.controller_db())?;
+    let state = ReplicatedConnection::open_controller(&root.controller_db())?;
     if has_local_instances(&state)? {
         return Err(Error::invalid(
             "remove local instances before adding a controller; run them on enrolled workers",

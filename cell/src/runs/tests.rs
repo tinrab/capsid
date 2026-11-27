@@ -5,7 +5,7 @@ use crate::{
     host::StateLayout,
     runtime::RuntimeMode,
     template::{CreateRequest, Manifest, State},
-    testing::Result,
+    testing::{Result, valid_name},
     versions,
     worker::admission::Reservations,
 };
@@ -109,7 +109,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
         assert!(store.list_instances()?.is_empty());
         let cancelled = RequestId::new();
         let mut other = run.clone();
-        other.name = "cancelled".into();
+        other.name = valid_name("cancelled");
         start(
             root,
             &mut worker,
@@ -236,7 +236,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
         "name":"clone", "template":"python",
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
-    spec.name = "clone".into();
+    spec.name = valid_name("clone");
     store.begin_run(
         request,
         run.clone(),
@@ -279,7 +279,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
     assert_eq!(store.list_instances()?.len(), 1);
     assert_eq!(std::fs::read_dir(root.as_path().attempts())?.count(), 0);
     let mut conflicting = run;
-    conflicting.name = "other".into();
+    conflicting.name = valid_name("other");
     assert!(matches!(
         start(
             root.as_path(),

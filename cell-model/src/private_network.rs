@@ -11,15 +11,15 @@ pub const MAX_PORTS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub struct Name(String);
+pub struct DnsLabel(String);
 
-impl Name {
+impl DnsLabel {
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-impl FromStr for Name {
+impl FromStr for DnsLabel {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
@@ -41,13 +41,13 @@ impl FromStr for Name {
     }
 }
 
-impl fmt::Display for Name {
+impl fmt::Display for DnsLabel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
 }
 
-impl TryFrom<String> for Name {
+impl TryFrom<String> for DnsLabel {
     type Error = Error;
 
     fn try_from(value: String) -> Result<Self> {
@@ -55,8 +55,8 @@ impl TryFrom<String> for Name {
     }
 }
 
-impl From<Name> for String {
-    fn from(value: Name) -> Self {
+impl From<DnsLabel> for String {
+    fn from(value: DnsLabel) -> Self {
         value.0
     }
 }
@@ -64,7 +64,7 @@ impl From<Name> for String {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ServicePort {
-    pub service: Name,
+    pub service: DnsLabel,
 
     pub port: NonZeroU16,
 }

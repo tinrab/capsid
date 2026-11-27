@@ -1,4 +1,4 @@
-use cell_model::{RequestId, WorkloadId, restart::BootTime};
+use cell_model::{RequestId, WorkloadId, time::BootTime};
 use rusqlite::{Connection, params};
 
 use super::{

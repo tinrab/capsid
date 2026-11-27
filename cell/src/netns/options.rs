@@ -6,7 +6,8 @@ use super::policy;
 use crate::error::{Error, Result};
 
 const MAX_PROTECTED_ADDRESSES: usize = 256;
-const DEFAULT_DNS_UPSTREAM: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
+
+pub const DEFAULT_DNS_UPSTREAM: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

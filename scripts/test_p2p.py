@@ -55,11 +55,11 @@ def receive(stream):
     if length > 8 * 1024 * 1024:
         raise RuntimeError("oversized private peer response")
     envelope = json.loads(exact(length))
-    assert envelope["version"] == 3
+    assert envelope["version"] == 4
     response = envelope["body"]
-    if response["kind"] != "ok":
+    if response["kind"] == "error":
         raise RuntimeError(response["message"])
-    return response["value"]
+    return response
 
 
 def subscribe(root):
@@ -67,10 +67,10 @@ def subscribe(root):
     stream.settimeout(15)
     stream.connect(str(root / "peer.sock"))
     data = json.dumps(
-        {"version": 3, "body": {"kind": "subscribe", "topic": "objects"}}
+        {"version": 4, "body": {"kind": "subscribe", "topic": "objects"}}
     ).encode()
     stream.sendall(struct.pack("!I", len(data)) + data)
-    assert receive(stream) == {"subscribed": "objects"}
+    assert receive(stream) == {"kind": "subscribed", "topic": "objects"}
     return stream
 
 

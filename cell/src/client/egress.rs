@@ -8,14 +8,16 @@ use zeroize::Zeroizing;
 
 use super::{Client, exchange};
 use crate::{
-    egress::{gateway::AUTHORITY_TIMEOUT, grants::CredentialRequest},
+    egress::{
+        gateway::AUTHORITY_TIMEOUT,
+        grants::{CredentialRequest, MAX_CREDENTIAL_BYTES},
+    },
     error::{Error, Result},
     host,
     secrets::Value,
 };
 
 const CREDENTIAL_VERSION_HEADER: &str = "x-cell-credential-version";
-const MAX_CREDENTIAL_BYTES: usize = 4096;
 
 impl Client {
     pub(crate) async fn egress_credential(&self, value: &CredentialRequest) -> Result<Value> {

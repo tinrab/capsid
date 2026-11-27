@@ -1,4 +1,4 @@
-use cell_model::{NodeId, RequestId, restart::BootTime};
+use cell_model::{NodeId, RequestId, time::BootTime};
 use rusqlite::{Connection, params};
 
 use super::{ControllerStore, StoreError, records};
@@ -91,7 +91,7 @@ impl ControllerStore {
                     node: node.id,
                     incident: RequestId::new(),
                     controller_epoch: epoch,
-                    deadline: now.after(failure::GRACE_MILLIS),
+                    deadline: now.after(failure::GRACE_MS),
                     phase: Phase::Suspected,
                 },
             };

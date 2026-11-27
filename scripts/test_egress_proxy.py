@@ -611,7 +611,7 @@ def inside(report):
                         "id",
                         "grant",
                         "generation",
-                        "deadline_millis",
+                        "deadline_ms",
                         "target",
                     ):
                         assert operation[key] == lost["reservation"][key]

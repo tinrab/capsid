@@ -7,7 +7,7 @@ use std::{
 };
 
 use cell::error::{Error, Result};
-use cell_protocol::read_bounded;
+use cell_protocol::{ContentDigest, read_bounded};
 use serde::Deserialize;
 
 use crate::context::DEFAULT_SOCKET;
@@ -15,6 +15,8 @@ use crate::context::DEFAULT_SOCKET;
 const RECEIPT_VERSION: u32 = 1;
 
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
+
+const MAX_UNIT_BYTES: usize = 109;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Service {
@@ -28,7 +30,44 @@ pub(crate) struct Service {
 #[derive(Deserialize)]
 struct Receipt {
     schema_version: u32,
-    config: serde_json::Value,
+    config: Config,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WorkerRole {
+    Worker,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Config {
+    Worker {
+        #[serde(rename = "role")]
+        _role: WorkerRole,
+    },
+
+    Controller(Service),
+}
+
+impl Service {
+    fn validate(&self) -> Result<()> {
+        let unit = self.unit.as_bytes();
+        if !self.socket.is_absolute()
+            || !self.state_dir.is_absolute()
+            || unit.len() > MAX_UNIT_BYTES
+            || !self.unit.ends_with(".service")
+            || !unit.first().is_some_and(u8::is_ascii_alphanumeric)
+            || !unit
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(b))
+        {
+            return Err(Error::invalid(
+                "invalid paths or service name in installation receipt",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -49,61 +88,11 @@ pub(crate) fn current() -> Result<Option<Installation>> {
 }
 
 fn from_executable(executable: &Path) -> Result<Option<Installation>> {
-    let Some(bin) = executable
-        .parent()
-        .filter(|p| p.file_name().is_some_and(|s| s == "bin"))
-    else {
+    let Some((prefix, release)) = release_layout(executable) else {
         return Ok(None);
     };
-    let Some(release) = bin.parent() else {
+    let Some(file) = open_receipt(&prefix.join("installation.json"))? else {
         return Ok(None);
-    };
-    let Some(releases) = release
-        .parent()
-        .filter(|p| p.file_name().is_some_and(|s| s == "releases"))
-    else {
-        return Ok(None);
-    };
-    let Some(prefix) = releases.parent() else {
-        return Ok(None);
-    };
-    let Some(identity) = release.file_name().and_then(|s| s.to_str()) else {
-        return Ok(None);
-    };
-    if identity.len() != 64
-        || !identity
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Ok(None);
-    }
-
-    let path = prefix.join("installation.json");
-    let file = match File::options()
-        .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        // Unprivileged clients of a system installation retain the standard
-        // system socket. The root-owned receipt is deliberately private.
-        Err(error)
-            if error.kind() == io::ErrorKind::PermissionDenied
-                && path.symlink_metadata()?.uid() == 0 =>
-        {
-            return Ok(None);
-        }
-        Err(error) => {
-            return Err(io::Error::new(
-                error.kind(),
-                format!(
-                    "read {}: {error}; use --socket to select an explicit endpoint",
-                    path.display()
-                ),
-            )
-            .into());
-        }
     };
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.mode() & 0o022 != 0 || metadata.len() > MAX_RECEIPT_BYTES {
@@ -120,38 +109,54 @@ fn from_executable(executable: &Path) -> Result<Option<Installation>> {
         ));
     }
 
-    if receipt
-        .config
-        .get("role")
-        .is_some_and(|role| role == "worker")
-    {
-        return Ok(None);
-    }
-
-    let service: Service = serde_json::from_value(receipt.config).map_err(invalid_receipt)?;
-    if !service.socket.is_absolute()
-        || !service.state_dir.is_absolute()
-        || service.unit.len() > 109
-        || !service.unit.ends_with(".service")
-        || !service
-            .unit
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        || !service
-            .unit
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-    {
-        return Err(Error::invalid(
-            "invalid paths or service name in installation receipt",
-        ));
-    }
+    let service = match receipt.config {
+        Config::Worker { .. } => return Ok(None),
+        Config::Controller(service) => service,
+    };
+    service.validate()?;
     Ok(Some(Installation {
         prefix: prefix.to_owned(),
         release: release.to_owned(),
         service,
     }))
+}
+
+// An installed executable lives at `<prefix>/releases/<sha256>/bin/cell`.
+fn release_layout(executable: &Path) -> Option<(&Path, &Path)> {
+    let bin = executable
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|s| s == "bin"))?;
+    let release = bin.parent()?;
+    let releases = release
+        .parent()
+        .filter(|p| p.file_name().is_some_and(|s| s == "releases"))?;
+    let prefix = releases.parent()?;
+    let identity = release.file_name()?.to_str()?;
+    ContentDigest::from_hex(identity).ok()?;
+    Some((prefix, release))
+}
+
+fn open_receipt(path: &Path) -> Result<Option<File>> {
+    match File::options()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+    {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        // Unprivileged clients of a system installation retain the standard
+        // system socket. The root-owned receipt is deliberately private.
+        Err(error)
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && path.symlink_metadata()?.uid() == 0 =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(Error::from(error).context(format!(
+            "read {}; use --socket to select an explicit endpoint",
+            path.display()
+        ))),
+    }
 }
 
 fn invalid_receipt(error: serde_json::Error) -> Error {

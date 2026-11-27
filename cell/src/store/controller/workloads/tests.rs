@@ -1,6 +1,8 @@
 use cell_model::{
     DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState, OperationKind,
     PreparationId, ReplicaId, Source,
+    time::UnixMillis,
+    Name,
 };
 use serde_json::{Value, json};
 
@@ -10,7 +12,7 @@ use crate::{
     ledger::{Limits, Query, Writer},
     runs::{RunSource, RunStage, RunState},
     store::{NewInstance, controller::ledgers::record_event},
-    testing::Result,
+    testing::{Result, valid_name},
     workload::{AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase},
 };
 
@@ -23,7 +25,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
         crate::volume::VolumeSpec {
             runtime: Default::default(),
             filesystem: crate::volume::Filesystem::Ext4,
-            name: "local".into(),
+            name: valid_name("local"),
             size_mib: 32,
             uid: 0,
             gid: 0,
@@ -47,7 +49,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() ->
     let remote = store.create_volume_on(
         RequestId::new(),
         crate::volume::VolumeSpec {
-            name: "remote".into(),
+            name: valid_name("remote"),
             ..local.spec
         },
         Some(NodeId::new()),
@@ -94,7 +96,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
     tx.commit()?;
     for replica in [&first, &second] {
         let mut run = spec()?.template.run(replica.revision);
-        run.name = format!("wl-{}", replica.run_request);
+        run.name = Name::workload_run(replica.run_request.as_uuid());
         store.begin_run(
             replica.run_request,
             run,
@@ -171,7 +173,7 @@ fn launch(store: &ControllerStore, revision: RevisionId) -> Result<RequestId, St
 fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
     let request = launch(store, revision.id)?;
     let mut run = revision.spec.run(revision.id);
-    run.name = format!("wl-{request}");
+    run.name = Name::workload_run(request.as_uuid());
     let resolved: InstanceSpec = crate::testing::small_spec(run.name.as_str());
     let source = store.request_revision_source(revision.id)?;
     store.observe_revision_source(
@@ -699,7 +701,7 @@ fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Re
     let ledger = store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
-            name: "small".into(),
+            name: valid_name("small"),
             limits: Limits {
                 entries: 10,
                 ..Default::default()
@@ -708,7 +710,7 @@ fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Re
     )?;
     let tx = store.connection.write()?;
     for index in 0..25 {
-        record_event(&tx, "small", json!(index), 1)?;
+        record_event(&tx, "small", json!(index), UnixMillis::from_ms(1))?;
     }
     tx.commit()?;
     let page = store.read_ledger(ledger.id, Query::default())?;

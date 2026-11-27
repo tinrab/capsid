@@ -13,7 +13,7 @@ use cell_protocol::{
 use nix::sys::signal::{Signal, killpg};
 
 use super::{
-    AcceptedLaunch, Agent, BootMode, Launch, MainProcess, ManagementOwner, RetainedExec,
+    AcceptedLaunch, Agent, BootMode, Exit, Launch, MainProcess, ManagementOwner, RetainedExec,
     RetainedSession,
 };
 use crate::{
@@ -31,13 +31,13 @@ impl Agent {
     fn mounts(&self) -> Result<&crate::workspaces::Mounts> {
         self.workspaces
             .as_ref()
-            .ok_or(Error::Rejected("guest runtime has no workspace client"))
+            .ok_or(Error::NotFound("guest runtime has no workspace client"))
     }
 
     fn mounts_mut(&mut self) -> Result<&mut crate::workspaces::Mounts> {
         self.workspaces
             .as_mut()
-            .ok_or(Error::Rejected("guest runtime has no workspace client"))
+            .ok_or(Error::NotFound("guest runtime has no workspace client"))
     }
 
     pub(crate) fn mount_workspace(&mut self, binding: Mount) -> Result<GuestResult> {
@@ -48,7 +48,7 @@ impl Agent {
                 GuestState::Ready | GuestState::Running { .. }
             )
         {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "workspace mounts require an active application boot",
             ));
         }
@@ -77,12 +77,12 @@ impl Agent {
     }
 
     pub(crate) fn manage_files(&mut self, user: String) -> Result<GuestResult> {
-        if let Some(message) = &self.mount_failure {
-            return Err(Error::Failed(message.clone()));
+        if let Some(failure) = &self.mount_failure {
+            return Err(Error::Mount(Arc::clone(failure)));
         }
 
         if !self.boot.is_management() || self.stop_deadline.is_some() {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "file management requires a dedicated active management boot",
             ));
         }
@@ -92,7 +92,7 @@ impl Agent {
             .file_owner()
             .is_some_and(|record| record.user != user)
         {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "file management user is immutable within a boot",
             ));
         }
@@ -112,7 +112,7 @@ impl Agent {
                 .iter()
                 .any(|mount| path::overlap(&mount.target, workspace::GUEST_ROOT))
         {
-            return Err(Error::Rejected(
+            return Err(Error::Invalid(
                 "block volume target overlaps the reserved workspace tree",
             ));
         }
@@ -121,7 +121,7 @@ impl Agent {
             return if old.bindings == mounts {
                 self.state_result()
             } else {
-                Err(Error::Rejected(
+                Err(Error::Conflict(
                     "volume bindings are immutable within a boot",
                 ))
             };
@@ -132,7 +132,7 @@ impl Agent {
             || self.stop_deadline.is_some()
             || self.mount_failure.is_some()
         {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "volumes must be mounted before application launch or file management",
             ));
         }
@@ -145,21 +145,22 @@ impl Agent {
                 })
             }
             Err(failure) => {
-                let message = format!("volume mounting failed: {failure}");
-                self.mount_failure = Some(message.clone());
-                self.main = MainProcess::Failed(message.clone());
-                Err(Error::Failed(message))
+                let failure = Arc::new(failure);
+                self.main =
+                    MainProcess::Failed(format!("volume mounting failed: {}", failure.report()));
+                self.mount_failure = Some(Arc::clone(&failure));
+                Err(Error::Mount(failure))
             }
         }
     }
 
     pub(crate) fn launch(&mut self, request_id: String, launch: Launch) -> Result<GuestResult> {
-        if let Some(message) = &self.mount_failure {
-            return Err(Error::Failed(message.clone()));
+        if let Some(failure) = &self.mount_failure {
+            return Err(Error::Mount(Arc::clone(failure)));
         }
 
         if self.boot.is_management() {
-            return Err(Error::Rejected(
+            return Err(Error::Invalid(
                 "application launch is forbidden in a file-management boot",
             ));
         }
@@ -168,14 +169,14 @@ impl Agent {
             return if accepted.request_id == request_id && accepted.launch == launch {
                 self.state_result()
             } else {
-                Err(Error::Rejected(
+                Err(Error::Conflict(
                     "main application has already received a different launch request",
                 ))
             };
         }
 
         if self.stop_deadline.is_some() {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "application launch is forbidden after stop",
             ));
         }
@@ -234,7 +235,7 @@ impl Agent {
         initial_size: Option<Size>,
     ) -> Result<GuestResult> {
         if self.execs.contains_key(&request_id) {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "exec request_id was already used for a noninteractive command",
             ));
         }
@@ -246,14 +247,14 @@ impl Agent {
             {
                 Ok(GuestResult::ExecSession { version: VERSION })
             } else {
-                Err(Error::Rejected(
+                Err(Error::Conflict(
                     "exec request_id was already used with different command settings",
                 ))
             };
         }
 
         if self.execs.len() + self.sessions.len() >= MAX_EXECS {
-            return Err(Error::Rejected("exec history limit reached for this boot"));
+            return Err(Error::Conflict("exec history limit reached for this boot"));
         }
 
         let mut active = 0;
@@ -262,14 +263,12 @@ impl Agent {
         }
 
         if active >= session::MAX_ACTIVE {
-            return Err(Error::Rejected("streaming exec concurrency limit reached"));
+            return Err(Error::Conflict("streaming exec concurrency limit reached"));
         }
 
         let context = self.exec_context(&argv, &overrides)?;
-        let mut registry = cell_guest::lock(&self.session_registry, "session registry")?;
         let session = sessions::spawn(&argv, &context, options, initial_size)?;
-        registry.insert(request_id.clone(), session.shared());
-        drop(registry);
+        self.session_registry.insert(request_id.clone(), &session)?;
         self.sessions.insert(
             request_id,
             RetainedSession {
@@ -289,7 +288,7 @@ impl Agent {
         overrides: ExecOverrides,
     ) -> Result<GuestResult> {
         if self.sessions.contains_key(&request_id) {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "exec request_id was already used for a streaming command",
             ));
         }
@@ -300,25 +299,25 @@ impl Agent {
                     state: record.process.state()?,
                 })
             } else {
-                Err(Error::Rejected(
+                Err(Error::Conflict(
                     "exec request_id was already used with different arguments or process overrides",
                 ))
             };
         }
 
         if self.stop_deadline.is_some() || self.main.running().is_none() {
-            return Err(Error::Rejected("exec requires a running application"));
+            return Err(Error::Conflict("exec requires a running application"));
         }
 
         if self.execs.len() + self.sessions.len() >= MAX_EXECS {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "exec history limit reached for this boot; entries cannot be evicted safely",
             ));
         }
 
         let context = self.exec_context(&argv, &overrides)?;
         let process = spawn(&argv, &context, None)
-            .map_err(|error| Error::Failed(format!("exec launch failed: {}", error.report())))?;
+            .map_err(|error| Error::ExecLaunch(Box::new(error)))?;
         self.execs.insert(
             request_id,
             RetainedExec {
@@ -355,19 +354,19 @@ impl Agent {
                     let _ = killpg(process.pid, signal);
                 }
             }
-            _ => self.exit_acknowledged = true,
+            _ => self.exit = Exit::Acknowledged,
         }
         Ok(GuestResult::Accepted)
     }
 
     pub(crate) fn acknowledge_exit(&mut self) -> Result<GuestResult> {
         if !self.is_terminal()? {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "application has no terminal result to acknowledge",
             ));
         }
 
-        self.exit_acknowledged = true;
+        self.exit = Exit::Acknowledged;
         Ok(GuestResult::Accepted)
     }
 }

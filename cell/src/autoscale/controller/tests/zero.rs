@@ -2,7 +2,8 @@ use std::{path::Path, slice};
 
 use cell_model::{
     Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
-    restart::BootTime,
+    time::{BootTime, UnixMillis},
+    Name,
 };
 
 use crate::{
@@ -13,7 +14,7 @@ use crate::{
             Activity, Authority, Mutation as QueueMutation, Operation, Phase, Report, Retirement,
         },
     },
-    host::{StateLayout, unix_millis},
+    host::StateLayout,
     store::{ControllerStore, NewInstance},
     testing::Result,
     workload::{PublicationTarget, Spec, State},
@@ -22,7 +23,7 @@ use crate::{
 fn time(millis: u64) -> BootTime {
     BootTime {
         boot_id: "boot".into(),
-        millis,
+        ms: millis,
     }
 }
 
@@ -161,7 +162,7 @@ fn bind(store: &mut ControllerStore) -> Result<(Instance, Activity)> {
     let replica = &workload.replicas[0];
     let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
-    run.name = format!("wl-{}", replica.run_request);
+    run.name = Name::workload_run(replica.run_request.as_uuid());
     let resolved: InstanceSpec = crate::testing::small_spec(run.name.as_str());
     let instance = store
         .create_instance(
@@ -299,7 +300,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
     for replica in current.replicas {
         store.observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
     }
-    store.reconcile_workload(workload.id, unix_millis()?)?;
+    store.reconcile_workload(workload.id, UnixMillis::now())?;
     store.reconcile_queue_retirements(&time(5004))?;
     assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Asleep);
     for (sequence, millis) in [(8, 6004), (9, 7005)] {
@@ -350,7 +351,7 @@ fn test_empty_replica_set_cannot_hide_an_owned_historical_vmm() -> Result {
     for replica in stopped.replicas {
         store.observe_replica(stopped.id, replica.id, &replica.state, State::Removed)?;
     }
-    store.reconcile_workload(stopped.id, unix_millis()?)?;
+    store.reconcile_workload(stopped.id, UnixMillis::now())?;
     store.put_autoscale(
         "workers",
         &Mutation {

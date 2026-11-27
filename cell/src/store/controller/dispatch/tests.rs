@@ -8,7 +8,7 @@ use crate::{
     host::StateLayout,
     logs::{LogStream, RetainedLog},
     store::{Database, NewInstance, schema},
-    testing::{Result, small_spec},
+    testing::{Result, small_spec, valid_name},
     worker::WorkerRecord,
 };
 
@@ -77,7 +77,7 @@ fn test_secret_release_requires_current_assignment_acknowledgement_and_running_a
         .create_instance(
             NewInstance::new(RequestId::new(), {
                 let mut spec = small_spec("remote");
-                spec.name = "ordinary".into();
+                spec.name = valid_name("ordinary");
                 spec
             })
             .on(node),
@@ -369,7 +369,7 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     let mut first = None;
     for index in 0..ACTIVE_CAPACITY {
         let mut value = small_spec("remote");
-        value.name = format!("assigned-{index}");
+        value.name = valid_name(format!("assigned-{index}"));
         let request = RequestId::new();
         let created = store.create_instance(NewInstance::new(request, value.clone()).on(node))?;
         if index == 0 {

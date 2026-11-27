@@ -84,14 +84,14 @@ pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
         || !is_canonical_id(&arguments.attachment)
         || !is_canonical_id(&arguments.attempt)
     {
-        return Err(Error::Rejected(
+        return Err(Error::Invalid(
             "invalid internal workspace client arguments",
         ));
     }
 
     let boot = cell_guest::boot::load()?;
     if nix::unistd::getppid().as_raw() != 1 || boot.attempt != arguments.attempt {
-        return Err(Error::Rejected(
+        return Err(Error::Invalid(
             "workspace client requires its owning guest init",
         ));
     }
@@ -110,7 +110,7 @@ pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
     )?;
     match read_frame::<DataResponse>(&mut stream)? {
         DataResponse::Connected { grant } if grant == arguments.grant => {}
-        _ => return Err(Error::Rejected("workspace data admission failed")),
+        _ => return Err(Error::Internal("workspace data admission failed")),
     }
 
     stream.set_nonblocking(true)?;
@@ -134,7 +134,7 @@ pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
     let output = child.stdout.take().map(OwnedFd::from).map(fs::File::from);
     let result = (|| {
         let (Some(input), Some(output)) = (&input, &output) else {
-            return Err(Error::Rejected("workspace client pipes missing"));
+            return Err(Error::Internal("workspace client pipes missing"));
         };
         nonblocking(input)?;
         nonblocking(output)?;
@@ -222,7 +222,7 @@ fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child)
     let mut to_storage = Pending::default();
     loop {
         if child.try_wait()?.is_some() {
-            return Err(Error::Rejected("workspace SSHFS client ended"));
+            return Err(Error::Internal("workspace SSHFS client ended"));
         }
 
         let events = |read: bool, write: bool| {
@@ -245,13 +245,13 @@ fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child)
             PollFd::new(output, events(to_storage.bytes.is_empty(), false)),
         ];
         let timeout = Timespec::try_from(POLL_INTERVAL)
-            .map_err(|_| Error::Rejected("invalid workspace poll interval"))?;
+            .map_err(|_| Error::Invalid("invalid workspace poll interval"))?;
         rustix::event::poll(&mut poll, Some(&timeout))?;
         if poll.iter().any(|fd| {
             fd.revents()
                 .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL | PollFlags::RDHUP)
         }) {
-            return Err(Error::Rejected("workspace transport disconnected"));
+            return Err(Error::Internal("workspace transport disconnected"));
         }
 
         if poll[0].revents().contains(PollFlags::IN) {

@@ -55,7 +55,7 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
         for (binding, target) in bindings.iter().zip(&targets) {
             let device = format!("/dev/vd{}", char::from(b'd' + binding.device));
             if !fs::symlink_metadata(&device)?.file_type().is_block_device() {
-                return Err(Error::Rejected("attached volume is not a block device"));
+                return Err(Error::Invalid("attached volume is not a block device"));
             }
 
             let mut flags = MsFlags::MS_NODEV | MsFlags::MS_NOSUID;
@@ -104,10 +104,10 @@ impl Mounted {
                         thread::sleep(UNMOUNT_RETRY)
                     }
                     Err(error) => {
-                        return Err(Error::Failed(format!(
-                            "volume unmount {}: {error}",
-                            target.display()
-                        )));
+                        return Err(Error::Unmount {
+                            target,
+                            source: error,
+                        });
                     }
                 }
             }

@@ -9,7 +9,7 @@ pub(crate) mod worker;
 use std::{borrow::Cow, fmt, fs, io::ErrorKind, path::Path, str::FromStr};
 
 pub(crate) use authority::{
-    Connection as Replicated, FIRST_MEMBER, Leadership, NOT_LEADER, check_recovery_projection,
+    FIRST_MEMBER, Leadership, NOT_LEADER, ReplicatedConnection, check_recovery_projection,
     prepare_join, registry_path, serve_raft,
 };
 use cell_model::Category;

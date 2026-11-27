@@ -6,6 +6,7 @@ use std::{
 };
 
 use cell_model::{AttemptId, InstanceId, InstanceSpec, private_network::Attachment};
+use cell_protocol::network;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
@@ -64,7 +65,7 @@ impl LaunchEnvironment {
             self.values.insert(key.into(), format!("http://{endpoint}"));
         }
 
-        let mut bypass = BTreeSet::from(["127.0.0.1", "172.30.0.1", "localhost"]);
+        let mut bypass = BTreeSet::from(["127.0.0.1", network::HOST_ADDRESS, "localhost"]);
         for permission in private.into_iter().flat_map(|attachment| &attachment.allow) {
             bypass.insert(permission.service.as_str());
         }

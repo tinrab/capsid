@@ -14,11 +14,11 @@ use super::{
 use crate::{
     cluster::PeerDigest,
     error::{Error, Result},
-    store::{FIRST_MEMBER, Replicated, registry_path},
+    store::{FIRST_MEMBER, ReplicatedConnection, registry_path},
 };
 
 pub(crate) struct Registry<'a> {
-    pub(crate) connection: Replicated,
+    pub(crate) connection: ReplicatedConnection,
     pub(crate) identity: &'a Identity,
 }
 
@@ -59,8 +59,8 @@ fn controller(directory: &Path) -> PathBuf {
 
 impl<'a> Registry<'a> {
     pub fn initialize(directory: &Path, identity: &'a Identity) -> Result<()> {
-        let mut connection = Replicated::open_registry(&controller(directory))?;
-        let existing = |connection: &Replicated| -> Result<bool> {
+        let mut connection = ReplicatedConnection::open_registry(&controller(directory))?;
+        let existing = |connection: &ReplicatedConnection| -> Result<bool> {
             Ok(connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM identity WHERE id=1)",
                 [],
@@ -120,7 +120,7 @@ impl<'a> Registry<'a> {
     }
 
     pub fn open(directory: &Path, identity: &'a Identity) -> Result<Self> {
-        let connection = Replicated::open_registry(&controller(directory))?;
+        let connection = ReplicatedConnection::open_registry(&controller(directory))?;
         let (cluster, ca): (String, String) = connection
             .query_row("SELECT cluster,ca FROM identity WHERE id=1", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))

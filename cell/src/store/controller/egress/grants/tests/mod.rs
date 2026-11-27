@@ -163,7 +163,7 @@ fn test_recovering_an_attempt_preserves_allowances_and_checks_its_actual_owner()
     assert_eq!(recovered.id, grant.id);
     assert_eq!(recovered.usage.bytes, 7);
     assert_eq!(recovered.usage.active, 1);
-    assert_eq!(recovered.deadline_millis, grant.deadline_millis);
+    assert_eq!(recovered.deadline_ms, grant.deadline_ms);
     let mut forged = handle.scope.clone();
     forged.node = NodeId::new();
     assert!(store.ensure_egress_grant(forged, 2100).is_err());
@@ -244,7 +244,7 @@ fn test_issuance_and_renewal_replays_return_present_authority_without_replenishi
     store.reserve_egress_bytes(id, &handle, 7, 1100)?;
     let renew = RequestId::new();
     let renewed = store.renew_egress_grant(renew, &handle, 1500)?;
-    assert_eq!(renewed.deadline_millis, 2500);
+    assert_eq!(renewed.deadline_ms, 2500);
     assert_eq!(
         renewed.usage,
         Usage {
@@ -519,7 +519,7 @@ fn test_denied_targets_clock_regression_and_expiry_do_not_admit_or_spend() -> Re
     );
     assert_eq!(store.find_egress_grant(grant.id)?.usage, Usage::default());
     let renewed = store.renew_egress_grant(RequestId::new(), &handle, 2000)?;
-    assert_eq!(renewed.deadline_millis, 3000);
+    assert_eq!(renewed.deadline_ms, 3000);
     assert!(
         store
             .renew_egress_grant(RequestId::new(), &handle, 1999)

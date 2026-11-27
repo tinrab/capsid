@@ -35,6 +35,19 @@ impl Pending {
     fn is_empty(&self) -> bool {
         self.pax.is_none() && self.name.is_none() && self.link.is_none()
     }
+
+    fn slot(&mut self, header: &tar::Header) -> Option<&mut Option<Vec<u8>>> {
+        if header.as_ustar().is_none() && header.as_gnu().is_none() {
+            return None;
+        }
+
+        match header.entry_type().as_byte() {
+            b'x' => Some(&mut self.pax),
+            b'L' => Some(&mut self.name),
+            b'K' => Some(&mut self.link),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn visit(
@@ -54,35 +67,14 @@ pub(crate) fn visit(
             };
         }
 
-        let checksum: u32 = header.as_bytes()[..148]
-            .iter()
-            .chain(&header.as_bytes()[156..])
-            .map(|&byte| u32::from(byte))
-            .sum::<u32>()
-            + 8 * 32;
-        if checksum != header.cksum().map_err(input_error)? {
-            return Err(invalid("archive header checksum mismatch"));
-        }
-
-        let kind = header.entry_type();
-        let extension = matches!(kind.as_byte(), b'x' | b'g' | b'L' | b'K');
+        verify_checksum(&header)?;
+        let extension = matches!(header.entry_type().as_byte(), b'x' | b'g' | b'L' | b'K');
         let mut size = header.entry_size().map_err(input_error)?;
         if extension && size > MAX_HEADER_BYTES {
             return Err(invalid("tar extension header exceeds metadata byte limit"));
         }
 
-        let recognized = header.as_ustar().is_some() || header.as_gnu().is_some();
-        let slot = if recognized {
-            match kind.as_byte() {
-                b'x' => Some(&mut pending.pax),
-                b'L' => Some(&mut pending.name),
-                b'K' => Some(&mut pending.link),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        if let Some(slot) = slot {
+        if let Some(slot) = pending.slot(&header) {
             if slot.is_some() {
                 return Err(invalid("duplicate tar extension header"));
             }
@@ -98,14 +90,7 @@ pub(crate) fn visit(
 
         let pax = parse_pax(pending.pax.as_deref().unwrap_or_default())?;
         if !extension {
-            for record in &pax {
-                match record.key {
-                    b"size" => size = decimal(record.value)?,
-                    b"uid" => header.set_uid(decimal(record.value)?),
-                    b"gid" => header.set_gid(decimal(record.value)?),
-                    _ => {}
-                }
-            }
+            size = apply_pax(&mut header, &pax, size)?;
         }
 
         offset = next_offset(offset, size)?;
@@ -129,6 +114,32 @@ pub(crate) fn visit(
         drain(source, (BLOCK - size % BLOCK) % BLOCK)?;
         pending = Pending::default();
     }
+}
+
+// The header checksum counts its own eight checksum bytes as spaces.
+fn verify_checksum(header: &tar::Header) -> Result<(), Error> {
+    let checksum: u32 = header.as_bytes()[..148]
+        .iter()
+        .chain(&header.as_bytes()[156..])
+        .map(|&byte| u32::from(byte))
+        .sum::<u32>()
+        + 8 * 32;
+    if checksum != header.cksum().map_err(input_error)? {
+        return Err(invalid("archive header checksum mismatch"));
+    }
+    Ok(())
+}
+
+fn apply_pax(header: &mut tar::Header, pax: &[Pax<'_>], mut size: u64) -> Result<u64, Error> {
+    for record in pax {
+        match record.key {
+            b"size" => size = decimal(record.value)?,
+            b"uid" => header.set_uid(decimal(record.value)?),
+            b"gid" => header.set_gid(decimal(record.value)?),
+            _ => {}
+        }
+    }
+    Ok(size)
 }
 
 fn next_offset(offset: u64, size: u64) -> Result<u64, Error> {

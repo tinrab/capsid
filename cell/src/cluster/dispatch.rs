@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use cell_model::{AttemptId, DesiredState, InstanceId, NodeId};
+use cell_model::{AttemptId, DesiredState, InstanceId, NodeId, time::UnixMillis};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -26,12 +26,12 @@ use crate::{
     execution::{Delivery, Observation, Receipt},
     guest, host, image,
     management::remote::Desired,
-    node::{Capability, Inspection},
+    node::{Capability, Report},
     placement::{self, Candidate},
     private_network::Network,
     secrets::{self, HostKey},
     store::{ControllerStore, ManagementLease, StoreError},
-    volume::remote::{self, Report, Snapshot},
+    volume::remote::{self, Snapshot},
     workspace::data::{self, Source},
 };
 
@@ -40,9 +40,9 @@ pub(crate) const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Poll {
+pub(crate) struct WorkerPoll {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volumes: Option<Report>,
+    pub volumes: Option<remote::Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management_image: Option<AttemptId>,
     pub session: Session,
@@ -101,20 +101,20 @@ pub(crate) struct Caller {
 
 pub(crate) enum Call {
     Egress {
-        request: Box<egress_authority::Request>,
+        request: Box<egress_authority::AuthorityRequest>,
         channel: egress_authority::Channel,
     },
-    WorkspaceData(workspaces::Request),
-    PrivateServices(private_services::Request),
-    SecretEnvironment(secret_environment::Request),
-    Guest(guest_calls::Request),
+    WorkspaceData(workspaces::WorkspaceDataRequest),
+    PrivateServices(private_services::PrivateServiceRequest),
+    SecretEnvironment(secret_environment::SecretEnvironmentRequest),
+    Guest(guest_calls::GuestCallRequest),
     DirectAttachment {
-        request: direct::Request,
+        request: direct::DirectRequest,
         broker: Arc<Broker>,
     },
-    ProxyRoutes(proxy_routes::Poll),
+    ProxyRoutes(proxy_routes::RoutePoll),
     ProxyClose(proxy_routes::Close),
-    Poll(Box<Poll>),
+    Poll(Box<WorkerPoll>),
     Asset(Asset),
 }
 
@@ -131,7 +131,7 @@ impl Call {
     }
 }
 
-pub(crate) enum Request {
+pub(crate) enum ControlRequest {
     Worker {
         caller: Caller,
         call: Call,
@@ -165,7 +165,7 @@ fn management_grant(
     })?;
     if lease.node != node
         || lease.intent.desired != Desired::Open
-        || host::unix_millis()? >= lease.intent.expires_ms
+        || UnixMillis::now().reached(lease.intent.expires_ms)
         || lease.state.terminated()
         || !store.management_accepted(id)?
     {
@@ -236,7 +236,7 @@ pub(crate) fn worker_inventory(root: &Path) -> Result<Option<(u64, Vec<super::No
     let generation = u64::try_from(generation)?;
     let epoch = NonZeroU64::new(generation)
         .ok_or_else(|| Error::internal("cluster listener has no accepted incarnation"))?;
-    let nodes = registry.nodes(epoch, host::boot_time()?.millis)?;
+    let nodes = registry.nodes(epoch, host::boot_time()?.ms)?;
     Ok(Some((generation, nodes)))
 }
 
@@ -264,16 +264,16 @@ pub(crate) fn placement_candidates(
         .collect())
 }
 
-pub(crate) fn execute(
+pub(crate) fn execute_control(
     root: &Path,
     store: &mut ControllerStore,
-    request: Request,
+    request: ControlRequest,
     secret_key: Option<&HostKey>,
 ) -> Result<Vec<u8>> {
     let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
     let mut registry = Registry::open(&root.join("cluster"), &identity)?;
     match request {
-        Request::Worker { caller, call } => {
+        ControlRequest::Worker { caller, call } => {
             let worker = Worker {
                 root,
                 identity: &identity,
@@ -283,7 +283,7 @@ pub(crate) fn execute(
             };
             worker.execute(call, secret_key)
         }
-        Request::WorkspaceDataCheck { peer, source, node } => {
+        ControlRequest::WorkspaceDataCheck { peer, source, node } => {
             if registry.authenticate(&peer, super::now()?)?.node != node {
                 return Err(Error::denied(
                     "workspace source credential changed its node",
@@ -293,7 +293,7 @@ pub(crate) fn execute(
             data::authorize(store, source, Some(node), false)?;
             Ok(Vec::new())
         }
-        Request::AttachmentCheck { target, access } => {
+        ControlRequest::AttachmentCheck { target, access } => {
             attachments::check(store, &target, access)?;
             Ok(Vec::new())
         }
@@ -353,7 +353,7 @@ impl Worker<'_, '_> {
         }
     }
 
-    fn guest(self, request: guest_calls::Request) -> Result<Vec<u8>> {
+    fn guest(self, request: guest_calls::GuestCallRequest) -> Result<Vec<u8>> {
         let (root, store) = (self.root, self.store);
         self.registry.with_execution(
             &self.caller.peer,
@@ -365,7 +365,7 @@ impl Worker<'_, '_> {
                     store,
                     Some(request.session.node),
                     &request.call,
-                    host::unix_millis()?,
+                    UnixMillis::now(),
                 )?;
                 Ok(serde_json::to_vec(&reply)?)
             },
@@ -374,7 +374,7 @@ impl Worker<'_, '_> {
 
     fn secret_environment(
         self,
-        request: secret_environment::Request,
+        request: secret_environment::SecretEnvironmentRequest,
         secret_key: Option<&HostKey>,
     ) -> Result<Vec<u8>> {
         let store = self.store;
@@ -407,7 +407,7 @@ impl Worker<'_, '_> {
         )
     }
 
-    fn direct_attachment(self, request: &direct::Request, broker: &Broker) -> Result<Vec<u8>> {
+    fn direct_attachment(self, request: &direct::DirectRequest, broker: &Broker) -> Result<Vec<u8>> {
         let Caller { peer, epoch } = self.caller;
         let (target, access, plan) =
             self.registry
@@ -434,7 +434,7 @@ impl Worker<'_, '_> {
         )
     }
 
-    fn poll(self, request: Poll) -> Result<Vec<u8>> {
+    fn poll(self, request: WorkerPoll) -> Result<Vec<u8>> {
         let Self {
             root,
             identity,
@@ -542,8 +542,8 @@ fn volume_snapshot(
     store: &mut ControllerStore,
     identity: &Identity,
     node: NodeId,
-    report: &Inspection,
-    facts: &Report,
+    report: &Report,
+    facts: &remote::Report,
 ) -> Result<Option<Snapshot>> {
     if !report.has(Capability::RemoteVolumes) {
         return Err(Error::denied("worker has no volume capability"));
@@ -566,7 +566,7 @@ fn management_image(
     root: &Path,
     store: &ControllerStore,
     node: NodeId,
-    report: &Inspection,
+    report: &Report,
     id: AttemptId,
 ) -> Result<Image> {
     if !report.has(Capability::Management) {

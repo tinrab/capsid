@@ -22,7 +22,6 @@ impl ControllerStore {
         &mut self,
         input: workspace::CreateRequest,
     ) -> Result<Workspace, StoreError> {
-        cell_model::NAME.validate(&input.name)?;
         input.quota.validate()?;
         let tx = self.connection.write()?;
         if let Some(old) = receipt(&tx, input.request_id)? {
@@ -35,7 +34,7 @@ impl ControllerStore {
             };
         }
 
-        check_catalogue(&tx, &input.name)?;
+        check_catalogue(&tx, input.name.as_str())?;
         let storage: Instance = records::find_named(&tx, &input.storage)?;
         let volume = storage_volume(&tx, &storage)?;
         check_quota(&tx, &volume, &input.quota)?;

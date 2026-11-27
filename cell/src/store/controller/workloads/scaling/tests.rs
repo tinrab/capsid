@@ -1,8 +1,8 @@
-use cell_model::{DesiredState, NamedCreation, ObservedState, OperationKind};
+use cell_model::{DesiredState, NamedCreation, ObservedState, OperationKind, time::UnixMillis, Name};
 
 use super::*;
 use crate::{
-    host::{StateLayout, unix_millis},
+    host::StateLayout,
     store::{ControllerStore, NewInstance},
     testing::Result,
     workload::{Spec, UpdatePhase},
@@ -22,7 +22,7 @@ fn bind(
     let replica = &workload.replicas[index];
     let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
-    run.name = format!("wl-{}", replica.run_request);
+    run.name = Name::workload_run(replica.run_request.as_uuid());
     let mut resolved: cell_model::InstanceSpec = crate::testing::small_spec(run.name.as_str());
     resolved.restart = revision.spec.launch.restart;
     let created = store
@@ -147,7 +147,7 @@ fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() 
     let one = store.scale_workload("web", RequestId::new(), 1)?;
     assert!(matches!(one.replicas[2].state, State::Bound { instance } if instance == good.id));
     store.request_operation(good.id, RequestId::new(), OperationKind::Stop)?;
-    store.reconcile_workload(first.id, unix_millis()?)?;
+    store.reconcile_workload(first.id, UnixMillis::now())?;
     let current = store.find_workload("web")?;
     assert_eq!(current.replicas.len(), 3);
     assert_eq!(
@@ -187,7 +187,7 @@ fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_templ
         },
         None,
     )?;
-    store.reconcile_workload(first.id, unix_millis()?)?;
+    store.reconcile_workload(first.id, UnixMillis::now())?;
     let next = store.find_workload("web")?;
     assert!(next.replicas[1].rollout.is_some());
     assert!(next.replicas[2].rollout.is_none());

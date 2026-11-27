@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{DesiredState, ObservedState, restart::BootTime};
+use cell_model::{DesiredState, ObservedState, time::BootTime};
 use cell_protocol::ErrorReport;
 
 use super::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window};
@@ -229,11 +229,11 @@ fn evaluate(
             || old.route_generation != sample.route_generation
             || old.ready_replicas != sample.ready_replicas
             || old.collected_at.boot_id != sample.collected_at.boot_id
-            || old.collected_at.millis > sample.collected_at.millis
+            || old.collected_at.ms > sample.collected_at.ms
             || sample
                 .collected_at
-                .millis
-                .saturating_sub(old.collected_at.millis)
+                .ms
+                .saturating_sub(old.collected_at.ms)
                 > publication::SAMPLE_MAX_AGE_MS
     });
     if changed_owner {

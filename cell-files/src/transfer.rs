@@ -4,7 +4,7 @@ use std::{
 };
 
 use cell_protocol::{
-    ContentDigest, HashingReader, HashingWriter, VERSION, read_frame, write_frame,
+    ContentDigest, HashingReader, HashingWriter, VERSION, read_frame, truncate, write_frame,
 };
 use serde::{Deserialize, Serialize};
 
@@ -59,7 +59,7 @@ impl Snapshot {
         write_frame(
             output,
             &Packet::Failure {
-                message: message.chars().take(MAX_FAILURE_CHARS).collect(),
+                message: truncate(message, MAX_FAILURE_CHARS),
             },
         )
     }
@@ -232,7 +232,7 @@ fn receive_tree(input: &mut impl Read) -> Result<(Tree, ContentDigest, usize)> {
 fn packet(input: &mut impl Read) -> Result<Packet> {
     match read_frame(input)? {
         Packet::Failure { message } => Err(Error::Source(
-            message.chars().take(MAX_FAILURE_CHARS).collect(),
+            truncate(&message, MAX_FAILURE_CHARS),
         )),
         packet => Ok(packet),
     }

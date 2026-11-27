@@ -11,7 +11,6 @@ use std::{
 pub(crate) use authority::{Origin, with_authority};
 use cell_model::ClusterId;
 use cell_p2p::{Config, Identity, Incoming, LocalServer, Management, PeerId, Runtime};
-use serde::Deserialize;
 use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 pub(crate) use worker::PeerIngress;
@@ -47,10 +46,13 @@ pub(crate) async fn connect(directory: &Path, peer: PeerId, protocol: &str) -> R
         cell_p2p::connect_local(directory, &request).await
     }?;
     match cell_p2p::receive_local(&mut stream).await? {
-        cell_p2p::LocalReply::Ok { .. } => Ok(Box::new(cell_p2p::Tunnel::new(stream))),
+        cell_p2p::LocalReply::Opened => Ok(Box::new(cell_p2p::Tunnel::new(stream))),
         cell_p2p::LocalReply::Error { message, .. } => Err(Error::internal(format!(
             "selected libp2p transport: {message}"
         ))),
+        _ => Err(Error::internal(
+            "selected libp2p transport answered an open with another reply",
+        )),
     }
 }
 
@@ -99,7 +101,7 @@ pub(crate) async fn connect_destination(
         .map_err(|_| Error::timed_out("destination connect timed out"))?
 }
 
-pub(crate) fn normalize_profile(config: &Config) -> Result<Config> {
+pub(crate) fn normalize_peer_profile(config: &Config) -> Result<Config> {
     let mut config = config.clone();
     if config.limits.management_reserved < 2
         || config.limits.management_streams <= config.limits.management_reserved
@@ -160,9 +162,9 @@ pub(crate) fn prepare_profile(
     peer: PeerId,
     traffic: PeerTraffic,
 ) -> Result<PreparedProfile> {
-    let config = normalize_profile(config)?;
+    let config = normalize_peer_profile(config)?;
     let mut resolved = config.clone();
-    normalize_peer_profile(&mut resolved, cluster, peer, traffic)?;
+    resolve_peer_profile(&mut resolved, cluster, peer, traffic)?;
     let memory = resolved.memory_reservation()?;
     require_memory(memory)?;
     Ok(PreparedProfile { config, memory })
@@ -191,8 +193,8 @@ fn require_memory(memory: cell_p2p::MemoryReservation) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn configure(root: &Path, config: &Config) -> Result<()> {
-    let config = normalize_profile(config)?;
+pub(crate) fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
+    let config = normalize_peer_profile(config)?;
     let directory = root.join("peer");
     let retained = configured(root)?;
     let identity = if retained || present(&directory.join("identity.json"))? {
@@ -226,7 +228,7 @@ pub(crate) fn configure(root: &Path, config: &Config) -> Result<()> {
         }
 
         let mut resolved = config.clone();
-        normalize_peer_profile(
+        resolve_peer_profile(
             &mut resolved,
             &cluster,
             identity.peer_id(),
@@ -268,7 +270,7 @@ pub(crate) fn configure(root: &Path, config: &Config) -> Result<()> {
     Ok(host::atomic_json(&directory.join("config.json"), &config)?)
 }
 
-pub(crate) fn memory_reservation(root: &Path) -> Result<Option<cell_p2p::MemoryReservation>> {
+pub(crate) fn peer_memory_reservation(root: &Path) -> Result<Option<cell_p2p::MemoryReservation>> {
     if !configured(root)? {
         return Ok(None);
     }
@@ -277,38 +279,16 @@ pub(crate) fn memory_reservation(root: &Path) -> Result<Option<cell_p2p::MemoryR
     Ok(Some(config.memory_reservation()?))
 }
 
-// The fields of a local runtime inspection that enrollment checks rely on.
-#[derive(Deserialize)]
-pub(crate) struct RuntimeStatus {
+pub(crate) fn runtime_belongs_to(
+    status: &cell_p2p::Status,
     peer: PeerId,
-    management: Option<RuntimeManagement>,
-    stopped: bool,
-}
-
-#[derive(Deserialize)]
-struct RuntimeManagement {
-    domain: String,
-}
-
-#[derive(Deserialize)]
-struct RuntimeInspection {
-    status: RuntimeStatus,
-}
-
-impl RuntimeStatus {
-    pub(crate) fn read(value: &serde_json::Value) -> Option<Self> {
-        RuntimeInspection::deserialize(value)
-            .ok()
-            .map(|inspection| inspection.status)
-    }
-
-    pub(crate) fn belongs_to(&self, peer: PeerId, cluster: ClusterId) -> bool {
-        self.peer == peer
-            && self
-                .management
-                .as_ref()
-                .is_some_and(|management| management.domain == cluster.to_string())
-    }
+    cluster: ClusterId,
+) -> bool {
+    status.peer == peer
+        && status
+            .management
+            .as_ref()
+            .is_some_and(|management| management.domain == cluster.to_string())
 }
 
 pub(crate) struct Network {
@@ -374,12 +354,12 @@ impl Network {
                     cell_p2p::receive_local(&mut stream),
                 )
                 .await??;
-                let cell_p2p::LocalReply::Ok { value } = reply else {
+                let cell_p2p::LocalReply::Inspected(inspection) = reply else {
                     return Err(Error::internal("local peer runtime rejected inspection"));
                 };
-                if !RuntimeStatus::read(&value).is_some_and(|status| {
-                    status.belongs_to(identity.peer_id(), cluster.id) && !status.stopped
-                }) {
+                if !runtime_belongs_to(&inspection.status, identity.peer_id(), cluster.id)
+                    || inspection.status.stopped
+                {
                     return Err(Error::internal(
                         "local peer runtime differs from this node's enrolled transport",
                     ));
@@ -424,7 +404,7 @@ impl Network {
         let identity = Identity::load(&directory)?;
         super::peers::check_activation(root, cluster.id, identity.peer_id())?;
         let data_streams =
-            normalize_peer_profile(&mut config, cluster, identity.peer_id(), traffic)?;
+            resolve_peer_profile(&mut config, cluster, identity.peer_id(), traffic)?;
         let memory = config.memory_reservation()?;
         let available = admission::host_memory()?.available_mib;
         if !Reservations::default().fits_memory(available, memory.memory_mib) {
@@ -484,7 +464,7 @@ pub(crate) async fn incoming(network: &mut Option<Network>) -> Option<Incoming> 
     }
 }
 
-pub(crate) fn normalize_peer_profile(
+pub(crate) fn resolve_peer_profile(
     config: &mut Config,
     cluster: &Info,
     peer: PeerId,
@@ -493,7 +473,7 @@ pub(crate) fn normalize_peer_profile(
     let controller = cluster
         .libp2p
         .ok_or_else(|| Error::internal("cluster does not select peer management"))?;
-    *config = normalize_profile(config)?;
+    *config = normalize_peer_profile(config)?;
     if config.peers.iter().any(|entry| entry.id == peer) {
         return Err(Error::invalid(
             "local peer identity is listed as a remote peer",

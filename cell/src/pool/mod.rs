@@ -3,9 +3,10 @@ pub(crate) mod controller;
 use std::{collections::BTreeMap, path::Path};
 
 use cell_model::{
-    AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, NAME, PoolId,
+    AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, PoolId,
     PullPolicy, RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, one,
-    restart::BootTime,
+    time::BootTime,
+    Name,
 };
 use serde::{Deserialize, Serialize};
 
@@ -50,7 +51,7 @@ fn readiness_default() -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
-    pub name: String,
+    pub name: Name,
 
     pub template: String,
 
@@ -93,7 +94,6 @@ impl Spec {
     }
 
     pub fn validate(&self) -> Result<()> {
-        NAME.validate(&self.name)?;
         SELECTOR.validate(&self.template)?;
         if self.max_total == 0
             || self.max_total > MAX_MEMBERS
@@ -361,11 +361,11 @@ pub struct Counts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Result;
+    use crate::testing::{Result, valid_name};
 
     fn spec() -> Spec {
         Spec {
-            name: "builders".into(),
+            name: valid_name("builders"),
             template: "base".into(),
             ready: 1,
             max_total: total_default(),

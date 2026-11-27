@@ -1,6 +1,6 @@
 use cell_model::{
     Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind,
-    restart::BootTime,
+    time::{BootTime, UnixMillis},
 };
 
 use super::*;
@@ -37,7 +37,7 @@ struct Fixture {
 fn now(millis: u64) -> BootTime {
     BootTime {
         boot_id: "fixture-boot".into(),
-        millis,
+        ms: millis,
     }
 }
 
@@ -121,7 +121,7 @@ impl Fixture {
             store: &mut self.store,
             worker: &mut self.worker,
             now: Instant::now(),
-            unix_ms: millis,
+            wall: UnixMillis::from_ms(millis),
             boot: now(millis),
         }
     }
@@ -134,7 +134,7 @@ impl Fixture {
             store: &mut self.store,
             worker: &mut self.worker,
             now: Instant::now(),
-            unix_ms: millis,
+            wall: UnixMillis::from_ms(millis),
             boot: now(millis),
         };
         poll_workload(&mut context, management, &workload)?;

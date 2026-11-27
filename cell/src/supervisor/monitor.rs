@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{ObservedState, StartupStage};
+use cell_model::{ObservedState, StartupStage, time::UnixMillis};
 use cell_protocol::{ErrorReport, GuestAction, GuestResult, GuestState};
 
 use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, boot::Attempt, startup};
@@ -48,7 +48,7 @@ pub(crate) fn supervise_files(
     attempt.status.write()?;
     let startup_deadline = Instant::now() + STARTUP_TIMEOUT;
     let expiry = Instant::now()
-        + Duration::from_millis(expires_ms.saturating_sub(host::unix_millis()?))
+        + Duration::from_millis(UnixMillis::now().until(expires_ms))
             .min(MAX_MANAGEMENT_LIFETIME);
     let config = attempt.config;
     let channel = Channel::of(attempt.state, &config.launch());
@@ -348,7 +348,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let now = host::boot_time()?;
         let same_boot = deadline.boot_id == now.boot_id;
         let remaining = if same_boot {
-            deadline.millis.saturating_sub(now.millis)
+            deadline.ms.saturating_sub(now.ms)
         } else {
             0
         };
@@ -468,7 +468,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
 
         self.publications.disable();
         let intent: StopIntent = host::read_json(&self.attempt.directory.stop())?;
-        let elapsed = host::unix_millis()?.saturating_sub(intent.requested_ms);
+        let elapsed = UnixMillis::now().since(intent.requested_ms);
         let remaining = Duration::from_millis(intent.grace_ms)
             .min(MAX_STOP_GRACE)
             .saturating_sub(Duration::from_millis(elapsed));

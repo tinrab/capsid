@@ -23,7 +23,7 @@ fn demand() -> Demand {
         route_generation: 1,
         collected_at: BootTime {
             boot_id: "boot".into(),
-            millis: 1,
+            ms: 1,
         },
         serving_connections: 9,
         draining_connections: 0,

@@ -2,7 +2,8 @@ use std::{collections::BTreeMap, path::Path};
 
 use cell_model::{
     Category, DesiredState, Instance, ObservedState, RequestId,
-    restart::{BootTime, Control, Phase, Plan, Waiting},
+    restart::{Control, Phase, Plan, Waiting},
+    time::BootTime,
 };
 
 use super::{Decision, RESET_AFTER_MS, decision, delay_ms};
@@ -161,7 +162,7 @@ fn watch(
             match running_since {
                 Some(since)
                     if since.boot_id == now.boot_id
-                        && now.millis.saturating_sub(since.millis) >= RESET_AFTER_MS =>
+                        && now.ms.saturating_sub(since.ms) >= RESET_AFTER_MS =>
                 {
                     control.consecutive = 0;
                 }

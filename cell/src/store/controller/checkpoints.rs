@@ -19,7 +19,7 @@ use super::{
     request_in_transaction, workloads, workspaces,
 };
 use crate::{
-    checkpoint::{Checkpoint, CreateRequest, State},
+    checkpoint::{Checkpoint, CreateRequest, RestoreSource, State},
     restart::Origin,
 };
 
@@ -323,12 +323,12 @@ impl ControllerStore {
         &self,
         instance: InstanceId,
         attempt: AttemptId,
-    ) -> Result<Option<crate::checkpoint::restore::Intent>, StoreError> {
+    ) -> Result<Option<RestoreSource>, StoreError> {
         Ok(self
             .list_checkpoints()?
             .into_iter()
             .find(|record| record.instance == instance && record.restores.contains(&attempt))
-            .map(|record| crate::checkpoint::restore::Intent {
+            .map(|record| RestoreSource {
                 checkpoint: record.id,
                 source_attempt: record.source_attempt,
             }))
@@ -603,13 +603,17 @@ mod tests {
     use cell_model::{Instance, InstanceSpec, Runtime, restart::Policy};
 
     use super::*;
-    use crate::{host::StateLayout, store::NewInstance, testing::Result};
+    use crate::{
+        host::StateLayout,
+        store::NewInstance,
+        testing::{Result, valid_name},
+    };
 
     fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {
         let spec = InstanceSpec {
             isolation: Default::default(),
             runtime: Runtime::Firecracker,
-            name: name.into(),
+            name: valid_name(name),
             image: "image".into(),
             argv: vec!["/app/session".into()],
             environment: Default::default(),

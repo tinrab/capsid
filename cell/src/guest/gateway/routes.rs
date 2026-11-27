@@ -90,7 +90,7 @@ async fn identity(State(context): State<Arc<Context>>) -> Json<Value> {
     let identity = Identity {
         instance: instance.id,
         attempt: instance.attempt,
-        name: &instance.spec.name,
+        name: instance.spec.name.as_str(),
         workload: environment.get("CELL_WORKLOAD"),
         replica: environment.get("CELL_REPLICA"),
         ordinal: environment
@@ -377,7 +377,7 @@ fn bindings(context: &Context) -> Vec<LedgerBinding<'_>> {
         .ledgers
         .iter()
         .map(|binding| LedgerBinding {
-            name: &binding.name,
+            name: binding.name.as_str(),
             access: &binding.access,
         })
         .collect()

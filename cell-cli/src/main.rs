@@ -6,9 +6,9 @@ mod daemon;
 mod doctor;
 mod egress;
 mod exit;
-mod images;
+mod image;
 mod installation;
-mod instances;
+mod instance;
 mod internal;
 mod job_group;
 mod ledger;
@@ -29,7 +29,7 @@ mod template;
 #[cfg(test)]
 mod testing;
 mod version;
-mod volumes;
+mod volume;
 mod wait;
 mod workload;
 mod workspace;
@@ -80,7 +80,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Node { command } => block_on(node::run(command, context, socket)),
         Commands::Secret { command } => block_on(secret::run(command, context, socket, json)),
         Commands::Instance(command) => connected(context, socket, async |client| {
-            instances::run(client, command, json).await
+            instance::run(client, command, json).await
         }),
         Commands::Checkpoint(command) => connected(context, socket, async |client| {
             checkpoint::run(client, command, json).await
@@ -98,10 +98,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             pool::run(client, command, json).await
         }),
         Commands::Image(command) => connected(context, socket, async |client| {
-            images::run(client, command, json).await
+            image::run(client, command, json).await
         }),
         Commands::Volume { command } => connected(context, socket, async |client| {
-            volumes::run(client, command, json).await
+            volume::run(client, command, json).await
         }),
         Commands::Network { command } => connected(context, socket, async |client| {
             private_network::run(client, command, json).await

@@ -1,14 +1,11 @@
 use std::{
     io,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     thread::{self, JoinHandle},
     time::Duration,
 };
 
-use cell_relay::{Connections, Handshake, WORKER_STACK_BYTES};
+use cell_relay::{Connections, Handshake, StopFlag, WORKER_STACK_BYTES};
 
 use crate::{Error, Result, transport::Listener};
 
@@ -16,27 +13,30 @@ pub const ACCEPT_POLL: Duration = Duration::from_millis(10);
 
 pub struct Server {
     name: &'static str,
-    stop: Arc<AtomicBool>,
+    stop: StopFlag,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 
 impl Server {
     pub fn start<H>(listener: Listener, name: &'static str, handler: H) -> Result<Self>
     where
-        H: Fn(Handshake, Arc<AtomicBool>) -> Result<()> + Send + Sync + 'static,
+        H: Fn(Handshake, StopFlag) -> Result<()> + Send + Sync + 'static,
     {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopping = Arc::clone(&stop);
+        let stop = StopFlag::new();
+        let stopping = stop.clone();
         let handler = Arc::new(handler);
         let worker = thread::Builder::new()
             .name(name.into())
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
                 let mut connections = Connections::default();
-                while !stopping.load(Ordering::Acquire) {
+                while !stopping.is_stopped() {
                     if let Some(stream) = listener.accept_within(ACCEPT_POLL)? {
                         let handler = Arc::clone(&handler);
-                        connections.spawn(move |stop| Ok(handler(stream.handshake()?, stop)?))?;
+                        connections.spawn(move |stop| {
+                            let _ = handler(stream.handshake()?, stop);
+                            Ok(())
+                        })?;
                     }
                 }
                 Ok(())
@@ -49,11 +49,11 @@ impl Server {
     }
 
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.stop();
     }
 
     pub fn check(&mut self) -> Result<()> {
-        if self.stop.load(Ordering::Acquire)
+        if self.stop.is_stopped()
             || !self
                 .worker
                 .as_ref()
@@ -64,10 +64,7 @@ impl Server {
 
         match self.worker.take().map(JoinHandle::join) {
             Some(Ok(Err(error))) => Err(error.into()),
-            _ => Err(Error::Failed(format!(
-                "{} service stopped unexpectedly",
-                self.name
-            ))),
+            _ => Err(Error::Stopped(self.name)),
         }
     }
 }

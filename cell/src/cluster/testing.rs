@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     error::Result,
-    node::{Capability, Capacity, Inspection},
+    node::{Capability, Capacity, Report},
 };
 
 const LOOPBACK: &str = "127.0.0.1:19000";
@@ -39,8 +39,8 @@ pub(crate) fn enroll(registry: &mut Registry<'_>, role: Role, current: i64) -> R
     registry.enroll(&enrollment(&grant, NodeId::new(), role)?, current)
 }
 
-pub(crate) fn reporting(capabilities: &[Capability]) -> Inspection {
-    Inspection {
+pub(crate) fn reporting(capabilities: &[Capability]) -> Report {
+    Report {
         peer_network: None,
         capabilities: capabilities.iter().copied().collect(),
         ingress: None,

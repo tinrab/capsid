@@ -7,14 +7,14 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, Category, DesiredState, Instance, ObservedState};
+use cell_model::{AttemptId, Category, DesiredState, Instance, ObservedState, time::UnixMillis};
 use cell_protocol::{ErrorReport, copy, forwarding};
 use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Claim, Failure, Operation, Poll, Ticket, direct, direct::Handshake};
+use super::{Claim, Failure, AttachmentPoll, Operation, Ticket, direct, direct::Handshake};
 use crate::{
     cluster::{
         membership::load_membership,
@@ -141,7 +141,7 @@ impl SessionWork<Session> for Tickets {
                 &member.cluster,
                 Some(member.credentials()),
                 Route::Attachments,
-                &Poll { session },
+                &AttachmentPoll { session },
             )
             .await
         }
@@ -263,7 +263,7 @@ fn prepare_managed(
         || intent.request.to_string() != request_id
         || intent.action_digest != remote::action_digest(action)?
         || intent.desired != Desired::Open
-        || host::unix_millis()? >= intent.expires_ms
+        || UnixMillis::now().reached(intent.expires_ms)
     {
         return Err(Error::denied(
             "management attachment differs from its accepted action",
@@ -572,7 +572,7 @@ fn wait_management_image(root: &Path, id: AttemptId, cancel: &CancellationToken)
                 Error::not_found("management grant was retired before image installation")
             })?;
         if intent.desired != Desired::Open
-            || host::unix_millis()? >= intent.expires_ms
+            || UnixMillis::now().reached(intent.expires_ms)
             || journal
                 .list_management_observations(intent.instance)?
                 .iter()

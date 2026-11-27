@@ -80,8 +80,8 @@ impl Fixture {
         })
     }
 
-    fn poll(&self) -> Poll {
-        Poll {
+    fn poll(&self) -> RoutePoll {
+        RoutePoll {
             version: versions::CLUSTER_PROTOCOL,
             agent: AgentTag {
                 id: AgentId::new(),
@@ -95,7 +95,7 @@ impl Fixture {
         }
     }
 
-    fn send(&mut self, poll: &Poll) -> error::Result<Snapshot> {
+    fn send(&mut self, poll: &RoutePoll) -> error::Result<Snapshot> {
         let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
         let bytes = execute(
             self.root.path(),
@@ -123,7 +123,7 @@ impl Fixture {
         Ok(publication)
     }
 
-    fn close(&mut self, poll: &Poll) -> Result<()> {
+    fn close(&mut self, poll: &RoutePoll) -> Result<()> {
         let mut registry = Registry::open(&self.root.path().join("cluster"), &self.identity)?;
         close(
             &mut registry,
@@ -189,7 +189,7 @@ fn test_proxy_and_controller_incarnations_reject_stale_messages_without_releasin
     let mut fixture = Fixture::create()?;
     let mut first = fixture.poll();
     fixture.send(&first)?;
-    let mut next: Poll = serde_json::from_slice(&serde_json::to_vec(&first)?)?;
+    let mut next: RoutePoll = serde_json::from_slice(&serde_json::to_vec(&first)?)?;
     next.agent = AgentTag {
         id: AgentId::new(),
         generation: NonZeroU64::new(2).ok_or("generation")?,
@@ -490,7 +490,7 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
 {
     let mut fixture = Fixture::create()?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
-    let relay = cluster::proxy::relay::Poll {
+    let relay = cluster::proxy::relay::RelayPoll {
         version: versions::CLUSTER_PROTOCOL,
         workers: BTreeMap::new(),
         agent: fixture.poll().agent,

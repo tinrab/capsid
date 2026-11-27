@@ -7,7 +7,7 @@ use crate::{
     host::StateLayout,
     runtime::Channel,
     store::NewInstance,
-    testing::Result,
+    testing::{Result, valid_name},
     volume::{Filesystem, VolumeSpec, VolumeState},
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
@@ -19,7 +19,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
         RequestId::new(),
         VolumeSpec {
             runtime: Default::default(),
-            name: "data".into(),
+            name: valid_name("data"),
             size_mib: 128,
             uid: 0,
             gid: 0,
@@ -34,7 +34,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 isolation: Default::default(),
                 runtime: Runtime::Firecracker,
                 workspaces: Vec::new(),
-                name: "storage".into(),
+                name: valid_name("storage"),
                 image: "image".into(),
                 argv: vec!["/bin/cell-workspace".into()],
                 environment: Default::default(),
@@ -58,7 +58,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
         .instance;
     let workspace = store.create_workspace(CreateRequest {
         request_id: RequestId::new(),
-        name: "shared".into(),
+        name: valid_name("shared"),
         storage: instance.id.to_string(),
         quota: Quota {
             bytes: 65536,

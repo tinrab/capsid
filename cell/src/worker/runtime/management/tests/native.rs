@@ -9,6 +9,7 @@ use std::{
 
 use cell_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
+    time::UnixMillis,
 };
 
 use super::{
@@ -215,7 +216,7 @@ fn begin(
         action,
         runtime_image: Some(image.into()),
         temporary_bytes: cell_files::MAX_BYTES + 160 * 1024 * 1024,
-        now_ms: host::unix_millis()?,
+        now_ms: UnixMillis::now(),
     };
     let lease = source.begin_management(&request, &report)?;
     sync(source, journal, delivery)?;

@@ -106,7 +106,7 @@ impl LogBuffer {
 
 pub(crate) fn validate_command(argv: &[String], env: &BTreeMap<String, String>) -> Result<()> {
     if argv.is_empty() || argv.len() > MAX_ARGUMENTS || argv[0].is_empty() {
-        return Err(Error::Rejected(
+        return Err(Error::Invalid(
             "command requires an executable and at most 128 arguments",
         ));
     }
@@ -115,7 +115,7 @@ pub(crate) fn validate_command(argv: &[String], env: &BTreeMap<String, String>) 
         .iter()
         .any(|arg| arg.len() > MAX_ARGUMENT_BYTES || arg.contains('\0'))
     {
-        return Err(Error::Rejected(
+        return Err(Error::Invalid(
             "argument contains NUL or exceeds 4096 bytes",
         ));
     }
@@ -129,7 +129,7 @@ pub(crate) fn validate_command(argv: &[String], env: &BTreeMap<String, String>) 
                 || value.contains('\0')
         })
     {
-        return Err(Error::Rejected("invalid environment name or value"));
+        return Err(Error::Invalid("invalid environment name or value"));
     }
     Ok(())
 }
@@ -155,7 +155,7 @@ pub(crate) fn spawn(
         .process_group(0);
     let identity = context.identity.clone();
     let directory = CString::new(context.settings.working_directory.as_str())
-        .map_err(|_| Error::Rejected("working directory contains NUL"))?;
+        .map_err(|_| Error::Invalid("working directory contains NUL"))?;
     let root = platform::application_root_c();
     // SAFETY: credentials, supplementary groups, and C strings are prepared before
     // fork. The closure performs only syscall wrappers without allocation or locks.
@@ -174,10 +174,10 @@ pub(crate) fn spawn(
 
     let mut child = command.spawn()?;
     let pid = Pid::from_raw(
-        i32::try_from(child.id()).map_err(|_| Error::Rejected("child PID out of range"))?,
+        i32::try_from(child.id()).map_err(|_| Error::Corrupt("child PID out of range"))?,
     );
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        return Err(Error::Rejected("missing child output pipes"));
+        return Err(Error::Internal("missing child output pipes"));
     };
     let output = Arc::new(Mutex::new(Output::default()));
     capture(stdout, false, Arc::clone(&output), logs.clone());

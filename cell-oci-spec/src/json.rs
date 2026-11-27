@@ -1,8 +1,8 @@
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Error, Validate};
+use crate::{Error, Result, Validate};
 
-pub fn from_slice<T: DeserializeOwned + Validate>(bytes: &[u8]) -> Result<T, Error> {
+pub fn from_slice<T: DeserializeOwned + Validate>(bytes: &[u8]) -> Result<T> {
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
     let value: T =
         serde_path_to_error::deserialize(&mut decoder).map_err(|error| Error::Decode {
@@ -17,7 +17,7 @@ pub fn from_slice<T: DeserializeOwned + Validate>(bytes: &[u8]) -> Result<T, Err
     Ok(value)
 }
 
-pub fn to_vec<T: Serialize + Validate>(value: &T) -> Result<Vec<u8>, Error> {
+pub fn to_vec<T: Serialize + Validate>(value: &T) -> Result<Vec<u8>> {
     value.validate()?;
     serde_json::to_vec(value).map_err(Error::Encode)
 }

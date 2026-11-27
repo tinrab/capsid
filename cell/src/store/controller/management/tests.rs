@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, fs, slice};
 
-use cell_model::{ClusterId, OperationKind, RequestId, Runtime};
+use cell_model::{ClusterId, OperationKind, RequestId, Runtime, time::UnixMillis};
 
 use super::*;
 use crate::{
@@ -18,7 +18,7 @@ struct Fixture {
     source: ControllerStore,
     worker: WorkerJournal,
     delivery: Delivery,
-    report: Inspection,
+    report: Report,
 }
 
 impl Fixture {
@@ -67,7 +67,7 @@ impl Fixture {
                 outcome: Some(cell_protocol::ExitOutcome::Code(7)),
             },
         )?;
-        let report = Inspection {
+        let report = Report {
             peer_network: None,
             ingress: None,
             capabilities: [
@@ -122,7 +122,7 @@ impl Fixture {
             },
             runtime_image: Some("d".repeat(64)),
             temporary_bytes: cell_files::MAX_BYTES,
-            now_ms: 1000,
+            now_ms: UnixMillis::from_ms(1000),
         }
     }
 
@@ -206,7 +206,7 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
     let request = f.request();
     let lease = f.source.begin_management(&request, &f.report)?;
     let mut retry = request.clone();
-    retry.now_ms += 1000;
+    retry.now_ms = retry.now_ms.after(1000);
     assert_eq!(
         f.source.begin_management(&retry, &f.report)?.intent,
         lease.intent
@@ -501,8 +501,9 @@ fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_i
 -> Result {
     let mut f = Fixture::create()?;
     let (_, lease) = f.grant()?;
-    f.source.expire_management(lease.intent.expires_ms)?;
-    f.source.expire_management(lease.intent.expires_ms + 1)?;
+    f.source.expire_management(UnixMillis::from_ms(lease.intent.expires_ms))?;
+    f.source
+        .expire_management(UnixMillis::from_ms(lease.intent.expires_ms + 1))?;
     let closed = f.source.find_management_lease(lease.intent.id)?;
     assert_eq!(closed.intent.desired, Desired::Closed);
     assert_eq!(closed.intent.expires_ms, lease.intent.expires_ms);
@@ -765,7 +766,7 @@ fn test_management_channel_requires_a_live_grant_and_never_authorizes_applicatio
     use crate::cluster::attachments::{Access, Target, check};
     let mut f = Fixture::create()?;
     let mut request = f.request();
-    request.now_ms = crate::host::unix_millis()?;
+    request.now_ms = UnixMillis::now();
     let lease = f.source.begin_management(&request, &f.report)?;
     let target = Target {
         node: lease.node,

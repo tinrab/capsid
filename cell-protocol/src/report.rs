@@ -14,6 +14,18 @@ impl<E: StdError + ?Sized> ErrorReport for E {
 
 pub struct Report<'a, E: ?Sized>(&'a E);
 
+impl<E: StdError + ?Sized> Report<'_, E> {
+    pub fn truncated(&self, max_chars: usize) -> String {
+        truncate(&self.to_string(), max_chars)
+    }
+}
+
+// Text that crosses a process or wire boundary is bounded by characters so the
+// cut never splits a UTF-8 sequence.
+pub fn truncate(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
 impl<E: StdError + ?Sized> fmt::Display for Report<'_, E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut previous = self.0.to_string();

@@ -2,7 +2,7 @@ pub(crate) mod controller;
 mod inspection;
 pub mod queue;
 
-use cell_model::{ProcessIdentity, RequestId, WorkloadId, restart::BootTime};
+use cell_model::{ProcessIdentity, RequestId, WorkloadId, time::BootTime};
 pub use inspection::ExecutionLifecycle;
 use serde::{Deserialize, Serialize};
 
@@ -333,7 +333,7 @@ impl Inspection {
                     .map(|sample| &sample.received_at)
             })
             .filter(|collected_at| collected_at.reached_by(now))
-            .map(|collected_at| now.millis - collected_at.millis);
+            .map(|collected_at| now.ms - collected_at.ms);
         let sample_max_age_ms = match control.policy.source {
             Source::Queue { report_ttl_ms, .. } => report_ttl_ms,
             Source::Connections { .. } | Source::Http { .. } => publication::SAMPLE_MAX_AGE_MS,

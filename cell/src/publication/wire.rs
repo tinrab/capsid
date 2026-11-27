@@ -3,7 +3,7 @@ use std::{
     path::Path,
 };
 
-use cell_model::{AttemptId, ProcessIdentity, WorkloadId, restart::BootTime};
+use cell_model::{AttemptId, ProcessIdentity, WorkloadId, time::{BootId, BootTime}};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -73,7 +73,7 @@ pub(crate) struct Snapshot {
     pub metrics: Option<ConnectionMetrics>,
     pub version: u32,
     pub workload: WorkloadId,
-    pub host_boot_id: String,
+    pub host_boot_id: BootId,
     pub process: ProcessIdentity,
     pub generation: u64,
     pub bound: bool,

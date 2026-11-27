@@ -1,11 +1,12 @@
 use std::{fs, io, os::unix::fs::PermissionsExt};
 
-use cell_model::{InstanceId, Runtime};
+use cell_model::{InstanceId, Runtime, time::UnixMillis};
 
 use super::*;
 use crate::{
     host::{self, StateLayout, private_directory},
     runtime::{Firecracker, RuntimeConfig},
+    testing::valid_name,
 };
 
 #[test]
@@ -39,7 +40,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<
             mounts: Vec::new(),
             egress: Default::default(),
             published_ports: Vec::new(),
-            name: "cancelled".to_owned(),
+            name: valid_name("cancelled"),
             image: "unused".to_owned(),
             argv: vec!["/app/hello".to_owned()],
             environment: Default::default(),
@@ -56,7 +57,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<
     host::atomic_json(
         &directory.stop(),
         &StopIntent {
-            requested_ms: host::unix_millis()?,
+            requested_ms: UnixMillis::now().as_ms(),
             grace_ms: 0,
         },
     )?;

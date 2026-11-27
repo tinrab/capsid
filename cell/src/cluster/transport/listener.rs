@@ -40,7 +40,7 @@ use crate::{
     host::{ServiceTask, StateLayout},
     netns::protection,
     reason,
-    store::{Leadership, Replicated},
+    store::{Leadership, ReplicatedConnection},
 };
 
 const MAX_CLIENTS: usize = 32;
@@ -52,7 +52,7 @@ const CONTROLLER_IDLE: Duration = Duration::from_secs(30);
 pub(crate) struct Listener {
     // Keeps the controller group running for as long as the cluster listens,
     // so per-request registry handles join it instead of starting their own.
-    _registry: Replicated,
+    _registry: ReplicatedConnection,
 
     artifacts: ServiceTask,
     task: ServiceTask,
@@ -85,7 +85,7 @@ impl Listener {
 
         let controller = root.controller_db();
         let registry = operations
-            .run(move || Ok(Replicated::open_registry(&controller)?))
+            .run(move || Ok(ReplicatedConnection::open_registry(&controller)?))
             .await?;
         protection::publish(&root, [], None)?;
         let network = Network::start(&root, &identity.info, PeerTraffic::Control)?;
@@ -151,7 +151,7 @@ impl Listener {
 }
 
 fn initial_epoch(root: &Path, identity: &Identity) -> Result<NonZeroU64> {
-    let controller = Replicated::open_registry(&root.controller_db())?;
+    let controller = ReplicatedConnection::open_registry(&root.controller_db())?;
     if !controller.leader() {
         // Followers serve only controller traffic until they lead.
         return Ok(NonZeroU64::MIN);

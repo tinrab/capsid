@@ -1,6 +1,7 @@
 use cell_model::{
     DesiredState, Instance, LedgerId, NAME, RequestId,
     ledger::{Access, Binding},
+    time::UnixMillis,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -120,7 +121,7 @@ pub(crate) fn record_event(
     connection: &Connection,
     name: &str,
     data: Value,
-    now_ms: u64,
+    now: UnixMillis,
 ) -> Result<(), StoreError> {
     let mut ledger = match records::find_named::<Ledger>(connection, name) {
         Ok(ledger) if ledger.state == State::Active => ledger,
@@ -146,7 +147,7 @@ pub(crate) fn record_event(
         let snapshot = Snapshot {
             index: cut - 1,
             writer: Writer::Controller,
-            committed_ms: now_ms,
+            committed_ms: now.as_ms(),
             data: json!({ "kind": "truncated" }),
         };
         connection.execute(
@@ -161,7 +162,7 @@ pub(crate) fn record_event(
         index: ledger.next,
         writer: Writer::Controller,
         request: RequestId::new(),
-        committed_ms: now_ms,
+        committed_ms: now.as_ms(),
         data,
     };
     connection.execute(
@@ -344,7 +345,7 @@ impl ControllerStore {
         ledger: LedgerId,
         writer: Writer,
         request: &AppendRequest,
-        now_ms: u64,
+        now: UnixMillis,
     ) -> Result<Appended, StoreError> {
         let data = request.encoded()?;
         let input = input_digest(request, &data);
@@ -368,7 +369,7 @@ impl ControllerStore {
             return Err(StoreError::not_found(Resource::Ledger, ledger.to_string()));
         }
 
-        check_lease(&current, request.lease, now_ms)?;
+        check_lease(&current, request.lease, now)?;
         if let Some(expected) = request.expected_next
             && expected != current.next
         {
@@ -391,7 +392,7 @@ impl ControllerStore {
             index: current.next,
             writer,
             request: request.request_id,
-            committed_ms: now_ms,
+            committed_ms: now.as_ms(),
             data: request.data.clone(),
         };
         tx.execute(
@@ -430,7 +431,7 @@ impl ControllerStore {
         instance: &Instance,
         ledger: LedgerId,
         operation: &LedgerOperation,
-        now_ms: u64,
+        now: UnixMillis,
     ) -> Result<LedgerReply, StoreError> {
         let binding = instance
             .spec
@@ -447,7 +448,7 @@ impl ControllerStore {
                 if binding.access != Access::Append {
                     return Err(StoreError::Denied("ledger binding is read-only".into()));
                 }
-                self.append_ledger(ledger, writer, append, now_ms)
+                self.append_ledger(ledger, writer, append, now)
                     .map(LedgerReply::Appended)
             }
             LedgerOperation::Read { query, .. } => {
@@ -457,14 +458,14 @@ impl ControllerStore {
                 if binding.access != Access::Append {
                     return Err(StoreError::Denied("ledger binding is read-only".into()));
                 }
-                self.snapshot_ledger(ledger, writer, snapshot, now_ms)
+                self.snapshot_ledger(ledger, writer, snapshot, now)
                     .map(LedgerReply::Snapshot)
             }
             LedgerOperation::Lease(lease) => {
                 if binding.access != Access::Append {
                     return Err(StoreError::Denied("ledger binding is read-only".into()));
                 }
-                self.lease_ledger(ledger, writer, *lease, now_ms)
+                self.lease_ledger(ledger, writer, *lease, now)
                     .map(LedgerReply::Lease)
             }
         }
@@ -475,7 +476,7 @@ impl ControllerStore {
         ledger: LedgerId,
         writer: Writer,
         request: &SnapshotRequest,
-        now_ms: u64,
+        now: UnixMillis,
     ) -> Result<Snapshot, StoreError> {
         let data = request.encoded()?;
         let mut hasher = Sha256::new();
@@ -500,7 +501,7 @@ impl ControllerStore {
             return Err(StoreError::not_found(Resource::Ledger, ledger.to_string()));
         }
 
-        check_lease(&current, request.lease, now_ms)?;
+        check_lease(&current, request.lease, now)?;
         if request.index == 0 || request.index >= current.next {
             return Err(StoreError::Conflict(format!(
                 "snapshot index must name a committed entry below {}",
@@ -528,7 +529,7 @@ impl ControllerStore {
         let snapshot = Snapshot {
             index: request.index,
             writer,
-            committed_ms: now_ms,
+            committed_ms: now.as_ms(),
             data: request.data.clone(),
         };
         tx.execute(PUT_SNAPSHOT, params![ledger, records::encode(&snapshot)?])?;
@@ -555,7 +556,7 @@ impl ControllerStore {
         ledger: LedgerId,
         holder: Writer,
         request: LeaseRequest,
-        now_ms: u64,
+        now: UnixMillis,
     ) -> Result<Option<Lease>, StoreError> {
         if !request.release && !(1..=MAX_LEASE_MS).contains(&request.ttl_ms) {
             return Err(StoreError::Conflict(
@@ -570,7 +571,7 @@ impl ControllerStore {
         }
 
         let held = match current.lease {
-            Some(lease) if lease.expires_ms > now_ms && holds(&tx, lease.holder)? => Some(lease),
+            Some(lease) if !now.reached(lease.expires_ms) && holds(&tx, lease.holder)? => Some(lease),
             _ => None,
         };
         let next = match (held, request.release) {
@@ -583,7 +584,7 @@ impl ControllerStore {
             (held, false) => Some(Lease {
                 holder,
                 token: held.map_or_else(|| LeaseToken(Uuid::new_v4()), |lease| lease.token),
-                expires_ms: now_ms + request.ttl_ms,
+                expires_ms: now.after(request.ttl_ms).as_ms(),
             }),
         };
         current.lease = next;
@@ -653,8 +654,8 @@ fn snapshot(connection: &Connection, ledger: LedgerId) -> Result<Option<Snapshot
     )
 }
 
-fn check_lease(ledger: &Ledger, token: Option<LeaseToken>, now_ms: u64) -> Result<(), StoreError> {
-    let held = ledger.lease.filter(|lease| lease.expires_ms > now_ms);
+fn check_lease(ledger: &Ledger, token: Option<LeaseToken>, now: UnixMillis) -> Result<(), StoreError> {
+    let held = ledger.lease.filter(|lease| !now.reached(lease.expires_ms));
     match (held, token) {
         (Some(lease), Some(token)) if lease.token == token => Ok(()),
         (Some(_), _) => Err(StoreError::Conflict(
@@ -678,7 +679,7 @@ fn holds(connection: &Connection, holder: Writer) -> Result<bool, StoreError> {
 pub(crate) fn pin(connection: &Connection, bindings: &mut [Binding]) -> Result<(), StoreError> {
     Binding::validate_all(bindings)?;
     for binding in bindings {
-        let ledger: Ledger = records::find_named(connection, &binding.name)?;
+        let ledger: Ledger = records::find_named(connection, binding.name.as_str())?;
         if binding.ledger.is_some_and(|pinned| pinned != ledger.id) {
             return Err(StoreError::Conflict(format!(
                 "ledger {} no longer names its pinned ledger",

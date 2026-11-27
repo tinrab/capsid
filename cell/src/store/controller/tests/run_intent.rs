@@ -7,12 +7,12 @@ use super::*;
 use crate::{
     host::StateLayout,
     runs::{RunSource, RunStage, RunState},
-    testing::Result,
+    testing::{Result, valid_name},
 };
 
 fn input(name: &str) -> RunSpec {
     RunSpec {
-        name: name.to_owned(),
+        name: valid_name(name),
         auto_remove: false,
         launch: Launch::new(Source::Image("registry.example/team/app:latest".to_owned())),
     }

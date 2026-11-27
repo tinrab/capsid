@@ -14,7 +14,7 @@ use crate::{
     client::route,
     cluster::{
         Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, Role, TokenRequest,
-        controllers::Status,
+        controllers::ControllerStatus,
         peers::{Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership},
     },
@@ -27,14 +27,14 @@ const RUNTIME_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) async fn cluster_controllers(
     State(state): State<ApiState>,
-) -> Result<Json<Status>, Error> {
+) -> Result<Json<ControllerStatus>, Error> {
     state.call(control::Controllers).await.map(Json)
 }
 
 pub(crate) async fn cluster_controller_remove(
     State(state): State<ApiState>,
     Path(member): Path<u64>,
-) -> Result<Json<Status>, Error> {
+) -> Result<Json<ControllerStatus>, Error> {
     state
         .call(control::RemoveController { member })
         .await
@@ -54,12 +54,15 @@ pub(crate) async fn cluster_networking(
     };
     let runtime = if info.libp2p.is_some() {
         match tokio::time::timeout(RUNTIME_QUERY_TIMEOUT, query).await {
-            Ok(Ok(cell_p2p::LocalReply::Ok { value }))
-                if value["status"]["peer"] == serde_json::json!(info.libp2p)
-                    && value["status"]["management"]["domain"]
-                        == serde_json::json!(info.id.to_string()) =>
+            Ok(Ok(cell_p2p::LocalReply::Inspected(inspection)))
+                if Some(inspection.status.peer) == info.libp2p
+                    && inspection
+                        .status
+                        .management
+                        .as_ref()
+                        .is_some_and(|management| management.domain == info.id.to_string()) =>
             {
-                value
+                serde_json::to_value(inspection)?
             }
             _ => {
                 serde_json::json!({"available": false, "reason": "controller peer runtime unavailable or identity differs"})
@@ -97,7 +100,7 @@ pub(crate) async fn cluster_replace_peer(
 
 pub(crate) async fn node_inspect(
     State(state): State<ApiState>,
-) -> Result<Json<node::Inspection>, Error> {
+) -> Result<Json<node::Report>, Error> {
     state.call(control::Get).await.map(Json)
 }
 

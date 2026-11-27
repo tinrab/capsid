@@ -245,7 +245,7 @@ fn prepare_enrollment(
     )?;
     check_pending(root, grant)?;
     match grant.cluster.libp2p {
-        Some(controller) => install_peer_profile(root, grant, supplied, controller),
+        Some(controller) => install_enrolled_profile(root, grant, supplied, controller),
         None => {
             if supplied.is_some() || present(&root.join("peer"))? {
                 return Err(Error::invalid("enrollment grant does not enable libp2p"));
@@ -274,7 +274,7 @@ fn check_enrolled(root: &Path, grant: &Grant, supplied: Option<&Config>, role: R
                 PeerTraffic::Control,
             )?;
             if let Some(supplied) = supplied
-                && serde_json::to_vec(&super::p2p::normalize_profile(supplied)?)?
+                && serde_json::to_vec(&super::p2p::normalize_peer_profile(supplied)?)?
                     != serde_json::to_vec(&retained.config)?
             {
                 return Err(Error::internal(
@@ -337,7 +337,7 @@ fn check_pending(root: &Path, grant: &Grant) -> Result<()> {
     Ok(())
 }
 
-fn install_peer_profile(
+fn install_enrolled_profile(
     root: &Path,
     grant: &Grant,
     supplied: Option<&Config>,

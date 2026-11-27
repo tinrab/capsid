@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, ProcessIdentity, VolumeId};
+use cell_model::{AttemptId, ProcessIdentity, VolumeId, time::BootId};
 use serde::{Deserialize, Serialize};
 
 use super::{Filesystem, Volume, VolumeSpec, check_backend, directory};
@@ -39,7 +39,7 @@ pub(crate) struct Config {
 pub(crate) struct WorkerStatus {
     pub id: VolumeId,
     pub attempt: AttemptId,
-    pub boot: String,
+    pub boot: BootId,
     pub process: ProcessIdentity,
 }
 

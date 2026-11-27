@@ -36,18 +36,17 @@ use std::{
 use cell_model::{ClusterId, NodeId, RequestId};
 use cell_protocol::read_bounded;
 pub(crate) use control_addresses::protected_addresses;
-pub use controllers::{Status as ControllerStatus, join_controller};
+pub use controllers::{ControllerStatus, join_controller};
 pub use credential_recovery::{
     PendingRequest, RecoveryCertificate, RecoveryRequest, recover, recovery_request,
 };
 pub(crate) use dispatch::{
-    Request as ControlRequest, execute as execute_control, placement_candidates,
-    require_secret_worker, require_worker, worker_inventory,
+    ControlRequest, execute_control, placement_candidates, require_secret_worker, require_worker,
+    worker_inventory,
 };
 pub use membership::{join, probe, renew};
 pub(crate) use p2p::{
-    configure as install_peer_profile, connect_destination,
-    memory_reservation as peer_memory_reservation, normalize_profile as normalize_peer_profile,
+    connect_destination, install_peer_profile, normalize_peer_profile, peer_memory_reservation,
 };
 pub use peer_digest::PeerDigest;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -65,7 +64,7 @@ use crate::{
 const BODY_LIMIT: usize = 32 * 1024;
 const CERT_SECONDS: i64 = 24 * 60 * 60;
 
-const MAX_CREDENTIAL_BYTES: u64 = 64 * 1024;
+const MAX_CREDENTIAL_FILE_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "SocketAddr", into = "SocketAddr")]
@@ -318,14 +317,14 @@ pub(crate) fn private_read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     if !metadata.is_file()
         || metadata.uid() != rustix::process::geteuid().as_raw()
         || metadata.permissions().mode() & 0o077 != 0
-        || metadata.len() > MAX_CREDENTIAL_BYTES
+        || metadata.len() > MAX_CREDENTIAL_FILE_BYTES
     {
         return Err(Error::denied(
             "credential must be an owned private bounded regular file",
         ));
     }
 
-    let bytes = read_bounded(file, MAX_CREDENTIAL_BYTES)?;
+    let bytes = read_bounded(file, MAX_CREDENTIAL_FILE_BYTES)?;
     serde_json::from_slice(&bytes)
         .map_err(|error| Error::invalid("invalid credential file").with_source(error))
 }

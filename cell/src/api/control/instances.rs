@@ -3,6 +3,7 @@ use std::{num::NonZeroU16, path::PathBuf};
 use cell_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation,
     OperationId, OperationKind, RequestId, TransferId,
+    time::UnixMillis,
 };
 use cell_protocol::copy;
 
@@ -309,7 +310,7 @@ impl Request for ManagementAccepted {
         let lease = store.find_management_lease(self.attempt)?;
         if lease.intent.desired != Desired::Open
             || lease.state.terminated()
-            || host::unix_millis()? >= lease.intent.expires_ms
+            || UnixMillis::now().reached(lease.intent.expires_ms)
         {
             return Err(Error::conflict(
                 "management request closed before copy; retry the original copy identity to inspect its outcome",
@@ -676,7 +677,7 @@ fn stopped_remote_copy_target(
             action: request.action.clone(),
             runtime_image: prepared.image.clone(),
             temporary_bytes: prepared.temporary_bytes,
-            now_ms: host::unix_millis()?,
+            now_ms: UnixMillis::now(),
         },
         &report,
     )?;

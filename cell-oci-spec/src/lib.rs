@@ -6,7 +6,7 @@ pub mod json;
 pub(crate) mod validation;
 
 pub use digest::{DescriptorSize, Digest, DigestAlgorithm};
-pub use error::{Error, ValidationError, ValidationKind};
+pub use error::{Error, Result, ValidationError, ValidationKind};
 
 pub type Extensions = std::collections::BTreeMap<String, serde_json::Value>;
 

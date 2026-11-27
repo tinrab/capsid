@@ -4,7 +4,7 @@ use cell_model::{AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadI
 use rcgen::KeyPair;
 
 use super::{
-    credentials::{Grant, path},
+    credentials::{IngressGrant, path},
     *,
 };
 use crate::{
@@ -140,7 +140,7 @@ fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped
         now()?,
     )?;
     let der = pki::certificates(&ordinary.certificate)?;
-    assert!(Grant::from_certificate(der[0].as_ref()).is_err());
+    assert!(IngressGrant::from_certificate(der[0].as_ref()).is_err());
     let credential = config
         .ports
         .values()
@@ -151,7 +151,7 @@ fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped
     let usage = parsed.extended_key_usage()?.ok_or("missing usage")?;
     assert!(usage.value.client_auth && !usage.value.server_auth);
     assert!(!parsed.is_ca());
-    let (grant, expires) = Grant::from_certificate(der[0].as_ref())?;
+    let (grant, expires) = IngressGrant::from_certificate(der[0].as_ref())?;
     assert_eq!(expires, config.expires);
     assert_eq!(grant.node, config.node);
     Ok(())

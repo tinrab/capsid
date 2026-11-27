@@ -57,7 +57,7 @@ fn authority(spec: &GrantSpec) -> Result<()> {
     }
 
     if spec.generation == 0 {
-        return Err(Error::Rejected("grant generation must be positive"));
+        return Err(Error::Invalid("grant generation must be positive"));
     }
     Ok(())
 }
@@ -86,7 +86,7 @@ impl Journal {
             Err(error) => return Err(error.into()),
         };
         if !file.metadata()?.is_file() || file.metadata()?.len() > MAX_BYTES {
-            return Err(Error::Rejected("storage journal exceeds retention limit"));
+            return Err(Error::Conflict("storage journal exceeds retention limit"));
         }
 
         let journal: Self = serde_json::from_slice(&read_bounded(file, MAX_BYTES)?)?;
@@ -101,7 +101,7 @@ impl Journal {
             || self.grants.len() > MAX_GRANTS
             || self.sessions.len() > MAX_SESSIONS
         {
-            return Err(Error::Rejected("invalid storage journal version or bounds"));
+            return Err(Error::Corrupt("invalid storage journal version or bounds"));
         }
 
         let mut uids = BTreeSet::new();
@@ -109,7 +109,7 @@ impl Journal {
             canonical_id(id)?;
             workspace.quota.validate()?;
             if !is_storage_uid(workspace.uid) || !uids.insert(workspace.uid) {
-                return Err(Error::Rejected("invalid or reused storage UID"));
+                return Err(Error::Conflict("invalid or reused storage UID"));
             }
         }
 
@@ -117,7 +117,7 @@ impl Journal {
         for (id, grant) in &self.grants {
             authority(&grant.spec)?;
             if id != &grant.spec.id {
-                return Err(Error::Rejected("grant journal key mismatch"));
+                return Err(Error::Corrupt("grant journal key mismatch"));
             }
             if grant.state != StorageGrantState::Revoked {
                 if !self
@@ -125,11 +125,11 @@ impl Journal {
                     .get(&grant.spec.workspace)
                     .is_some_and(|workspace| workspace.state == StorageState::Ready)
                 {
-                    return Err(Error::Rejected("live grant lacks ready workspace"));
+                    return Err(Error::NotFound("live grant lacks ready workspace"));
                 }
                 if grant.spec.access == Access::ReadWrite && !writers.insert(&grant.spec.workspace)
                 {
-                    return Err(Error::Rejected("conflicting persisted writers"));
+                    return Err(Error::Corrupt("conflicting persisted writers"));
                 }
             }
         }
@@ -143,7 +143,7 @@ impl Journal {
                 || session.pid > i32::MAX as u32
                 || session.start_ticks == 0
             {
-                return Err(Error::Rejected("invalid persisted session ownership"));
+                return Err(Error::Corrupt("invalid persisted session ownership"));
             }
         }
         Ok(())
@@ -153,7 +153,7 @@ impl Journal {
         self.validate()?;
         let bytes = serde_json::to_vec(self)?;
         if bytes.len() as u64 > MAX_BYTES {
-            return Err(Error::Rejected("storage journal exceeds retention limit"));
+            return Err(Error::Conflict("storage journal exceeds retention limit"));
         }
 
         write_atomic(File::open(directory)?, JOURNAL_FILE, &bytes, 0o600)
@@ -166,20 +166,20 @@ impl Journal {
             return if existing.uid == uid && existing.quota == quota {
                 Ok(true)
             } else {
-                Err(Error::Rejected(
+                Err(Error::Conflict(
                     "workspace identity reused with different allocation",
                 ))
             };
         }
 
         if !is_storage_uid(uid) || self.workspaces.values().any(|item| item.uid == uid) {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "storage UID is invalid or already retained",
             ));
         }
 
         if self.workspaces.len() >= MAX_WORKSPACES {
-            return Err(Error::Rejected("workspace identity history is full"));
+            return Err(Error::Conflict("workspace identity history is full"));
         }
         Ok(false)
     }
@@ -198,14 +198,14 @@ impl Journal {
         {
             bytes = bytes
                 .checked_add(item.quota.bytes + METADATA_BYTES)
-                .ok_or(Error::Rejected("workspace byte reservation overflow"))?;
+                .ok_or(Error::Conflict("workspace byte reservation overflow"))?;
             inodes = inodes
                 .checked_add(item.quota.inodes + 16)
-                .ok_or(Error::Rejected("workspace inode reservation overflow"))?;
+                .ok_or(Error::Conflict("workspace inode reservation overflow"))?;
         }
 
         if bytes > capacity / 10 * 7 || inodes > capacity / 16384 / 10 * 7 {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "workspace reservations exceed storage capacity",
             ));
         }
@@ -227,14 +227,14 @@ impl Journal {
             return if existing.spec == spec {
                 Ok(())
             } else {
-                Err(Error::Rejected(
+                Err(Error::Conflict(
                     "grant identity reused with different authority",
                 ))
             };
         }
 
         if spec.storage_attempt != storage_attempt {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "grant belongs to another storage execution",
             ));
         }
@@ -244,11 +244,11 @@ impl Journal {
             .get(&spec.workspace)
             .is_some_and(|item| item.state == StorageState::Ready)
         {
-            return Err(Error::Rejected("workspace is not ready"));
+            return Err(Error::Conflict("workspace is not ready"));
         }
 
         if self.grants.len() >= MAX_NEW_GRANTS {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "new grant history is full; revocation remains available",
             ));
         }
@@ -262,7 +262,7 @@ impl Journal {
                     && spec.access == Access::ReadWrite)
                     || existing.spec.attachment == spec.attachment
                 {
-                    return Err(Error::Rejected(
+                    return Err(Error::Conflict(
                         "writer or attachment still reserved by an old grant",
                     ));
                 }
@@ -273,14 +273,14 @@ impl Journal {
                     || existing.spec.access != spec.access
                     || existing.spec.generation >= spec.generation)
             {
-                return Err(Error::Rejected(
+                return Err(Error::Conflict(
                     "attachment authority changed or generation is stale",
                 ));
             }
         }
 
         if active >= MAX_SESSIONS {
-            return Err(Error::Rejected("active grant capacity exhausted"));
+            return Err(Error::Conflict("active grant capacity exhausted"));
         }
 
         self.grants.insert(
@@ -297,7 +297,7 @@ impl Journal {
         authority(&spec)?;
         if let Some(existing) = self.grants.get_mut(&spec.id) {
             if existing.spec != spec {
-                return Err(Error::Rejected(
+                return Err(Error::Conflict(
                     "revocation identity conflicts with original grant",
                 ));
             }
@@ -306,7 +306,7 @@ impl Journal {
             }
         } else {
             if self.grants.len() >= MAX_GRANTS {
-                return Err(Error::Rejected("unknown revocation history is full"));
+                return Err(Error::Conflict("unknown revocation history is full"));
             }
 
             // A delayed grant delivery must not resurrect authority after its revoke.
@@ -328,7 +328,7 @@ impl Journal {
             .values()
             .any(|item| item.spec.workspace == id && item.state != StorageGrantState::Revoked)
         {
-            return Err(Error::Rejected("workspace still has protected grants"));
+            return Err(Error::Conflict("workspace still has protected grants"));
         }
 
         if !existing {
@@ -347,7 +347,7 @@ impl Journal {
         let item = self
             .workspaces
             .get_mut(id)
-            .ok_or(Error::Rejected("unknown workspace"))?;
+            .ok_or(Error::NotFound("unknown workspace"))?;
         if item.state != StorageState::Removed {
             item.state = StorageState::Deleting;
         }

@@ -29,7 +29,7 @@ pub struct Metered<S, A> {
     operation: RequestId,
     grant: EgressGrantId,
     deadline: Instant,
-    deadline_millis: i64,
+    deadline_ms: i64,
     reserved: u64,
     used: u64,
     pending: Option<Pending>,
@@ -55,7 +55,7 @@ impl<S, A: Authority> Metered<S, A> {
             operation: reservation.id,
             grant: reservation.grant,
             deadline,
-            deadline_millis: reservation.deadline_millis,
+            deadline_ms: reservation.deadline_ms,
             reserved: 0,
             used: 0,
             pending: None,
@@ -97,13 +97,13 @@ impl<S, A: Authority> Metered<S, A> {
         let authorized = result?;
         self.deadline = self
             .deadline
-            .min(authorized.deadline(self.deadline_millis)?);
+            .min(authorized.deadline(self.deadline_ms)?);
         let Reply::Reservation(reservation) = authorized.response.reply else {
             return Poll::Ready(Err(Error::internal("invalid gateway credit response")));
         };
         if reservation.id != self.operation
             || reservation.grant != self.grant
-            || reservation.deadline_millis != self.deadline_millis
+            || reservation.deadline_ms != self.deadline_ms
             || reservation.state != OperationState::Dispatched
             || reservation.bytes < self.reserved
             || reservation.bytes - self.reserved > CREDIT_CHUNK

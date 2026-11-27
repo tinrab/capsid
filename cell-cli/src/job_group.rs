@@ -12,7 +12,7 @@ use cell::{
     job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
     workload::{Inspection as WorkloadInspection, Spec as WorkloadSpec},
 };
-use cell_model::IdempotentRequest;
+use cell_model::{IdempotentRequest, RequestId};
 use clap::Subcommand;
 
 use crate::{
@@ -73,49 +73,13 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             name,
             concurrency,
             request,
-        } => {
-            let spec = Spec { name, concurrency };
-            spec.validate()?;
-            let request = CreateRequest {
-                request_id: request.announce("job group", json),
-                spec,
-            };
-            let response: Inspection = client.post(route::JOB_GROUPS, &request).await?;
-            show(&response, json)?;
-        }
+        } => create(client, name, concurrency, request, json).await?,
         Command::Submit {
             target,
             file,
             request,
-        } => {
-            let request = SubmitRequest {
-                spec: WorkloadSpec::read(&file)?,
-                request_id: request.announce("job group submission", json),
-            };
-            let path = format!("{}/submit", path(&target)?);
-            let response: WorkloadInspection = client.post(&path, &request).await?;
-            output::show(json, &response, |out| {
-                writeln!(
-                    out,
-                    "{} {} accepted",
-                    response.workload.id, response.workload.name
-                )
-            })?;
-        }
-        Command::Ls => {
-            let groups: Vec<Group> = client.get(route::JOB_GROUPS).await?;
-            output::show(json, &groups, |out| {
-                writeln!(out, "ID\tNAME\tLIMIT\tSTATE")?;
-                for group in &groups {
-                    writeln!(
-                        out,
-                        "{}\t{}\t{}\t{:?}",
-                        group.id, group.spec.name, group.spec.concurrency, group.state
-                    )?;
-                }
-                Ok(())
-            })?;
-        }
+        } => submit(client, target, file, request, json).await?,
+        Command::Ls => list(client, json).await?,
         Command::Inspect(args) => {
             let response: Inspection = client.get(&path(&args.target)?).await?;
             output::print_json(&response)?;
@@ -125,23 +89,78 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             timeout_seconds,
         } => return wait_for(client, &target, Duration::from_secs(timeout_seconds), json).await,
         Command::Cancel { target, request } => {
-            let request = IdempotentRequest {
-                request_id: request.announce("job group cancellation", json),
-            };
+            let request_id = request.announce("job group cancellation", json);
             let path = format!("{}/cancel", path(&target)?);
-            let response: Inspection = client.post(&path, &request).await?;
-            show(&response, json)?;
+            finish(client, &path, request_id, json).await?;
         }
         Command::Rm { target, request } => {
-            let request = IdempotentRequest {
-                request_id: request.announce("job group removal", json),
-            };
+            let request_id = request.announce("job group removal", json);
             let path = format!("{}/remove", path(&target)?);
-            let response: Inspection = client.post(&path, &request).await?;
-            show(&response, json)?;
+            finish(client, &path, request_id, json).await?;
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn finish(
+    client: &Client,
+    path: &str,
+    request_id: RequestId,
+    json: bool,
+) -> Result<()> {
+    let response: Inspection = client
+        .post(path, &IdempotentRequest { request_id })
+        .await?;
+    show(&response, json)?;
+    Ok(())
+}
+
+async fn list(client: &Client, json: bool) -> Result<()> {
+    let groups: Vec<Group> = client.get(route::JOB_GROUPS).await?;
+    output::show(json, &groups, |out| {
+        writeln!(out, "ID\tNAME\tLIMIT\tSTATE")?;
+        for group in &groups {
+            writeln!(
+                out,
+                "{}\t{}\t{}\t{:?}",
+                group.id, group.spec.name, group.spec.concurrency, group.state
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+async fn submit(client: &Client, target: String, file: PathBuf, request: RequestArgs, json: bool) -> Result<()> {
+    let request = SubmitRequest {
+        spec: WorkloadSpec::read(&file)?,
+        request_id: request.announce("job group submission", json),
+    };
+    let path = format!("{}/submit", path(&target)?);
+    let response: WorkloadInspection = client.post(&path, &request).await?;
+    output::show(json, &response, |out| {
+        writeln!(
+            out,
+            "{} {} accepted",
+            response.workload.id, response.workload.name
+        )
+    })?;
+    Ok(())
+}
+
+async fn create(client: &Client, name: String, concurrency: NonZeroU16, request: RequestArgs, json: bool) -> Result<()> {
+    let spec = Spec {
+        name: name.parse()?,
+        concurrency,
+    };
+    spec.validate()?;
+    let request = CreateRequest {
+        request_id: request.announce("job group", json),
+        spec,
+    };
+    let response: Inspection = client.post(route::JOB_GROUPS, &request).await?;
+    show(&response, json)?;
+    Ok(())
 }
 
 // A timeout leaves accepted work and the queue as they are; the exit code

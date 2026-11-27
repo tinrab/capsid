@@ -1,6 +1,6 @@
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, LeaseId, ObservedState, PoolId, RequestId,
-    restart::BootTime,
+    time::{BootTime, UnixMillis},
 };
 use rusqlite::{Connection, params};
 
@@ -102,7 +102,7 @@ fn assign(
     connection: &Connection,
     value: &mut Claim,
     now: &BootTime,
-    wall_ms: u64,
+    wall: UnixMillis,
 ) -> Result<bool, StoreError> {
     let record = find_pool(connection, value.pool)?;
     if record.state != State::Active {
@@ -142,7 +142,7 @@ fn assign(
             instance: instance.id,
             attempt: instance.attempt,
             deadline: now.after(value.lease_ms),
-            expires_ms: wall_ms.saturating_add(value.lease_ms),
+            expires_ms: wall.after(value.lease_ms).as_ms(),
         };
         owned.state = MemberState::Assigned {
             claim: value.request.request_id,
@@ -182,7 +182,7 @@ impl ControllerStore {
         target: &str,
         request: ClaimRequest,
         now: &BootTime,
-        wall_ms: u64,
+        wall: UnixMillis,
     ) -> Result<Claim, StoreError> {
         let tx = self.connection.write()?;
         if let Some(old) = get_claim(&tx, &request.request_id.to_string())? {
@@ -230,7 +230,7 @@ impl ControllerStore {
             },
             request,
         };
-        if !assign(&tx, &mut value, now, wall_ms)? {
+        if !assign(&tx, &mut value, now, wall)? {
             if value.request.wait_ms == 0 {
                 return Err(StoreError::Busy("pool has no ready member"));
             }
@@ -261,7 +261,7 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         now: &BootTime,
-        wall_ms: u64,
+        wall: UnixMillis,
     ) -> Result<Claim, StoreError> {
         let tx = self.connection.write()?;
         let mut value = find_claim(&tx, &request.to_string())?;
@@ -272,7 +272,7 @@ impl ControllerStore {
                     reason: End::TimedOut,
                 };
             } else {
-                assign(&tx, &mut value, now, wall_ms)?;
+                assign(&tx, &mut value, now, wall)?;
             }
 
             save_claim(&tx, &value)?;

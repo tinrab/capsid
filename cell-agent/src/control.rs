@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use cell_guest::{
     ACCEPT_POLL, Result,
@@ -22,13 +22,13 @@ struct Attachments {
 impl Attachments {
     fn start(boot: &BootConfig, transport: &Transport, agent: &Agent) -> Result<Self> {
         Ok(Self {
-            forwarding: Forwarding::start(transport, &boot.tcp_ports, agent.attempt.clone())?,
+            forwarding: Forwarding::start(transport, &boot.tcp_ports, agent.attempt().to_owned())?,
             sessions: sessions::Service::start(
                 transport,
-                Arc::clone(&agent.session_registry),
-                agent.attempt.clone(),
+                agent.session_registry().clone(),
+                agent.attempt().to_owned(),
             )?,
-            copy: copy::Service::start(transport, agent.attempt.clone())?,
+            copy: copy::Service::start(transport, agent.attempt().to_owned())?,
         })
     }
 
@@ -94,7 +94,7 @@ impl<'a> Control<'a> {
         let request: GuestRequest = read_frame(stream)?;
         self.prepare_checkpoint(&request)?;
         let result = self.agent.handle(request);
-        if self.agent.checkpoint.is_some() {
+        if self.agent.is_checkpointing() {
             self.attachments = None;
         } else if self.attachments.is_none() {
             self.attachments = Some(Attachments::start(self.boot, self.transport, self.agent)?);
@@ -105,7 +105,7 @@ impl<'a> Control<'a> {
             stream,
             &GuestResponse {
                 version: VERSION,
-                attempt_id: self.agent.attempt.clone(),
+                attempt_id: self.agent.attempt().to_owned(),
                 result,
             },
         )?;
@@ -115,7 +115,7 @@ impl<'a> Control<'a> {
     // Attachments hold guest sockets open; a checkpoint must close them before
     // quiescing and reopen them when the barrier is released.
     fn prepare_checkpoint(&mut self, request: &GuestRequest) -> Result<()> {
-        if request.version != VERSION || request.attempt_id != self.agent.attempt {
+        if request.version != VERSION || request.attempt_id != self.agent.attempt() {
             return Ok(());
         }
 

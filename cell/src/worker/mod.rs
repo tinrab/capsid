@@ -24,6 +24,7 @@ use admission::{Reservations, SUPERVISOR_MEMORY_MIB, UploadBudget};
 use cell_model::{
     AttemptId, Category, Instance, InstanceId, Isolation, NetworkId, PendingReason,
     Runtime as InstanceRuntime,
+    time::BootId,
 };
 use cell_protocol::ErrorReport;
 pub use intent::IntentStore;
@@ -36,7 +37,7 @@ use crate::{
     error::{Error, Result, retained_category},
     host::{self, StateLayout},
     netns::{self, Budget, NetworkOptions, protection},
-    node::{Capability, Capacity, Inspection, Scheduling},
+    node::{Capability, Capacity, Report, Scheduling},
     private_network::{GatewayKind, Network},
     runtime::{Docker, Firecracker, RuntimeConfig, RuntimeMode, docker::Engine},
     secrets::{HostKey, LaunchEnvironment},
@@ -177,7 +178,7 @@ pub struct Worker {
     paths: DriverPaths,
     docker: Option<Engine>,
     journal: WorkerJournal,
-    boot: String,
+    boot: BootId,
     children: Vec<Child>,
     bootstrap_retries: HashMap<AttemptId, Instant>,
     containers_collected: Option<Instant>,
@@ -241,10 +242,10 @@ impl Worker {
         capabilities
     }
 
-    pub(crate) fn inspect_node(&self) -> Result<Inspection> {
+    pub(crate) fn inspect_node(&self) -> Result<Report> {
         let memory = admission::host_memory()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
-        Ok(Inspection {
+        Ok(Report {
             peer_network: self.peer_network,
             capabilities: self.capabilities(),
             ingress: None,

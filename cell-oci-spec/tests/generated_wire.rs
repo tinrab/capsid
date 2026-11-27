@@ -283,37 +283,6 @@ fn distribution_error_info_all_fields() {
 }
 #[cfg(feature = "distribution")]
 #[test]
-fn distribution_repository_list_all_fields() {
-    let cases: Value = serde_json::from_str(include_str!("wire-cases.json")).unwrap();
-    let case = &cases["distribution"]["RepositoryList"];
-    let decoded: cell_oci_spec::distribution::legacy::RepositoryList =
-        serde_json::from_value(case.clone()).unwrap();
-    decoded.validate().unwrap();
-    assert_eq!(serde_json::to_value(&decoded).unwrap(), *case);
-    let encoded = json::to_vec(&decoded).unwrap();
-    let _: cell_oci_spec::distribution::legacy::RepositoryList =
-        json::from_slice(&encoded).unwrap();
-    let (key, value) = case
-        .as_object()
-        .unwrap()
-        .iter()
-        .find(|(k, _)| !k.starts_with("x-"))
-        .unwrap();
-    let duplicated = format!(
-        "{{{}:{},{}",
-        serde_json::to_string(key).unwrap(),
-        value,
-        &String::from_utf8(encoded).unwrap()[1..]
-    );
-    assert!(
-        json::from_slice::<cell_oci_spec::distribution::legacy::RepositoryList>(
-            duplicated.as_bytes()
-        )
-        .is_err()
-    );
-}
-#[cfg(feature = "distribution")]
-#[test]
 fn distribution_tag_list_all_fields() {
     let cases: Value = serde_json::from_str(include_str!("wire-cases.json")).unwrap();
     let case = &cases["distribution"]["TagList"];

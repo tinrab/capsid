@@ -9,7 +9,7 @@ use std::{
 };
 
 use cell_image::{ImageLimits, VerifiedImage};
-use cell_model::{AttemptId, Category, PreparationId, ProcessIdentity, Runtime, TransferId};
+use cell_model::{AttemptId, Category, PreparationId, ProcessIdentity, Runtime, TransferId, time::BootId};
 use cell_protocol::{
     ContentDigest, ErrorReport,
     builder::{
@@ -74,7 +74,7 @@ pub(crate) struct Config {
     pub assets: Assets,
     pub mode: RuntimeMode,
     pub paths: DriverPaths,
-    pub host_boot_id: String,
+    pub host_boot_id: BootId,
     #[serde(default)]
     pub storage_version: u32,
 }
@@ -83,7 +83,7 @@ pub(crate) struct Config {
 pub(crate) struct Snapshot {
     pub id: PreparationId,
     pub attempt: AttemptId,
-    pub host_boot_id: String,
+    pub host_boot_id: BootId,
     pub supervisor: ProcessIdentity,
     pub runtime: ProcessState,
     pub formatter: FormatterState,

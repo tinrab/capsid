@@ -14,7 +14,7 @@ use crate::{
     host,
     host::StateLayout,
     store::NewInstance,
-    testing::Result,
+    testing::{Result, valid_name},
     versions,
 };
 
@@ -91,7 +91,7 @@ impl Fixture {
             },
             epoch,
             now,
-            host::boot_time()?.millis,
+            host::boot_time()?.ms,
         )?;
         drop(registry);
         let mut store = ControllerStore::open(&root.path().controller_db())?;
@@ -155,7 +155,7 @@ impl Fixture {
             &mut registry,
             &self.peer,
             self.epoch,
-            Request {
+            AuthorityRequest {
                 version: versions::CLUSTER_PROTOCOL,
                 session: self.session,
                 action,
@@ -222,7 +222,7 @@ impl Fixture {
             },
             self.epoch,
             now,
-            host::boot_time()?.millis,
+            host::boot_time()?.ms,
         )?;
         Ok(())
     }
@@ -271,7 +271,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
         .request_operation(original.id, RequestId::new(), OperationKind::Remove)?;
     fixture.another_worker()?;
     let mut spec = original.spec.clone();
-    spec.name = "replacement".into();
+    spec.name = valid_name("replacement");
     fixture.instance = fixture
         .store
         .create_instance(NewInstance::new(RequestId::new(), spec).on(fixture.session.node))?
@@ -565,7 +565,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         },
         epoch,
         cluster::now()?,
-        host::boot_time()?.millis,
+        host::boot_time()?.ms,
     )?;
     drop(registry);
     let grant: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;

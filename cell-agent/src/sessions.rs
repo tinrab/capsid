@@ -5,10 +5,7 @@ use std::{
     io::{self, Read, Write},
     os::{fd::AsFd, unix::process::CommandExt},
     process::{Command, Stdio},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -19,7 +16,7 @@ use cell_protocol::{
     session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
     write_frame,
 };
-use cell_relay::Handshake;
+use cell_relay::{Handshake, StopFlag};
 use nix::{
     sys::signal::{Signal, killpg},
     unistd::{Pid, chdir, chroot, setgid, setgroups, setsid, setuid},
@@ -37,7 +34,25 @@ const INITIAL_ATTACHMENT: Duration = Duration::from_secs(30);
 
 const ATTACHMENT_POLL: Duration = Duration::from_millis(10);
 
-pub(crate) type Registry = Arc<Mutex<BTreeMap<String, Arc<Mutex<State>>>>>;
+type SharedState = Arc<Mutex<State>>;
+
+// Attachment threads hold one session's state while the agent keeps ticking
+// the others, so each session has its own lock behind the map lock.
+#[derive(Clone, Default)]
+pub(crate) struct Registry(Arc<Mutex<BTreeMap<String, SharedState>>>);
+
+impl Registry {
+    pub fn insert(&self, exec_id: String, session: &Session) -> Result<()> {
+        cell_guest::lock(&self.0, "session registry")?.insert(exec_id, session.shared());
+        Ok(())
+    }
+
+    fn get(&self, exec_id: &str) -> Result<Option<SharedState>> {
+        Ok(cell_guest::lock(&self.0, "session registry")?
+            .get(exec_id)
+            .cloned())
+    }
+}
 
 struct Chunk {
     offset: u64,
@@ -95,7 +110,7 @@ impl State {
         self.next = self
             .next
             .checked_add(bytes.len() as u64)
-            .ok_or(Error::Rejected("session output offset exhausted"))?;
+            .ok_or(Error::Conflict("session output offset exhausted"))?;
         self.output.push_back(Chunk {
             offset,
             stderr,
@@ -147,7 +162,7 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub fn shared(&self) -> Arc<Mutex<State>> {
+    fn shared(&self) -> SharedState {
         Arc::clone(&self.state)
     }
 
@@ -169,53 +184,8 @@ impl Session {
     pub fn tick(&mut self) -> Result<()> {
         let mut state = cell_guest::lock(&self.state, "session state")?;
         if state.outcome.is_none() {
-            if let Some(size) = state.resize.take()
-                && let Some(master) = &self.input
-                && let Err(error) = termios::tcsetwinsize(master, winsize(size))
-            {
-                state.failure = Some(format!("terminal resize failed: {}", error.report()));
-            }
-
-            let tty = state.options.tty;
-            for signal in state.signals.drain(..) {
-                // Only an unreaped leader's group can be signalled, avoiding PID reuse.
-                let group = if let Some(master) = self.input.as_ref().filter(|_| tty) {
-                    termios::tcgetpgrp(master)
-                        .ok()
-                        .map(|pid| Pid::from_raw(pid.as_raw_nonzero().get()))
-                } else {
-                    Some(self.pid)
-                };
-                if let Some(group) = group {
-                    let _ = killpg(group, signal);
-                }
-            }
-            if let Some(input) = &mut self.input {
-                let bytes = state.input.make_contiguous();
-                if !bytes.is_empty() {
-                    match input.write(&bytes[..bytes.len().min(CHUNK)]) {
-                        Ok(count) => {
-                            state.input.drain(..count);
-                        }
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                            ) => {}
-                        Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
-                            state.input.clear();
-                            state.eof = true;
-                        }
-                        Err(error) => {
-                            state.failure =
-                                Some(format!("command input failed: {}", error.report()));
-                            state.input.clear();
-                            state.eof = true;
-                            self.input.take();
-                        }
-                    }
-                }
-            }
+            deliver_controls(&mut state, self.input.as_ref(), self.pid);
+            write_input(&mut state, &mut self.input);
         } else {
             state.input.clear();
         }
@@ -224,35 +194,7 @@ impl Session {
             self.input.take();
         }
 
-        let mut bytes = [0; CHUNK];
-        let mut failed = None;
-        self.output.retain_mut(|(output, stderr)| {
-            // Bounded work per command keeps management and other sessions responsive.
-            for _ in 0..16 {
-                if !state.capture_available() {
-                    break;
-                }
-                match output.read(&mut bytes) {
-                    Ok(0) => return false,
-                    Ok(count) => {
-                        if let Err(error) = state.append(&bytes[..count], *stderr) {
-                            failed = Some(error);
-                            return false;
-                        }
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) if state.options.tty && error.raw_os_error() == Some(5) => {
-                        return false;
-                    }
-                    Err(error) => {
-                        failed = Some(error.into());
-                        return false;
-                    }
-                }
-            }
-            true
-        });
+        let failed = read_output(&mut state, &mut self.output);
         state.drained = self.output.is_empty();
         if state.drained && state.outcome.is_some() {
             self.input.take();
@@ -263,6 +205,94 @@ impl Session {
         }
         Ok(())
     }
+}
+
+fn deliver_controls(state: &mut State, master: Option<&File>, leader: Pid) {
+    if let Some(size) = state.resize.take()
+        && let Some(master) = master
+        && let Err(error) = termios::tcsetwinsize(master, winsize(size))
+    {
+        state.failure = Some(format!("terminal resize failed: {}", error.report()));
+    }
+
+    let tty = state.options.tty;
+    for signal in state.signals.drain(..) {
+        // Only an unreaped leader's group can be signalled, avoiding PID reuse.
+        let group = if let Some(master) = master.filter(|_| tty) {
+            termios::tcgetpgrp(master)
+                .ok()
+                .map(|pid| Pid::from_raw(pid.as_raw_nonzero().get()))
+        } else {
+            Some(leader)
+        };
+        if let Some(group) = group {
+            let _ = killpg(group, signal);
+        }
+    }
+}
+
+fn write_input(state: &mut State, input: &mut Option<File>) {
+    let Some(writer) = input else {
+        return;
+    };
+    let bytes = state.input.make_contiguous();
+    if bytes.is_empty() {
+        return;
+    }
+
+    match writer.write(&bytes[..bytes.len().min(CHUNK)]) {
+        Ok(count) => {
+            state.input.drain(..count);
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) => {}
+        Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
+            state.input.clear();
+            state.eof = true;
+        }
+        Err(error) => {
+            state.failure = Some(format!("command input failed: {}", error.report()));
+            state.input.clear();
+            state.eof = true;
+            input.take();
+        }
+    }
+}
+
+fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Error> {
+    let mut bytes = [0; CHUNK];
+    let mut failed = None;
+    outputs.retain_mut(|(output, stderr)| {
+        // Bounded work per command keeps management and other sessions responsive.
+        for _ in 0..16 {
+            if !state.capture_available() {
+                break;
+            }
+            match output.read(&mut bytes) {
+                Ok(0) => return false,
+                Ok(count) => {
+                    if let Err(error) = state.append(&bytes[..count], *stderr) {
+                        failed = Some(error);
+                        return false;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if state.options.tty && error.raw_os_error() == Some(5) => {
+                    return false;
+                }
+                Err(error) => {
+                    failed = Some(error.into());
+                    return false;
+                }
+            }
+        }
+        true
+    });
+    failed
 }
 
 fn nonblocking(file: &File) -> Result<()> {
@@ -315,7 +345,7 @@ pub(crate) fn spawn(
 
     let identity = context.identity.clone();
     let directory = CString::new(context.settings.working_directory.as_str())
-        .map_err(|_| Error::Rejected("working directory contains NUL"))?;
+        .map_err(|_| Error::Invalid("working directory contains NUL"))?;
     let stdin = io::stdin();
     let root = platform::application_root_c();
     // SAFETY: all memory and handles are prepared before fork. No allocation,
@@ -452,7 +482,7 @@ fn attach(
     request: Attach,
     registry: &Registry,
     attempt: &str,
-    stop: &AtomicBool,
+    stop: &StopFlag,
 ) -> Result<()> {
     let state = match claim(registry, &request, attempt)? {
         Ok(state) => state,
@@ -469,7 +499,7 @@ fn attach(
     let mut offset = request.offset;
     let mut pending: Option<Pending> = None;
     let mut terminal_sent = false;
-    while !stop.load(Ordering::Acquire) {
+    while !stop.is_stopped() {
         let mut progress = false;
         if hung_up(&socket)? {
             return Ok(());
@@ -526,11 +556,9 @@ fn claim(
     registry: &Registry,
     request: &Attach,
     attempt: &str,
-) -> Result<std::result::Result<Arc<Mutex<State>>, Rejection>> {
+) -> Result<std::result::Result<SharedState, Rejection>> {
     let state = if request.version == cell_protocol::VERSION && request.attempt_id == attempt {
-        cell_guest::lock(registry, "session registry")?
-            .get(&request.exec_id)
-            .cloned()
+        registry.get(&request.exec_id)?
     } else {
         None
     };
@@ -589,7 +617,7 @@ impl State {
                     self.signals.push_back(Signal::try_from(signal)?);
                 }
             }
-            _ => return Err(Error::Rejected("invalid input for this command")),
+            _ => return Err(Error::Invalid("invalid input for this command")),
         }
         Ok(())
     }
@@ -704,7 +732,7 @@ mod tests {
             previous
                 .shared()
                 .lock()
-                .map_err(|_| Error::Rejected("poisoned test state"))?
+                .map_err(|_| Error::Internal("poisoned test state"))?
                 .outcome,
             Some(ExitOutcome::Code(7))
         );

@@ -9,7 +9,7 @@ use cell::{
     api,
     cluster::{Endpoint, connectivity::Connectivity},
     error::{Error, Result},
-    netns::NetworkOptions,
+    netns::{DEFAULT_DNS_UPSTREAM, NetworkOptions},
     preparation::BuilderConcurrency,
     pull,
     runtime::{Docker, RuntimeMode},
@@ -45,7 +45,7 @@ pub(crate) struct RuntimeArgs {
     #[arg(long, requires = "docker_socket")]
     gvisor_gpu_runtime: Option<String>,
 
-    #[arg(long, default_value = "1.1.1.1")]
+    #[arg(long, default_value_t = DEFAULT_DNS_UPSTREAM)]
     dns_upstream: Ipv4Addr,
 
     #[arg(long)]

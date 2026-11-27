@@ -191,7 +191,7 @@ async fn execute(
     };
     #[cfg(feature = "fault-injection")]
     let termination = call.termination();
-    let result = owner(context, dispatch::Request::Worker { caller, call }).await;
+    let result = owner(context, dispatch::ControlRequest::Worker { caller, call }).await;
     #[cfg(feature = "fault-injection")]
     let result = match route {
         Route::Egress => grant_reply(&context.root, result, termination).await,
@@ -200,7 +200,7 @@ async fn execute(
     result
 }
 
-async fn owner(context: &Context, request: dispatch::Request) -> Result<Vec<u8>> {
+async fn owner(context: &Context, request: dispatch::ControlRequest) -> Result<Vec<u8>> {
     let owner = context
         .execution
         .get()
@@ -288,7 +288,7 @@ async fn registry(
                             &request,
                             epoch,
                             current,
-                            host::boot_time()?.millis,
+                            host::boot_time()?.ms,
                         )?)
                     }
                     Route::Disconnect => {
@@ -419,7 +419,7 @@ async fn guest(
         .await
         .map_err(|_| Error::invalid("cluster request exceeds its size limit"))?
         .to_bytes();
-    let request: guest_calls::Request = parse(&body, "invalid guest request")?;
+    let request: guest_calls::GuestCallRequest = parse(&body, "invalid guest request")?;
     let owner = context
         .execution
         .get()
@@ -431,7 +431,7 @@ async fn guest(
         };
         let call = Call::Guest(request.clone());
         async move {
-            let reply = self::owner(context, dispatch::Request::Worker { caller, call }).await?;
+            let reply = self::owner(context, dispatch::ControlRequest::Worker { caller, call }).await?;
             serde_json::from_slice::<GuestReply>(&reply)
                 .map_err(|error| Error::internal("invalid guest reply").with_source(error))
         }

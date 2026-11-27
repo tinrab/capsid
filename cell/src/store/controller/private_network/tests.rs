@@ -1,9 +1,13 @@
 use std::path::Path;
 
-use cell_model::{InstanceSpec, NamedCreation, OperationKind, Runtime, StartupStage};
+use cell_model::{InstanceSpec, NamedCreation, OperationKind, Runtime, StartupStage, Name};
 
 use super::*;
-use crate::{host::StateLayout, store::NewInstance, testing::Result};
+use crate::{
+    host::StateLayout,
+    store::NewInstance,
+    testing::{Result, valid_name},
+};
 
 #[test]
 fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Result {
@@ -20,7 +24,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Re
      -> Result<Instance> {
         let revision = store.find_workload_revision(revision)?;
         let mut run = revision.spec.run(revision.id);
-        run.name = format!("wl-{request}");
+        run.name = Name::workload_run(request.as_uuid());
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":run.name,"image":"a".repeat(64),"argv":["application"],"environment":{},
             "resources":cell_model::Resources::default(),"private_network":revision.spec.launch.private_network
@@ -448,7 +452,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         mounts: vec![],
         egress: Default::default(),
         published_ports: vec![],
-        name: "db".into(),
+        name: valid_name("db"),
         image: format!("sha256:{}", "a".repeat(64)),
         argv: vec!["postgres".into()],
         environment: Default::default(),

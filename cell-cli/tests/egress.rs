@@ -7,6 +7,7 @@ use std::{
 };
 
 use cell::store::NewInstance;
+use cell_model::time::UnixMillis;
 use serde_json::{Value, json};
 
 struct Daemon(Child);
@@ -175,7 +176,7 @@ async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispa
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
-    let now = i64::try_from(cell::host::unix_millis()?)?;
+    let now = i64::try_from(UnixMillis::now().as_ms())?;
     let grant = store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),
@@ -271,7 +272,7 @@ async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispa
             },
         )
         .await?;
-    assert!(response.now_millis >= now);
+    assert!(response.now_ms >= now);
     let grant_id = grant.id.to_string();
     let details = successful(cli(&socket, &["grant", &grant_id, "--details"])?)
         .map_err(|error| format!("grant inspection: {error}"))?;

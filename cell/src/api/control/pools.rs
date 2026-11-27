@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cell_model::{AttemptId, RequestId};
+use cell_model::{AttemptId, RequestId, time::UnixMillis};
 
 use super::{Owners, Reply, Request};
 use crate::{
@@ -151,7 +151,7 @@ impl Claim {
             &self.target,
             self.request,
             &host::boot_time()?,
-            host::unix_millis()?,
+            UnixMillis::now(),
         )?;
         controller::commit_claim(root, store, claim)
     }

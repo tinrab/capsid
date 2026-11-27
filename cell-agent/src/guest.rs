@@ -29,7 +29,7 @@ pub(crate) fn start(transport: &Transport) -> Result<()> {
     let socket = platform::application_root().join(SOCKET.trim_start_matches('/'));
     let directory = socket
         .parent()
-        .ok_or(Error::Rejected("local socket has no parent"))?;
+        .ok_or(Error::Invalid("local socket has no parent"))?;
     fs::create_dir_all(directory)?;
     // Keep the socket off persistent application storage. A container runtime
     // mounts this tmpfs itself.
@@ -130,7 +130,7 @@ fn splice<S: Local>(local: S, transport: &Transport, port: u32) -> Result<()> {
     let _ = download_from.shutdown(Shutdown::Both);
     upload
         .join()
-        .map_err(|_| Error::Rejected("local socket upload panicked"))??;
+        .map_err(|_| Error::Internal("local socket upload panicked"))??;
     result?;
     Ok(())
 }

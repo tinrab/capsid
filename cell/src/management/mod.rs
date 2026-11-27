@@ -13,6 +13,7 @@ use std::{
 
 use cell_model::{
     AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
+    time::UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -255,7 +256,9 @@ impl Controller {
             Boot {
                 id: AttemptId::new(),
                 request,
-                expires_ms: host::unix_millis()? + cell_protocol::copy::DEADLINE.as_millis() as u64,
+                expires_ms: UnixMillis::now()
+                    .after(cell_protocol::copy::DEADLINE.as_millis() as u64)
+                    .as_ms(),
                 runtime: self.assets.clone(),
             },
             worker,
@@ -275,7 +278,7 @@ impl Controller {
         if intent.instance != instance.id
             || intent.source_attempt != instance.attempt
             || intent.desired != Desired::Open
-            || host::unix_millis()? >= intent.expires_ms
+            || UnixMillis::now().reached(intent.expires_ms)
             || staging_bytes(runtime.as_ref()) > intent.temporary_bytes
         {
             return Err(Error::denied(
@@ -511,7 +514,7 @@ impl Controller {
             host::atomic_json(
                 &directory.stop(),
                 &StopIntent {
-                    requested_ms: host::unix_millis()?,
+                    requested_ms: UnixMillis::now().as_ms(),
                     grace_ms: 0,
                 },
             )?;

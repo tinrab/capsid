@@ -1,11 +1,11 @@
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
+use cell_protocol::network;
 use serde::Serialize;
 
 use crate::{error::Result, host};
 
 const GUEST_CID: u32 = 3;
-const GUEST_MAC: &str = "02:fc:00:00:00:02";
 const KERNEL_ARGUMENTS: &str = "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init";
 
 #[derive(Serialize)]
@@ -131,7 +131,7 @@ impl VmConfig {
         self.network_interfaces.push(NetworkInterface {
             iface_id: "eth0",
             host_dev_name: "guest0",
-            guest_mac: GUEST_MAC,
+            guest_mac: network::GUEST_MAC,
         });
         self
     }

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     runtime::Channel,
     store::NewInstance,
-    testing::Result,
+    testing::{Result, valid_name},
     workspace::{Access, AttachRequest, controller::tests::fixture as workspace_fixture},
 };
 
@@ -12,7 +12,7 @@ fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
     let (root, mut store, allocation, storage) = workspace_fixture()?;
     store.observe_workspace_ready(allocation.workspace.id, storage.attempt)?;
     let mut client_spec = storage.spec.clone();
-    client_spec.name = "client".into();
+    client_spec.name = valid_name("client");
     client_spec.mounts.clear();
     let client = store
         .create_instance(NewInstance::new(RequestId::new(), client_spec))?

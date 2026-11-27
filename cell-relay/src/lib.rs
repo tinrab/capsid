@@ -21,6 +21,23 @@ const IDLE: Duration = Duration::from_secs(300);
 
 const SOCKET_BUFFER_BYTES: usize = 64 * 1024;
 
+#[derive(Clone, Default)]
+pub struct StopFlag(Arc<AtomicBool>);
+
+impl StopFlag {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 pub struct Handshake {
     socket: Socket,
     deadline: Instant,
@@ -72,14 +89,14 @@ impl Write for Handshake {
 
 #[derive(Default)]
 pub struct Connections {
-    stop: Arc<AtomicBool>,
+    stop: StopFlag,
     jobs: Vec<JoinHandle<()>>,
 }
 
 impl Connections {
     pub fn spawn(
         &mut self,
-        work: impl FnOnce(Arc<AtomicBool>) -> io::Result<()> + Send + 'static,
+        work: impl FnOnce(StopFlag) -> io::Result<()> + Send + 'static,
     ) -> io::Result<bool> {
         for job in mem::take(&mut self.jobs) {
             if job.is_finished() {
@@ -89,11 +106,11 @@ impl Connections {
             }
         }
 
-        if self.stop.load(Ordering::Acquire) || self.jobs.len() >= MAX_CONNECTIONS {
+        if self.stop.is_stopped() || self.jobs.len() >= MAX_CONNECTIONS {
             return Ok(false);
         }
 
-        let stop = Arc::clone(&self.stop);
+        let stop = self.stop.clone();
         self.jobs.push(
             thread::Builder::new()
                 .name("tcp-forward".into())
@@ -108,7 +125,7 @@ impl Connections {
 
 impl Drop for Connections {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.stop();
         for job in self.jobs.drain(..) {
             let _ = job.join();
         }
@@ -119,7 +136,7 @@ struct Activity {
     origin: Instant,
     last: AtomicU64,
     failed: AtomicBool,
-    stop: Arc<AtomicBool>,
+    stop: StopFlag,
 }
 
 impl Activity {
@@ -141,7 +158,7 @@ impl Activity {
         {
             self.fail();
         }
-        self.stop.load(Ordering::Acquire) || self.failed.load(Ordering::Acquire)
+        self.stop.is_stopped() || self.failed.load(Ordering::Acquire)
     }
 }
 
@@ -237,7 +254,7 @@ fn decode(mut transport: Socket, tcp: &mut Socket, activity: &Activity) -> io::R
     }
 }
 
-pub fn relay(tcp: Socket, mut transport: Socket, stop: Arc<AtomicBool>) -> io::Result<()> {
+pub fn relay(tcp: Socket, mut transport: Socket, stop: StopFlag) -> io::Result<()> {
     tcp.set_recv_buffer_size(SOCKET_BUFFER_BYTES)?;
     tcp.set_send_buffer_size(SOCKET_BUFFER_BYTES)?;
     for socket in [&tcp, &transport] {

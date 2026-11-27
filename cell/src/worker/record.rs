@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use cell_model::{AttemptId, InstanceId, ObservedState, ProcessIdentity};
+use cell_model::{AttemptId, InstanceId, ObservedState, ProcessIdentity, time::BootId};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,7 +19,7 @@ pub struct WorkerRecord {
 
     pub attempt: AttemptId,
 
-    pub host_boot_id: String,
+    pub host_boot_id: BootId,
 
     pub supervisor: Option<ProcessIdentity>,
 

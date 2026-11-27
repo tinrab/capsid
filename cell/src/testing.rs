@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU16, Ordering},
 };
 
-use cell_model::{InstanceSpec, Resources, Runtime};
+use cell_model::{InstanceSpec, Name, Resources, Runtime};
 
 use crate::{
     runtime::{Firecracker, RuntimeMode},
@@ -60,6 +60,11 @@ pub(crate) fn accept_forwarding(
     cell_protocol::read_frame(stream)
 }
 
+pub(crate) fn valid_name(value: impl Into<String>) -> Name {
+    let value = value.into();
+    Name::create(value.clone()).unwrap_or_else(|error| panic!("invalid test name {value}: {error}"))
+}
+
 pub(crate) fn spec(name: impl Into<String>) -> InstanceSpec {
     InstanceSpec {
         isolation: Default::default(),
@@ -74,7 +79,7 @@ pub(crate) fn spec(name: impl Into<String>) -> InstanceSpec {
         mounts: Vec::new(),
         egress: Default::default(),
         published_ports: Vec::new(),
-        name: name.into(),
+        name: valid_name(name),
         image: "image".to_owned(),
         argv: vec!["/app/hello".to_owned()],
         environment: Default::default(),

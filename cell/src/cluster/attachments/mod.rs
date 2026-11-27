@@ -5,11 +5,12 @@ pub(crate) mod worker;
 
 use std::{num::NonZeroU16, path::Path, time::Duration};
 
-pub use broker::Usage;
+pub use broker::AttachmentUsage;
 pub(crate) use broker::{Broker, Claimed};
 use broker::{Entry, at_capacity};
 use cell_model::{
     AttemptId, DesiredState, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
+    time::UnixMillis,
 };
 use channel::Registration;
 pub(crate) use channel::{Channel, read, result};
@@ -19,7 +20,6 @@ use uuid::Uuid;
 use super::sessions::Session;
 use crate::{
     error::{Error, Result},
-    host,
     logs::LogStream,
     management::remote::Desired,
     node::Capability,
@@ -139,7 +139,7 @@ pub(crate) struct Ticket {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Poll {
+pub(crate) struct AttachmentPoll {
     pub session: Session,
 }
 
@@ -184,7 +184,7 @@ fn check_management_open(store: &ControllerStore, target: &Target) -> Result<()>
     if lease.node != target.node
         || lease.intent.instance != target.instance
         || lease.intent.desired != Desired::Open
-        || host::unix_millis()? >= lease.intent.expires_ms
+        || UnixMillis::now().reached(lease.intent.expires_ms)
         || lease.state.released()
     {
         return Err(Error::denied(

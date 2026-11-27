@@ -1,20 +1,45 @@
-use std::{error::Error as StdError, io};
+use std::{error::Error as StdError, io, path::PathBuf, sync::Arc};
 
 use cell_protocol::ErrorReport;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
-    Rejected(&'static str),
+    Invalid(&'static str),
 
     #[error("{0}")]
-    Failed(String),
+    NotFound(&'static str),
+
+    #[error("{0}")]
+    Conflict(&'static str),
+
+    #[error("{0}")]
+    Corrupt(&'static str),
+
+    #[error("{0}")]
+    Internal(&'static str),
 
     #[error("{0} lock poisoned")]
     Poisoned(&'static str),
 
     #[error("{0} timed out")]
     TimedOut(&'static str),
+
+    #[error("{0} service stopped unexpectedly")]
+    Stopped(&'static str),
+
+    #[error("volume unmount at {}", target.display())]
+    Unmount {
+        target: PathBuf,
+
+        source: nix::errno::Errno,
+    },
+
+    #[error("volume mounting failed")]
+    Mount(#[source] Arc<Error>),
+
+    #[error("exec launch failed")]
+    ExecLaunch(#[source] Box<Error>),
 
     #[error(transparent)]
     Io(#[from] io::Error),
@@ -24,6 +49,9 @@ pub enum Error {
 
     #[error("invalid guest JSON")]
     Json(#[from] serde_json::Error),
+
+    #[error(transparent)]
+    Files(#[from] cell_files::Error),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -37,12 +65,7 @@ impl Error {
 }
 
 pub fn diagnostic(error: &(impl StdError + ?Sized)) -> String {
-    error
-        .report()
-        .to_string()
-        .chars()
-        .take(MAX_DIAGNOSTIC_CHARS)
-        .collect()
+    error.report().truncated(MAX_DIAGNOSTIC_CHARS)
 }
 
 impl From<nix::errno::Errno> for Error {
@@ -54,18 +77,5 @@ impl From<nix::errno::Errno> for Error {
 impl From<rustix::io::Errno> for Error {
     fn from(error: rustix::io::Errno) -> Self {
         Self::Io(error.into())
-    }
-}
-
-impl From<Error> for io::Error {
-    fn from(error: Error) -> Self {
-        match error {
-            Error::Io(error) => error,
-            Error::TimedOut(_) => io::Error::new(io::ErrorKind::TimedOut, error),
-            Error::Rejected(_) | Error::Protocol(_) | Error::Json(_) => {
-                io::Error::new(io::ErrorKind::InvalidInput, error)
-            }
-            error => io::Error::other(error),
-        }
     }
 }

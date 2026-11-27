@@ -1,4 +1,4 @@
-use cell_model::{PoolId, RequestId, RunSpec, Source, restart::BootTime};
+use cell_model::{PoolId, RequestId, RunSpec, Source, time::BootTime, Name};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{ControllerStore, Resource, StoreError, find_pool, records};
@@ -71,7 +71,7 @@ pub(crate) fn launch_source(
     let record = find_pool(connection, owner)?;
     let mut run = record.spec.run();
     run.launch.source = Source::Template(record.template.to_string());
-    run.name = format!("pool-{request}");
+    run.name = Name::create(format!("pool-{request}"))?;
     let mut spec = record.sandbox;
     spec.name = run.name.clone();
     Ok(Some(MemberLaunch {

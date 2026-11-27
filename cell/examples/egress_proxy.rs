@@ -148,8 +148,8 @@ impl Fixture {
             .store
             .lock()
             .map_err(|_| io::Error::other("fixture authority poisoned"))?;
-        let now_millis = now()?;
-        let response = store.egress_request(&self.handle, action, now_millis)?;
+        let now_ms = now()?;
+        let response = store.egress_request(&self.handle, action, now_ms)?;
         let mut loss = self
             .loss
             .lock()
@@ -271,7 +271,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
         let listeners = gateway::Listeners {
             tcp: tokio::net::TcpListener::bind(config.listen).await?,
             unix: None,
-            proxy: gateway::PROXY_ADDRESS.to_owned(),
+            proxy: cell_protocol::network::PROXY_ADDRESS.to_owned(),
         };
         let authority = Arc::clone(&authority);
         let stop = stop.clone();

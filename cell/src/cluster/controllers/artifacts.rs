@@ -10,7 +10,7 @@ use cell_model::TransferId;
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 
-use super::Connections;
+use super::ControllerConnections;
 use crate::{
     cluster::{Identity, dispatch::CHUNK_BYTES, private_read, transport::Route},
     diagnostic,
@@ -18,7 +18,7 @@ use crate::{
     host::StateLayout,
     image::{checksum, import_manifest, transfer_objects, valid_content_id},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
-    store::{Replicated, referenced_images},
+    store::{ReplicatedConnection, referenced_images},
 };
 
 const INTERVAL: Duration = Duration::from_secs(2);
@@ -66,7 +66,7 @@ pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) async fn run(root: PathBuf, connections: Arc<Connections>) {
+pub(crate) async fn run(root: PathBuf, connections: Arc<ControllerConnections>) {
     let mut last = None;
     loop {
         let error = replicate(&root, &connections)
@@ -85,11 +85,11 @@ pub(crate) async fn run(root: PathBuf, connections: Arc<Connections>) {
     }
 }
 
-async fn replicate(root: &Path, connections: &Connections) -> Result<()> {
+async fn replicate(root: &Path, connections: &ControllerConnections) -> Result<()> {
     let (missing, peers) = {
         let root = root.to_owned();
         tokio::task::spawn_blocking(move || -> Result<_> {
-            let controller = Replicated::open_controller(&root.controller_db())?;
+            let controller = ReplicatedConnection::open_controller(&root.controller_db())?;
             let missing: Vec<_> = referenced_images(&controller)?
                 .into_iter()
                 .filter(|image| {
@@ -129,7 +129,7 @@ async fn replicate(root: &Path, connections: &Connections) -> Result<()> {
 }
 
 async fn request(
-    connections: &Connections,
+    connections: &ControllerConnections,
     identity: &Identity,
     peer: &str,
     fetch: &Fetch,
@@ -142,7 +142,7 @@ async fn request(
 
 async fn fetch(
     root: &Path,
-    connections: &Connections,
+    connections: &ControllerConnections,
     identity: &Identity,
     peer: &str,
     image: &str,

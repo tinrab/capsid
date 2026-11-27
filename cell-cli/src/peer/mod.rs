@@ -9,16 +9,13 @@ use std::{
 
 use cell::error::{Error, Result};
 use cell_p2p::{
-    Config, Identity, LocalReply, LocalRequest, PeerId, Runtime, Tunnel, connect_local,
-    receive_local,
+    Config, IDENTITY_VERSION, Identity, LocalReply, LocalRequest, PeerId, Runtime, Tunnel,
+    connect_local, receive_local,
 };
-use cell_protocol::ContentDigest;
+use cell_protocol::{ContentDigest, read_bounded};
 use clap::{Args, Subcommand};
 use serde::Serialize;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
-};
+use tokio::{io::AsyncWriteExt, net::UnixStream};
 use tokio_util::sync::CancellationToken;
 
 use demo::{Demo, ECHO_PROTOCOL, OBJECTS_PROTOCOL, Objects};
@@ -32,8 +29,6 @@ const MAX_PROFILE_BYTES: usize = 128 * 1024;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 const MAX_PUBLISH_BYTES: usize = 64 * 1024;
-
-const IDENTITY_VERSION: u32 = 1;
 
 pub(crate) async fn profile(path: &Path) -> Result<Config> {
     serde_json::from_slice(&read(path, MAX_PROFILE_BYTES).await?)
@@ -159,7 +154,7 @@ pub(crate) async fn run(command: Command) -> Result<ExitCode> {
                 protocol,
                 bytes,
             };
-            let bytes = response_bytes(&call(&state_dir, &request).await?)?;
+            let bytes = response_bytes(call(&state_dir, &request).await?)?;
             tokio::fs::write(output, bytes).await?;
         }
         Command::Stream {
@@ -241,7 +236,7 @@ async fn fetch(state_dir: &Path, peer: PeerId, digest: &str, output: &Path) -> R
         protocol: OBJECTS_PROTOCOL.into(),
         bytes: digest.hex().as_bytes().to_vec(),
     };
-    let response = response_bytes(&call(state_dir, &request).await?)?;
+    let response = response_bytes(call(state_dir, &request).await?)?;
     let object = demo::object_payload(&response)?;
     if ContentDigest::of(object) != digest {
         return Err(Error::internal("object content digest mismatch"));
@@ -258,9 +253,7 @@ async fn open(directory: &Path, request: &LocalRequest) -> Result<UnixStream> {
     Ok(stream)
 }
 
-// The local peer API answers in the shapes of the cell-p2p runtime, which
-// this command relays without interpreting.
-async fn call(directory: &Path, request: &LocalRequest) -> Result<serde_json::Value> {
+async fn call(directory: &Path, request: &LocalRequest) -> Result<LocalReply> {
     reply(&mut open(directory, request).await?).await
 }
 
@@ -297,12 +290,11 @@ async fn stream(directory: &Path, request: &LocalRequest) -> Result<()> {
     Ok(())
 }
 
-fn response_bytes(value: &serde_json::Value) -> Result<Vec<u8>> {
-    let bytes = value
-        .get("bytes")
-        .cloned()
-        .ok_or_else(|| Error::internal("missing binary response"))?;
-    Ok(serde_json::from_value(bytes)?)
+fn response_bytes(reply: LocalReply) -> Result<Vec<u8>> {
+    match reply {
+        LocalReply::Response { bytes } => Ok(bytes),
+        _ => Err(Error::internal("local peer API answered a request without a response")),
+    }
 }
 
 async fn shutdown_signal() -> io::Result<()> {
@@ -313,28 +305,19 @@ async fn shutdown_signal() -> io::Result<()> {
     }
 }
 
-async fn reply(stream: &mut UnixStream) -> Result<serde_json::Value> {
+async fn reply(stream: &mut UnixStream) -> Result<LocalReply> {
     match receive_local(stream).await? {
-        LocalReply::Ok { value } => Ok(value),
         LocalReply::Error { message, uncertain } => Err(Error::internal(if uncertain {
             format!("uncertain remote outcome: {message}")
         } else {
             message
         })),
+        reply => Ok(reply),
     }
 }
 
 async fn read(path: &Path, maximum: usize) -> io::Result<Vec<u8>> {
-    let file = tokio::fs::File::open(path).await?;
-    let mut bytes = Vec::new();
-    file.take(maximum as u64 + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    if bytes.len() > maximum {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "input exceeds limit",
-        ));
-    }
-    Ok(bytes)
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || read_bounded(std::fs::File::open(path)?, maximum as u64))
+        .await?
 }

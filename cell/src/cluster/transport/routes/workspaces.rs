@@ -38,7 +38,7 @@ pub(crate) async fn open(
         .await
         .map_err(HttpError::Body)?
         .to_bytes();
-    let input: workspaces::Request = parse(&bytes, "invalid workspace data request")?;
+    let input: workspaces::WorkspaceDataRequest = parse(&bytes, "invalid workspace data request")?;
     let (source, node) = (input.source, input.session.node);
     let permit = context.attachments.data_permit(source.grant)?;
     let caller = Caller {
@@ -47,7 +47,7 @@ pub(crate) async fn open(
     };
     let plan = owner(
         &context,
-        dispatch::Request::Worker {
+        dispatch::ControlRequest::Worker {
             caller,
             call: Call::WorkspaceData(input),
         },
@@ -65,7 +65,7 @@ pub(crate) async fn open(
         let mut wire = TokioIo::new(upgraded);
         let monitor = async {
             loop {
-                let check = dispatch::Request::WorkspaceDataCheck {
+                let check = dispatch::ControlRequest::WorkspaceDataCheck {
                     peer: peer.clone(),
                     source,
                     node,

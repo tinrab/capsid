@@ -22,6 +22,7 @@ use cell_model::{
     private_network::{Attachment, ServicePort},
     restart::Policy,
     validate_secret_bindings,
+    Name,
 };
 use cell_protocol::{ReadinessProbe, StopSignal};
 use clap::Args;
@@ -39,7 +40,7 @@ pub(crate) struct RunArgs {
     template: Option<String>,
 
     #[arg(long)]
-    name: Option<String>,
+    name: Option<Name>,
 
     #[arg(long, required_unless_present_any = ["image", "template"], conflicts_with_all = ["image", "template"])]
     prepared: Option<PathBuf>,
@@ -151,7 +152,7 @@ enum Origin {
 // The launch settings shared by a prepared image and an image or template
 // source, validated before anything is uploaded.
 struct Settings {
-    name: String,
+    name: Name,
     auto_remove: bool,
     argv: Vec<String>,
     environment: BTreeMap<String, String>,
@@ -299,7 +300,10 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
     }
 
     Ok(Settings {
-        name: args.name.unwrap_or_else(|| format!("cell-{request_id}")),
+        name: match args.name {
+            Some(name) => name,
+            None => Name::create(format!("cell-{request_id}"))?,
+        },
         auto_remove: args.auto_remove,
         argv: args.argv,
         environment,

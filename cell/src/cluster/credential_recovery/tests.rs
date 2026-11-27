@@ -107,7 +107,7 @@ fn configure_peers(controller: &Path, worker: &Path) -> Result<()> {
             vec![format!("/ip4/127.0.0.1/tcp/{port}/p2p/{controller_id}").parse()?],
         ),
     ] {
-        cluster::p2p::configure(
+        cluster::p2p::install_peer_profile(
             directory,
             &Config {
                 network: "credential-recovery-tests".into(),

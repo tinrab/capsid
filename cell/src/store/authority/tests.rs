@@ -213,17 +213,17 @@ fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result
     Ok(())
 }
 
-fn probe(path: &Path) -> std::result::Result<Connection, StoreError> {
+fn probe(path: &Path) -> std::result::Result<ReplicatedConnection, StoreError> {
     let raw = schema::connect(path)?;
     raw.execute_batch(
         "CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
     )?;
     raw.pragma_update(None, "user_version", crate::versions::STORE_SCHEMA)?;
     drop(raw);
-    Connection::open(path)
+    ReplicatedConnection::open(path)
 }
 
-fn rows(connection: &Connection) -> std::result::Result<i64, StoreError> {
+fn rows(connection: &ReplicatedConnection) -> std::result::Result<i64, StoreError> {
     Ok(connection.query_row("SELECT COUNT(*) FROM probe", [], |row| row.get(0))?)
 }
 

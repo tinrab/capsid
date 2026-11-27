@@ -38,7 +38,7 @@ pub(crate) enum Observation {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Poll {
+pub(crate) struct RoutePoll {
     pub version: u32,
     pub agent: AgentTag,
     pub sequence: NonZeroU64,
@@ -190,7 +190,7 @@ pub(crate) fn execute(
     registry: &mut Registry<'_>,
     peer: &PeerDigest,
     epoch: NonZeroU64,
-    request: Poll,
+    request: RoutePoll,
 ) -> Result<Vec<u8>> {
     let tx = registry.connection.write()?;
     let member = registry::authorize_proxy(&tx, peer, now()?)?;
@@ -267,7 +267,7 @@ pub(crate) fn execute(
     })?)
 }
 
-fn validate(request: &Poll, epoch: NonZeroU64) -> Result<()> {
+fn validate(request: &RoutePoll, epoch: NonZeroU64) -> Result<()> {
     PublishedPort::validate_all(&request.ports)?;
     if request.version != versions::CLUSTER_PROTOCOL
         || request.ports.is_empty()
@@ -291,7 +291,7 @@ fn validate(request: &Poll, epoch: NonZeroU64) -> Result<()> {
     Ok(())
 }
 
-fn published_service(store: &ControllerStore, request: &Poll) -> Result<Workload> {
+fn published_service(store: &ControllerStore, request: &RoutePoll) -> Result<Workload> {
     let workload = store.find_workload(&request.service)?;
     let revision = store.find_workload_revision(workload.revision)?;
     if revision.spec.kind != Kind::Service
@@ -316,7 +316,7 @@ fn published_service(store: &ControllerStore, request: &Poll) -> Result<Workload
 fn check_successor(
     previous: &Record,
     workload: &Workload,
-    request: &Poll,
+    request: &RoutePoll,
     sha: &str,
 ) -> Result<()> {
     if previous.workload != workload.id || previous.ports != request.ports {
@@ -351,7 +351,7 @@ fn check_successor(
     Ok(())
 }
 
-fn check_first(tx: &rusqlite::Transaction<'_>, workload: &Workload, request: &Poll) -> Result<()> {
+fn check_first(tx: &rusqlite::Transaction<'_>, workload: &Workload, request: &RoutePoll) -> Result<()> {
     if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
         return Err(Error::conflict(
             "cannot publish a deleting or removed service",
@@ -367,7 +367,7 @@ fn check_first(tx: &rusqlite::Transaction<'_>, workload: &Workload, request: &Po
     first_sequence(request)
 }
 
-fn first_sequence(request: &Poll) -> Result<()> {
+fn first_sequence(request: &RoutePoll) -> Result<()> {
     if request.sequence.get() != 1 {
         return Err(Error::conflict(
             "new proxy agent must begin at sequence one",

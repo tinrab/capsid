@@ -55,8 +55,8 @@ retained.
 Public Rust APIs intentionally changed. `Config` is now `ImageConfig`, shared
 digest types live at the crate root, and string vocabularies such as
 `MediaType`, `Os`, and `Arch` share one implementation that parses, validates,
-and keeps unknown values in `Other`. Docker catalog responses live in
-`distribution::legacy`.
+and keeps unknown values in `Other`. The Docker catalog response
+(`RepositoryList`) is not generated.
 
 ## Updating the owned implementation
 

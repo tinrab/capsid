@@ -3,7 +3,7 @@ mod runtime;
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use cell_model::{AgentTag, NodeId};
-pub use runtime::{Connectivity, Status, serve, status};
+pub use runtime::{RelayConnectivity, RelayStatus, serve, status};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +24,7 @@ const MAX_RELAYS: u32 = 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Poll {
+pub(crate) struct RelayPoll {
     pub version: u32,
     pub agent: AgentTag,
     pub sequence: NonZeroU64,
@@ -46,7 +46,7 @@ pub(crate) struct Snapshot {
 #[serde(deny_unknown_fields)]
 struct Record {
     node: NodeId,
-    request: Poll,
+    request: RelayPoll,
     sha: String,
     peer: PeerDigest,
     epoch: NonZeroU64,
@@ -107,7 +107,7 @@ pub(crate) fn execute(
     registry: &mut Registry<'_>,
     peer: &PeerDigest,
     epoch: NonZeroU64,
-    request: Poll,
+    request: RelayPoll,
 ) -> Result<Vec<u8>> {
     validate(&request, epoch)?;
     let tx = registry.connection.write()?;
@@ -161,7 +161,7 @@ pub(crate) fn execute(
         sha,
         peer: peer.to_owned(),
         epoch,
-        seen: host::boot_time()?.millis,
+        seen: host::boot_time()?.ms,
     };
     tx.execute(
         "INSERT INTO proxy_relays VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
@@ -184,7 +184,7 @@ fn available(ingress: &Ingress) -> bool {
         && ingress.validate().is_ok()
 }
 
-fn validate(request: &Poll, epoch: NonZeroU64) -> Result<()> {
+fn validate(request: &RelayPoll, epoch: NonZeroU64) -> Result<()> {
     if request.version != versions::CLUSTER_PROTOCOL
         || request.destination.validate().is_err()
         || request.last_controller_epoch > epoch.get()
@@ -199,7 +199,7 @@ fn validate(request: &Poll, epoch: NonZeroU64) -> Result<()> {
     Ok(())
 }
 
-fn check_successor(previous: &Record, request: &Poll, sha: &str) -> Result<()> {
+fn check_successor(previous: &Record, request: &RelayPoll, sha: &str) -> Result<()> {
     let before = &previous.request;
     if before.destination != request.destination
         && !(matches!(
@@ -237,7 +237,7 @@ fn check_successor(previous: &Record, request: &Poll, sha: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_first(tx: &rusqlite::Transaction<'_>, request: &Poll) -> Result<()> {
+fn check_first(tx: &rusqlite::Transaction<'_>, request: &RelayPoll) -> Result<()> {
     let count: u32 = tx.query_row("SELECT count(*) FROM proxy_relays", [], |r| r.get(0))?;
     if count >= MAX_RELAYS || request.sequence.get() != 1 {
         return Err(Error::conflict(
@@ -249,7 +249,7 @@ fn check_first(tx: &rusqlite::Transaction<'_>, request: &Poll) -> Result<()> {
 
 fn direct_workers(registry: &Registry<'_>, epoch: NonZeroU64) -> Result<BTreeMap<NodeId, Ingress>> {
     Ok(registry
-        .nodes(epoch, host::boot_time()?.millis)?
+        .nodes(epoch, host::boot_time()?.ms)?
         .into_iter()
         .filter_map(|node| {
             if node.role != Role::Worker || node.availability != Availability::Online {
@@ -269,7 +269,7 @@ fn direct_workers(registry: &Registry<'_>, epoch: NonZeroU64) -> Result<BTreeMap
 
 pub(crate) fn inspect(registry: &Registry<'_>) -> Result<Vec<Inspection>> {
     let epoch = current(&registry.connection)?;
-    let millis = host::boot_time()?.millis;
+    let millis = host::boot_time()?.ms;
     records(&registry.connection)?
         .into_iter()
         .map(|r| {
@@ -294,7 +294,7 @@ pub(crate) fn select(registry: &Registry<'_>, worker: NodeId) -> Result<Option<P
     }
 
     let epoch = current(&registry.connection)?;
-    let millis = host::boot_time()?.millis;
+    let millis = host::boot_time()?.ms;
     let worker_endpoint = registry.nodes(epoch, millis)?.into_iter().find_map(|node| {
         if node.id != worker
             || node.role != Role::Worker
@@ -355,7 +355,7 @@ pub(crate) fn check(connection: &rusqlite::Connection, plan: &Plan) -> Result<()
     let row: Record = serde_json::from_str(&row)?;
     if row.request.agent != plan.agent
         || row.request.destination != plan.destination
-        || !fresh(&row, plan.epoch, host::boot_time()?.millis)
+        || !fresh(&row, plan.epoch, host::boot_time()?.ms)
     {
         return Err(Error::conflict(
             "attachment relay incarnation is superseded or unavailable",
@@ -380,7 +380,7 @@ pub(crate) fn peer_actor(
     let record: Record = serde_json::from_str(&record)?;
     if record.node != node
         || record.request.destination != (NodeAddress::Libp2p { peer })
-        || !fresh(&record, current(connection)?, host::boot_time()?.millis)
+        || !fresh(&record, current(connection)?, host::boot_time()?.ms)
         || authorize_proxy(connection, &record.peer, now()?)?.node != node
     {
         return Err(Error::busy(

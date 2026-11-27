@@ -34,7 +34,7 @@ impl ControllerStore {
                 ));
             }
 
-            if now_ms >= old.deadline_millis {
+            if now_ms >= old.deadline_ms {
                 return Err(StoreError::Conflict(
                     "network operation deadline expired".into(),
                 ));
@@ -57,12 +57,12 @@ impl ControllerStore {
             )?;
         }
 
-        grant.observed_millis = now_ms;
+        grant.observed_ms = now_ms;
         let reservation = Reservation {
             id,
             grant: grant.id,
             target,
-            deadline_millis: grant.deadline_millis,
+            deadline_ms: grant.deadline_ms,
             idle_seconds,
             bytes: 0,
             state: OperationState::Admitted,
@@ -128,7 +128,7 @@ impl ControllerStore {
             charge(broker_usage(&mut grant, name)?, &limits, additional)?;
         }
 
-        grant.observed_millis = now_ms;
+        grant.observed_ms = now_ms;
         reservation.bytes = reservation
             .bytes
             .checked_add(additional)
@@ -151,7 +151,7 @@ impl ControllerStore {
         let mut reservation = open_operation(&tx, id, handle, now_ms)?;
 
         reservation.state = OperationState::Dispatched;
-        grant.observed_millis = now_ms;
+        grant.observed_ms = now_ms;
         save(&tx, &grant)?;
         save_operation(&tx, &reservation)?;
         tx.commit()?;
@@ -227,7 +227,7 @@ impl ControllerStore {
             id,
             grant: grant.id,
             target,
-            deadline_millis: grant.deadline_millis,
+            deadline_ms: grant.deadline_ms,
             idle_seconds: policy.limits.idle_seconds,
             bytes: 0,
             state: OperationState::Closed {
@@ -266,7 +266,7 @@ fn open_operation(
     now_ms: i64,
 ) -> Result<Reservation, StoreError> {
     let reservation = owned_operation(connection, id, handle)?;
-    if now_ms >= reservation.deadline_millis {
+    if now_ms >= reservation.deadline_ms {
         return Err(StoreError::Conflict(
             "network operation deadline expired".into(),
         ));

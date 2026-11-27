@@ -6,7 +6,7 @@ use std::{
 };
 
 use cell_guest::{Error, Result, files::write_atomic};
-use cell_protocol::boot::Platform;
+use cell_protocol::{boot::Platform, network::RESOLV_CONF};
 use nix::unistd::{Gid, Uid};
 use rustix::{
     fd::OwnedFd,
@@ -17,8 +17,6 @@ use rustix::{
 use crate::platform;
 
 const OWNER_FILE: &str = "owner.json";
-
-const RESOLVER: &[u8] = b"nameserver 172.30.0.1\noptions timeout:2 attempts:2\n";
 
 #[derive(Clone)]
 pub(crate) struct Identity {
@@ -54,7 +52,7 @@ fn owner_directory() -> Result<OwnedFd> {
     )?;
     let stat = rustix::fs::fstat(&root)?;
     if stat.st_uid != 0 || stat.st_mode & 0o077 != 0 {
-        return Err(Error::Rejected(
+        return Err(Error::Corrupt(
             "launch identity must be private and owned by guest root",
         ));
     }
@@ -84,8 +82,7 @@ pub(crate) fn management_owner(user: &str) -> Result<cell_files::Owner> {
             // immutable image accounts, never the host or management accounts.
             let identity = ApplicationRoot::open(Path::new("/run/lower"))?.resolve(user)?;
             return Ok(
-                cell_files::Owner::create(identity.uid.as_raw(), identity.gid.as_raw())
-                    .map_err(io::Error::from)?,
+                cell_files::Owner::create(identity.uid.as_raw(), identity.gid.as_raw())?,
             );
         }
         Err(error) => return Err(error.into()),
@@ -95,16 +92,16 @@ pub(crate) fn management_owner(user: &str) -> Result<cell_files::Owner> {
         || stat.st_uid != 0
         || stat.st_size > 4096
     {
-        return Err(Error::Rejected("invalid retained application identity"));
+        return Err(Error::Corrupt("invalid retained application identity"));
     }
 
     let saved: SavedOwner = serde_json::from_reader(File::from(file).take(4097))?;
     if saved.user != user {
-        return Err(Error::Rejected(
+        return Err(Error::Conflict(
             "retained identity differs from the original application user",
         ));
     }
-    Ok(cell_files::Owner::create(saved.uid, saved.gid).map_err(io::Error::from)?)
+    Ok(cell_files::Owner::create(saved.uid, saved.gid)?)
 }
 
 pub(crate) struct ApplicationRoot(OwnedFd);
@@ -118,7 +115,7 @@ impl ApplicationRoot {
     pub fn configure_dns(&self) -> Result<()> {
         // Replace the leaf itself. Never modify an image hardlink or follow a
         // resolver symlink into the guest's management runtime.
-        write_atomic(self.etc()?, "resolv.conf", RESOLVER, 0o644)
+        write_atomic(self.etc()?, "resolv.conf", RESOLV_CONF.as_bytes(), 0o644)
     }
 
     fn etc(&self) -> Result<OwnedFd> {
@@ -164,7 +161,7 @@ impl ApplicationRoot {
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
         )?);
         if !file.metadata()?.is_file() {
-            return Err(Error::Rejected(
+            return Err(Error::Invalid(
                 "application lookup requires a regular file",
             ));
         }
@@ -186,7 +183,7 @@ impl ApplicationRoot {
         let mut text = String::new();
         (&mut file).take(512 * 1024 + 1).read_to_string(&mut text)?;
         if text.len() > 512 * 1024 || text.contains('\0') {
-            return Err(Error::Rejected(
+            return Err(Error::Corrupt(
                 "image account file is invalid or exceeds 512 KiB",
             ));
         }
@@ -207,7 +204,7 @@ impl ApplicationRoot {
         for line in records(&passwd) {
             let fields = line.split(':').collect::<Vec<_>>();
             if fields.len() != 7 {
-                return Err(Error::Rejected("invalid image passwd record"));
+                return Err(Error::Corrupt("invalid image passwd record"));
             }
 
             let uid = account_id(fields[2])?;
@@ -219,7 +216,7 @@ impl ApplicationRoot {
 
         let uid = numeric
             .or_else(|| entry.as_ref().map(|(_, uid, _)| *uid))
-            .ok_or(Error::Rejected(
+            .ok_or(Error::NotFound(
                 "image user was not found in application /etc/passwd",
             ))?;
         let need_groups = group.is_some_and(|g| !g.bytes().all(|b| b.is_ascii_digit()))
@@ -234,7 +231,7 @@ impl ApplicationRoot {
         for line in records(&group_file) {
             let fields = line.split(':').collect::<Vec<_>>();
             if fields.len() != 4 {
-                return Err(Error::Rejected("invalid image group record"));
+                return Err(Error::Corrupt("invalid image group record"));
             }
 
             let gid = account_id(fields[2])?;
@@ -251,7 +248,7 @@ impl ApplicationRoot {
         }
 
         let gid = match group {
-            Some(group) => numeric_id(group)?.or(named_gid).ok_or(Error::Rejected(
+            Some(group) => numeric_id(group)?.or(named_gid).ok_or(Error::NotFound(
                 "image group was not found in application /etc/group",
             ))?,
             // An explicit numeric UID without a passwd entry uses GID 0, matching
@@ -260,7 +257,7 @@ impl ApplicationRoot {
         };
         supplementary.remove(&gid);
         if supplementary.len() > 128 {
-            return Err(Error::Rejected(
+            return Err(Error::Invalid(
                 "image user exceeds 128 supplementary groups",
             ));
         }
@@ -290,7 +287,7 @@ fn account_id(value: &str) -> Result<u32> {
         .parse::<u32>()
         .ok()
         .filter(|id| *id < u32::MAX)
-        .ok_or(Error::Rejected("invalid numeric image user or group ID"))
+        .ok_or(Error::Invalid("invalid numeric image user or group ID"))
 }
 
 #[cfg(test)]

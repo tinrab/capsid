@@ -106,79 +106,97 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             let inspection: Inspection = client.get(&path).await?;
             output::print_json(&inspection)?;
         }
-        Command::Grant { id, details } => {
-            let path = route::item(route::EGRESS_GRANTS, id);
-            if details {
-                let inspection: Inspection = client.get(&format!("{path}/inspection")).await?;
-                output::print_json(&inspection)?;
-            } else {
-                let grant: Grant = client.get(&path).await?;
-                output::print_json(&grant)?;
-            }
-        }
-        Command::Operations { id, after, state } => {
-            let mut path = format!(
-                "{}/operations?state={state}",
-                route::item(route::EGRESS_GRANTS, id)
-            );
-            if let Some(after) = after {
-                path.push_str(&format!("&after={after}"));
-            }
-
-            let page: OperationPage = client.get(&path).await?;
-            output::print_json(&page)?;
-        }
-        Command::Revoke { id, request } => {
-            let request = IdempotentRequest {
-                request_id: request.announce("egress revocation", json),
-            };
-            let path = format!("{}/revoke", route::item(route::EGRESS_GRANTS, id));
-            let grant: Grant = client.post(&path, &request).await?;
-            output::print_json(&grant)?;
-        }
+        Command::Grant { id, details } => grant(client, id, details).await?,
+        Command::Operations { id, after, state } => operations(client, id, after, state).await?,
+        Command::Revoke { id, request } => revoke(client, id, request, json).await?,
         Command::Put {
             name,
             file,
             expect,
             request,
-        } => {
-            NAME.validate(&name)?;
-            let bytes = read_bounded(File::open(file)?, MAX_DEFINITION_BYTES)?;
-            let definition: Definition = serde_json::from_slice(&bytes)
-                .map_err(|error| Error::invalid("invalid network definition").with_source(error))?;
-            definition.validate()?;
-            let request = PutRequest {
-                request_id: request.announce("egress", json),
-                name,
-                expected: expect,
-                definition,
-            };
-            let entry: Entry = client.post(route::EGRESS, &request).await?;
-            output::print_json(&entry)?;
-        }
-        Command::Ls { after } => {
-            let path = match after {
-                Some(name) => {
-                    NAME.validate(&name)?;
-                    format!("{}?after={name}", route::EGRESS)
-                }
-                None => route::EGRESS.to_owned(),
-            };
-            let entries: Vec<Entry> = client.get(&path).await?;
-            output::print_json(&entries)?;
-        }
+        } => put(client, name, file, expect, request, json).await?,
+        Command::Ls { after } => list(client, after).await?,
         Command::Inspect(args) => {
             let entry: Entry = client.get(&route::egress_policy(&args.target)?).await?;
             output::print_json(&entry)?;
         }
-        Command::Rm { reference, request } => {
-            let request = RemoveRequest {
-                request_id: request.announce("egress removal", json),
-                reference,
-            };
-            let entry: Entry = client.post(route::EGRESS_REMOVE, &request).await?;
-            output::print_json(&entry)?;
-        }
+        Command::Rm { reference, request } => remove(client, reference, request, json).await?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn remove(client: &Client, reference: PolicyReference, request: RequestArgs, json: bool) -> Result<()> {
+    let request = RemoveRequest {
+        request_id: request.announce("egress removal", json),
+        reference,
+    };
+    let entry: Entry = client.post(route::EGRESS_REMOVE, &request).await?;
+    output::print_json(&entry)?;
+    Ok(())
+}
+
+async fn list(client: &Client, after: Option<String>) -> Result<()> {
+    let path = match after {
+        Some(name) => {
+            NAME.validate(&name)?;
+            format!("{}?after={name}", route::EGRESS)
+        }
+        None => route::EGRESS.to_owned(),
+    };
+    let entries: Vec<Entry> = client.get(&path).await?;
+    output::print_json(&entries)?;
+    Ok(())
+}
+
+async fn put(client: &Client, name: String, file: PathBuf, expect: Option<PolicyReference>, request: RequestArgs, json: bool) -> Result<()> {
+    NAME.validate(&name)?;
+    let bytes = read_bounded(File::open(file)?, MAX_DEFINITION_BYTES)?;
+    let definition: Definition = serde_json::from_slice(&bytes)
+        .map_err(|error| Error::invalid("invalid network definition").with_source(error))?;
+    definition.validate()?;
+    let request = PutRequest {
+        request_id: request.announce("egress", json),
+        name,
+        expected: expect,
+        definition,
+    };
+    let entry: Entry = client.post(route::EGRESS, &request).await?;
+    output::print_json(&entry)?;
+    Ok(())
+}
+
+async fn revoke(client: &Client, id: EgressGrantId, request: RequestArgs, json: bool) -> Result<()> {
+    let request = IdempotentRequest {
+        request_id: request.announce("egress revocation", json),
+    };
+    let path = format!("{}/revoke", route::item(route::EGRESS_GRANTS, id));
+    let grant: Grant = client.post(&path, &request).await?;
+    output::print_json(&grant)?;
+    Ok(())
+}
+
+async fn operations(client: &Client, id: EgressGrantId, after: Option<RequestId>, state: OperationFilter) -> Result<()> {
+    let mut path = format!(
+        "{}/operations?state={state}",
+        route::item(route::EGRESS_GRANTS, id)
+    );
+    if let Some(after) = after {
+        path.push_str(&format!("&after={after}"));
+    }
+
+    let page: OperationPage = client.get(&path).await?;
+    output::print_json(&page)?;
+    Ok(())
+}
+
+async fn grant(client: &Client, id: EgressGrantId, details: bool) -> Result<()> {
+    let path = route::item(route::EGRESS_GRANTS, id);
+    if details {
+        let inspection: Inspection = client.get(&format!("{path}/inspection")).await?;
+        output::print_json(&inspection)?;
+    } else {
+        let grant: Grant = client.get(&path).await?;
+        output::print_json(&grant)?;
+    }
+    Ok(())
 }

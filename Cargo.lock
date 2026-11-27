@@ -752,6 +752,7 @@ dependencies = [
 name = "cell-guest"
 version = "0.1.0"
 dependencies = [
+ "cell-files",
  "cell-protocol",
  "cell-relay",
  "nix 0.31.3",

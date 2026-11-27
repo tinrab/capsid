@@ -1,21 +1,20 @@
-use cell_model::{IdempotentRequest, NodeId};
+use cell_model::{IdempotentRequest, NodeId, time::UnixMillis};
 
 use super::{Owners, Request};
 use crate::{
-    cluster::controllers::{self, Status},
+    cluster::controllers::{self, ControllerStatus},
     drain::{DrainRequest, Inspection as Drain, Policy},
     error::Result,
     failure::Loss,
-    host,
-    node::Inspection,
+    node::Report,
 };
 
 pub(crate) struct Controllers;
 
 impl Request for Controllers {
-    type Reply = Status;
+    type Reply = ControllerStatus;
 
-    fn run(self, owners: Owners<'_>) -> Result<Status> {
+    fn run(self, owners: Owners<'_>) -> Result<ControllerStatus> {
         Ok(owners.store.controllers())
     }
 }
@@ -25,9 +24,9 @@ pub(crate) struct RemoveController {
 }
 
 impl Request for RemoveController {
-    type Reply = Status;
+    type Reply = ControllerStatus;
 
-    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Status> {
+    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<ControllerStatus> {
         controllers::remove(root, store, self.member)?;
         Ok(store.controllers())
     }
@@ -36,9 +35,9 @@ impl Request for RemoveController {
 pub(crate) struct Get;
 
 impl Request for Get {
-    type Reply = Inspection;
+    type Reply = Report;
 
-    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
+    fn run(self, owners: Owners<'_>) -> Result<Report> {
         owners.worker.inspect_node()
     }
 }
@@ -71,7 +70,7 @@ impl Request for DrainStatus {
     type Reply = Drain;
 
     fn run(self, owners: Owners<'_>) -> Result<Drain> {
-        Ok(owners.store.node_drain(self.node, host::unix_millis()?)?)
+        Ok(owners.store.node_drain(self.node, UnixMillis::now())?)
     }
 }
 
@@ -87,7 +86,7 @@ impl Request for StartDrain {
     fn run(self, owners: Owners<'_>) -> Result<Drain> {
         Ok(owners
             .store
-            .drain_node(self.node, self.request, host::unix_millis()?)?)
+            .drain_node(self.node, self.request, UnixMillis::now())?)
     }
 }
 
@@ -103,6 +102,6 @@ impl Request for Resume {
     fn run(self, owners: Owners<'_>) -> Result<Drain> {
         Ok(owners
             .store
-            .resume_node(self.node, self.request.request_id, host::unix_millis()?)?)
+            .resume_node(self.node, self.request.request_id, UnixMillis::now())?)
     }
 }

@@ -1,8 +1,8 @@
 mod actions;
+mod checkpoint;
 
 use std::{
     collections::BTreeMap,
-    io,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -27,7 +27,7 @@ use nix::{
 };
 
 use crate::{
-    checkpoint,
+    checkpoint::Barrier,
     identity::ApplicationRoot,
     process::{LaunchContext, LogBuffer, Process, validate_command},
     readiness::Monitor,
@@ -112,24 +112,33 @@ impl BootMode {
     }
 }
 
+// After the application reaches a terminal state, the agent keeps its result
+// until the host acknowledges it or the retention window ends.
+enum Exit {
+    Pending,
+
+    Retained { until: Instant },
+
+    Acknowledged,
+}
+
 pub(crate) struct Agent {
-    pub checkpoint: Option<checkpoint::Barrier>,
-    pub checkpoint_receipt: Option<Status>,
+    checkpoint: Option<Barrier>,
+    checkpoint_receipt: Option<Status>,
     workspaces: Option<workspaces::Mounts>,
     readiness: Option<Monitor>,
-    pub volumes: Option<volumes::Mounted>,
-    mount_failure: Option<String>,
-    pub boot: BootMode,
+    volumes: Option<volumes::Mounted>,
+    mount_failure: Option<Arc<Error>>,
+    boot: BootMode,
     root: ApplicationRoot,
-    pub attempt: String,
-    pub main: MainProcess,
+    attempt: String,
+    main: MainProcess,
     execs: BTreeMap<String, RetainedExec>,
     sessions: BTreeMap<String, RetainedSession>,
-    pub session_registry: sessions::Registry,
+    session_registry: sessions::Registry,
     logs: Arc<Mutex<LogBuffer>>,
-    pub stop_deadline: Option<Instant>,
-    exit_deadline: Option<Instant>,
-    exit_acknowledged: bool,
+    stop_deadline: Option<Instant>,
+    exit: Exit,
 }
 
 impl Agent {
@@ -157,9 +166,27 @@ impl Agent {
             session_registry: sessions::Registry::default(),
             logs: Arc::new(Mutex::new(LogBuffer::default())),
             stop_deadline: None,
-            exit_deadline: None,
-            exit_acknowledged: false,
+            exit: Exit::Pending,
         })
+    }
+
+    pub fn attempt(&self) -> &str {
+        &self.attempt
+    }
+
+    pub fn session_registry(&self) -> &sessions::Registry {
+        &self.session_registry
+    }
+
+    pub fn is_checkpointing(&self) -> bool {
+        self.checkpoint.is_some()
+    }
+
+    pub fn unmount_volumes(&mut self) -> Result<()> {
+        match &mut self.volumes {
+            Some(volumes) => volumes.unmount(),
+            None => Ok(()),
+        }
     }
 
     pub fn copy_owner(&self) -> Result<Option<cell_files::Owner>> {
@@ -171,8 +198,7 @@ impl Agent {
                 cell_files::Owner::create(
                     context.identity.uid.as_raw(),
                     context.identity.gid.as_raw(),
-                )
-                .map_err(io::Error::from)?,
+                )?,
             )),
             _ => Ok(None),
         }
@@ -250,22 +276,22 @@ impl Agent {
 
     fn dispatch(&mut self, request: GuestRequest) -> Result<GuestResult> {
         if request.version != VERSION {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "protocol version or run attempt does not match",
             ));
         }
 
         if request.request_id.is_empty() || request.request_id.len() > MAX_REQUEST_ID_BYTES {
-            return Err(Error::Rejected("request_id must contain 1 to 128 bytes"));
+            return Err(Error::Invalid("request_id must contain 1 to 128 bytes"));
         }
 
         if let GuestAction::Checkpoint { version, action } = request.action {
-            let status = checkpoint::handle(self, &request.attempt_id, version, action)?;
+            let status = self.checkpoint_action(&request.attempt_id, version, action)?;
             return Ok(GuestResult::Checkpoint { status });
         }
 
         if request.attempt_id != self.attempt {
-            return Err(Error::Rejected("run attempt does not match"));
+            return Err(Error::Conflict("run attempt does not match"));
         }
 
         if self.checkpoint.is_some()
@@ -274,12 +300,12 @@ impl Agent {
                 GuestAction::Status | GuestAction::Hello | GuestAction::Capabilities
             )
         {
-            return Err(Error::Rejected("application is quiesced for checkpoint"));
+            return Err(Error::Conflict("application is quiesced for checkpoint"));
         }
 
         let id = request.request_id;
         match request.action {
-            GuestAction::Checkpoint { .. } => Err(Error::Rejected("checkpoint dispatch failed")),
+            GuestAction::Checkpoint { .. } => Err(Error::Internal("checkpoint dispatch failed")),
             GuestAction::WorkspaceMount { binding } => self.mount_workspace(binding),
             GuestAction::WorkspaceMountStatus { grant } => self.workspace_status(&grant),
             GuestAction::WorkspaceUnmount { grant, force } => self.unmount_workspace(&grant, force),
@@ -340,10 +366,16 @@ impl Agent {
             let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
         }
 
-        if self.is_terminal()? {
-            self.exit_deadline.get_or_insert(now + EXIT_RETENTION);
+        if matches!(self.exit, Exit::Pending) && self.is_terminal()? {
+            self.exit = Exit::Retained {
+                until: now + EXIT_RETENTION,
+            };
         }
-        Ok(self.exit_acknowledged || self.exit_deadline.is_some_and(|deadline| now >= deadline))
+        Ok(match self.exit {
+            Exit::Pending => false,
+            Exit::Retained { until } => now >= until,
+            Exit::Acknowledged => true,
+        })
     }
 
     fn reap(&mut self) -> Result<()> {
@@ -401,10 +433,10 @@ impl Agent {
 
     fn exec_context(&self, argv: &[String], overrides: &ExecOverrides) -> Result<LaunchContext> {
         let MainProcess::Started { context, .. } = &self.main else {
-            return Err(Error::Rejected("exec requires a running application"));
+            return Err(Error::Conflict("exec requires a running application"));
         };
         if !self.forwarding_active() {
-            return Err(Error::Rejected("exec requires a running application"));
+            return Err(Error::Conflict("exec requires a running application"));
         }
 
         overrides.validate()?;

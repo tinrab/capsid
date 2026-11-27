@@ -1,6 +1,7 @@
 use cell_model::{
     AttemptId, DesiredState, InstanceId, OperationKind,
-    restart::{BootTime, Control, Phase, Plan},
+    restart::{Control, Phase, Plan},
+    time::BootTime,
 };
 
 use super::{ControllerStore, StoreError, put_instance, request_in_transaction};

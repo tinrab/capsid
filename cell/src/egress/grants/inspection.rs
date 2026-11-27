@@ -50,7 +50,7 @@ pub struct BrokerInspection {
 pub struct Inspection {
     pub grant: Grant,
 
-    pub inspected_millis: i64,
+    pub inspected_ms: i64,
 
     pub authorization: Authorization,
 

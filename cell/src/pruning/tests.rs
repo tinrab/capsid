@@ -12,7 +12,7 @@ use crate::{
     runtime::{Firecracker, Purpose, RuntimeConfig, RuntimeMode},
     storage::{ObjectSpec, WriterKind},
     store::NewInstance,
-    testing::Result,
+    testing::{Result, valid_name},
 };
 
 fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {
@@ -79,7 +79,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             mounts: Vec::new(),
             egress: Default::default(),
             published_ports: Vec::new(),
-            name: "stopped".to_owned(),
+            name: valid_name("stopped"),
             image: id.clone(),
             argv: vec!["/app".to_owned()],
             environment: Default::default(),

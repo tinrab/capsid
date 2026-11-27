@@ -5,9 +5,9 @@ use cell_model::RequestId;
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    checkpoint, cluster, context, daemon, doctor, egress, images, instances, job_group, ledger,
+    checkpoint, cluster, context, daemon, doctor, egress, image, instance, job_group, ledger,
     node, output, peer, pool, private_network, proxy, recovery, registry, secret, service, ssh,
-    template, volumes, workload, workspace,
+    template, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
@@ -44,7 +44,7 @@ pub(crate) struct Cli {
 #[derive(Subcommand)]
 pub(crate) enum Commands {
     #[command(flatten)]
-    Instance(instances::Command),
+    Instance(instance::Command),
 
     #[command(flatten)]
     Checkpoint(checkpoint::Command),
@@ -68,11 +68,11 @@ pub(crate) enum Commands {
     },
 
     #[command(flatten)]
-    Image(images::Command),
+    Image(image::Command),
 
     Volume {
         #[command(subcommand)]
-        command: volumes::Command,
+        command: volume::Command,
     },
 
     Network {

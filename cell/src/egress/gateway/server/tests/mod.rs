@@ -71,7 +71,7 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
                         grant: EgressGrantId::new(),
                         bytes: 0,
                         state: OperationState::Admitted,
-                        deadline_millis: 31_000,
+                        deadline_ms: 31_000,
                         idle_seconds: 5,
                     });
                     // Admission committed but its response was lost on the way
@@ -91,7 +91,7 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
                     Ok(Authorized {
                         sent_at: Instant::now(),
                         response: Response {
-                            now_millis: 1000,
+                            now_ms: 1000,
                             reply: Reply::Reservation(operation.clone()),
                         },
                     })
@@ -107,7 +107,7 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
         resolver: Resolver::create(&Default::default(), &[])?,
         brokers: Default::default(),
         tls: None,
-        proxy: crate::egress::gateway::PROXY_ADDRESS.to_owned(),
+        proxy: cell_protocol::network::PROXY_ADDRESS.to_owned(),
     });
     let (available, alive) = watch::channel(true);
     let pending = Arc::new(Mutex::new(Vec::new()));

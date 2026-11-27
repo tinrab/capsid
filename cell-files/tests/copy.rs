@@ -8,17 +8,17 @@ use std::{
     },
 };
 
-use cell_files::{Entry, MAX_BYTES, MAX_ENTRIES, Node, Root, Snapshot, Tree};
+use cell_files::{Entry, MAX_BYTES, MAX_ENTRIES, Node, Result, Root, Snapshot, Tree};
 use cell_protocol::{ContentDigest, VERSION, read_frame, write_frame};
 
-fn round_trip(snapshot: &Snapshot, scratch: &std::path::Path) -> io::Result<Snapshot> {
+fn round_trip(snapshot: &Snapshot, scratch: &std::path::Path) -> Result<Snapshot> {
     let mut bytes = Vec::new();
     snapshot.send(&mut bytes)?;
     Ok(Snapshot::receive(&mut Cursor::new(bytes), scratch)?)
 }
 
 #[test]
-fn test_directory_merge_preserves_binary_names_modes_links_and_unrelated_data() -> io::Result<()> {
+fn test_directory_merge_preserves_binary_names_modes_links_and_unrelated_data() -> Result<()> {
     let input = tempfile::tempdir()?;
     let output = tempfile::tempdir()?;
     let scratch = tempfile::tempdir()?;
@@ -75,7 +75,7 @@ fn test_directory_merge_preserves_binary_names_modes_links_and_unrelated_data() 
 }
 
 #[test]
-fn test_explicit_rooted_symlinks_work_but_received_parent_symlinks_cannot_escape() -> io::Result<()>
+fn test_explicit_rooted_symlinks_work_but_received_parent_symlinks_cannot_escape() -> Result<()>
 {
     let input = tempfile::tempdir()?;
     let output = tempfile::tempdir()?;
@@ -115,7 +115,7 @@ fn test_explicit_rooted_symlinks_work_but_received_parent_symlinks_cannot_escape
 }
 
 #[test]
-fn test_directory_conflicts_are_preflighted_before_replacing_an_earlier_file() -> io::Result<()> {
+fn test_directory_conflicts_are_preflighted_before_replacing_an_earlier_file() -> Result<()> {
     let input = tempfile::tempdir()?;
     let output = tempfile::tempdir()?;
     let scratch = tempfile::tempdir()?;
@@ -139,7 +139,7 @@ fn test_directory_conflicts_are_preflighted_before_replacing_an_earlier_file() -
 }
 
 #[test]
-fn test_directory_contents_and_explicit_leaf_replacement_have_distinct_semantics() -> io::Result<()>
+fn test_directory_contents_and_explicit_leaf_replacement_have_distinct_semantics() -> Result<()>
 {
     let input = tempfile::tempdir()?;
     let output = tempfile::tempdir()?;
@@ -157,7 +157,7 @@ fn test_directory_contents_and_explicit_leaf_replacement_have_distinct_semantics
 }
 
 #[test]
-fn test_corrupt_or_truncated_streams_leave_no_received_payloads() -> io::Result<()> {
+fn test_corrupt_or_truncated_streams_leave_no_received_payloads() -> Result<()> {
     let input = tempfile::tempdir()?;
     let sender_scratch = tempfile::tempdir()?;
     let receiver_scratch = tempfile::tempdir()?;
@@ -191,7 +191,7 @@ fn test_corrupt_or_truncated_streams_leave_no_received_payloads() -> io::Result<
 }
 
 #[test]
-fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets() -> io::Result<()>
+fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets() -> Result<()>
 {
     let root = Entry {
         path: Vec::new(),
@@ -276,7 +276,7 @@ fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets(
 }
 
 #[test]
-fn test_fifo_is_neither_read_nor_replaced_by_copy() -> io::Result<()> {
+fn test_fifo_is_neither_read_nor_replaced_by_copy() -> Result<()> {
     let source = tempfile::tempdir()?;
     let scratch = tempfile::tempdir()?;
     rustix::fs::mknodat(
@@ -308,7 +308,7 @@ fn test_fifo_is_neither_read_nor_replaced_by_copy() -> io::Result<()> {
 }
 
 #[test]
-fn test_an_explicit_destination_mount_is_a_valid_copy_root() -> io::Result<()> {
+fn test_an_explicit_destination_mount_is_a_valid_copy_root() -> Result<()> {
     let input = tempfile::tempdir()?;
     let scratch = tempfile::tempdir()?;
     let target = tempfile::Builder::new()
@@ -330,7 +330,7 @@ fn test_an_explicit_destination_mount_is_a_valid_copy_root() -> io::Result<()> {
 }
 
 #[test]
-fn test_a_large_directory_tree_fits_a_small_descriptor_budget() -> io::Result<()> {
+fn test_a_large_directory_tree_fits_a_small_descriptor_budget() -> Result<()> {
     const CHILD: &str = "CELL_COPY_DESCRIPTOR_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe()?)
@@ -370,7 +370,7 @@ fn test_a_large_directory_tree_fits_a_small_descriptor_budget() -> io::Result<()
 }
 
 #[test]
-fn test_maximum_depth_fits_a_connection_worker_stack() -> io::Result<()> {
+fn test_maximum_depth_fits_a_connection_worker_stack() -> Result<()> {
     const CHILD: &str = "CELL_COPY_STACK_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe()?)
@@ -400,7 +400,7 @@ fn test_maximum_depth_fits_a_connection_worker_stack() -> io::Result<()> {
     fs::write(&deepest, b"deepest payload")?;
     let (sender, receiver) = std::sync::mpsc::channel();
     let mut workers = cell_relay::Connections::default();
-    assert!(workers.spawn(move |_| {
+    let copy = move || -> Result<()> {
         let snapshot = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())?;
         let received = round_trip(&snapshot, scratch.path())?;
         received.publish(&Root::open(output.path())?, b"/", None)?;
@@ -412,8 +412,10 @@ fn test_maximum_depth_fits_a_connection_worker_stack() -> io::Result<()> {
                         .map_err(io::Error::other)?,
                 ),
             )?)
-            .map_err(io::Error::other)
-    })?);
+            .map_err(io::Error::other)?;
+        Ok(())
+    };
+    assert!(workers.spawn(move |_| copy().map_err(io::Error::other))?);
     assert_eq!(
         receiver.recv().map_err(io::Error::other)?,
         b"deepest payload"
@@ -422,7 +424,7 @@ fn test_maximum_depth_fits_a_connection_worker_stack() -> io::Result<()> {
 }
 
 #[test]
-fn test_queued_siblings_share_the_full_tree_budget_without_reducing_capacity() -> io::Result<()> {
+fn test_queued_siblings_share_the_full_tree_budget_without_reducing_capacity() -> Result<()> {
     let input = tempfile::tempdir()?;
     let scratch = tempfile::tempdir()?;
     let mut directory = input.path().join("source");

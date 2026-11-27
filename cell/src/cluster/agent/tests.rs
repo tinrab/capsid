@@ -13,7 +13,7 @@ use crate::{
     testing::{Result, free_address},
 };
 
-async fn fixture(age: i64) -> Result<(tempfile::TempDir, Service, PathBuf, Inspection)> {
+async fn fixture(age: i64) -> Result<(tempfile::TempDir, Service, PathBuf, Report)> {
     let root = tempfile::tempdir()?;
     let endpoint = free_address()?.try_into()?;
     let service = Service::default();
@@ -58,7 +58,7 @@ async fn fixture(age: i64) -> Result<(tempfile::TempDir, Service, PathBuf, Inspe
             certificate,
         },
     )?;
-    let report = Inspection {
+    let report = Report {
         peer_network: None,
         ingress: None,
         scheduling: None,

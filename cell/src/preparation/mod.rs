@@ -17,7 +17,7 @@ use std::{
 use assets::Assets;
 pub use cache::ConversionKey;
 use cell_image::MAX_SOURCE_BYTES;
-use cell_model::{AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime};
+use cell_model::{AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime, time::BootId};
 use cell_protocol::{
     ContentDigest,
     image::{FailureCategory, ImageDefaults, ImageFailure},
@@ -191,7 +191,7 @@ pub struct Images {
     assets: Option<Assets>,
     paths: DriverPaths,
     mode: RuntimeMode,
-    boot: String,
+    boot: BootId,
     children: Vec<Child>,
     launches: HashMap<PreparationId, Instant>,
     concurrency: BuilderConcurrency,

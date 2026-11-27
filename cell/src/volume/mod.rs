@@ -9,7 +9,8 @@ use std::{
 };
 
 use cell_model::{
-    AttemptId, InstanceId, NAME, NodeId, RequestId, Runtime, VolumeId, WorkloadId, WorkspaceId,
+    AttemptId, InstanceId, NodeId, RequestId, Runtime, VolumeId, WorkloadId, WorkspaceId,
+    Name,
 };
 pub(crate) use controller::Controller;
 pub use provision::provision;
@@ -88,7 +89,7 @@ pub const MAX_SIZE_MIB: u64 = 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VolumeSpec {
-    pub name: String,
+    pub name: Name,
 
     pub size_mib: u64,
 
@@ -174,7 +175,6 @@ pub struct Volume {
 
 impl VolumeSpec {
     pub fn validate(&self) -> Result<()> {
-        NAME.validate(&self.name)?;
         if self.runtime == Runtime::Docker
             && (self.uid != 0 || self.gid != 0 || self.filesystem != Filesystem::Ext4)
         {

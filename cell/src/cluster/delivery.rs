@@ -5,12 +5,12 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, DesiredState, InstanceId, TransferId};
+use cell_model::{AttemptId, DesiredState, InstanceId, TransferId, time::UnixMillis};
 use cell_protocol::ErrorReport;
 use tokio::task::JoinSet;
 
 use super::{
-    dispatch::{Asset, CHUNK_BYTES, Image, Poll, Polled},
+    dispatch::{Asset, CHUNK_BYTES, Image, Polled, WorkerPoll},
     membership::load_membership,
     polling::{SessionPoller, SessionWork},
     sessions::Session,
@@ -181,7 +181,7 @@ async fn poll(
             .filter(|_| image == ImageRequest::Management || application.is_none());
         (application, helper)
     };
-    let request = Poll {
+    let request = WorkerPoll {
         volumes: volumes.then(|| journal.volume_report()).transpose()?,
         management_image,
         session,
@@ -394,7 +394,7 @@ fn wanted(
         return Ok(false);
     };
     Ok(intent.desired == Desired::Open
-        && host::unix_millis()? < intent.expires_ms
+        && !UnixMillis::now().reached(intent.expires_ms)
         && journal
             .list_management_observations(instance)?
             .iter()

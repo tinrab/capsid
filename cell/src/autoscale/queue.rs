@@ -1,4 +1,4 @@
-use cell_model::{RequestId, restart::BootTime};
+use cell_model::{RequestId, time::BootTime};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

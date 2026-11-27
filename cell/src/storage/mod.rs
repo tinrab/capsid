@@ -9,7 +9,10 @@ use std::{
     process, thread,
 };
 
-use cell_model::{Category, ProcessIdentity, TransferId};
+use cell_model::{
+    Category, ProcessIdentity, TransferId,
+    time::{BootId, UnixMillis},
+};
 use cell_protocol::{ContentDigest, builder::MAX_OUTPUT_BYTES};
 use serde::{Deserialize, Serialize};
 pub(crate) use upload::Upload;
@@ -66,7 +69,7 @@ pub enum WriterKind {
 enum LeaseState {
     Writing {
         owner: ProcessIdentity,
-        host_boot_id: String,
+        host_boot_id: BootId,
         deadline_ms: u64,
         writer: WriterKind,
     },
@@ -84,7 +87,7 @@ struct CacheLease {
 }
 
 impl CacheLease {
-    fn live(&self, boot: &str, now: u64) -> Result<bool> {
+    fn live(&self, boot: &BootId, now: UnixMillis) -> Result<bool> {
         Ok(match &self.state {
             LeaseState::Writing {
                 owner,
@@ -94,9 +97,9 @@ impl CacheLease {
             } => {
                 host_boot_id == boot
                     && host::process_is_live(owner)?
-                    && (matches!(writer, WriterKind::Preparation) || now < *deadline_ms)
+                    && (matches!(writer, WriterKind::Preparation) || !now.reached(*deadline_ms))
             }
-            LeaseState::Ready { expires_ms } => now < *expires_ms,
+            LeaseState::Ready { expires_ms } => !now.reached(*expires_ms),
         })
     }
 }
@@ -299,7 +302,7 @@ impl CacheLock {
             state: LeaseState::Writing {
                 owner: host::process_identity(process::id())?,
                 host_boot_id: host::boot_id()?,
-                deadline_ms: host::unix_millis()? + UPLOAD_DEADLINE_MS,
+                deadline_ms: UnixMillis::now().after(UPLOAD_DEADLINE_MS).as_ms(),
                 writer: kind,
             },
         };
@@ -379,7 +382,7 @@ impl CacheLock {
 
     fn reap(&mut self) -> Result<()> {
         let boot = host::boot_id()?;
-        let now = host::unix_millis()?;
+        let now = UnixMillis::now();
         for (directory, lease) in self.leases()? {
             if !lease.live(&boot, now)? {
                 fs::remove_dir_all(directory)?;
@@ -458,7 +461,7 @@ impl CacheLock {
         }
 
         let boot = host::boot_id()?;
-        let now = host::unix_millis()?;
+        let now = UnixMillis::now();
         let leases = self
             .leases()?
             .into_iter()
@@ -508,7 +511,7 @@ impl Writer {
             .ok_or_else(|| Error::internal("cache writer is complete"))?;
         let _guard = self.cache.lock()?;
         let lease: CacheLease = host::read_json(&directory.join("record.json"))?;
-        if !lease.live(&host::boot_id()?, host::unix_millis()?)?
+        if !lease.live(&host::boot_id()?, UnixMillis::now())?
             || !lease.manifest.as_ref().is_some_and(|manifest| {
                 manifest.digest.hex() == id
                     && fs::metadata(staging.join("prepared.json"))
@@ -569,7 +572,7 @@ impl Writer {
         fs::set_permissions(&temporary, fs::Permissions::from_mode(0o444))?;
         let _guard = self.cache.lock()?;
         let lease: CacheLease = host::read_json(&directory.join("record.json"))?;
-        if !lease.live(&host::boot_id()?, host::unix_millis()?)?
+        if !lease.live(&host::boot_id()?, UnixMillis::now())?
             || !lease
                 .objects
                 .iter()
@@ -606,11 +609,11 @@ impl Writer {
             .ok_or_else(|| Error::internal("cache writer is complete"))?;
         let _guard = self.cache.lock()?;
         let mut lease: CacheLease = host::read_json(&directory.join("record.json"))?;
-        if !lease.live(&host::boot_id()?, host::unix_millis()?)? {
+        if !lease.live(&host::boot_id()?, UnixMillis::now())? {
             return Err(Error::internal("cache publication lease expired"));
         }
 
-        let expires_ms = host::unix_millis()? + TRANSFER_RETENTION_MS;
+        let expires_ms = UnixMillis::now().after(TRANSFER_RETENTION_MS).as_ms();
         lease.state = LeaseState::Ready { expires_ms };
         host::atomic_json(&directory.join("record.json"), &lease)?;
         self.active.take();

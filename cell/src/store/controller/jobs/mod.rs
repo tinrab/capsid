@@ -1,6 +1,6 @@
 use cell_model::{
     DesiredState, Instance, InstanceId, JobRunId, ObservedState, Operation, OperationId,
-    OperationKind, RequestId, restart::BootTime,
+    OperationKind, RequestId, time::BootTime,
 };
 use rusqlite::{Connection, Transaction, params};
 

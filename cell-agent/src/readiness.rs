@@ -1,10 +1,7 @@
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -13,14 +10,21 @@ use cell_protocol::{
     ReadinessProbe,
     readiness::{CheckResult, Status},
 };
+use cell_relay::StopFlag;
 
 const STALE_MARGIN: Duration = Duration::from_millis(200);
 
 const MAX_HEADERS: usize = 8192;
 
+#[derive(Default)]
+struct Observation {
+    status: Status,
+    checked_at: Option<Instant>,
+}
+
 pub(crate) struct Monitor {
-    state: Arc<Mutex<(Status, Option<Instant>)>>,
-    stop: Arc<AtomicBool>,
+    state: Arc<Mutex<Observation>>,
+    stop: StopFlag,
     worker: Option<JoinHandle<()>>,
     stale_after: Duration,
 }
@@ -42,26 +46,26 @@ impl Monitor {
         let (success_threshold, failure_threshold) = (*success_threshold, *failure_threshold);
         let interval = Duration::from_millis(*interval_ms);
         let timeout = Duration::from_millis(*timeout_ms);
-        let state = Arc::new(Mutex::new((Status::default(), None)));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (output, stopped) = (Arc::clone(&state), Arc::clone(&stop));
+        let state = Arc::new(Mutex::new(Observation::default()));
+        let stop = StopFlag::new();
+        let (output, stopped) = (Arc::clone(&state), stop.clone());
         let worker = thread::Builder::new()
             .name("http-readiness".into())
             .stack_size(128 * 1024)
             .spawn(move || {
-                while !stopped.load(Ordering::Acquire) {
+                while !stopped.is_stopped() {
                     let started = Instant::now();
                     let result = check(port.get(), &path, timeout);
                     let Ok(mut state) = output.lock() else {
                         return;
                     };
                     state
-                        .0
+                        .status
                         .observe(result, success_threshold, failure_threshold);
-                    state.1 = Some(Instant::now());
+                    state.checked_at = Some(Instant::now());
                     drop(state);
                     // park is interrupted by Drop; there is never a queue of checks.
-                    while !stopped.load(Ordering::Acquire) {
+                    while !stopped.is_stopped() {
                         let remaining = interval.saturating_sub(started.elapsed());
                         if remaining.is_zero() {
                             break;
@@ -88,18 +92,18 @@ impl Monitor {
             return unavailable(CheckResult::WorkerStopped);
         };
         if state
-            .1
+            .checked_at
             .is_some_and(|last| last.elapsed() > self.stale_after)
         {
             return unavailable(CheckResult::Stale);
         }
-        state.0.clone()
+        state.status.clone()
     }
 }
 
 impl Drop for Monitor {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.stop();
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
             // At most one in-flight operation remains, bounded by its whole-check
@@ -272,11 +276,11 @@ mod tests {
     #[test]
     fn test_stale_success_cannot_report_readiness() {
         let monitor = Monitor {
-            state: Arc::new(Mutex::new((
-                Status::file(true),
-                Some(Instant::now() - Duration::from_secs(1)),
-            ))),
-            stop: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(Mutex::new(Observation {
+                status: Status::file(true),
+                checked_at: Some(Instant::now() - Duration::from_secs(1)),
+            })),
+            stop: StopFlag::new(),
             worker: None,
             stale_after: Duration::from_millis(100),
         };

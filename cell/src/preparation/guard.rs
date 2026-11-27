@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, ProcessIdentity};
+use cell_model::{AttemptId, ProcessIdentity, time::BootId};
 use cell_protocol::image::{FailureCategory, ImageFailure};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ pub(crate) struct Record {
     schema_version: u32,
     id: PreparationId,
     attempt: AttemptId,
-    host_boot_id: String,
+    host_boot_id: BootId,
     pub owner: ProcessIdentity,
     pub worker: Option<ProcessIdentity>,
     deadline_uptime_ms: u64,
@@ -288,7 +288,7 @@ pub(crate) fn observe(
     root: &Path,
     id: PreparationId,
     attempt: AttemptId,
-    boot: &str,
+    boot: &BootId,
 ) -> Result<Option<Observation>> {
     let directory = executor::directory(root, id);
     let read = || -> Result<Record> { Ok(host::read_json(&directory.join("guard.json"))?) };
@@ -317,7 +317,7 @@ pub(crate) fn observe(
         return Ok(None);
     };
     validate(&record)?;
-    if record.host_boot_id != boot {
+    if record.host_boot_id != *boot {
         return Ok(Some(Observation::Terminated {
             snapshot: read_snapshot()?,
             outcome: failure(
@@ -346,7 +346,7 @@ pub(crate) fn observe(
     validate(&record)?;
     let snapshot = read_snapshot()?;
     if let Some(snapshot) = &snapshot
-        && (record.worker.as_ref() != Some(&snapshot.supervisor) || snapshot.host_boot_id != boot)
+        && (record.worker.as_ref() != Some(&snapshot.supervisor) || snapshot.host_boot_id != *boot)
     {
         return Err(Error::internal(
             "preparation guard and worker identities disagree",

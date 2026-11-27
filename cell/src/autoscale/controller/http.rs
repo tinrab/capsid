@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, path::Path};
 
-use cell_model::restart::BootTime;
+use cell_model::time::BootTime;
 
 use crate::{
     autoscale::{Control, Demand, Direction, HttpDemand, Progress, Source},
@@ -64,8 +64,8 @@ pub(crate) fn observe(
                 || old.collected_at.boot_id != demand.collected_at.boot_id
                 || demand
                     .collected_at
-                    .millis
-                    .saturating_sub(old.collected_at.millis)
+                    .ms
+                    .saturating_sub(old.collected_at.ms)
                     > publication::SAMPLE_MAX_AGE_MS
         }
         _ => true,

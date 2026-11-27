@@ -22,7 +22,10 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 pub use tunnel::Tunnel;
 
-use crate::{Error, Event, Handle, IdentityStore, PeerId, Result, config::StreamClass};
+use crate::{
+    Error, Event, GossipMessage, Handle, IdentityStore, PeerId, Result, Status,
+    config::StreamClass,
+};
 
 pub(crate) const MAX_LOCAL_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
@@ -80,9 +83,32 @@ pub enum LocalRequest {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LocalReply {
-    Ok { value: serde_json::Value },
+    Inspected(Inspection),
+
+    Response { bytes: Vec<u8> },
+
+    Opened,
+
+    Published,
+
+    Subscribed { topic: String },
+
+    Gossip(GossipMessage),
+
+    Revoked { peer: PeerId },
 
     Error { message: String, uncertain: bool },
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Inspection {
+    pub capability_version: u32,
+
+    pub status: Status,
+
+    pub active_streams: usize,
+
+    pub waiting_control_opens: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,7 +138,7 @@ pub struct LocalServer {
 }
 
 impl LocalServer {
-    pub fn bind(handle: Handle, directory: &Path) -> io::Result<Self> {
+    pub fn bind(handle: Handle, directory: &Path) -> Result<Self> {
         Ok(Self {
             endpoint: Endpoint::bind(directory, &handle)?,
             handle,
@@ -253,34 +279,34 @@ async fn client_closed(descriptor: OwnedFd) -> Result<()> {
 }
 
 async fn execute(request: LocalRequest, stream: &mut UnixStream, handle: &Handle) -> Result<()> {
-    let value = match request {
-        LocalRequest::Inspect => serde_json::json!({
-            "capability_version": crate::VERSION,
-            "status": handle.status(),
-            "active_streams": handle.active_streams(),
-            "waiting_control_opens": handle.waiting_control_opens(),
+    let reply = match request {
+        LocalRequest::Inspect => LocalReply::Inspected(Inspection {
+            capability_version: crate::VERSION,
+            status: handle.status(),
+            active_streams: handle.active_streams(),
+            waiting_control_opens: handle.waiting_control_opens(),
         }),
         LocalRequest::Request {
             peer,
             protocol,
             bytes,
-        } => {
-            serde_json::json!({"bytes": handle.request(peer, &protocol, &bytes).await?})
-        }
+        } => LocalReply::Response {
+            bytes: handle.request(peer, &protocol, &bytes).await?,
+        },
         LocalRequest::Open { peer, protocol } => {
             return open(stream, handle, peer, &protocol).await;
         }
         LocalRequest::Publish { topic, bytes } => {
             handle.publish(&topic, bytes).await?;
-            serde_json::json!({"accepted": true})
+            LocalReply::Published
         }
         LocalRequest::Subscribe { topic } => return subscribe(stream, handle, topic).await,
         LocalRequest::Revoke { peer } => {
             handle.revoke(peer).await?;
-            serde_json::json!({"revoked": peer})
+            LocalReply::Revoked { peer }
         }
     };
-    send(stream, &LocalReply::Ok { value }).await
+    send(stream, &reply).await
 }
 
 async fn open(
@@ -290,8 +316,7 @@ async fn open(
     protocol: &str,
 ) -> Result<()> {
     let mut remote = handle.open(peer, protocol).await?;
-    let value = serde_json::json!({"opened": true});
-    send(stream, &LocalReply::Ok { value }).await?;
+    send(stream, &LocalReply::Opened).await?;
     // The stream codec carries completion and failure out of band from
     // application bytes. Never append an outer JSON reply after Open.
     let _ = tunnel::serve(stream, &mut remote).await;
@@ -301,8 +326,13 @@ async fn open(
 async fn subscribe(stream: &mut UnixStream, handle: &Handle, topic: String) -> Result<()> {
     let mut events = handle.events();
     handle.subscribe(&topic).await?;
-    let value = serde_json::json!({"subscribed": topic});
-    send(stream, &LocalReply::Ok { value }).await?;
+    send(
+        stream,
+        &LocalReply::Subscribed {
+            topic: topic.clone(),
+        },
+    )
+    .await?;
     loop {
         let event = events
             .recv()
@@ -311,8 +341,7 @@ async fn subscribe(stream: &mut UnixStream, handle: &Handle, topic: String) -> R
         if let Event::Gossip(message) = event
             && message.topic == topic
         {
-            let value = serde_json::to_value(message)?;
-            send(stream, &LocalReply::Ok { value }).await?;
+            send(stream, &LocalReply::Gossip(message)).await?;
         }
     }
 }
@@ -395,14 +424,11 @@ impl Endpoint {
         application.and(control)
     }
 
-    fn bind(directory: &Path, handle: &Handle) -> io::Result<Self> {
+    fn bind(directory: &Path, handle: &Handle) -> Result<Self> {
         let metadata = fs::symlink_metadata(directory)?;
         let user = rustix::process::getuid().as_raw();
         if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "local peer directory must be private",
-            ));
+            return Err(Error::Configuration("local peer directory must be private"));
         }
 
         let lock = IdentityStore::open(directory)?;

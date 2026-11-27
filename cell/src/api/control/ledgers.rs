@@ -1,10 +1,9 @@
-use cell_model::RequestId;
+use cell_model::{RequestId, time::UnixMillis};
 
 use super::{Owners, Request};
 use crate::{
     error::Result,
     guest::{self, GuestCall, GuestReply},
-    host,
     ledger::{self, AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
 };
 
@@ -81,7 +80,7 @@ impl Request for Append {
 
     fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Appended> {
         let ledger = store.find_ledger(&self.target)?.id;
-        let now = host::unix_millis()?;
+        let now = UnixMillis::now();
         Ok(store.append_ledger(ledger, Writer::Operator, &self.request, now)?)
     }
 }
@@ -116,7 +115,7 @@ impl Request for Snapshot {
 
     fn run(self, Owners { store, .. }: Owners<'_>) -> Result<ledger::Snapshot> {
         let ledger = store.find_ledger(&self.target)?.id;
-        let now = host::unix_millis()?;
+        let now = UnixMillis::now();
         Ok(store.snapshot_ledger(ledger, Writer::Operator, &self.request, now)?)
     }
 }
@@ -129,6 +128,6 @@ impl Request for Guest {
     type Reply = GuestReply;
 
     fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<GuestReply> {
-        guest::execute(root, store, None, &self.call, host::unix_millis()?)
+        guest::execute(root, store, None, &self.call, UnixMillis::now())
     }
 }

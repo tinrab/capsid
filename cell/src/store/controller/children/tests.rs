@@ -3,11 +3,17 @@ use std::num::NonZeroU64;
 use cell_model::{
     AttemptId, ChildBudget, InstanceSpec, Isolation, NamedCreation, OperationKind, Runtime, Source,
     ledger::Binding,
+    Name,
 };
 use serde_json::json;
 
 use super::*;
-use crate::{host::StateLayout, store::NewInstance, testing::Result, workload::AcquisitionState};
+use crate::{
+    host::StateLayout,
+    store::NewInstance,
+    testing::{Result, valid_name},
+    workload::AcquisitionState,
+};
 
 fn parent(
     store: &mut ControllerStore,
@@ -29,7 +35,7 @@ fn parent_on(
         private_network: None,
         secret_environment: Default::default(),
         ledgers: vec![Binding {
-            name: "results".into(),
+            name: valid_name("results"),
             access: Access::Read,
             ledger: None,
         }],
@@ -39,7 +45,7 @@ fn parent_on(
         mounts: Vec::new(),
         egress: Default::default(),
         published_ports: Vec::new(),
-        name: "coordinator".to_owned(),
+        name: valid_name("coordinator"),
         image: "image".to_owned(),
         argv: vec!["/app/run".to_owned()],
         environment: Default::default(),
@@ -78,7 +84,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
-            name: "results".into(),
+            name: valid_name("results"),
             limits: Default::default(),
         },
     )?;
@@ -117,7 +123,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     assert!(denied(store.spawn_child(&parent, RequestId::new(), wider)));
     let mut writer = child("writer")?;
     writer.template.launch.ledgers = vec![Binding {
-        name: "results".into(),
+        name: valid_name("results"),
         access: Access::Append,
         ledger: None,
     }];
@@ -157,7 +163,7 @@ fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
-            name: "results".into(),
+            name: valid_name("results"),
             limits: Default::default(),
         },
     )?;
@@ -183,7 +189,7 @@ fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
-            name: "results".into(),
+            name: valid_name("results"),
             limits: Default::default(),
         },
     )?;
@@ -203,7 +209,7 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
-            name: "results".into(),
+            name: valid_name("results"),
             limits: Default::default(),
         },
     )?;
@@ -236,7 +242,7 @@ fn bind(
     let revision = store.find_workload_revision(child.revision)?;
     let request = child.replicas[0].run_request;
     let mut run = revision.spec.run(revision.id);
-    run.name = format!("wl-{request}");
+    run.name = Name::workload_run(request.as_uuid());
     let mut resolved: InstanceSpec = serde_json::from_value(json!({
         "name": run.name, "image": "a".repeat(64), "argv": ["/bin/true"], "environment": {},
         "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
@@ -271,7 +277,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
-            name: "results".into(),
+            name: valid_name("results"),
             limits: Default::default(),
         },
     )?;
@@ -320,7 +326,7 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
-            name: "results".into(),
+            name: valid_name("results"),
             limits: Default::default(),
         },
     )?;
@@ -381,7 +387,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
-            name: "results".into(),
+            name: valid_name("results"),
             limits: Default::default(),
         },
     )?;

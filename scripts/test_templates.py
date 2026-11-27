@@ -667,7 +667,7 @@ class Fixture:
         ]
         assert all(timeline[name] is not None for name in names), timeline
         assert len({timeline[name]["boot_id"] for name in names}) == 1
-        values = [timeline[name]["millis"] for name in names]
+        values = [timeline[name]["ms"] for name in names]
         assert values == sorted(values)
         return {
             "kind": label,

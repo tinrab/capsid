@@ -406,7 +406,7 @@ def startup(timelines, logs, reports):
     stages = {}
     for replica, timeline in timelines.items():
         stages[replica] = {
-            name: round(timeline[name]["millis"] / 1000 + offset - spawned, 2)
+            name: round(timeline[name]["ms"] / 1000 + offset - spawned, 2)
             for name in (
                 "preparation_started",
                 "files_ready",

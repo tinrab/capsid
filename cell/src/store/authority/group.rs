@@ -18,7 +18,7 @@ use cell_raft::{
 };
 use tokio::sync::watch;
 
-use crate::cluster::controllers::Connections;
+use crate::cluster::controllers::ControllerConnections;
 
 use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, lock_path};
 
@@ -29,7 +29,7 @@ const TIMING: Timing = Timing {
 };
 
 #[derive(Clone)]
-struct Peers(Arc<Connections>);
+struct Peers(Arc<ControllerConnections>);
 
 impl Transport for Peers {
     async fn call(
@@ -103,7 +103,7 @@ impl Group {
             )
         })?;
         let runtime = runtime()?;
-        let peers = Peers(Arc::new(Connections::new(root)));
+        let peers = Peers(Arc::new(ControllerConnections::new(root)));
         let (databases, log_path, transport) = (databases.to_vec(), log.to_owned(), peers.clone());
         let raft = wait(&runtime, async move {
             let named: Vec<(&str, &Path)> = databases
@@ -160,7 +160,7 @@ impl Group {
         })
     }
 
-    pub(crate) fn connections(&self) -> Arc<Connections> {
+    pub(crate) fn connections(&self) -> Arc<ControllerConnections> {
         Arc::clone(&self.peers.0)
     }
 

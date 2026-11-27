@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Isolation, NAME, PublishedPort, Resources, Runtime, SELECTOR, SecretBindings,
+    EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, SELECTOR, SecretBindings,
     VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
     error::{Error, Result},
     is_default,
@@ -318,7 +318,7 @@ impl Launch {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSpec {
-    pub name: String,
+    pub name: Name,
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub auto_remove: bool,
@@ -329,7 +329,6 @@ pub struct RunSpec {
 
 impl RunSpec {
     pub fn validate(&self) -> Result<()> {
-        NAME.validate(&self.name)?;
         self.launch.restart.validate(self.auto_remove)?;
         self.launch.validate()
     }
@@ -338,7 +337,7 @@ impl RunSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceSpec {
-    pub name: String,
+    pub name: Name,
 
     pub image: String,
 
@@ -390,7 +389,6 @@ pub struct InstanceSpec {
 
 impl InstanceSpec {
     pub fn validate(&self) -> Result<()> {
-        NAME.validate(&self.name)?;
         self.resources.validate()?;
         validate_process_input(&self.argv, &self.environment)?;
         validate_secret_bindings(&self.secret_environment, &self.environment)?;

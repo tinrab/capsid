@@ -34,10 +34,6 @@ fn code_valid(value: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
-pub mod legacy {
-    pub use super::models::RepositoryList;
-}
-
 #[cfg(feature = "image")]
 pub type ReferrersResponse = crate::image::ImageIndex;
 
@@ -49,14 +45,6 @@ fn validate_tag_list(value: &TagList) -> Result<(), ValidationError> {
     for (index, tag) in value.tags.iter().enumerate() {
         tag.parse::<Tag>()
             .map_err(|e| e.at(index.to_string()).at("tags"))?;
-    }
-    Ok(())
-}
-
-fn validate_repository_list(value: &models::RepositoryList) -> Result<(), ValidationError> {
-    for (index, name) in value.repositories.iter().enumerate() {
-        name.parse::<RepositoryName>()
-            .map_err(|e| e.at(index.to_string()).at("repositories"))?;
     }
     Ok(())
 }

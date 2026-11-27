@@ -158,7 +158,7 @@ impl Service {
         self.operations
             .run(move || match owner {
                 Some(owner) => Ok(owner.configure_peer(config)?),
-                None => p2p::configure(&root, &config),
+                None => p2p::install_peer_profile(&root, &config),
             })
             .await
     }
@@ -326,7 +326,7 @@ impl Service {
         if self.listener.lock().await.is_none() {
             return Err(Error::busy("cluster listener is not active"));
         }
-        self.registry(root, |registry| registry.listing(host::boot_time()?.millis))
+        self.registry(root, |registry| registry.listing(host::boot_time()?.ms))
             .await
     }
 }

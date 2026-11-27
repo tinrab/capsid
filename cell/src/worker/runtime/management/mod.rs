@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use cell_model::AttemptId;
+use cell_model::{AttemptId, time::UnixMillis};
 use cell_protocol::ErrorReport;
 use tokio_util::sync::CancellationToken;
 
@@ -308,7 +308,7 @@ impl Coordinator {
                         || request.request_id != intent.request.to_string()
                         || protocol::action_digest(&request.action)? != intent.action_digest
                         || intent.desired != Desired::Open
-                        || host::unix_millis()? >= intent.expires_ms
+                        || UnixMillis::now().reached(intent.expires_ms)
                         || Self::fact(journal, &intent)?.terminated()
                     {
                         return Err(Error::denied(
@@ -400,7 +400,7 @@ impl Coordinator {
 
             let owner = self.owners.get(&intent.id);
             let closing = intent.desired == Desired::Closed
-                || host::unix_millis()? >= intent.expires_ms
+                || UnixMillis::now().reached(intent.expires_ms)
                 || owner.is_none_or(Owner::closing)
                 || self.recovered.contains(&intent.id);
             if closing {
@@ -419,7 +419,7 @@ impl Coordinator {
             }
             if self.recovered.contains(&intent.id)
                 || intent.desired == Desired::Closed
-                || host::unix_millis()? >= intent.expires_ms
+                || UnixMillis::now().reached(intent.expires_ms)
             {
                 // The durable launch marker is false. Refuse contradictory disk evidence.
                 for path in [

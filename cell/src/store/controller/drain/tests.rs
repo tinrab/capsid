@@ -1,14 +1,14 @@
 use std::fs;
 
-use cell_model::{DesiredState, Instance, NamedCreation, OperationKind, RunSpec};
+use cell_model::{DesiredState, Instance, NamedCreation, OperationKind, RunSpec, time::UnixMillis};
 
 use super::*;
 use crate::{
-    host::{StateLayout, boot_time, unix_millis},
+    host::{StateLayout, boot_time},
     job::{Outcome, RetryRequest},
     runs::RunSource,
     store::NewInstance,
-    testing::{Result, small_spec},
+    testing::{Result, small_spec, valid_name},
     volume::{VolumeSpec, VolumeState},
     workload::{Spec, State, UpdatePhase, Workload},
 };
@@ -23,22 +23,22 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
         request_id: RequestId::new(),
         timeout_seconds: 10,
     };
-    let initial = store.drain_node(node, first.clone(), 100)?;
+    let initial = store.drain_node(node, first.clone(), UnixMillis::from_ms(100))?;
     assert_eq!(initial.phase, Phase::Drained);
     let resume = RequestId::new();
-    store.resume_node(node, resume, 200)?;
+    store.resume_node(node, resume, UnixMillis::from_ms(200))?;
     assert_eq!(
-        store.drain_node(node, first.clone(), 300)?.phase,
+        store.drain_node(node, first.clone(), UnixMillis::from_ms(300))?.phase,
         Phase::Enabled
     );
     let second = drain::DrainRequest {
         request_id: RequestId::new(),
         timeout_seconds: 20,
     };
-    store.drain_node(node, second.clone(), 400)?;
+    store.drain_node(node, second.clone(), UnixMillis::from_ms(400))?;
     assert_eq!(
         store
-            .resume_node(node, resume, 500)?
+            .resume_node(node, resume, UnixMillis::from_ms(500))?
             .policy
             .as_ref()
             .map(|p| p.request_id),
@@ -47,11 +47,11 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
     let mut changed = first.clone();
     changed.timeout_seconds = 11;
     assert!(matches!(
-        store.drain_node(node, changed, 600),
+        store.drain_node(node, changed, UnixMillis::from_ms(600)),
         Err(StoreError::Conflict(_))
     ));
     assert!(matches!(
-        store.resume_node(node, first.request_id, 600),
+        store.resume_node(node, first.request_id, UnixMillis::from_ms(600)),
         Err(StoreError::Conflict(_))
     ));
     drop(store);
@@ -59,7 +59,7 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(
         store
-            .node_drain(node, 700)?
+            .node_drain(node, UnixMillis::from_ms(700))?
             .policy
             .as_ref()
             .map(|p| p.request_id),
@@ -67,7 +67,7 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
     );
     assert_eq!(
         store
-            .resume_node(node, resume, 800)?
+            .resume_node(node, resume, UnixMillis::from_ms(800))?
             .policy
             .as_ref()
             .map(|p| p.request_id),
@@ -88,7 +88,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     let volume_spec = VolumeSpec {
         runtime: Default::default(),
         filesystem: crate::volume::Filesystem::Ext4,
-        name: "data".into(),
+        name: valid_name("data"),
         size_mib: 32,
         uid: 0,
         gid: 0,
@@ -101,7 +101,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
             request_id: RequestId::new(),
             timeout_seconds: 10,
         },
-        100,
+        UnixMillis::from_ms(100),
     )?;
     assert_eq!(
         store
@@ -124,7 +124,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         store.create_volume_on(
             RequestId::new(),
             VolumeSpec {
-                name: "new".into(),
+                name: valid_name("new"),
                 ..volume_spec
             },
             Some(node)
@@ -150,7 +150,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         store.request_operation(first.instance.id, RequestId::new(), OperationKind::Start),
         Err(StoreError::Busy(_))
     ));
-    let status = store.node_drain(node, 200)?;
+    let status = store.node_drain(node, UnixMillis::from_ms(200))?;
     assert_eq!(status.phase, Phase::Blocked);
     assert!(
         status
@@ -165,7 +165,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
             .any(|b| matches!(b, Blocker::DirectInstance { .. }))
     );
     assert_eq!(
-        store.node_drain(node, 20_000)?.phase,
+        store.node_drain(node, UnixMillis::from_ms(20_000))?.phase,
         Phase::DeadlineExceeded
     );
     assert_eq!(store.find_instance("accepted")?.id, first.instance.id);
@@ -183,7 +183,7 @@ fn bound_workload(
     let workload = store.deploy_workload(RequestId::new(), spec)?;
     let revision = store.find_workload_revision(workload.revision)?;
     let mut run = revision.spec.run(revision.id);
-    run.name = "serving".into();
+    run.name = valid_name("serving");
     let mut resolved = small_spec("serving");
     resolved.resources = run.launch.resources.clone();
     let instance = store
@@ -221,7 +221,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
     let (workload, instance) = bound_workload(&mut store, node, "job")?;
-    let now = unix_millis()?;
+    let now = UnixMillis::now();
     store.drain_node(
         node,
         drain::DrainRequest {
@@ -232,7 +232,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
     )?;
     assert_eq!(store.node_drain(node, now)?.phase, Phase::Draining);
     assert_eq!(
-        store.node_drain(node, now + 2000)?.phase,
+        store.node_drain(node, now.after(2000))?.phase,
         Phase::DeadlineExceeded
     );
     assert_eq!(
@@ -287,13 +287,13 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
     let (workload, instance) = bound_workload(&mut store, node, "service")?;
-    let now = unix_millis()?;
+    let now = UnixMillis::now();
     let request = drain::DrainRequest {
         request_id: RequestId::new(),
         timeout_seconds: 60,
     };
     store.drain_node(node, request.clone(), now)?;
-    store.reconcile_workload(workload.id, unix_millis()?)?;
+    store.reconcile_workload(workload.id, UnixMillis::now())?;
     let current = store.find_workload("service")?;
     let rollout = current.replicas[0].rollout.clone().ok_or("no migration")?;
     assert_eq!(rollout.previous_instance, instance.id);
@@ -302,7 +302,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
         rollout.migration.as_ref().map(|m| m.request_id),
         Some(request.request_id)
     );
-    store.reconcile_workload(workload.id, unix_millis()?)?;
+    store.reconcile_workload(workload.id, UnixMillis::now())?;
     assert_eq!(
         store.find_workload("service")?.replicas[0]
             .rollout
@@ -319,7 +319,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
         },
         None,
     )?;
-    store.reconcile_workload(workload.id, unix_millis()?)?;
+    store.reconcile_workload(workload.id, UnixMillis::now())?;
     assert_eq!(store.node_drain(node, now)?.phase, Phase::Blocked);
     assert_eq!(
         store.find_workload("service")?.replicas[0]
@@ -336,7 +336,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
         },
         now,
     )?;
-    store.reconcile_workload(workload.id, unix_millis()?)?;
+    store.reconcile_workload(workload.id, UnixMillis::now())?;
     assert_ne!(
         store.find_workload("service")?.replicas[0]
             .rollout

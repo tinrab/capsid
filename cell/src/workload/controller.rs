@@ -158,7 +158,7 @@ pub(crate) fn poll(context: &mut Context<'_>, management: &management::Controlle
 
         context
             .store
-            .reconcile_workload(workload.id, context.unix_ms)?;
+            .reconcile_workload(workload.id, context.wall)?;
         let workload = context.store.find_workload(workload.id)?;
         for replica in &workload.replicas {
             poll_replica(context, management, &workload, replica)?;

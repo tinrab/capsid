@@ -1,6 +1,6 @@
 use std::num::NonZeroU16;
 
-use cell_model::{AttemptId, InstanceId, JobGroupId, NodeId, RequestId, WorkloadId};
+use cell_model::{AttemptId, InstanceId, JobGroupId, NodeId, RequestId, WorkloadId, Name};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -25,14 +25,13 @@ pub(crate) const DISPATCH_BUDGET: usize = 8;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
-    pub name: String,
+    pub name: Name,
 
     pub concurrency: NonZeroU16,
 }
 
 impl Spec {
     pub fn validate(&self) -> Result<()> {
-        cell_model::NAME.validate(&self.name)?;
         if self.concurrency.get() > MAX_CONCURRENCY {
             return Err(Error::invalid("group concurrency must be 1..16"));
         }
@@ -142,12 +141,12 @@ mod tests {
     use cell_model::Category;
 
     use super::*;
-    use crate::testing::Result;
+    use crate::testing::{Result, valid_name};
 
     #[test]
     fn test_concurrency_limit_is_reported_as_invalid_input() -> Result {
         let mut spec = Spec {
-            name: "batch".into(),
+            name: valid_name("batch"),
             concurrency: MAX_CONCURRENCY.try_into()?,
         };
         spec.validate()?;

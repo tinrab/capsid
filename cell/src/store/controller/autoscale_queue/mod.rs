@@ -1,4 +1,4 @@
-use cell_model::{DesiredState, ObservedState, RequestId, WorkloadId, restart::BootTime};
+use cell_model::{DesiredState, ObservedState, RequestId, WorkloadId, time::BootTime};
 use rusqlite::{Connection, Transaction, params};
 
 use super::{

@@ -72,7 +72,7 @@ pub struct Inspection {
 pub enum DataConnectivity {
     Worker(Connectivity),
 
-    Relay(relay::Connectivity),
+    Relay(relay::RelayConnectivity),
 
     ServiceProxy {
         kind: ServiceProxy,
@@ -116,8 +116,7 @@ pub enum BindingState {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum RuntimeInspection {
-    // The local runtime's own inspection document, passed through unchanged.
-    Available(serde_json::Value),
+    Available(Box<cell_p2p::Inspection>),
 
     Unavailable { available: bool, reason: String },
 }
@@ -210,15 +209,16 @@ async fn inspect_runtime(root: &Path, peer: PeerId, cluster: ClusterId) -> Runti
         cell_p2p::receive_local::<cell_p2p::LocalReply>(&mut socket).await
     };
     match tokio::time::timeout(INSPECT_TIMEOUT, query).await {
-        Ok(Ok(cell_p2p::LocalReply::Ok { value })) => match p2p::RuntimeStatus::read(&value) {
-            Some(status) if status.belongs_to(peer, cluster) => RuntimeInspection::Available(value),
-            _ => RuntimeInspection::unavailable(
-                "runtime identity or management domain differs from enrollment",
-            ),
-        },
-        Ok(Ok(cell_p2p::LocalReply::Error { .. })) => {
-            RuntimeInspection::unavailable("runtime rejected inspection")
+        Ok(Ok(cell_p2p::LocalReply::Inspected(inspection))) => {
+            if p2p::runtime_belongs_to(&inspection.status, peer, cluster) {
+                RuntimeInspection::Available(Box::new(inspection))
+            } else {
+                RuntimeInspection::unavailable(
+                    "runtime identity or management domain differs from enrollment",
+                )
+            }
         }
+        Ok(Ok(_)) => RuntimeInspection::unavailable("runtime rejected inspection"),
         Ok(Err(error)) => RuntimeInspection::unavailable(reason::of(&error)),
         Err(_) => RuntimeInspection::unavailable("runtime inspection timed out"),
     }

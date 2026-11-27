@@ -1,9 +1,14 @@
 use super::*;
-use crate::{host::StateLayout, store::NewInstance, testing::Result, workload::Kind};
+use crate::{
+    host::StateLayout,
+    store::NewInstance,
+    testing::{Result, valid_name},
+    workload::Kind,
+};
 
 fn spec(name: &str) -> Result<group::Spec> {
     Ok(group::Spec {
-        name: name.into(),
+        name: valid_name(name),
         concurrency: 4.try_into()?,
     })
 }

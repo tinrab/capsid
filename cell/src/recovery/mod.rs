@@ -16,6 +16,7 @@ use std::{
 use cell_model::{
     Attempt, AttemptId, Instance, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId,
     WorkloadId,
+    time::BootId,
 };
 use cell_protocol::ErrorReport;
 pub use remote::{RemoteInstance, RemoteVolume};
@@ -178,7 +179,7 @@ pub struct Inventory {
 
     pub state_dir: PathBuf,
 
-    pub host_boot_id: String,
+    pub host_boot_id: BootId,
 
     pub fenced: bool,
 

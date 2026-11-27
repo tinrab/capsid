@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, InstanceId, LedgerId, NAME, RequestId};
+use cell_model::{AttemptId, InstanceId, LedgerId, Name, RequestId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
@@ -103,7 +103,7 @@ impl Limits {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
-    pub name: String,
+    pub name: Name,
 
     #[serde(default)]
     pub limits: Limits,
@@ -111,7 +111,6 @@ pub struct Spec {
 
 impl Spec {
     pub fn validate(&self) -> Result<()> {
-        NAME.validate(&self.name)?;
         self.limits.validate()
     }
 }
@@ -129,7 +128,7 @@ pub enum State {
 pub struct Ledger {
     pub id: LedgerId,
 
-    pub name: String,
+    pub name: Name,
 
     pub limits: Limits,
 
@@ -341,13 +340,13 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::testing::Result;
+    use crate::testing::{Result, valid_name};
 
     #[test]
     fn test_limits_and_names_are_bounded() {
         assert!(
             Spec {
-                name: "orders".into(),
+                name: valid_name("orders"),
                 limits: Limits::default(),
             }
             .validate()
@@ -364,16 +363,12 @@ mod tests {
             },
         ] {
             let spec = Spec {
-                name: "orders".into(),
+                name: valid_name("orders"),
                 limits,
             };
             assert!(spec.validate().is_err());
         }
-        let spec = Spec {
-            name: "Not A Name".into(),
-            limits: Limits::default(),
-        };
-        assert!(spec.validate().is_err());
+        assert!("Not A Name".parse::<Name>().is_err());
     }
 
     #[test]

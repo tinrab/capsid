@@ -2,10 +2,9 @@ use hyper::http::Method;
 
 use crate::{
     cluster::{BODY_LIMIT, Role, controllers, dispatch::EXECUTION_BODY_LIMIT, egress_authority},
+    egress::grants::MAX_CREDENTIAL_BYTES,
     error::{Error, Result},
 };
-
-const MAX_CREDENTIAL_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Traffic {

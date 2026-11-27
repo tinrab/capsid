@@ -107,72 +107,14 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         Command::Exec(args) => return exec::run(client, args, json).await,
         Command::Cp(args) => copy::run(client, args, json).await?,
         Command::Forward(args) => forward::run(client, args).await?,
-        Command::Ps => {
-            let instances: Vec<Instance> = client.get(route::INSTANCES).await?;
-            output::show(json, &instances, |out| {
-                writeln!(out, "NAME\tSTATE\tRUNTIME\tPORTS\tINSTANCE\tATTEMPT")?;
-                for instance in &instances {
-                    writeln!(
-                        out,
-                        "{}\t{}\t{}\t{}\t{}\t{}",
-                        instance.spec.name,
-                        state_name(&instance.observed),
-                        runtime_name(instance),
-                        ports(instance),
-                        instance.id,
-                        instance.attempt
-                    )?;
-                }
-                Ok(())
-            })?;
-        }
-        Command::Cancel { request } => {
-            let path = format!("{}/cancel", route::item(route::RUNS, request));
-            let intent: RunIntent = client.post(&path, &()).await?;
-            if intent.state != RunState::Cancelled {
-                return Err(Error::conflict("run request was not cancelled"));
-            }
-
-            output::show(json, &intent, |out| writeln!(out, "{request}"))?;
-        }
+        Command::Ps => list(client, json).await?,
+        Command::Cancel { request } => cancel(client, request, json).await?,
         Command::Inspect {
             target,
             request,
             attempt,
-        } => {
-            if request {
-                let id: RequestId = target
-                    .parse()
-                    .map_err(|_| Error::invalid("--request requires a run request UUID"))?;
-                let result: RunResponse = client.get(&route::item(route::RUNS, id)).await?;
-                output::print_json(&result)?;
-            } else if let Some(attempt) = attempt {
-                let path = format!("{}/attempts/{attempt}", path(&target)?);
-                let record: Attempt = client.get(&path).await?;
-                output::print_json(&record)?;
-            } else {
-                let instance: Instance = client.get(&path(&target)?).await?;
-                output::print_json(&instance)?;
-            }
-        }
-        Command::Attempts(args) => {
-            let history: Vec<Attempt> = client
-                .get(&format!("{}/attempts", path(&args.target)?))
-                .await?;
-            output::show(json, &history, |out| {
-                writeln!(out, "ATTEMPT\tSTATE\tOUTCOME")?;
-                for attempt in &history {
-                    writeln!(
-                        out,
-                        "{}\t{}\t{}",
-                        attempt.id,
-                        state_name(&attempt.observed),
-                        outcome(&attempt.observed)
-                    )?;
-                }
-                Ok(())
-            })?;
-        }
+        } => inspect(client, target, request, attempt).await?,
+        Command::Attempts(args) => attempts(client, args, json).await?,
         Command::Start {
             target,
             attach,
@@ -188,6 +130,76 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn cancel(client: &Client, request: RequestId, json: bool) -> Result<()> {
+    let path = format!("{}/cancel", route::item(route::RUNS, request));
+    let intent: RunIntent = client.post(&path, &()).await?;
+    if intent.state != RunState::Cancelled {
+        return Err(Error::conflict("run request was not cancelled"));
+    }
+
+    output::show(json, &intent, |out| writeln!(out, "{request}"))?;
+    Ok(())
+}
+
+async fn attempts(client: &Client, args: TargetArgs, json: bool) -> Result<()> {
+    let history: Vec<Attempt> = client
+        .get(&format!("{}/attempts", path(&args.target)?))
+        .await?;
+    output::show(json, &history, |out| {
+        writeln!(out, "ATTEMPT\tSTATE\tOUTCOME")?;
+        for attempt in &history {
+            writeln!(
+                out,
+                "{}\t{}\t{}",
+                attempt.id,
+                state_name(&attempt.observed),
+                outcome(&attempt.observed)
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+async fn inspect(client: &Client, target: String, request: bool, attempt: Option<AttemptId>) -> Result<()> {
+    if request {
+        let id: RequestId = target
+            .parse()
+            .map_err(|_| Error::invalid("--request requires a run request UUID"))?;
+        let result: RunResponse = client.get(&route::item(route::RUNS, id)).await?;
+        output::print_json(&result)?;
+    } else if let Some(attempt) = attempt {
+        let path = format!("{}/attempts/{attempt}", path(&target)?);
+        let record: Attempt = client.get(&path).await?;
+        output::print_json(&record)?;
+    } else {
+        let instance: Instance = client.get(&path(&target)?).await?;
+        output::print_json(&instance)?;
+    }
+    Ok(())
+}
+
+async fn list(client: &Client, json: bool) -> Result<()> {
+    let instances: Vec<Instance> = client.get(route::INSTANCES).await?;
+    output::show(json, &instances, |out| {
+        writeln!(out, "NAME\tSTATE\tRUNTIME\tPORTS\tINSTANCE\tATTEMPT")?;
+        for instance in &instances {
+            writeln!(
+                out,
+                "{}\t{}\t{}\t{}\t{}\t{}",
+                instance.spec.name,
+                state_name(&instance.observed),
+                runtime_name(instance),
+                ports(instance),
+                instance.id,
+                instance.attempt
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
 
 async fn start(

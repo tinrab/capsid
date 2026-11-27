@@ -186,7 +186,7 @@ fn scope(grant: &Grant, handle: &Handle) -> Result<(), StoreError> {
 }
 
 fn clock(grant: &Grant, now_ms: i64) -> Result<(), StoreError> {
-    if now_ms < 0 || now_ms < grant.observed_millis {
+    if now_ms < 0 || now_ms < grant.observed_ms {
         return Err(StoreError::Conflict(
             "network authority clock moved backwards".into(),
         ));
@@ -204,7 +204,7 @@ fn current(
     scope(grant, handle)?;
     clock(grant, now_ms)?;
     if grant.state != State::Active
-        || (expiry == Expiry::Enforced && now_ms >= grant.deadline_millis)
+        || (expiry == Expiry::Enforced && now_ms >= grant.deadline_ms)
     {
         return Err(StoreError::Conflict(
             "network grant is revoked or expired".into(),
@@ -388,7 +388,7 @@ impl ControllerStore {
             }
         };
         Ok(Response {
-            now_millis: now_ms,
+            now_ms,
             reply,
         })
     }

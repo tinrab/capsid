@@ -7,7 +7,7 @@ use cell::{
 };
 use cell_model::{
     IdempotentRequest,
-    private_network::{Attachment, Name, ServicePort},
+    private_network::{Attachment, DnsLabel, ServicePort},
 };
 use clap::Subcommand;
 
@@ -19,7 +19,7 @@ use crate::{
 #[derive(Subcommand)]
 pub(crate) enum Command {
     Create {
-        name: Name,
+        name: DnsLabel,
 
         #[arg(long = "service", required = true)]
         services: Vec<ServicePort>,

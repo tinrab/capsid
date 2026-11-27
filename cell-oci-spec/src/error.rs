@@ -53,3 +53,5 @@ pub enum Error {
     #[error("OCI JSON encoding failed")]
     Encode(#[source] serde_json::Error),
 }
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;

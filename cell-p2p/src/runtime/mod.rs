@@ -11,7 +11,7 @@ use std::{
 use libp2p::{
     Multiaddr, PeerId, StreamProtocol, Swarm, core::transport::ListenerId, swarm::ConnectionId,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::{
     io::AsyncWriteExt,
     sync::{broadcast, mpsc, oneshot, watch},
@@ -42,7 +42,7 @@ const MAX_RETRY: Duration = Duration::from_secs(30);
 pub type Validator =
     Arc<dyn Fn(GossipMessage) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct GossipMessage {
     pub source: PeerId,
 
@@ -69,7 +69,7 @@ pub enum Event {
     },
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Connection {
     pub peer: PeerId,
 
@@ -80,14 +80,14 @@ pub struct Connection {
     pub network_verified: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RetryStatus {
     pub peer: PeerId,
 
     pub after_ms: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Status {
     pub peer: PeerId,
 

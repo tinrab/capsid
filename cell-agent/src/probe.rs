@@ -15,7 +15,7 @@ const DEADLINE: Duration = Duration::from_secs(20);
 
 pub(crate) fn run(gpu: bool) -> Result<()> {
     if gpu && !Path::new(GPU_CONTROL).exists() {
-        return Err(Error::Rejected(
+        return Err(Error::NotFound(
             "the container has no NVIDIA control device",
         ));
     }

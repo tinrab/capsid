@@ -53,7 +53,7 @@ pub(crate) struct Delegation {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Grant {
+pub(crate) struct DirectGrant {
     cluster: ClusterId,
     node: NodeId,
     instance: InstanceId,
@@ -63,7 +63,7 @@ pub(crate) struct Grant {
     pub(crate) proxy: NodeId,
 }
 
-impl Grant {
+impl DirectGrant {
     fn create(cluster: ClusterId, ticket: &Ticket, proxy: NodeId) -> Result<Self> {
         Ok(Self {
             cluster,
@@ -92,7 +92,7 @@ impl Grant {
     }
 
     pub(crate) fn parse(der: &[u8]) -> Result<(Self, i64)> {
-        let certificate = pki::Grant::read(der)?;
+        let certificate = pki::CertificateGrant::read(der)?;
         let (cluster, fields) = certificate.fields(SCOPE)?;
         let [node, instance, attempt, ticket, operation, proxy] = fields.as_slice() else {
             return Err(Error::denied(
@@ -134,9 +134,9 @@ impl Delegation {
         let leaf = certificates
             .first()
             .ok_or_else(|| Error::internal("attachment certificate is empty"))?;
-        let (grant, expires) = Grant::parse(leaf.as_ref())?;
+        let (grant, expires) = DirectGrant::parse(leaf.as_ref())?;
         if self.version != versions::CLUSTER_PROTOCOL
-            || grant != Grant::create(self.cluster.id, &self.ticket, self.proxy)?
+            || grant != DirectGrant::create(self.cluster.id, &self.ticket, self.proxy)?
             || expires <= cluster::now()?
             || expires > cluster::now()? + CERT_TTL + 30
             || self.destination.validate().is_err()
@@ -174,7 +174,7 @@ pub(crate) enum Action {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Request {
+pub(crate) struct DirectRequest {
     pub session: Session,
     pub ticket: Uuid,
     pub certificate_sha256: PeerDigest,
@@ -193,7 +193,7 @@ pub(crate) struct Handshake {
     pub failure: Option<super::Failure>,
 }
 
-fn entry_state<'a>(entry: &'a Entry, request: &Request) -> Result<&'a EntryState> {
+fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a EntryState> {
     let state = entry
         .direct
         .as_ref()
@@ -236,7 +236,7 @@ impl Broker {
         let current = cluster::now()?;
         let issued = pki::issue_grant(
             identity,
-            Grant::create(identity.info.id, &ticket, plan.proxy)?.uri(),
+            DirectGrant::create(identity.info.id, &ticket, plan.proxy)?.uri(),
             current - 30,
             current + CERT_TTL,
         )?;
@@ -328,7 +328,7 @@ impl Broker {
         false
     }
 
-    pub(crate) fn direct_target(&self, request: &Request) -> Result<(Target, Access, Plan)> {
+    pub(crate) fn direct_target(&self, request: &DirectRequest) -> Result<(Target, Access, Plan)> {
         let entries = host::lock(&self.entries);
         let entry = entries
             .get(&request.ticket)
@@ -341,7 +341,7 @@ impl Broker {
         ))
     }
 
-    pub(crate) fn direct_apply(&self, request: &Request, ready: bool) -> Result<Reply> {
+    pub(crate) fn direct_apply(&self, request: &DirectRequest, ready: bool) -> Result<Reply> {
         let mut entries = host::lock(&self.entries);
         let entry = entries
             .get_mut(&request.ticket)

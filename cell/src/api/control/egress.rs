@@ -1,4 +1,4 @@
-use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId};
+use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, time::UnixMillis};
 
 use super::{Owners, Request};
 use crate::{
@@ -8,11 +8,10 @@ use crate::{
         grants::{self, Grant, Inspection, OperationFilter, OperationPage, Response},
     },
     error::{Error, Result},
-    host,
 };
 
 fn now_ms() -> Result<i64> {
-    Ok(i64::try_from(host::unix_millis()?)?)
+    Ok(i64::try_from(UnixMillis::now().as_ms())?)
 }
 
 pub(crate) struct Put {

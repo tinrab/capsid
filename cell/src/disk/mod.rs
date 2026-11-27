@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{AttemptId, InstanceId, ProcessIdentity, VolumeId};
+use cell_model::{AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId};
 pub use formatter::run as run_formatter;
 pub(crate) use formatter::{preparation_terminated, recover_formatter};
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,7 @@ impl Disk {
 #[serde(deny_unknown_fields)]
 struct Owner {
     attempt: AttemptId,
-    host_boot_id: String,
+    host_boot_id: BootId,
     supervisor: ProcessIdentity,
 }
 
@@ -61,12 +61,12 @@ enum State {
 }
 
 impl State {
-    fn available(&self, root: &Path, boot: &str, disk: Disk) -> Result<bool> {
+    fn available(&self, root: &Path, boot: &BootId, disk: Disk) -> Result<bool> {
         match self {
             Self::Available => Ok(true),
             Self::Removed => Ok(false),
             Self::Reserved { owner } => {
-                if owner.host_boot_id != boot {
+                if owner.host_boot_id != *boot {
                     return Ok(true);
                 }
 
@@ -101,12 +101,12 @@ impl State {
             }
             // A dead parent does not prove that spawn failed. Keep the disk
             // fenced through this window, even after its OS lock is released.
-            Self::Starting { owner } => Ok(owner.host_boot_id != boot),
+            Self::Starting { owner } => Ok(owner.host_boot_id != *boot),
             Self::Running { owner, vmm } => {
-                Ok(owner.host_boot_id != boot || !host::process_is_live(vmm)?)
+                Ok(owner.host_boot_id != *boot || !host::process_is_live(vmm)?)
             }
             Self::Grouped { owner } => {
-                if owner.host_boot_id != boot {
+                if owner.host_boot_id != *boot {
                     return Ok(true);
                 }
 

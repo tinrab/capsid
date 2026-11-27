@@ -1,4 +1,4 @@
-use cell_model::{AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, RequestId};
+use cell_model::{AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, RequestId, Name};
 
 use super::*;
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
 fn time(millis: u64) -> BootTime {
     BootTime {
         boot_id: "boot".into(),
-        millis,
+        ms: millis,
     }
 }
 
@@ -50,7 +50,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
     let replica = &workload.replicas[index];
     let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
-    run.name = format!("wl-{}", replica.run_request);
+    run.name = Name::workload_run(replica.run_request.as_uuid());
     let spec: InstanceSpec = crate::testing::small_spec(run.name.as_str());
     let instance = store
         .create_instance(

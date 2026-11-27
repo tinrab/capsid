@@ -1,7 +1,7 @@
 use std::{io, net::Ipv4Addr, num::NonZeroU16, path::Path, sync::Arc, time::Duration};
 
 use cell_model::AttemptId;
-use cell_protocol::forwarding;
+use cell_protocol::{forwarding, network};
 use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio_util::sync::CancellationToken;
@@ -31,7 +31,7 @@ pub fn run_gateway(root: &Path, attempt: AttemptId) -> Result<()> {
 }
 
 async fn serve(context: Context) -> Result<()> {
-    let listener = TcpListener::bind(daemons::PRIVATE_GATEWAY_ADDRESS).await?;
+    let listener = TcpListener::bind(network::PRIVATE_GATEWAY_ADDRESS).await?;
     let client = Arc::new(Client::new(context.api_socket.clone()));
     let context = Arc::new(context);
     net::serve_connections(

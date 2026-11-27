@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use cell_model::{AgentTag, Category, NodeId};
+use cell_model::{AgentTag, Category, NodeId, time::BootId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -13,11 +13,11 @@ use crate::{
     error::{Error, Result},
     failure::Loss,
     host,
-    node::{Capability, Ingress, Inspection},
+    node::{Capability, Ingress, Report},
     versions,
 };
 
-pub(crate) const LIVE_MILLIS: u64 = 10_000;
+pub(crate) const LIVE_MS: u64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,7 +32,7 @@ pub(crate) struct Session {
 pub(crate) struct Connect {
     pub protocol: u32,
     pub agent: AgentTag,
-    pub boot_id: String,
+    pub boot_id: BootId,
     pub last_controller_epoch: u64,
 }
 
@@ -49,7 +49,7 @@ pub(crate) struct Heartbeat {
     pub protocol: u32,
     pub session: Session,
     pub sequence: NonZeroU64,
-    pub report: Inspection,
+    pub report: Report,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,15 +106,15 @@ pub struct Node {
 
     pub observation_age_ms: Option<u64>,
 
-    pub report: Option<Inspection>,
+    pub report: Option<Report>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     sequence: NonZeroU64,
     sha: String,
-    seen_millis: u64,
-    report: Inspection,
+    seen_ms: u64,
+    report: Report,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -132,7 +132,7 @@ enum Phase {
 #[derive(Serialize, Deserialize)]
 struct Stored {
     agent: AgentTag,
-    boot_id: String,
+    boot_id: BootId,
     controller_epoch: NonZeroU64,
     phase: Phase,
 }
@@ -205,7 +205,7 @@ impl Registry<'_> {
         peer: &PeerDigest,
         session: Session,
         epoch: NonZeroU64,
-        action: impl FnOnce(&Inspection) -> Result<T>,
+        action: impl FnOnce(&Report) -> Result<T>,
     ) -> Result<T> {
         self.with_attachment_execution(peer, session, epoch, None, action)
     }
@@ -216,7 +216,7 @@ impl Registry<'_> {
         session: Session,
         epoch: NonZeroU64,
         proxy: Option<&super::proxy::relay::Plan>,
-        action: impl FnOnce(&Inspection) -> Result<T>,
+        action: impl FnOnce(&Report) -> Result<T>,
     ) -> Result<T> {
         let tx = self.connection.write()?;
         check_epoch(&tx, epoch).map_err(execution_pending)?;
@@ -240,9 +240,9 @@ impl Registry<'_> {
             ));
         };
         let fresh = host::boot_time()?
-            .millis
-            .checked_sub(last.seen_millis)
-            .is_some_and(|age| age < LIVE_MILLIS);
+            .ms
+            .checked_sub(last.seen_ms)
+            .is_some_and(|age| age < LIVE_MS);
         if !fresh {
             return Err(Error::busy(
                 "worker must publish a fresh heartbeat before execution requests",
@@ -288,7 +288,7 @@ impl Registry<'_> {
             ));
         }
 
-        uuid::Uuid::parse_str(&request.boot_id)
+        uuid::Uuid::parse_str(request.boot_id.as_str())
             .map_err(|_| Error::invalid("invalid worker kernel boot identity"))?;
         if request.last_controller_epoch > epoch.get() {
             return Err(Error::conflict(
@@ -353,7 +353,7 @@ impl Registry<'_> {
         request: &Heartbeat,
         epoch: NonZeroU64,
         current: i64,
-        seen_millis: u64,
+        seen_ms: u64,
     ) -> Result<Ack> {
         protocol(request.protocol)?;
         let tx = self.connection.write()?;
@@ -446,7 +446,7 @@ impl Registry<'_> {
             last: Some(Receipt {
                 sequence: request.sequence,
                 sha,
-                seen_millis,
+                seen_ms,
                 report: request.report.clone(),
             }),
         };
@@ -516,12 +516,12 @@ impl Registry<'_> {
         })
     }
 
-    pub(crate) fn nodes(&self, epoch: NonZeroU64, current_millis: u64) -> Result<Vec<Node>> {
+    pub(crate) fn nodes(&self, epoch: NonZeroU64, current_ms: u64) -> Result<Vec<Node>> {
         check_epoch(&self.connection, epoch)?;
-        self.nodes_at(epoch, current_millis)
+        self.nodes_at(epoch, current_ms)
     }
 
-    pub(crate) fn listing(&self, current_millis: u64) -> Result<Vec<Node>> {
+    pub(crate) fn listing(&self, current_ms: u64) -> Result<Vec<Node>> {
         let epoch: i64 = self.connection.query_row(
             "SELECT generation FROM controller_epoch WHERE id=1",
             [],
@@ -531,10 +531,10 @@ impl Registry<'_> {
             .ok()
             .and_then(NonZeroU64::new)
             .ok_or_else(|| Error::internal("invalid controller incarnation"))?;
-        self.nodes_at(epoch, current_millis)
+        self.nodes_at(epoch, current_ms)
     }
 
-    fn nodes_at(&self, epoch: NonZeroU64, current_millis: u64) -> Result<Vec<Node>> {
+    fn nodes_at(&self, epoch: NonZeroU64, current_ms: u64) -> Result<Vec<Node>> {
         let mut statement = self
             .connection
             .prepare("SELECT id,role,revoked FROM nodes WHERE role<>'controller' ORDER BY id")?;
@@ -574,11 +574,11 @@ impl Registry<'_> {
                 };
                 if let Some(last) = last {
                     let age = if stored.controller_epoch == epoch {
-                        current_millis.checked_sub(last.seen_millis)
+                        current_ms.checked_sub(last.seen_ms)
                     } else {
                         None
                     };
-                    if connected && age.is_some_and(|v| v < LIVE_MILLIS) {
+                    if connected && age.is_some_and(|v| v < LIVE_MS) {
                         node.availability = Availability::Online;
                     }
 

@@ -7,18 +7,13 @@ pub const MAX_CHARS: usize = 1024;
 pub const MAX_LOG_CHARS: usize = 512;
 
 pub fn of(error: &(impl StdError + ?Sized)) -> String {
-    truncate(&error.report().to_string())
+    error.report().truncated(MAX_CHARS)
 }
 
 pub fn truncate(text: &str) -> String {
-    text.chars().take(MAX_CHARS).collect()
+    cell_protocol::truncate(text, MAX_CHARS)
 }
 
 pub fn for_log(error: &(impl StdError + ?Sized)) -> String {
-    error
-        .report()
-        .to_string()
-        .chars()
-        .take(MAX_LOG_CHARS)
-        .collect()
+    error.report().truncated(MAX_LOG_CHARS)
 }

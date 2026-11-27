@@ -121,12 +121,12 @@ async fn test_private_control_and_inspection_survive_full_application_subscriber
         )
         .await?;
         let reply: LocalReply = receive_local(&mut stream).await?;
-        assert!(matches!(reply, LocalReply::Ok { .. }));
+        assert!(matches!(reply, LocalReply::Subscribed { .. }));
         subscribers.push(stream);
     }
     let mut inspection = connect_local(&directory, &LocalRequest::Inspect).await?;
     let reply: LocalReply = receive_local(&mut inspection).await?;
-    assert!(matches!(reply, LocalReply::Ok { .. }));
+    assert!(matches!(reply, LocalReply::Inspected(_)));
     let mut incoming = b.take_incoming()?;
     let serving = async {
         let mut control = incoming
@@ -149,7 +149,7 @@ async fn test_private_control_and_inspection_survive_full_application_subscriber
         .await?;
         let reply: LocalReply = receive_local(&mut stream).await?;
         assert!(
-            matches!(reply, LocalReply::Ok { value } if value == serde_json::json!({"bytes":b"yes".as_slice()}))
+            matches!(reply, LocalReply::Response { bytes } if bytes == b"yes")
         );
         Ok::<_, Box<dyn std::error::Error>>(())
     };
@@ -202,7 +202,7 @@ async fn test_closed_local_subscribers_release_capacity_without_another_message(
         .await?;
         assert!(matches!(
             receive_local::<LocalReply>(&mut stream).await?,
-            LocalReply::Ok { .. }
+            LocalReply::Subscribed { .. }
         ));
         subscribers.push(stream);
     }
@@ -324,7 +324,7 @@ async fn test_local_request_write_half_close_preserves_the_response() -> Result 
     )
     .await??;
     assert!(
-        matches!(reply, LocalReply::Ok { value } if value == serde_json::json!({"bytes":b"response\0\xff".as_slice()}))
+        matches!(reply, LocalReply::Response { bytes } if bytes == b"response\0\xff")
     );
     drop(request);
     stop.cancel();

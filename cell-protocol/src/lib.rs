@@ -9,6 +9,7 @@ pub mod forwarding;
 mod frame;
 pub mod guest;
 pub mod image;
+pub mod network;
 pub mod path;
 pub mod ports;
 mod process;
@@ -29,7 +30,7 @@ pub use frame::{
     read_bounded, read_frame, write_frame,
 };
 pub use process::{ExecOverrides, ProcessSettings, ReadinessProbe, StopSignal};
-pub use report::{ErrorReport, Report};
+pub use report::{ErrorReport, Report, truncate};
 
 pub const VERSION: u32 = 4;
 

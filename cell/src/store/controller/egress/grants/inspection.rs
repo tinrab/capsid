@@ -89,9 +89,9 @@ impl ControllerStore {
         let policy = policy(&tx, &grant)?;
         let authorization = if matches!(grant.state, State::Revoked { .. }) {
             Authorization::Revoked
-        } else if now_ms < grant.observed_millis {
+        } else if now_ms < grant.observed_ms {
             Authorization::ClockInvalid
-        } else if now_ms >= grant.deadline_millis {
+        } else if now_ms >= grant.deadline_ms {
             Authorization::Expired
         } else {
             match execution(&tx, &grant.scope) {
@@ -136,7 +136,7 @@ impl ControllerStore {
 
         Ok(Inspection {
             grant,
-            inspected_millis: now_ms,
+            inspected_ms: now_ms,
             authorization,
             policy,
             remaining,

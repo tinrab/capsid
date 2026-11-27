@@ -91,83 +91,25 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             max_entries,
             max_bytes,
             request,
-        } => {
-            let defaults = Limits::default();
-            let spec = Spec {
-                name,
-                limits: Limits {
-                    entries: max_entries.unwrap_or(defaults.entries),
-                    bytes: max_bytes.unwrap_or(defaults.bytes),
-                },
-            };
-            spec.validate()?;
-            let request = CreateRequest {
-                request_id: request.announce("ledger", json),
-                spec,
-            };
-            let ledger: Ledger = client.post(route::LEDGERS, &request).await?;
-            output::show(json, &ledger, |out| writeln!(out, "{}", ledger.name))?;
-        }
-        Command::Ls => {
-            let ledgers: Vec<Ledger> = client.get(route::LEDGERS).await?;
-            output::show(json, &ledgers, |out| {
-                writeln!(out, "NAME\tFIRST\tNEXT\tBYTES\tLEDGER")?;
-                for ledger in &ledgers {
-                    writeln!(
-                        out,
-                        "{}\t{}\t{}\t{}\t{}",
-                        ledger.name, ledger.first, ledger.next, ledger.bytes, ledger.id
-                    )?;
-                }
-                Ok(())
-            })?;
-        }
+        } => create(client, name, max_entries, max_bytes, request, json).await?,
+        Command::Ls => list(client, json).await?,
         Command::Inspect(args) => {
             let ledger: Ledger = client.get(&route::ledger(&args.target)?).await?;
             output::print_json(&ledger)?;
         }
-        Command::Rm { target, request } => {
-            let request = IdempotentRequest {
-                request_id: request.announce("ledger removal", json),
-            };
-            let path = format!("{}/remove", route::ledger(&target)?);
-            let ledger: Ledger = client.post(&path, &request).await?;
-            output::show(json, &ledger, |out| writeln!(out, "{}", ledger.name))?;
-        }
+        Command::Rm { target, request } => remove(client, target, request, json).await?,
         Command::Append {
             target,
             data,
             expect_next,
             request,
-        } => {
-            let request = AppendRequest {
-                request_id: request.announce("ledger append", json),
-                data: json_argument(data)?,
-                expected_next: expect_next,
-                lease: None,
-            };
-            request.encoded()?;
-            let path = format!("{}/entries", route::ledger(&target)?);
-            let appended: Appended = client.post(&path, &request).await?;
-            output::show(json, &appended, |out| writeln!(out, "{}", appended.index))?;
-        }
+        } => append(client, target, data, expect_next, request, json).await?,
         Command::Snapshot {
             target,
             index,
             data,
             request,
-        } => {
-            let request = SnapshotRequest {
-                request_id: request.announce("ledger snapshot", json),
-                index,
-                data: json_argument(data)?,
-                lease: None,
-            };
-            request.encoded()?;
-            let path = format!("{}/snapshot", route::ledger(&target)?);
-            let snapshot: Snapshot = client.post(&path, &request).await?;
-            output::show(json, &snapshot, |out| writeln!(out, "{}", snapshot.index))?;
-        }
+        } => snapshot(client, target, index, data, request, json).await?,
         Command::Read {
             target,
             from,
@@ -175,6 +117,79 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         } => read(client, &target, from, follow).await?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn snapshot(client: &Client, target: String, index: u64, data: Option<String>, request: RequestArgs, json: bool) -> Result<()> {
+    let request = SnapshotRequest {
+        request_id: request.announce("ledger snapshot", json),
+        index,
+        data: json_argument(data)?,
+        lease: None,
+    };
+    request.encoded()?;
+    let path = format!("{}/snapshot", route::ledger(&target)?);
+    let snapshot: Snapshot = client.post(&path, &request).await?;
+    output::show(json, &snapshot, |out| writeln!(out, "{}", snapshot.index))?;
+    Ok(())
+}
+
+async fn append(client: &Client, target: String, data: Option<String>, expect_next: Option<u64>, request: RequestArgs, json: bool) -> Result<()> {
+    let request = AppendRequest {
+        request_id: request.announce("ledger append", json),
+        data: json_argument(data)?,
+        expected_next: expect_next,
+        lease: None,
+    };
+    request.encoded()?;
+    let path = format!("{}/entries", route::ledger(&target)?);
+    let appended: Appended = client.post(&path, &request).await?;
+    output::show(json, &appended, |out| writeln!(out, "{}", appended.index))?;
+    Ok(())
+}
+
+async fn remove(client: &Client, target: String, request: RequestArgs, json: bool) -> Result<()> {
+    let request = IdempotentRequest {
+        request_id: request.announce("ledger removal", json),
+    };
+    let path = format!("{}/remove", route::ledger(&target)?);
+    let ledger: Ledger = client.post(&path, &request).await?;
+    output::show(json, &ledger, |out| writeln!(out, "{}", ledger.name))?;
+    Ok(())
+}
+
+async fn list(client: &Client, json: bool) -> Result<()> {
+    let ledgers: Vec<Ledger> = client.get(route::LEDGERS).await?;
+    output::show(json, &ledgers, |out| {
+        writeln!(out, "NAME\tFIRST\tNEXT\tBYTES\tLEDGER")?;
+        for ledger in &ledgers {
+            writeln!(
+                out,
+                "{}\t{}\t{}\t{}\t{}",
+                ledger.name, ledger.first, ledger.next, ledger.bytes, ledger.id
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+async fn create(client: &Client, name: String, max_entries: Option<u64>, max_bytes: Option<u64>, request: RequestArgs, json: bool) -> Result<()> {
+    let defaults = Limits::default();
+    let spec = Spec {
+        name: name.parse()?,
+        limits: Limits {
+            entries: max_entries.unwrap_or(defaults.entries),
+            bytes: max_bytes.unwrap_or(defaults.bytes),
+        },
+    };
+    spec.validate()?;
+    let request = CreateRequest {
+        request_id: request.announce("ledger", json),
+        spec,
+    };
+    let ledger: Ledger = client.post(route::LEDGERS, &request).await?;
+    output::show(json, &ledger, |out| writeln!(out, "{}", ledger.name))?;
+    Ok(())
 }
 
 // Entries are printed as JSON lines whether or not --json is given.

@@ -1,20 +1,17 @@
-use std::{
-    fs, io,
-    sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
+use std::{fs, io, sync::OnceLock};
+
+use cell_model::{
+    ProcessIdentity,
+    time::{BootId, BootTime},
 };
 
-use cell_model::{ProcessIdentity, restart::BootTime};
-
-pub fn boot_id() -> io::Result<String> {
-    static BOOT_ID: OnceLock<String> = OnceLock::new();
+pub fn boot_id() -> io::Result<BootId> {
+    static BOOT_ID: OnceLock<BootId> = OnceLock::new();
     if let Some(boot) = BOOT_ID.get() {
         return Ok(boot.clone());
     }
 
-    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?
-        .trim()
-        .to_owned();
+    let boot = BootId::new(fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim());
     Ok(BOOT_ID.get_or_init(|| boot).clone())
 }
 
@@ -74,24 +71,14 @@ pub fn terminate_process(identity: &ProcessIdentity) -> io::Result<()> {
     Ok(())
 }
 
-pub fn unix_millis() -> io::Result<u64> {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_millis(),
-    )
-    .map_err(io::Error::other)
-}
-
 pub(crate) fn boot_time() -> io::Result<BootTime> {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
-    let millis = u64::try_from(now.tv_sec)
+    let ms = u64::try_from(now.tv_sec)
         .map_err(io::Error::other)?
         .saturating_mul(1000)
         .saturating_add(u64::try_from(now.tv_nsec).map_err(io::Error::other)? / 1_000_000);
     Ok(BootTime {
         boot_id: boot_id()?,
-        millis,
+        ms,
     })
 }

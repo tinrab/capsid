@@ -6,7 +6,7 @@ use cell_model::{AttemptId, Category, InstanceId, InstanceSpec, Isolation, Resou
 use super::{Docker, INSTANCE_LABEL, ROOT_LABEL, driver_version, spec};
 use crate::{
     runtime::{LaunchSpec, Purpose, RuntimeConfig, RuntimeMode},
-    testing::Result,
+    testing::{Result, valid_name},
 };
 
 fn instance_spec() -> InstanceSpec {
@@ -23,7 +23,7 @@ fn instance_spec() -> InstanceSpec {
         mounts: Vec::new(),
         egress: Default::default(),
         published_ports: Vec::new(),
-        name: "web".to_owned(),
+        name: valid_name("web"),
         image: "unused".to_owned(),
         argv: vec!["/bin/server".to_owned(), "/host/secret".to_owned()],
         environment: [("HOST_PATH".to_owned(), "/etc/shadow".to_owned())].into(),

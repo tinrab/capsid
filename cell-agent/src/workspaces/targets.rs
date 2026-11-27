@@ -76,7 +76,7 @@ impl Tree {
         let destination = ensure_directory(&app, name)?;
         let destination_path = pinned(&destination);
         if fs::read_dir(&destination_path)?.next().is_some() {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "reserved workspace root contains application files",
             ));
         }
@@ -114,7 +114,7 @@ impl Tree {
 
     pub(crate) fn target(&self, target: &str) -> Result<Target> {
         workspace::validate_target(target)?;
-        let tail = workspace::target_path(target).ok_or(Error::Rejected(
+        let tail = workspace::target_path(target).ok_or(Error::Invalid(
             "workspace target is outside the workspace tree",
         ))?;
         let mut directory = self.writable.try_clone()?;
@@ -165,26 +165,26 @@ pub(crate) fn is_fuse(path: &Path) -> Result<bool> {
     let id = info
         .lines()
         .find_map(|line| line.strip_prefix("mnt_id:").map(str::trim))
-        .ok_or(Error::Rejected(
+        .ok_or(Error::NotFound(
             "workspace target has no kernel mount identity",
         ))?;
     let mounts = read_text(Path::new("/proc/self/mountinfo"), MAX_MOUNTINFO_BYTES)?;
     let line = mounts
         .lines()
         .find(|line| line.split_whitespace().next() == Some(id))
-        .ok_or(Error::Rejected(
+        .ok_or(Error::NotFound(
             "workspace target mount identity disappeared",
         ))?;
     let filesystem = line
         .split_once(" - ")
         .and_then(|(_, rest)| rest.split_whitespace().next())
-        .ok_or(Error::Rejected("invalid kernel mount metadata"))?;
+        .ok_or(Error::Corrupt("invalid kernel mount metadata"))?;
     Ok(filesystem == "fuse" || filesystem.starts_with("fuse."))
 }
 
 fn read_text(path: &Path, limit: u64) -> Result<String> {
     String::from_utf8(cell_guest::read_bounded(fs::File::open(path)?, limit)?)
-        .map_err(|_| Error::Rejected("kernel mount metadata is not UTF-8"))
+        .map_err(|_| Error::Corrupt("kernel mount metadata is not UTF-8"))
 }
 
 #[cfg(test)]

@@ -49,8 +49,11 @@ HOOKS = {
         "OciLayout",
         "History",
     },
-    "distribution": {"TagList", "RepositoryList", "ErrorResponse"},
+    "distribution": {"TagList", "ErrorResponse"},
 }
+# Versioned is embedded into the manifest models; RepositoryList is the Docker
+# catalog response, which no Cell code reads.
+SKIPPED = {"Versioned", "RepositoryList"}
 SCALARS = {
     "string": "String",
     "bool": "bool",
@@ -192,7 +195,7 @@ def generate(group, models, aliases):
     lines.append("use super::*;")
     coverage = {}
     for go_name, fields in models.items():
-        if go_name == "Versioned":
+        if go_name in SKIPPED:
             continue
         name = rust_name(group, go_name)
         for field in fields:
@@ -424,21 +427,20 @@ def main():
     ]
     for group, info in manifest.items():
         for name in info["models"]:
-            module_name = "distribution::legacy" if name == "RepositoryList" else group
             tests += [
                 f'#[cfg(feature="{group}")]',
                 "#[test]",
                 f"fn {group}_{snake(name)}_all_fields() {{",
                 '    let cases:Value=serde_json::from_str(include_str!("wire-cases.json")).unwrap();',
                 f'    let case=&cases["{group}"]["{name}"];',
-                f"    let decoded:cell_oci_spec::{module_name}::{name}=serde_json::from_value(case.clone()).unwrap();",
+                f"    let decoded:cell_oci_spec::{group}::{name}=serde_json::from_value(case.clone()).unwrap();",
                 "    decoded.validate().unwrap();",
                 "    assert_eq!(serde_json::to_value(&decoded).unwrap(),*case);",
                 "    let encoded=json::to_vec(&decoded).unwrap();",
-                f"    let _:cell_oci_spec::{module_name}::{name}=json::from_slice(&encoded).unwrap();",
+                f"    let _:cell_oci_spec::{group}::{name}=json::from_slice(&encoded).unwrap();",
                 '    let (key,value)=case.as_object().unwrap().iter().find(|(k,_)|!k.starts_with("x-")).unwrap();',
                 '    let duplicated=format!("{{{}:{},{}",serde_json::to_string(key).unwrap(),value,&String::from_utf8(encoded).unwrap()[1..]);',
-                f"    assert!(json::from_slice::<cell_oci_spec::{module_name}::{name}>(duplicated.as_bytes()).is_err());",
+                f"    assert!(json::from_slice::<cell_oci_spec::{group}::{name}>(duplicated.as_bytes()).is_err());",
                 "}",
             ]
     outputs[ROOT / "tests/generated_wire.rs"] = subprocess.run(

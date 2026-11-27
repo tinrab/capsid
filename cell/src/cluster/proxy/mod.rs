@@ -5,7 +5,7 @@ mod runtime;
 use std::path::Path;
 
 pub use routes::fencing::{FenceReceipt, FenceRequest, Ownership};
-pub use runtime::{Status, release, serve, status};
+pub use runtime::{ProxyStatus, release, serve, status};
 
 use super::{MemberInfo, Role, membership};
 use crate::error::Result;

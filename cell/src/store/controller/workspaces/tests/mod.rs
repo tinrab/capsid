@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     host::StateLayout,
     store::NewInstance,
-    testing::{Result, spec},
+    testing::{Result, spec, valid_name},
     volume::{Filesystem, VolumeSpec, VolumeState},
     workspace::{Access, Grant, MountState},
 };
@@ -71,7 +71,7 @@ impl Fixture {
             RequestId::new(),
             VolumeSpec {
                 runtime: Default::default(),
-                name: "shared".into(),
+                name: valid_name("shared"),
                 size_mib: 128,
                 uid: 0,
                 gid: 0,
@@ -93,7 +93,7 @@ impl Fixture {
             .instance;
         let workspace = store.create_workspace(workspace::CreateRequest {
             request_id: RequestId::new(),
-            name: "shared".into(),
+            name: valid_name("shared"),
             storage: storage.id.to_string(),
             quota: workspace::Quota {
                 bytes: 64 * 1024,
@@ -297,7 +297,7 @@ fn test_create_and_remove_replay_survive_reopen_and_name_reuse() -> Result {
     let mut f = Fixture::create()?;
     let input = workspace::CreateRequest {
         request_id: f.workspace.creation_request,
-        name: "shared".into(),
+        name: valid_name("shared"),
         storage: f.storage.id.to_string(),
         quota: f.workspace.quota,
     };
@@ -327,7 +327,7 @@ fn test_quota_rejection_rolls_back_uid_and_name_reservations() -> Result {
     let mut f = Fixture::create()?;
     let make = |name: &str, bytes| workspace::CreateRequest {
         request_id: RequestId::new(),
-        name: name.into(),
+        name: valid_name(name),
         storage: f.storage.id.to_string(),
         quota: workspace::Quota { bytes, inodes: 32 },
     };
@@ -382,14 +382,14 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
 fn test_backing_volume_prevents_competing_storage_and_preserves_uid_lineage() -> Result {
     let mut f = Fixture::create()?;
     let mut replacement = f.storage.spec.clone();
-    replacement.name = "replacement".into();
+    replacement.name = valid_name("replacement");
     let replacement = f
         .store
         .create_instance(NewInstance::new(RequestId::new(), replacement))?
         .instance;
     let input = workspace::CreateRequest {
         request_id: RequestId::new(),
-        name: "other".into(),
+        name: valid_name("other"),
         storage: replacement.id.to_string(),
         quota: f.workspace.quota,
     };

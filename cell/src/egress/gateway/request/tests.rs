@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
+use cell_protocol::network::PROXY_ADDRESS;
+
 use super::*;
-use crate::egress::gateway::PROXY_ADDRESS;
 
 fn routes() -> Result<BTreeMap<String, BrokerRoute>> {
     let route: BrokerRoute = serde_json::from_value(serde_json::json!({

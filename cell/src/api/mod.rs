@@ -25,11 +25,11 @@ mod workspaces;
 
 pub(crate) use attachments::{Purpose, Selection, select};
 pub use cluster::Revocation;
-pub use pools::Release as ClaimRelease;
-pub use registry_logins::{Logout as RegistryLogout, RemoveRequest as RegistryLogoutRequest};
+pub use pools::ClaimRelease;
+pub use registry_logins::{RegistryLogout, RegistryLogoutRequest};
 pub use server::serve;
 
-pub use crate::cluster::attachments::Usage as AttachmentUsage;
+pub use crate::cluster::attachments::AttachmentUsage;
 
 const UPLOAD_CONCURRENCY: u32 = 2;
 

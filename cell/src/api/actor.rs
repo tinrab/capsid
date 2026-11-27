@@ -315,7 +315,7 @@ fn reconcile_controllers(
     );
     report(
         "remote management expiry",
-        context.store.expire_management(context.unix_ms),
+        context.store.expire_management(context.wall),
     );
     report("file management", management.poll(context.worker));
     report("volume provisioning", volumes.poll(context));

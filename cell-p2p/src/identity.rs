@@ -10,6 +10,8 @@ use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::{Error, Result};
+
 pub struct Identity {
     pub(crate) key: Keypair,
 }
@@ -20,7 +22,7 @@ pub struct IdentityStore {
 }
 
 impl IdentityStore {
-    pub fn open(directory: &Path) -> io::Result<Self> {
+    pub fn open(directory: &Path) -> Result<Self> {
         check_directory(directory)?;
         let descriptor = rustix::fs::open(
             directory.join("peer.lock"),
@@ -34,8 +36,7 @@ impl IdentityStore {
             || metadata.mode() & 0o777 != 0o600
             || metadata.nlink() != 1
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::Identity(
                 "peer identity lock must be an owned private regular file",
             ));
         }
@@ -47,15 +48,14 @@ impl IdentityStore {
         })
     }
 
-    pub fn replace(&mut self, expected: PeerId, replacement: &Identity) -> io::Result<()> {
+    pub fn replace(&mut self, expected: PeerId, replacement: &Identity) -> Result<()> {
         let current = Identity::load(&self.directory)?.peer_id();
         if current == replacement.peer_id() {
-            return File::open(&self.directory)?.sync_all();
+            return Ok(File::open(&self.directory)?.sync_all()?);
         }
 
         if current != expected {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::Identity(
                 "retained peer key differs from the expected identity",
             ));
         }
@@ -63,10 +63,7 @@ impl IdentityStore {
         let mut record = Record {
             version: crate::IDENTITY_VERSION,
             peer: replacement.peer_id(),
-            secret: replacement
-                .key
-                .to_protobuf_encoding()
-                .map_err(io::Error::other)?,
+            secret: replacement.key.to_protobuf_encoding()?,
         };
         let encoded = serde_json::to_vec(&record);
         zeroize::Zeroize::zeroize(&mut record.secret);
@@ -74,7 +71,7 @@ impl IdentityStore {
         let temporary = self
             .directory
             .join(format!(".identity-{}.tmp", uuid::Uuid::new_v4()));
-        let result = (|| {
+        let result = (|| -> io::Result<()> {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -88,7 +85,7 @@ impl IdentityStore {
         if result.is_err() {
             let _ = fs::remove_file(temporary);
         }
-        result
+        Ok(result?)
     }
 }
 
@@ -115,24 +112,24 @@ impl Identity {
         }
     }
 
-    pub fn create(directory: &Path) -> io::Result<Self> {
+    pub fn create(directory: &Path) -> Result<Self> {
         let identity = Self::generate();
         identity.persist_new(directory)?;
         Ok(identity)
     }
 
-    pub fn persist_new(&self, directory: &Path) -> io::Result<()> {
+    pub fn persist_new(&self, directory: &Path) -> Result<()> {
         match DirBuilder::new().mode(0o700).create(directory) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
 
         check_directory(directory)?;
         let mut record = Record {
             version: crate::IDENTITY_VERSION,
             peer: self.peer_id(),
-            secret: self.key.to_protobuf_encoding().map_err(io::Error::other)?,
+            secret: self.key.to_protobuf_encoding()?,
         };
         let encoded = serde_json::to_vec(&record);
         zeroize::Zeroize::zeroize(&mut record.secret);
@@ -148,7 +145,7 @@ impl Identity {
         Ok(())
     }
 
-    pub fn load(directory: &Path) -> io::Result<Self> {
+    pub fn load(directory: &Path) -> Result<Self> {
         check_directory(directory)?;
         let fd = rustix::fs::open(
             directory.join("identity.json"),
@@ -162,8 +159,7 @@ impl Identity {
             || metadata.uid() != rustix::process::getuid().as_raw()
             || metadata.len() > 8192
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::Identity(
                 "peer identity must be an owned regular file with mode 0600 and at most 8192 bytes",
             ));
         }
@@ -171,15 +167,12 @@ impl Identity {
         let mut encoded = Zeroizing::new(Vec::new());
         file.take(8193).read_to_end(&mut encoded)?;
         let record: Record = serde_json::from_slice(&encoded)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid peer identity"))?;
+            .map_err(|_| Error::Identity("invalid peer identity"))?;
         let secret = Zeroizing::new(record.secret);
         let key = Keypair::from_protobuf_encoding(&secret)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid peer key"))?;
+            .map_err(|_| Error::Identity("invalid peer key"))?;
         if record.version != crate::IDENTITY_VERSION || key.public().to_peer_id() != record.peer {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unsupported or inconsistent peer identity",
-            ));
+            return Err(Error::Identity("unsupported or inconsistent peer identity"));
         }
         Ok(Self { key })
     }
@@ -192,8 +185,8 @@ impl Identity {
         self.key.public().encode_protobuf()
     }
 
-    pub fn sign(&self, bytes: &[u8]) -> io::Result<Vec<u8>> {
-        self.key.sign(bytes).map_err(io::Error::other)
+    pub fn sign(&self, bytes: &[u8]) -> Result<Vec<u8>> {
+        Ok(self.key.sign(bytes)?)
     }
 
     pub fn verify(
@@ -201,35 +194,27 @@ impl Identity {
         public_key: &[u8],
         bytes: &[u8],
         signature: &[u8],
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         if public_key.len() > 256 || signature.len() > 256 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "peer proof exceeds limit",
-            ));
+            return Err(Error::Protocol("peer proof exceeds limit"));
         }
 
-        let key = libp2p::identity::PublicKey::try_decode_protobuf(public_key).map_err(|_| {
-            io::Error::new(io::ErrorKind::PermissionDenied, "invalid public peer key")
-        })?;
+        let key = libp2p::identity::PublicKey::try_decode_protobuf(public_key)
+            .map_err(|_| Error::Identity("invalid public peer key"))?;
         if key.to_peer_id() != peer || !key.verify(bytes, signature) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "peer binding possession proof failed",
-            ));
+            return Err(Error::Identity("peer binding possession proof failed"));
         }
         Ok(())
     }
 }
 
-fn check_directory(directory: &Path) -> io::Result<()> {
+fn check_directory(directory: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(directory)?;
     if !metadata.is_dir()
         || metadata.permissions().mode() & 0o077 != 0
         || metadata.uid() != rustix::process::getuid().as_raw()
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::Identity(
             "peer identity directory must be private and owned by this user",
         ));
     }
@@ -241,25 +226,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_identity_survives_restart_without_recreation() -> io::Result<()> {
+    fn test_identity_survives_restart_without_recreation() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let directory = temporary.path().join("peer");
         let peer = Identity::create(&directory)?.peer_id();
         assert_eq!(Identity::load(&directory)?.peer_id(), peer);
         assert_eq!(
-            Identity::create(&directory).err().map(|error| error.kind()),
+            Identity::create(&directory).err().and_then(|error| match error {
+                Error::Io(error) => Some(error.kind()),
+                _ => None,
+            }),
             Some(io::ErrorKind::AlreadyExists)
         );
         fs::remove_file(directory.join("identity.json"))?;
         assert_eq!(
-            Identity::load(&directory).err().map(|error| error.kind()),
+            Identity::load(&directory).err().and_then(|error| match error {
+                Error::Io(error) => Some(error.kind()),
+                _ => None,
+            }),
             Some(io::ErrorKind::NotFound)
         );
         Ok(())
     }
 
     #[test]
-    fn test_identity_rejects_public_key_file_and_inconsistent_id() -> io::Result<()> {
+    fn test_identity_rejects_public_key_file_and_inconsistent_id() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let directory = temporary.path().join("peer");
         Identity::create(&directory)?;
@@ -275,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn test_peer_proof_rejects_a_substituted_identity_or_binding() -> io::Result<()> {
+    fn test_peer_proof_rejects_a_substituted_identity_or_binding() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let identity = Identity::create(&temporary.path().join("peer"))?;
         let binding = b"cell-peer-binding-v1\0cluster/node/worker/request";

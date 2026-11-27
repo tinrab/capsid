@@ -11,7 +11,7 @@ use tokio_rustls::TlsAcceptor;
 
 use super::{
     ALPN,
-    credentials::{Grant, TTL},
+    credentials::{IngressGrant, TTL},
 };
 use crate::{
     client::Stream,
@@ -125,7 +125,7 @@ where
         .peer_certificates()
         .and_then(|certificates| certificates.first())
         .ok_or_else(|| Error::denied("ingress client certificate required"))?;
-    let (grant, expires) = Grant::from_certificate(certificate.as_ref())?;
+    let (grant, expires) = IngressGrant::from_certificate(certificate.as_ref())?;
     if grant.cluster != membership.cluster.id || grant.node != membership.certificate.member.node {
         return Err(Error::denied(
             "ingress grant belongs to another worker or cluster",
@@ -144,7 +144,7 @@ where
     Ok(net::relay(&mut stream, &mut guest).await?)
 }
 
-fn guest(root: &Path, grant: &Grant) -> Result<UnixStream> {
+fn guest(root: &Path, grant: &IngressGrant) -> Result<UnixStream> {
     let backend = Backend {
         node: grant.node,
         instance: grant.instance,

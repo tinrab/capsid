@@ -1,6 +1,6 @@
 use cell_model::{
     AttemptId, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId, WorkloadId,
-    restart::BootTime,
+    time::BootTime,
 };
 use serde::{Deserialize, Serialize};
 

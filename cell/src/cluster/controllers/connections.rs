@@ -40,13 +40,13 @@ struct Cached {
     issued: pki::Issued,
 }
 
-pub(crate) struct Connections {
+pub(crate) struct ControllerConnections {
     root: PathBuf,
     credentials: Mutex<Option<Cached>>,
     idle: Mutex<BTreeMap<SocketAddr, Sender>>,
 }
 
-impl Connections {
+impl ControllerConnections {
     pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.to_owned(),

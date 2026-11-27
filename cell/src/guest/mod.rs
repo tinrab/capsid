@@ -3,7 +3,7 @@ pub(crate) mod gateway;
 
 use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
-use cell_model::{AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId};
+use cell_model::{AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId, time::UnixMillis};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -123,7 +123,7 @@ pub(crate) fn execute(
     store: &mut ControllerStore,
     node: Option<NodeId>,
     call: &GuestCall,
-    now_millis: u64,
+    now: UnixMillis,
 ) -> Result<GuestReply, Error> {
     let instance = store.find_instance(call.instance)?;
     if instance.worker != node
@@ -136,10 +136,10 @@ pub(crate) fn execute(
     }
     match &call.operation {
         GuestOperation::Ledger { ledger, operation } => Ok(GuestReply::Ledger(
-            store.ledger_guest(&instance, *ledger, operation, now_millis)?,
+            store.ledger_guest(&instance, *ledger, operation, now)?,
         )),
         GuestOperation::Child(operation) => children::execute(root, store, &instance, operation),
-        GuestOperation::Brokers => brokers(store, &instance, now_millis).map(GuestReply::Value),
+        GuestOperation::Brokers => brokers(store, &instance, now).map(GuestReply::Value),
     }
 }
 
@@ -185,7 +185,7 @@ pub(crate) async fn attach(
     }
 }
 
-fn brokers(store: &ControllerStore, instance: &Instance, now_millis: u64) -> Result<Value, Error> {
+fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Result<Value, Error> {
     if instance.spec.egress.policy().is_none() {
         return Ok(json!([]));
     }
@@ -193,7 +193,7 @@ fn brokers(store: &ControllerStore, instance: &Instance, now_millis: u64) -> Res
     let grant = store
         .get_attempt_egress_grant(instance.attempt)?
         .ok_or_else(|| Error::conflict("this attempt has no network grant yet"))?;
-    let now = i64::try_from(now_millis)?;
+    let now = i64::try_from(now.as_ms())?;
     let inspection = store.inspect_egress_grant(grant.id, now)?;
     Ok(inspection
         .brokers

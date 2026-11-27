@@ -20,7 +20,7 @@ use crate::{
     error::{Error, Result},
     host::StateLayout,
     logs::RetainedLog,
-    node::{Capability, Inspection},
+    node::{Capability, Report},
     secrets::{HostKey, LaunchEnvironment},
     store::WorkerJournal,
     volume::{self, Controller as Volumes},
@@ -120,7 +120,7 @@ impl IntentStore for Enrolled<'_> {
 }
 
 pub(crate) struct Runtime {
-    report: Arc<Mutex<Result<Inspection>>>,
+    report: Arc<Mutex<Result<Report>>>,
     stop: mpsc::SyncSender<bool>,
     task: Option<thread::JoinHandle<()>>,
     management: ManagementHandle,
@@ -223,7 +223,7 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn inspect(&self) -> Result<Inspection> {
+    pub(crate) fn inspect(&self) -> Result<Report> {
         if self.task.as_ref().is_none_or(|task| task.is_finished()) {
             return Err(Error::internal("worker runtime stopped unexpectedly"));
         }
@@ -236,7 +236,7 @@ impl Runtime {
     }
 }
 
-fn inspect(worker: &Worker) -> Result<Inspection> {
+fn inspect(worker: &Worker) -> Result<Report> {
     let mut report = worker.inspect_node()?;
     if volume::check_backend(&worker.root).is_ok() {
         report.capabilities.insert(Capability::RemoteVolumes);

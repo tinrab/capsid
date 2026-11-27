@@ -1,6 +1,6 @@
 use std::{path::Path, time::Instant};
 
-use cell_model::restart::BootTime;
+use cell_model::time::{BootTime, UnixMillis};
 
 use crate::{error::Result, host, store::ControllerStore, worker::Worker};
 
@@ -9,7 +9,7 @@ pub(crate) struct Context<'a> {
     pub store: &'a mut ControllerStore,
     pub worker: &'a mut Worker,
     pub now: Instant,
-    pub unix_ms: u64,
+    pub wall: UnixMillis,
     pub boot: BootTime,
 }
 
@@ -24,7 +24,7 @@ impl<'a> Context<'a> {
             store,
             worker,
             now: Instant::now(),
-            unix_ms: host::unix_millis()?,
+            wall: UnixMillis::now(),
             boot: host::boot_time()?,
         })
     }

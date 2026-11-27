@@ -14,12 +14,12 @@ use std::{
 };
 
 use futures_util::io::{AsyncRead, AsyncWrite};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, Sleep};
 
 use crate::{PeerId, RelayLimits};
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct RelayTraffic {
     pub bytes_read: u64,
 
@@ -30,7 +30,7 @@ pub struct RelayTraffic {
     pub idle_timeouts: u64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RelayStatus {
     pub limits: RelayLimits,
 

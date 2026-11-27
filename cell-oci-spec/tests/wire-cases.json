@@ -35,18 +35,6 @@
         ]
       }
     },
-    "RepositoryList": {
-      "repositories": [
-        "example"
-      ],
-      "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
-      }
-    },
     "TagList": {
       "name": "example",
       "tags": [

@@ -68,8 +68,8 @@ impl Origin {
     pub fn attachment(
         &self,
         certificate: &[u8],
-    ) -> Result<(cluster::attachments::direct::Grant, i64)> {
-        let (grant, expires) = cluster::attachments::direct::Grant::parse(certificate)?;
+    ) -> Result<(cluster::attachments::direct::DirectGrant, i64)> {
+        let (grant, expires) = cluster::attachments::direct::DirectGrant::parse(certificate)?;
         self.proxy(Some(grant.proxy))?;
         Ok((grant, expires))
     }

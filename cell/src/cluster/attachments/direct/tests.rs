@@ -151,9 +151,9 @@ impl Fixture {
         )
     }
 
-    fn request(&self, value: &Delegation) -> Result<Request> {
+    fn request(&self, value: &Delegation) -> Result<DirectRequest> {
         let leaf = pki::certificates(&value.certificate)?.remove(0);
-        Ok(Request {
+        Ok(DirectRequest {
             session: Session {
                 node: self.plan.worker,
                 agent: tag(1)?,
@@ -221,7 +221,7 @@ async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticke
         &pki::csr(&KeyPair::generate()?)?,
         cluster::now()?,
     )?;
-    assert!(Grant::parse(pki::certificates(&ordinary.certificate)?[0].as_ref()).is_err());
+    assert!(DirectGrant::parse(pki::certificates(&ordinary.certificate)?[0].as_ref()).is_err());
     broker.shutdown().await;
     Ok(())
 }

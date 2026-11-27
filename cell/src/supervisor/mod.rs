@@ -7,12 +7,13 @@ use std::{env, ffi::OsString, process};
 pub use boot::supervise_attempt;
 use cell_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, PublishedPort, WorkloadId,
+    time::BootId,
 };
 pub(crate) use monitor::capture;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    checkpoint::restore::Intent,
+    checkpoint::RestoreSource,
     egress::gateway,
     netns::NetworkOptions,
     runtime::{LaunchSpec, Purpose, RuntimeConfig, RuntimeMode},
@@ -35,7 +36,7 @@ pub struct SupervisorConfig {
     pub(crate) template: Option<cell_model::TemplateId>,
 
     #[serde(default)]
-    pub(crate) restore: Option<Intent>,
+    pub(crate) restore: Option<RestoreSource>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub startup_workspaces: Vec<cell_protocol::workspace::RequiredMount>,
@@ -130,7 +131,7 @@ pub struct Snapshot {
 
     pub attempt: AttemptId,
 
-    pub host_boot_id: String,
+    pub host_boot_id: BootId,
 
     pub supervisor: ProcessIdentity,
 

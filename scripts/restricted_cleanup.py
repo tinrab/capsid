@@ -157,7 +157,7 @@ def run(session, root, report, instance, execution_state, peer_path, action, rep
         "egress", "operations", handle["grant"], "--state", "uncertain"
     )["operations"]
     retained = next(value for value in uncertain if value["id"] == operation["id"])
-    assert retained["deadline_millis"] == operation["deadline_millis"]
+    assert retained["deadline_ms"] == operation["deadline_ms"]
     assert after["grant"]["usage"]["requests"] == before["grant"]["usage"]["requests"]
     assert after["grant"]["usage"]["bytes"] >= before["grant"]["usage"]["bytes"]
     assert count() == before_count + 1

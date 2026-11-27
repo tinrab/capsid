@@ -28,7 +28,7 @@ const DELIVERY_GRACE: Duration = Duration::from_millis(250);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Request {
+pub(crate) struct SecretEnvironmentRequest {
     pub session: Session,
     pub instance: InstanceId,
     pub attempt: AttemptId,
@@ -190,7 +190,7 @@ impl Source {
             Ok::<_, io::Error>((command, membership))
         })
         .await??;
-        let request = Request {
+        let request = SecretEnvironmentRequest {
             session,
             instance: instance.id,
             attempt: instance.attempt,

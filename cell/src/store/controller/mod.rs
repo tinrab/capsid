@@ -49,10 +49,10 @@ pub(crate) use workspaces::GrantReport;
 use super::{
     AuthorityEpoch, Leadership, Resource, Selector, StoreError, authority, receipts, records,
 };
-use crate::{cluster::controllers::Status, ledger::Commits, volume::Volume};
+use crate::{cluster::controllers::ControllerStatus, ledger::Commits, volume::Volume};
 
 pub struct ControllerStore {
-    pub(crate) connection: authority::Connection,
+    pub(crate) connection: authority::ReplicatedConnection,
 }
 
 impl records::Named for Instance {
@@ -100,12 +100,12 @@ impl ControllerStore {
         self.connection.remove_member(member)
     }
 
-    pub fn controllers(&self) -> Status {
+    pub fn controllers(&self) -> ControllerStatus {
         self.connection.status()
     }
 
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let connection = authority::Connection::open(path)?;
+        let connection = authority::ReplicatedConnection::open(path)?;
         Ok(Self { connection })
     }
 

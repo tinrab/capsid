@@ -6,6 +6,7 @@ mod server;
 use std::{future::Future, io, path::PathBuf, time::Duration};
 
 use cell_model::{EgressPolicy, RequestId, Runtime};
+use cell_protocol::network::PROXY_ADDRESS;
 pub use credit::Metered;
 pub use server::{Listeners, serve, serve_public};
 use tokio::time::Instant;
@@ -19,8 +20,6 @@ use crate::{
 };
 
 pub const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(3);
-
-pub const PROXY_ADDRESS: &str = "172.30.0.1:3128";
 
 pub const CONTAINER_PROXY_ADDRESS: &str = cell_protocol::boot::CONTAINER_PROXY;
 
@@ -87,9 +86,9 @@ pub struct Authorized {
 }
 
 impl Authorized {
-    pub fn deadline(&self, deadline_millis: i64) -> Result<Instant> {
-        let remaining = deadline_millis
-            .checked_sub(self.response.now_millis)
+    pub fn deadline(&self, deadline_ms: i64) -> Result<Instant> {
+        let remaining = deadline_ms
+            .checked_sub(self.response.now_ms)
             .and_then(|value| u64::try_from(value).ok())
             .map(Duration::from_millis)
             .filter(|remaining| *remaining <= MAX_AUTHORITY_WINDOW)
@@ -167,7 +166,7 @@ impl Authority for LocalAuthority {
             }
             Reply::Reservation(reservation) => reservation.grant == self.handle.grant,
         };
-        if !valid || response.now_millis < 0 {
+        if !valid || response.now_ms < 0 {
             return Err(Error::denied("gateway authority binding mismatch"));
         }
         Ok(Authorized { sent_at, response })

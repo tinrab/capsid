@@ -112,9 +112,9 @@ impl ControllerStore {
             authority,
             scope: request.scope,
             policy: reference,
-            issued_millis: now_ms,
-            observed_millis: now_ms,
-            deadline_millis: deadline(&tx, now_ms, &policy)?,
+            issued_ms: now_ms,
+            observed_ms: now_ms,
+            deadline_ms: deadline(&tx, now_ms, &policy)?,
             state: State::Active,
             usage: Usage::default(),
             brokers: policy
@@ -149,8 +149,8 @@ impl ControllerStore {
 
         let mut grant = load(&tx, handle.grant)?;
         current(&tx, &grant, handle, now_ms, Expiry::Ignored)?;
-        grant.deadline_millis = deadline(&tx, now_ms, &policy(&tx, &grant)?)?;
-        grant.observed_millis = now_ms;
+        grant.deadline_ms = deadline(&tx, now_ms, &policy(&tx, &grant)?)?;
+        grant.observed_ms = now_ms;
         save(&tx, &grant)?;
         let receipt = Receipt {
             change,
@@ -176,10 +176,10 @@ impl ControllerStore {
         let mut grant = load(&tx, id)?;
         clock(&grant, now_ms)?;
         if grant.state == State::Active {
-            grant.state = State::Revoked { at_millis: now_ms };
+            grant.state = State::Revoked { at_ms: now_ms };
         }
 
-        grant.observed_millis = now_ms;
+        grant.observed_ms = now_ms;
         save(&tx, &grant)?;
         let receipt = Receipt { change, grant: id };
         receipts::insert(&tx, RequestKind::EgressGrant, request, &receipt)?;
@@ -197,7 +197,7 @@ impl ControllerStore {
         let grant = load(&self.connection, handle.grant)?;
         current(&self.connection, &grant, handle, now_ms, Expiry::Enforced)?;
         let operation = owned_operation(&self.connection, id, handle)?;
-        if operation.state != OperationState::Admitted || now_ms >= operation.deadline_millis {
+        if operation.state != OperationState::Admitted || now_ms >= operation.deadline_ms {
             return Err(StoreError::Conflict(
                 "broker credential requires an active undispatched operation".into(),
             ));
@@ -300,7 +300,7 @@ fn revoke_terminated(
     let mut grant = owned_grant(connection, id, owner)?;
     if grant.state == State::Active {
         grant.state = State::Revoked {
-            at_millis: now_ms.max(grant.observed_millis),
+            at_ms: now_ms.max(grant.observed_ms),
         };
     }
 

@@ -10,7 +10,7 @@ use crate::{
     cluster::{egress_authority, ingress, private_services},
     execution::ACTIVE_CAPACITY,
     image::ARCHITECTURE,
-    node::{Capability, Ingress, Inspection, Scheduling},
+    node::{Capability, Ingress, Report, Scheduling},
     store::{self, StoreError, drain, failure, job_groups, workloads},
     volume::VolumeState,
     worker::admission::{Footprint, Reservations},
@@ -18,7 +18,7 @@ use crate::{
 
 pub(crate) struct Candidate {
     pub node: NodeId,
-    pub report: Inspection,
+    pub report: Report,
 }
 
 pub(crate) fn select<'a>(
@@ -215,7 +215,7 @@ fn evaluate(
     Ok((siblings, cpu, node.candidate.node))
 }
 
-fn peer_memory(report: &Inspection) -> Result<u64, Rejection> {
+fn peer_memory(report: &Report) -> Result<u64, Rejection> {
     match report.peer_network {
         Some(reservation) if reservation.fits(report.capacity.memory_total_mib) => {
             Ok(reservation.memory_mib)
@@ -227,7 +227,7 @@ fn peer_memory(report: &Inspection) -> Result<u64, Rejection> {
 }
 
 fn missing_capability(
-    report: &Inspection,
+    report: &Report,
     capabilities: &Scheduling,
     spec: &InstanceSpec,
 ) -> Option<Rejection> {
@@ -393,7 +393,7 @@ impl Rejection {
     }
 }
 
-pub(crate) fn labels_match(required: &BTreeMap<String, String>, report: &Inspection) -> bool {
+pub(crate) fn labels_match(required: &BTreeMap<String, String>, report: &Report) -> bool {
     report.scheduling.as_ref().is_some_and(|capabilities| {
         required
             .iter()

@@ -7,7 +7,7 @@ use crate::{
     cluster::sessions::Session,
     host::StateLayout,
     store::WorkerJournal,
-    testing::Result,
+    testing::{Result, valid_name},
     volume::{VolumeSpec, VolumeState, remote as protocol, remote::Snapshot},
 };
 
@@ -39,7 +39,7 @@ impl Fixture {
             VolumeSpec {
                 runtime: Default::default(),
                 filesystem: crate::volume::Filesystem::Ext4,
-                name: "data".into(),
+                name: valid_name("data"),
                 size_mib: 32,
                 uid: 0,
                 gid: 0,

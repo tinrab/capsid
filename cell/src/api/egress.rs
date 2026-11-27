@@ -7,7 +7,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId};
+use cell_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, time::UnixMillis};
 use serde::Deserialize;
 
 use super::{ApiState, Message, control::egress as control};
@@ -21,7 +21,6 @@ use crate::{
         },
     },
     error::{Error, Result},
-    host,
     secrets::HostKey,
     store::ControllerStore,
     versions,
@@ -55,7 +54,7 @@ pub(crate) fn credential_value(
 
     local_owner(worker, store, &request.handle)?;
     let key = key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
-    let now = i64::try_from(host::unix_millis()?)?;
+    let now = i64::try_from(UnixMillis::now().as_ms())?;
     store
         .egress_credential(&request.handle, request.operation, key, now)
         .map_err(Error::from)

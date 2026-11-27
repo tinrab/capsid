@@ -15,6 +15,7 @@ use cell_protocol::{
     forwarding::{Request, Response},
     write_frame,
 };
+use cell_relay::StopFlag;
 
 use super::*;
 use crate::{publication::routing::MAX_ROUTED_ATTEMPTS, runtime::Channel, testing};
@@ -110,7 +111,7 @@ struct Guest {
     endpoint: Endpoint,
     received: mpsc::Receiver<Request>,
     release: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
+    stop: StopFlag,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -126,12 +127,12 @@ impl Guest {
         let listener = UnixListener::bind(&socket)?;
         listener.set_nonblocking(true)?;
         let (sender, received) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = StopFlag::new();
         let release = Arc::new(AtomicBool::new(!paused));
-        let (stopped, gate) = (Arc::clone(&stop), Arc::clone(&release));
+        let (stopped, gate) = (stop.clone(), Arc::clone(&release));
         let worker = thread::spawn(move || {
             let mut connections = cell_relay::Connections::default();
-            while !stopped.load(Ordering::Acquire) {
+            while !stopped.is_stopped() {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let (sender, gate) = (sender.clone(), Arc::clone(&gate));
@@ -143,7 +144,7 @@ impl Guest {
                             let accepted = request.attempt == attempt.to_string()
                                 && request.port == binding.guest_port;
                             sender.send(request).map_err(io::Error::other)?;
-                            while !gate.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+                            while !gate.load(Ordering::Acquire) && !stop.is_stopped() {
                                 thread::sleep(Duration::from_millis(1));
                             }
                             write_frame(&mut wire, &Response::new(attempt.to_string(), accepted))?;
@@ -190,7 +191,7 @@ impl Guest {
 
 impl Drop for Guest {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.stop();
         self.release.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();

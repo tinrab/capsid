@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    LedgerId, NAME,
+    LedgerId, Name,
     error::{Error, Result},
 };
 
@@ -20,7 +20,7 @@ pub enum Access {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
-    pub name: String,
+    pub name: Name,
 
     pub access: Access,
 
@@ -38,9 +38,8 @@ impl FromStr for Binding {
             Some((name, "append")) => (name, Access::Append),
             Some(_) => return Err(Error::invalid("ledger access must be read or append")),
         };
-        NAME.validate(name)?;
         Ok(Self {
-            name: name.into(),
+            name: name.parse()?,
             access,
             ledger: None,
         })
@@ -55,7 +54,6 @@ impl Binding {
 
         let mut seen = BTreeSet::new();
         for binding in bindings {
-            NAME.validate(&binding.name)?;
             if !seen.insert(binding.name.as_str()) {
                 return Err(Error::invalid("duplicate ledger binding"));
             }

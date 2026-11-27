@@ -9,7 +9,6 @@ use std::{
 use cell_protocol::checkpoint::{Action, Phase};
 use sha2::{Digest as _, Sha256};
 
-pub(crate) use super::RestoreSource as Intent;
 use super::{Manifest, TIMEOUT, capture, directory, open_file, validate};
 use crate::{
     error::{Error, Result},

@@ -57,46 +57,7 @@ pub(crate) struct Service {
 impl Service {
     pub(crate) fn open(root: &Path, device: &Path, sftp: &Path, attempt: String) -> Result<Self> {
         cell_guest::canonical_id(&attempt)?;
-        let owned_root = fs::symlink_metadata(root)?;
-        let backing = fs::metadata(device)?;
-        if !owned_root.is_dir()
-            || owned_root.uid() != 0
-            || owned_root.mode() & 0o022 != 0
-            || !backing.file_type().is_block_device()
-            || backing.rdev() != owned_root.dev()
-        {
-            return Err(Error::Rejected(
-                "storage root must exclusively own its mounted block filesystem",
-            ));
-        }
-
-        quota::quotactl_get(QuotaType::USRQUOTA, device, 0)?;
-        // ext4's hidden quota inode enables accounting at mount, independently
-        // of enforcement. Q_QUOTAON enables limits and ignores the filename.
-        match quota::quotactl_on(QuotaType::USRQUOTA, device, QuotaFmt::QFMT_VFS_V1, device) {
-            // Hidden quota inodes report EEXIST when enforcement is already on.
-            Ok(()) | Err(nix::errno::Errno::EBUSY | nix::errno::Errno::EEXIST) => {}
-            Err(error) => return Err(error.into()),
-        }
-
-        let filesystem = nix::sys::statvfs::statvfs(root)?;
-        let sectors = fs::read_to_string(format!(
-            "/sys/dev/block/{}:{}/size",
-            rustix::fs::major(backing.rdev()),
-            rustix::fs::minor(backing.rdev())
-        ))?;
-        let capacity = sectors
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .and_then(|sectors| sectors.checked_mul(SECTOR_BYTES))
-            .ok_or(Error::Rejected("invalid storage capacity"))?;
-        if filesystem.files() < capacity / BYTES_PER_INODE || capacity < MIN_CAPACITY {
-            return Err(Error::Rejected(
-                "storage requires the ext4_quota volume profile",
-            ));
-        }
-
+        let capacity = storage_capacity(root, device)?;
         files::directory(&root.join(".cell"), 0o700)?;
         files::directory(&root.join("workspaces"), 0o755)?;
         File::open(root)?.sync_all()?;
@@ -110,18 +71,8 @@ impl Service {
             .custom_flags(nix::libc::O_NOFOLLOW)
             .open(metadata.join("service.lock"))?;
         lock.try_lock()
-            .map_err(|_| Error::Rejected("another storage service owns this root"))?;
-        let binary = fs::symlink_metadata(sftp)?;
-        if !binary.is_file()
-            || binary.uid() != 0
-            || binary.mode() & 0o022 != 0
-            || binary.len() > MAX_SFTP_BYTES
-        {
-            return Err(Error::Rejected(
-                "SFTP executable must be a bounded root-owned trusted file",
-            ));
-        }
-
+            .map_err(|_| Error::Conflict("another storage service owns this root"))?;
+        check_sftp(sftp)?;
         let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?
             .trim()
             .to_owned();
@@ -160,11 +111,11 @@ impl Service {
             .journal
             .workspaces
             .get(id)
-            .ok_or(Error::Rejected("unknown workspace"))?;
+            .ok_or(Error::NotFound("unknown workspace"))?;
         let usage = quota::quotactl_get(
             QuotaType::USRQUOTA,
             &self.device,
-            i32::try_from(item.uid).map_err(|_| Error::Rejected("invalid storage UID"))?,
+            i32::try_from(item.uid).map_err(|_| Error::Invalid("invalid storage UID"))?,
         )?;
         Ok(StorageResult::Workspace {
             workspace: id.to_owned(),
@@ -173,10 +124,10 @@ impl Service {
             state: item.state,
             bytes: usage
                 .occupied_space()
-                .ok_or(Error::Rejected("quota byte usage unavailable"))?,
+                .ok_or(Error::Internal("quota byte usage unavailable"))?,
             inodes: usage
                 .allocated_inodes()
-                .ok_or(Error::Rejected("quota inode usage unavailable"))?,
+                .ok_or(Error::Internal("quota inode usage unavailable"))?,
         })
     }
 
@@ -185,7 +136,7 @@ impl Service {
             .journal
             .grants
             .get(id)
-            .ok_or(Error::Rejected("unknown grant"))?;
+            .ok_or(Error::NotFound("unknown grant"))?;
         Ok(StorageResult::Grant {
             grant: grant.clone(),
         })
@@ -193,7 +144,7 @@ impl Service {
 
     fn control(&mut self, request: StorageRequest) -> Result<StorageResult> {
         if request.version != VERSION || request.storage_attempt != self.attempt {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "unsupported storage command or stale storage execution",
             ));
         }
@@ -219,7 +170,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or(Error::Rejected("workspace disappeared"))?
+                        .ok_or(Error::NotFound("workspace disappeared"))?
                         .state = StorageState::Ready;
                     self.persist()?;
                 }
@@ -243,7 +194,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or(Error::Rejected("workspace disappeared"))?
+                        .ok_or(Error::NotFound("workspace disappeared"))?
                         .state = StorageState::Removed;
                     self.persist()?;
                 }
@@ -263,7 +214,7 @@ impl Service {
                 self.journal
                     .grants
                     .get_mut(&id)
-                    .ok_or(Error::Rejected("grant disappeared"))?
+                    .ok_or(Error::NotFound("grant disappeared"))?
                     .state = StorageGrantState::Revoked;
                 self.persist()?;
                 self.grant_result(&id)
@@ -299,7 +250,7 @@ impl Service {
 
     fn check_admission(&self) -> Result<()> {
         if self.poisoned {
-            return Err(Error::Rejected(
+            return Err(Error::Internal(
                 "storage persistence failed; admission closed",
             ));
         }
@@ -381,4 +332,62 @@ fn accept_host(listener: &Listener, timeout: Duration) -> Result<Option<Handshak
         return Ok(None);
     }
     Ok(Some(stream.handshake()?))
+}
+
+// Enables quota enforcement on the backing device and returns its capacity in bytes.
+fn storage_capacity(root: &Path, device: &Path) -> Result<u64> {
+    let owned_root = fs::symlink_metadata(root)?;
+    let backing = fs::metadata(device)?;
+    if !owned_root.is_dir()
+        || owned_root.uid() != 0
+        || owned_root.mode() & 0o022 != 0
+        || !backing.file_type().is_block_device()
+        || backing.rdev() != owned_root.dev()
+    {
+        return Err(Error::Conflict(
+            "storage root must exclusively own its mounted block filesystem",
+        ));
+    }
+
+    quota::quotactl_get(QuotaType::USRQUOTA, device, 0)?;
+    // ext4's hidden quota inode enables accounting at mount, independently
+    // of enforcement. Q_QUOTAON enables limits and ignores the filename.
+    match quota::quotactl_on(QuotaType::USRQUOTA, device, QuotaFmt::QFMT_VFS_V1, device) {
+        // Hidden quota inodes report EEXIST when enforcement is already on.
+        Ok(()) | Err(nix::errno::Errno::EBUSY | nix::errno::Errno::EEXIST) => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let filesystem = nix::sys::statvfs::statvfs(root)?;
+    let sectors = fs::read_to_string(format!(
+        "/sys/dev/block/{}:{}/size",
+        rustix::fs::major(backing.rdev()),
+        rustix::fs::minor(backing.rdev())
+    ))?;
+    let capacity = sectors
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .and_then(|sectors| sectors.checked_mul(SECTOR_BYTES))
+        .ok_or(Error::Invalid("invalid storage capacity"))?;
+    if filesystem.files() < capacity / BYTES_PER_INODE || capacity < MIN_CAPACITY {
+        return Err(Error::Invalid(
+            "storage requires the ext4_quota volume profile",
+        ));
+    }
+    Ok(capacity)
+}
+
+fn check_sftp(sftp: &Path) -> Result<()> {
+    let binary = fs::symlink_metadata(sftp)?;
+    if !binary.is_file()
+        || binary.uid() != 0
+        || binary.mode() & 0o022 != 0
+        || binary.len() > MAX_SFTP_BYTES
+    {
+        return Err(Error::Invalid(
+            "SFTP executable must be a bounded root-owned trusted file",
+        ));
+    }
+    Ok(())
 }

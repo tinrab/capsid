@@ -163,7 +163,7 @@ impl ControllerStore {
                 }
                 Some(Member {
                     instance: instance.id,
-                    name: instance.spec.name.clone(),
+                    name: instance.spec.name.to_string(),
                     attempt: instance.attempt,
                     worker: instance.worker,
                     active: crate::private_network::active(instance)

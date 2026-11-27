@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use cell_model::{AgentId, Category, RequestId, Runtime};
+use cell_model::{AgentId, Category, RequestId, Runtime, time::BootId};
 
 use super::{
     super::{Enrollment, initialize, now, pki},
@@ -97,25 +97,25 @@ impl Fixture {
         Connect {
             protocol: versions::CLUSTER_PROTOCOL,
             agent: self.tag,
-            boot_id: RequestId::new().to_string(),
+            boot_id: RequestId::new().to_string().into(),
             last_controller_epoch: 0,
         }
     }
 
-    fn report(&self, session: Session, boot: &str, sequence: u64) -> Result<Heartbeat> {
+    fn report(&self, session: Session, boot: &BootId, sequence: u64) -> Result<Heartbeat> {
         Ok(Heartbeat {
             protocol: versions::CLUSTER_PROTOCOL,
             session,
             sequence: NonZeroU64::new(sequence)
                 .ok_or_else(|| Error::invalid("test sequence is zero"))?,
-            report: Inspection {
+            report: Report {
                 peer_network: None,
                 ingress: None,
                 scheduling: None,
                 capabilities: [Capability::Execution].into(),
                 execution_error: None,
                 id: self.node,
-                boot_id: boot.into(),
+                boot_id: boot.clone(),
                 architecture: "x86_64".into(),
                 operating_system: "linux".into(),
                 runtimes: BTreeSet::from([Runtime::Firecracker]),

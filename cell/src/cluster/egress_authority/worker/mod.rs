@@ -12,7 +12,7 @@ use std::{
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
-    http::{HeaderValue, Method, Request as HttpRequest, Response, StatusCode},
+    http::{HeaderValue, Method, AuthorityRequest as HttpRequest, Response, StatusCode},
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -24,7 +24,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use super::{Action, Request, Termination};
+use super::{Action, AuthorityRequest, Termination};
 use crate::error::retained_category;
 #[cfg(feature = "fault-injection")]
 use crate::fault;
@@ -325,7 +325,7 @@ impl Source {
                 &membership.cluster,
                 Some(membership.credentials()),
                 route,
-                &Request {
+                &AuthorityRequest {
                     version: versions::CLUSTER_PROTOCOL,
                     session,
                     action,

@@ -10,13 +10,13 @@ pub(crate) fn boot() -> Result<BootConfig> {
     let config = match cell_guest::boot::load() {
         Ok(config) if config.platform == Platform::Vm => config,
         Ok(_) => {
-            return Err(Error::Rejected("kernel boot configuration is not for a VM"));
+            return Err(Error::Invalid("kernel boot configuration is not for a VM"));
         }
         Err(_) => {
             let path = Path::new(CONTAINER_CHANNEL).join(BOOT_FILE);
             let config = BootConfig::decode(&fs::read(path)?)?;
             if config.platform != Platform::Container {
-                return Err(Error::Rejected(
+                return Err(Error::Invalid(
                     "container boot configuration is not for a container",
                 ));
             }
@@ -25,7 +25,7 @@ pub(crate) fn boot() -> Result<BootConfig> {
     };
     PLATFORM
         .set(config.platform)
-        .map_err(|_| Error::Rejected("boot configuration was already loaded"))?;
+        .map_err(|_| Error::Conflict("boot configuration was already loaded"))?;
     Ok(config)
 }
 

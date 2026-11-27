@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use cell_model::{
-    AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage, restart::BootTime,
+    AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage, time::BootTime,
 };
 use cell_protocol::ErrorReport;
 

@@ -27,7 +27,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
     let spec = VolumeSpec {
         runtime: Default::default(),
         filesystem: crate::volume::Filesystem::Ext4,
-        name: "remote".into(),
+        name: valid_name("remote"),
         size_mib: 32,
         uid: 0,
         gid: 0,
@@ -37,7 +37,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
         store.create_volume(
             RequestId::new(),
             VolumeSpec {
-                name: format!("local-{index}"),
+                name: valid_name(format!("local-{index}")),
                 ..spec.clone()
             },
         )?;
@@ -46,7 +46,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
         store.create_volume(
             RequestId::new(),
             VolumeSpec {
-                name: "excess".into(),
+                name: valid_name("excess"),
                 ..spec.clone()
             }
         ),
@@ -55,7 +55,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
     store.create_volume_on(
         RequestId::new(),
         VolumeSpec {
-            name: "remote-two".into(),
+            name: valid_name("remote-two"),
             ..spec.clone()
         },
         Some(node),
@@ -64,7 +64,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
         store.create_volume_on(
             RequestId::new(),
             VolumeSpec {
-                name: "remote-excess".into(),
+                name: valid_name("remote-excess"),
                 ..spec.clone()
             },
             Some(node)
@@ -103,7 +103,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
         VolumeSpec {
             runtime: Default::default(),
             filesystem: crate::volume::Filesystem::Ext4,
-            name: "data".into(),
+            name: valid_name("data"),
             size_mib: 32,
             uid: 0,
             gid: 0,
@@ -128,7 +128,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result {
         VolumeSpec {
             runtime: Default::default(),
             filesystem: crate::volume::Filesystem::Ext4,
-            name: "local".into(),
+            name: valid_name("local"),
             size_mib: 32,
             uid: 0,
             gid: 0,
@@ -188,7 +188,7 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
     Ok(())
 }
 
-use crate::testing::{Result, spec};
+use crate::testing::{Result, spec, valid_name};
 
 #[test]
 fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation() -> Result {
@@ -480,7 +480,7 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> R
 fn named(name: &str) -> Result<NamedCreation> {
     Ok(NamedCreation {
         run: RunSpec {
-            name: name.to_owned(),
+            name: valid_name(name),
             auto_remove: false,
             launch: Launch::new(Source::Image("local-name".to_owned())),
         },
@@ -582,7 +582,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
     let spec = VolumeSpec {
         runtime: Default::default(),
         filesystem: crate::volume::Filesystem::Ext4,
-        name: "data".into(),
+        name: valid_name("data"),
         size_mib: 32,
         uid: 1001,
         gid: 1002,
@@ -597,7 +597,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
     let second = store.create_volume(
         RequestId::new(),
         VolumeSpec {
-            name: "second".into(),
+            name: valid_name("second"),
             ..spec.clone()
         },
     )?;
@@ -605,7 +605,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
         store.create_volume(
             RequestId::new(),
             VolumeSpec {
-                name: "third".into(),
+                name: valid_name("third"),
                 ..spec.clone()
             }
         ),
@@ -658,7 +658,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
     let allocation = VolumeSpec {
         runtime: Default::default(),
         filesystem: crate::volume::Filesystem::Ext4,
-        name: "data".into(),
+        name: valid_name("data"),
         size_mib: 32,
         uid: 0,
         gid: 0,
@@ -892,7 +892,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result {
     let record = WorkerRecord {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
-        host_boot_id: "boot".to_owned(),
+        host_boot_id: "boot".into(),
         supervisor: None,
         observed: ObservedState::Pending {
             stage: StartupStage::Boot,

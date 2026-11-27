@@ -3,7 +3,9 @@ use std::{collections::BTreeSet, fs, future, io, time::Duration};
 use cell_model::{Category, NodeId, RequestId};
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
-use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, configure};
+use super::{
+    BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, install_peer_profile,
+};
 use crate::{
     cluster::{
         self, Role, Service,
@@ -66,12 +68,12 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let worker_identity = Identity::create(&worker.join("peer"))?;
         let worker_peer = worker_identity.peer_id();
         let peer_address = address()?;
-        configure(
+        install_peer_profile(
             &controller,
             &profile(peer_address.clone(), vec![permission(worker_peer, vec![])]),
         )?;
         let controller_peer = Identity::load(&controller.join("peer"))?.peer_id();
-        configure(
+        install_peer_profile(
             &worker,
             &profile(
                 address()?,
@@ -252,14 +254,14 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
 #[test]
 fn test_unknown_management_protocol_fails_before_creating_identity_or_profile() -> Result {
     let root = tempfile::tempdir()?;
-    let mut config = super::normalize_profile(&profile(address()?, vec![]))?;
+    let mut config = super::normalize_peer_profile(&profile(address()?, vec![]))?;
     config
         .management
         .as_mut()
         .ok_or("missing management")?
         .protocols
         .insert("unknown-management-v1".into());
-    assert!(configure(root.path(), &config).is_err());
+    assert!(install_peer_profile(root.path(), &config).is_err());
     assert!(!root.path().join("peer").exists());
     Ok(())
 }
@@ -280,7 +282,7 @@ fn test_oversized_peer_profile_fails_before_identity_creation() -> Result {
         })
         .collect();
     config.validate()?;
-    assert!(configure(root.path(), &config).is_err());
+    assert!(install_peer_profile(root.path(), &config).is_err());
     assert!(!root.path().join("peer").exists());
     Ok(())
 }
@@ -293,7 +295,7 @@ fn test_worker_data_preflight_requires_its_control_peer_permission() -> Result {
     host::private_directory(&worker)?;
     let mut permission = permission(controller, vec![]);
     permission.protocols.remove(DATA_PROTOCOL);
-    configure(&worker, &profile(address()?, vec![permission]))?;
+    install_peer_profile(&worker, &profile(address()?, vec![permission]))?;
     let mut identity = cluster::testing::authority()?;
     identity.info.libp2p = Some(controller);
     assert_eq!(
@@ -312,7 +314,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
     let controller = Identity::create(&root.path().join("controller"))?.peer_id();
     let worker = root.path().join("worker");
     host::private_directory(&worker)?;
-    configure(
+    install_peer_profile(
         &worker,
         &profile(address()?, vec![permission(controller, vec![])]),
     )?;
@@ -372,7 +374,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let mut corrected = initial;
     corrected.limits.connections += 1;
     assert!(cluster::join(&node, &file, Some(&corrected)).await.is_err());
-    let expected = super::normalize_profile(&corrected)?;
+    let expected = super::normalize_peer_profile(&corrected)?;
     let actual: Config = super::private_read(&node.join("peer/config.json"))?;
     assert_eq!(serde_json::to_vec(&actual)?, serde_json::to_vec(&expected)?);
     assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
@@ -418,7 +420,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let replacement = temporary.path().join("replacement");
         let new = Identity::create(&replacement)?.peer_id();
         let listen = address()?;
-        configure(
+        install_peer_profile(
             &controller,
             &profile(
                 listen.clone(),
@@ -426,7 +428,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             ),
         )?;
         let control = Identity::load(&controller.join("peer"))?.peer_id();
-        configure(
+        install_peer_profile(
             &node,
             &profile(
                 address()?,
@@ -484,7 +486,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let mut updated = original.clone();
         updated.limits.connections += 1;
         let reservation = peers::configure_profile(&node, &updated)?;
-        assert_eq!(super::memory_reservation(&node)?, Some(reservation));
+        assert_eq!(super::peer_memory_reservation(&node)?, Some(reservation));
         let valid = fs::read(node.join("peer/config.json"))?;
         updated.peers[0].protocols.remove(CONTROL_PROTOCOL);
         assert!(peers::configure_profile(&node, &updated).is_err());
@@ -563,7 +565,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     let controller_address = address()?;
     let source_address = address()?;
     let destination_address = address()?;
-    configure(
+    install_peer_profile(
         &controller,
         &profile(
             controller_address.clone(),
@@ -588,7 +590,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
             source_address,
         ),
     ] {
-        configure(
+        install_peer_profile(
             root,
             &profile(
                 listen,
@@ -722,7 +724,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let old = Identity::create(&node.join("peer"))?.peer_id();
     let new = Identity::create(&replacement)?.peer_id();
     let listen = address()?;
-    configure(
+    install_peer_profile(
         &controller,
         &profile(
             listen.clone(),
@@ -730,7 +732,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
         ),
     )?;
     let control = Identity::load(&controller.join("peer"))?.peer_id();
-    configure(
+    install_peer_profile(
         &node,
         &profile(
             address()?,

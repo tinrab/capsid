@@ -15,12 +15,12 @@ use crate::{
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RemoveRequest {
+pub struct RegistryLogoutRequest {
     pub registry: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Logout {
+pub struct RegistryLogout {
     pub removed: bool,
 }
 
@@ -51,8 +51,8 @@ pub(crate) async fn put(
 
 pub(crate) async fn remove(
     State(state): State<ApiState>,
-    Json(request): Json<RemoveRequest>,
-) -> Result<Json<Logout>, Error> {
+    Json(request): Json<RegistryLogoutRequest>,
+) -> Result<Json<RegistryLogout>, Error> {
     state
         .call(control::Remove {
             registry: normalize(&request.registry)?,

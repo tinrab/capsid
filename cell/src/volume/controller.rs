@@ -325,7 +325,7 @@ mod tests {
     use crate::{
         disk::DiskClaims,
         host::StateLayout,
-        testing::Result,
+        testing::{Result, valid_name},
         volume::{Filesystem, VolumeSpec, provision::WorkerStatus},
     };
 
@@ -338,7 +338,7 @@ mod tests {
             VolumeSpec {
                 runtime: Default::default(),
                 filesystem: Filesystem::Ext4,
-                name: "remote".into(),
+                name: valid_name("remote"),
                 size_mib: 32,
                 uid: 0,
                 gid: 0,
@@ -377,7 +377,7 @@ mod tests {
             spec: VolumeSpec {
                 runtime: Default::default(),
                 filesystem: Filesystem::Ext4,
-                name: "reservation".into(),
+                name: valid_name("reservation"),
                 size_mib: 32,
                 uid: 0,
                 gid: 0,

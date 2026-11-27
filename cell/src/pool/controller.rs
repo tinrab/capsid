@@ -218,7 +218,7 @@ fn poll_claim(context: &mut Context<'_>, record: &Pool, claim: Claim) -> Result<
         }
         ClaimState::Waiting { .. } => {
             let assigned =
-                store.assign_pool_claim(claim.request.request_id, now, context.unix_ms)?;
+                store.assign_pool_claim(claim.request.request_id, now, context.wall)?;
             commit_claim(root, store, assigned)?;
         }
         ClaimState::Reserved { .. } => {

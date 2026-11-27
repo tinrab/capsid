@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 use super::access::{Destination, Operation};
 
+pub const MAX_CREDENTIAL_BYTES: usize = 4096;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CredentialRequest {
@@ -79,7 +81,7 @@ pub enum Reply {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Response {
-    pub now_millis: i64,
+    pub now_ms: i64,
 
     pub reply: Reply,
 }
@@ -117,7 +119,7 @@ pub struct Handle {
 pub enum State {
     Active,
 
-    Revoked { at_millis: i64 },
+    Revoked { at_ms: i64 },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,11 +143,11 @@ pub struct Grant {
 
     pub policy: PolicyReference,
 
-    pub issued_millis: i64,
+    pub issued_ms: i64,
 
-    pub observed_millis: i64,
+    pub observed_ms: i64,
 
-    pub deadline_millis: i64,
+    pub deadline_ms: i64,
 
     pub state: State,
 
@@ -201,7 +203,7 @@ pub struct Reservation {
 
     pub target: Target,
 
-    pub deadline_millis: i64,
+    pub deadline_ms: i64,
 
     pub idle_seconds: u32,
 

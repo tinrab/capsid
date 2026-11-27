@@ -1,13 +1,13 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
-use cell_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId};
+use cell_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, time::UnixMillis};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, Resource, StoreError, records};
 use crate::{
     management::remote::{self as protocol, Desired, Intent, Observation, State},
-    node::{Capability, Inspection},
+    node::{Capability, Report},
     worker::admission::Reservations,
 };
 
@@ -176,7 +176,7 @@ pub(crate) fn apply_observations(
 pub(crate) fn reservations(
     connection: &Connection,
     node: NodeId,
-    report: &Inspection,
+    report: &Report,
 ) -> Result<Reservations, StoreError> {
     let mut reserved = Reservations::default();
     for lease in leases(connection, None)?
@@ -196,7 +196,7 @@ pub(crate) fn reservations(
     Ok(reserved)
 }
 
-fn memory_delta(parent: &Instance, report: &Inspection) -> u64 {
+fn memory_delta(parent: &Instance, report: &Report) -> u64 {
     let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
     let helper = u64::from(protocol::MEMORY_MIB).saturating_add(overhead);
     let application = u64::from(parent.spec.resources.memory_mib)
@@ -215,7 +215,7 @@ fn memory_delta(parent: &Instance, report: &Inspection) -> u64 {
 fn admit(
     connection: &Connection,
     parent: &Instance,
-    report: &Inspection,
+    report: &Report,
     bytes: u64,
 ) -> Result<(), StoreError> {
     let node = parent
@@ -293,7 +293,7 @@ impl ControllerStore {
     pub fn begin_management(
         &mut self,
         request: &protocol::Request,
-        report: &Inspection,
+        report: &Report,
     ) -> Result<ManagementLease, StoreError> {
         request.action.validate()?;
         let tx = self.connection.write()?;
@@ -333,7 +333,7 @@ impl ControllerStore {
                 return if lease.intent.request == request.request
                     && lease.action == request.action
                     && lease.intent.desired == Desired::Open
-                    && request.now_ms < lease.intent.expires_ms
+                    && !request.now.reached(lease.intent.expires_ms)
                 {
                     Ok(lease.clone())
                 } else {
@@ -354,9 +354,10 @@ impl ControllerStore {
             source_attempt: parent.attempt,
             request: request.request,
             action_digest: protocol::action_digest(&request.action)?,
-            created_ms: request.now_ms,
+            created_ms: request.now_ms.as_ms(),
             expires_ms: request
                 .now_ms
+                .as_ms()
                 .checked_add(cell_protocol::copy::DEADLINE.as_millis() as u64)
                 .ok_or_else(|| StoreError::Conflict("management expiry overflow".into()))?,
             runtime_image: request.runtime_image.clone(),
@@ -395,16 +396,16 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn expire_management(&mut self, now_ms: u64) -> Result<(), StoreError> {
-        let now = i64::try_from(now_ms)
+    pub fn expire_management(&mut self, now: UnixMillis) -> Result<(), StoreError> {
+        let cutoff = i64::try_from(now.as_ms())
             .map_err(|_| StoreError::Conflict("management clock overflow".into()))?;
-        if !records::exists(&self.connection, EXPIRED_LEASES, [now])? {
+        if !records::exists(&self.connection, EXPIRED_LEASES, [cutoff])? {
             return Ok(());
         }
 
         let tx = self.connection.write()?;
         for mut lease in leases(&tx, None)? {
-            if lease.intent.desired == Desired::Open && now_ms >= lease.intent.expires_ms {
+            if lease.intent.desired == Desired::Open && now.reached(lease.intent.expires_ms) {
                 lease.intent.desired = Desired::Closed;
                 save(&tx, &lease)?;
             }

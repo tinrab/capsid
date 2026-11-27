@@ -22,7 +22,7 @@ use crate::{
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Request {
+pub(crate) struct WorkspaceDataRequest {
     pub(crate) session: Session,
     pub(crate) source: Source,
 }
@@ -33,7 +33,7 @@ pub(crate) fn execute(
     registry: &mut Registry<'_>,
     peer: &PeerDigest,
     epoch: NonZeroU64,
-    request: Request,
+    request: WorkspaceDataRequest,
 ) -> Result<(Vec<u8>, Source, NodeId)> {
     registry.with_execution(peer, request.session, epoch, |report| {
         if !report.has(Capability::WorkspaceData) {
@@ -63,7 +63,7 @@ pub(crate) async fn connect(root: &Path, session: Session, source: Source) -> Re
             let stream = transport::connect(info, target, route.traffic()).await?;
             let name = rustls::pki_types::ServerName::IpAddress(target.0.ip().into());
             let tls = TlsConnector::from(config).connect(name, stream).await?;
-            Ok(data::http_open(tls, route.path(), &Request { session, source }).await?)
+            Ok(data::http_open(tls, route.path(), &WorkspaceDataRequest { session, source }).await?)
         }
     })
     .await

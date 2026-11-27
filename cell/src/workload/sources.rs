@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use cell_model::{
     Category, NamedCreation, PreparationId, PullPolicy, RequestId, RevisionId, VolumeMountRequest,
+    Name,
 };
 
 use super::{Acquisition, AcquisitionState, Lifecycle, Revision, infrastructure};
@@ -285,7 +286,7 @@ pub(crate) fn launch(
     } = context;
     let root = *root;
     let mut run = revision.spec.run(revision.id);
-    run.name = format!("wl-{request}");
+    run.name = Name::workload_run(request.as_uuid());
     run.launch.environment.extend(identity.clone());
     run.launch.mounts = revision
         .mounts

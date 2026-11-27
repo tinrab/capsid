@@ -1,4 +1,4 @@
-use cell_model::{DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId};
+use cell_model::{DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId, time::UnixMillis};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
@@ -69,7 +69,7 @@ impl ControllerStore {
         node: NodeId,
         request: RequestId,
         input: Mutation,
-        now: u64,
+        now: UnixMillis,
     ) -> Result<drain::Inspection, StoreError> {
         let tx = self.connection.write()?;
         if let Some(previous) = receipts::get::<Mutation>(&tx, RequestKind::NodePolicy, request)? {
@@ -89,7 +89,7 @@ impl ControllerStore {
                         ));
                     }
                     Mode::Draining {
-                        deadline_ms: now.saturating_add(u64::from(*timeout_seconds) * 1000),
+                        deadline_ms: now.after(u64::from(*timeout_seconds) * 1000).as_ms(),
                     }
                 }
                 Mutation::Resume { .. } => Mode::Enabled,
@@ -113,7 +113,7 @@ impl ControllerStore {
         &mut self,
         node: NodeId,
         request: drain::DrainRequest,
-        now: u64,
+        now: UnixMillis,
     ) -> Result<drain::Inspection, StoreError> {
         self.put_node_policy(
             node,
@@ -130,7 +130,7 @@ impl ControllerStore {
         &mut self,
         node: NodeId,
         request: RequestId,
-        now: u64,
+        now: UnixMillis,
     ) -> Result<drain::Inspection, StoreError> {
         self.put_node_policy(node, request, Mutation::Resume { node }, now)
     }
@@ -146,7 +146,7 @@ impl ControllerStore {
     pub(crate) fn node_drain(
         &self,
         node: NodeId,
-        now_ms: u64,
+        now: UnixMillis,
     ) -> Result<drain::Inspection, StoreError> {
         let policy = policy(&self.connection, node)?;
         let Some(Policy {
@@ -170,7 +170,7 @@ impl ControllerStore {
         let blockers = self.drain_blockers(&drain)?;
         let phase = if blockers.is_empty() {
             Phase::Drained
-        } else if now_ms >= *deadline_ms {
+        } else if now.reached(*deadline_ms) {
             Phase::DeadlineExceeded
         } else if blockers.iter().any(Blocker::requires_operator) {
             Phase::Blocked

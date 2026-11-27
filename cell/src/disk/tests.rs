@@ -383,7 +383,7 @@ fn test_uncertain_spawn_keeps_ownership_until_a_different_host_boot() -> io::Res
     assert!(DiskLease::begin_removal(root.path(), disk).is_err());
     // Only a changed kernel boot identity proves that an unobserved child
     // cannot still execute. A dead supervisor alone provides no such proof.
-    owner.host_boot_id = "previous-kernel-boot".to_owned();
+    owner.host_boot_id = "previous-kernel-boot".into();
     let mut record = DiskLease::locked(root.path(), disk)?;
     record.save(State::Starting { owner })?;
     drop(record);

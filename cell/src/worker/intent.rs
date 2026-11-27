@@ -1,12 +1,11 @@
 use std::{num::NonZeroU64, path::PathBuf};
 
-use cell_model::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState};
+use cell_model::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, time::UnixMillis};
 
 use crate::{
     checkpoint::{RestoreSource, State},
     egress::grants::{Handle, Scope},
     error::{Error, Result},
-    host,
     logs::RetainedLog,
     secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
@@ -89,7 +88,7 @@ pub trait IntentStore {
 
 impl IntentStore for ControllerStore {
     fn finish_egress(&mut self, owner: Scope, _proof: Option<WorkerRecord>) -> Result<()> {
-        let now = i64::try_from(host::unix_millis()?)?;
+        let now = i64::try_from(UnixMillis::now().as_ms())?;
         Ok(ControllerStore::confirm_egress_termination(
             self, &owner, now,
         )?)
@@ -112,7 +111,7 @@ impl IntentStore for ControllerStore {
             instance: instance.id,
             attempt: instance.attempt,
         };
-        let now = i64::try_from(host::unix_millis()?)?;
+        let now = i64::try_from(UnixMillis::now().as_ms())?;
         let grant = self.ensure_egress_grant(scope, now)?;
         Ok(Handle {
             grant: grant.id,

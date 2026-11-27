@@ -3,7 +3,7 @@ use std::num::NonZeroU16;
 use cell_model::Resources;
 
 use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec, workspace};
-use crate::{job::group::Spec, store::NewInstance, workload::State};
+use crate::{job::group::Spec, store::NewInstance, testing::valid_name, workload::State};
 
 fn requested(access: Access) -> cell_model::WorkspaceMountRequest {
     cell_model::WorkspaceMountRequest {
@@ -39,7 +39,7 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
         inspection.attachments[0].id.to_string()
     );
     assert_eq!(inspection.attachments[0].execution.grant, Grant::Reserved);
-    selected.name = "conflicting-writer".into();
+    selected.name = valid_name("conflicting-writer");
     selected.workspaces.insert(
         0,
         cell_model::WorkspaceMount {
@@ -95,7 +95,7 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
     );
     let next = f.store.create_workspace(workspace::CreateRequest {
         request_id: RequestId::new(),
-        name: "shared".into(),
+        name: valid_name("shared"),
         storage: f.storage.id.to_string(),
         quota: f.workspace.quota,
     })?;
@@ -112,7 +112,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
     let group = f.store.create_job_group(
         RequestId::new(),
         Spec {
-            name: "queue".into(),
+            name: valid_name("queue"),
             concurrency: NonZeroU16::MIN,
         },
     )?;

@@ -19,7 +19,7 @@ pub fn canonical_id(value: &str) -> Result<()> {
     if is_canonical_id(value) {
         Ok(())
     } else {
-        Err(Error::Rejected("identity must be a canonical nonzero UUID"))
+        Err(Error::Invalid("identity must be a canonical nonzero UUID"))
     }
 }
 

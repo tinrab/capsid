@@ -1,6 +1,6 @@
 use std::{num::NonZeroU64, path::Path};
 
-use cell_model::{AttemptId, EgressPolicy, InstanceId, NodeId, ProcessIdentity};
+use cell_model::{AttemptId, EgressPolicy, InstanceId, NodeId, ProcessIdentity, time::BootId, time::UnixMillis};
 use serde::{Deserialize, Serialize};
 
 use super::{registry::Registry, sessions::Session};
@@ -8,7 +8,6 @@ use crate::{
     cluster::PeerDigest,
     egress::grants::{self, Handle, Scope},
     error::{Error, Result},
-    host,
     node::Capability,
     secrets::HostKey,
     store::ControllerStore,
@@ -47,7 +46,7 @@ pub(crate) fn require(root: &Path, node: NodeId, policy: EgressPolicy) -> Result
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Request {
+pub(crate) struct AuthorityRequest {
     pub version: u32,
     pub session: Session,
     pub action: Action,
@@ -58,7 +57,7 @@ pub(crate) struct Request {
 pub(crate) struct Termination {
     pub instance: InstanceId,
     pub attempt: AttemptId,
-    pub host_boot_id: String,
+    pub host_boot_id: BootId,
     pub supervisor: Option<ProcessIdentity>,
     pub cleanup: CleanupState,
 }
@@ -94,7 +93,7 @@ pub(crate) fn execute(
     registry: &mut Registry<'_>,
     peer: &PeerDigest,
     epoch: NonZeroU64,
-    request: Request,
+    request: AuthorityRequest,
     channel: Channel,
     key: Option<&HostKey>,
 ) -> Result<Vec<u8>> {
@@ -119,7 +118,7 @@ pub(crate) fn execute(
                 Ok(())
             }
         };
-        let now = i64::try_from(host::unix_millis()?)?;
+        let now = i64::try_from(UnixMillis::now().as_ms())?;
         match request.action {
             Action::Launch {
                 instance,

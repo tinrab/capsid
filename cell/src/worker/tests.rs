@@ -16,6 +16,7 @@ use crate::{
     store::NewInstance,
     supervisor,
     supervisor::{ProcessState, Snapshot},
+    testing::valid_name,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -204,11 +205,11 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
         },
     );
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    spec.name = "queued-first".into();
+    spec.name = valid_name("queued-first");
     let first = store
         .create_instance(NewInstance::new(RequestId::new(), spec.clone()))?
         .instance;
-    spec.name = "queued-second".into();
+    spec.name = valid_name("queued-second");
     let second = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -253,7 +254,7 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
 fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stays_reserved()
 -> Result {
     let (_root, mut worker, mut spec, metadata) = admission_fixture()?;
-    spec.name = "invalid-readiness".into();
+    spec.name = valid_name("invalid-readiness");
     let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&metadata)?)?;
     manifest.as_object_mut().ok_or("invalid manifest")?.insert(
         "guest_protocol_version".into(),
@@ -298,7 +299,7 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
 #[test]
 fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Result {
     let (_root, mut worker, mut spec, _) = admission_fixture()?;
-    spec.name = "cpu-candidate".into();
+    spec.name = valid_name("cpu-candidate");
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
     let candidate = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
@@ -402,7 +403,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
         Some(PendingReason::DiskCapacity)
     );
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
-    spec.name = "capacity".into();
+    spec.name = valid_name("capacity");
     let mut instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec))?
         .instance;
@@ -660,7 +661,7 @@ fn uncreated_attempt(
                 mounts: Vec::new(),
                 egress,
                 published_ports: Vec::new(),
-                name: "pre-spawn".into(),
+                name: valid_name("pre-spawn"),
                 image: "unused".into(),
                 argv: vec!["/app".into()],
                 environment: Default::default(),
@@ -1036,7 +1037,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
                 mounts: Vec::new(),
                 egress: Default::default(),
                 published_ports: Vec::new(),
-                name: "cleanup".to_owned(),
+                name: valid_name("cleanup"),
                 image: "unused".to_owned(),
                 argv: vec!["/app/hello".to_owned()],
                 environment: Default::default(),

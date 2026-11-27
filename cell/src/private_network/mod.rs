@@ -6,7 +6,7 @@ use std::{
 
 use cell_model::{
     AttemptId, Instance, InstanceId, NetworkId, NodeId, RequestId, ServiceId,
-    private_network::{Attachment, Name, ServicePort},
+    private_network::{Attachment, DnsLabel, ServicePort},
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +21,7 @@ pub const MAX_SERVICES: usize = 64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkSpec {
-    pub name: Name,
+    pub name: DnsLabel,
 
     pub services: Vec<ServicePort>,
 }
@@ -42,7 +42,7 @@ impl NetworkSpec {
 pub struct Service {
     pub id: ServiceId,
 
-    pub name: Name,
+    pub name: DnsLabel,
 
     pub address: Ipv4Addr,
 
@@ -54,7 +54,7 @@ pub struct Service {
 pub struct Network {
     pub id: NetworkId,
 
-    pub name: Name,
+    pub name: DnsLabel,
 
     pub services: Vec<Service>,
 }
@@ -288,7 +288,7 @@ mod tests {
             "123",
             "00000000-0000-0000-0000-000000000001",
         ] {
-            assert!(bad.parse::<Name>().is_err(), "{bad:?}");
+            assert!(bad.parse::<DnsLabel>().is_err(), "{bad:?}");
         }
         for bad in ["db", "db:0", "db:65536", "db:-1", "db:+1", "db:1:2"] {
             assert!(bad.parse::<ServicePort>().is_err(), "{bad}");

@@ -14,6 +14,7 @@ mod secrets;
 mod spec;
 #[cfg(test)]
 mod testing;
+pub mod time;
 
 pub use egress::{EgressPolicy, PolicyReference};
 pub use error::{Category, Error, Result};

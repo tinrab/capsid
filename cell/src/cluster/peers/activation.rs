@@ -89,7 +89,7 @@ pub fn activate(
     }
 
     let mut config: Config = private_read(&directory.join("config.json"))?;
-    cluster::p2p::normalize_peer_profile(
+    cluster::p2p::resolve_peer_profile(
         &mut config,
         &membership.cluster,
         peer,

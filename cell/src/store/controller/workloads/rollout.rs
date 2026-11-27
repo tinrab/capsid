@@ -1,4 +1,4 @@
-use cell_model::{DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, WorkloadId};
+use cell_model::{DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, WorkloadId, time::UnixMillis};
 use rusqlite::{Connection, Transaction, params};
 
 use super::{
@@ -100,7 +100,7 @@ struct MigrationTarget {
 fn migration_target(
     connection: &Connection,
     workload: &Workload,
-    now_ms: u64,
+    now: UnixMillis,
 ) -> Result<Option<MigrationTarget>, StoreError> {
     for replica in &workload.replicas {
         if replica.revision != workload.revision
@@ -122,7 +122,7 @@ fn migration_target(
         let Some(policy) = drain::policy(connection, node)? else {
             continue;
         };
-        if matches!(policy.mode, Mode::Draining { deadline_ms } if now_ms >= deadline_ms)
+        if matches!(policy.mode, Mode::Draining { deadline_ms } if now.reached(deadline_ms))
             || instance.desired != DesiredState::Running
             || instance.spec.has_exclusive_storage()
             || manual_stop(connection, &instance)?
@@ -148,13 +148,13 @@ fn migration_target(
 fn start_node_migration(
     connection: &Connection,
     workload: &mut Workload,
-    now_ms: u64,
+    now: UnixMillis,
 ) -> Result<(), StoreError> {
     if migration_blocked(connection, workload)? {
         return Ok(());
     }
 
-    let Some(MigrationTarget { replica, cause }) = migration_target(connection, workload, now_ms)?
+    let Some(MigrationTarget { replica, cause }) = migration_target(connection, workload, now)?
     else {
         return Ok(());
     };
@@ -233,7 +233,7 @@ impl ControllerStore {
     pub(crate) fn reconcile_workload(
         &mut self,
         id: WorkloadId,
-        now_ms: u64,
+        now: UnixMillis,
     ) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         let mut workload = find_by_id(&tx, id)?;
@@ -244,7 +244,7 @@ impl ControllerStore {
         scaling::retire_unavailable(&tx, &mut workload)?;
         reconcile_slots(&tx, &mut workload)?;
         start_rollout(&tx, &mut workload)?;
-        start_node_migration(&tx, &mut workload, now_ms)?;
+        start_node_migration(&tx, &mut workload, now)?;
         save(&tx, &workload)?;
         tx.commit()?;
         Ok(())

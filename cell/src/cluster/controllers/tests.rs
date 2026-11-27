@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_model::{InstanceSpec, RequestId};
+use cell_model::{InstanceSpec, RequestId, time::UnixMillis};
 use serde_json::json;
 
 use super::*;
@@ -13,7 +13,7 @@ use crate::{
     host::StateLayout,
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
     store::{ControllerStore, NewInstance, StoreError},
-    testing::{Result, free_address},
+    testing::{Result, free_address, valid_name},
 };
 
 fn address() -> Result<SocketAddr> {
@@ -96,7 +96,7 @@ fn append(
         lease: None,
     };
     Ok(store
-        .append_ledger(ledger, Writer::Operator, &request, 1)?
+        .append_ledger(ledger, Writer::Operator, &request, UnixMillis::from_ms(1))?
         .index)
 }
 
@@ -114,7 +114,7 @@ fn append_leased(
         lease: token,
     };
     Ok(store
-        .append_ledger(ledger, Writer::Operator, &request, 2)?
+        .append_ledger(ledger, Writer::Operator, &request, UnixMillis::from_ms(2))?
         .index)
 }
 
@@ -135,7 +135,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     a.store.as_mut().ok_or("stopped")?.create_ledger(
         RequestId::new(),
         Spec {
-            name: "tasks".into(),
+            name: valid_name("tasks"),
             limits: Default::default(),
         },
     )?;
@@ -167,7 +167,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
                 ttl_ms: 600_000,
                 release: false,
             },
-            1,
+            UnixMillis::from_ms(1),
         )?
         .ok_or("lease was not granted")?;
     let uncertain = RequestId::new();
@@ -332,7 +332,7 @@ async fn test_commit_latency_with_one_and_three_controllers() -> Result {
     a.store.as_mut().ok_or("stopped")?.create_ledger(
         RequestId::new(),
         Spec {
-            name: "tasks".into(),
+            name: valid_name("tasks"),
             limits: Default::default(),
         },
     )?;

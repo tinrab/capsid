@@ -4,10 +4,10 @@ mod targets;
 use std::{
     collections::BTreeMap,
     error::Error as StdError,
-    fs,
+    fs, io,
     os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    process::{Child, Command, ExitCode, Stdio},
     time::{Duration, Instant},
 };
 
@@ -122,7 +122,7 @@ fn cleanup(arguments: &CleanupArguments) -> Result<()> {
         || cell_guest::boot::load().is_err()
         || !(arguments.path.starts_with(ROOT_DESCRIPTORS) || session)
     {
-        return Err(Error::Rejected("invalid internal workspace cleanup"));
+        return Err(Error::Invalid("invalid internal workspace cleanup"));
     }
 
     let path = Path::new(&arguments.path);
@@ -136,6 +136,26 @@ fn cleanup(arguments: &CleanupArguments) -> Result<()> {
     Ok(())
 }
 
+fn spawn_client(binding: &Mount, attempt: &str, identity: &Identity) -> io::Result<Child> {
+    let mut command = Command::new(AGENT);
+    command.args([
+        "workspace-client",
+        &binding.grant,
+        &binding.attachment,
+        attempt,
+        &identity.uid.as_raw().to_string(),
+        &identity.gid.as_raw().to_string(),
+        client::Access::from(binding.access).argument(),
+    ]);
+    command
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .process_group(0);
+    command.spawn()
+}
+
 fn validate(binding: &Mount) -> Result<()> {
     workspace::validate_target(&binding.target)?;
     if !is_canonical_id(&binding.grant)
@@ -143,7 +163,7 @@ fn validate(binding: &Mount) -> Result<()> {
         || binding.generation == 0
         || binding.user.len() > MAX_USER_BYTES
     {
-        return Err(Error::Rejected("invalid workspace mount identity or user"));
+        return Err(Error::Invalid("invalid workspace mount identity or user"));
     }
     Ok(())
 }
@@ -164,7 +184,7 @@ impl Mounts {
         user: &str,
     ) -> Result<Option<String>> {
         if required.len() > workspace::MAX_MOUNTS {
-            return Err(Error::Rejected("too many required workspace mounts"));
+            return Err(Error::Invalid("too many required workspace mounts"));
         }
 
         for (index, value) in required.iter().enumerate() {
@@ -175,7 +195,7 @@ impl Mounts {
                         || path::overlap(&other.target, &value.target)
                 })
             {
-                return Err(Error::Rejected("invalid required workspace mount set"));
+                return Err(Error::Invalid("invalid required workspace mount set"));
             }
         }
 
@@ -212,70 +232,14 @@ impl Mounts {
         identity: &Identity,
     ) -> Result<MountStatus> {
         validate(&binding)?;
-        if let Some(old) = self.entries.get(&binding.grant) {
-            return if old.status.binding == binding {
-                Ok(old.status.clone())
-            } else {
-                Err(Error::Rejected(
-                    "workspace grant replay changed its mount intent",
-                ))
-            };
-        }
-
-        if self.entries.len() >= workspace::MAX_NEW_GRANTS {
-            return Err(Error::Rejected("guest workspace receipt capacity reached"));
-        }
-
-        let active = self
-            .entries
-            .values()
-            .filter(|entry| entry.status.state != MountState::Detached);
-        let mut count = 0;
-        for entry in active {
-            count += 1;
-            if entry.status.binding.attachment == binding.attachment {
-                return Err(Error::Rejected(
-                    "logical attachment still has an owned mount",
-                ));
-            }
-            if path::overlap(&entry.status.binding.target, &binding.target) {
-                return Err(Error::Rejected(
-                    "workspace target overlaps a retained mount",
-                ));
-            }
-        }
-
-        if count >= workspace::MAX_MOUNTS {
-            return Err(Error::Rejected("guest workspace mount capacity reached"));
-        }
-
-        if self.entries.values().any(|entry| {
-            entry.status.binding.attachment == binding.attachment
-                && entry.status.binding.generation >= binding.generation
-        }) {
-            return Err(Error::Rejected("workspace mount generation is stale"));
+        if let Some(replayed) = self.admit(&binding)? {
+            return Ok(replayed);
         }
 
         let target = self.tree.target(&binding.target)?;
         let staging = Path::new(SESSIONS).join(&binding.grant);
         fs::create_dir(&staging)?;
-        let mut command = Command::new(AGENT);
-        command.args([
-            "workspace-client",
-            &binding.grant,
-            &binding.attachment,
-            attempt,
-            &identity.uid.as_raw().to_string(),
-            &identity.gid.as_raw().to_string(),
-            client::Access::from(binding.access).argument(),
-        ]);
-        command
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .process_group(0);
-        let spawned = command.spawn();
+        let spawned = spawn_client(&binding, attempt, identity);
         let mut entry = Entry {
             status: MountStatus {
                 binding,
@@ -307,18 +271,67 @@ impl Mounts {
         Ok(status)
     }
 
+    // Returns the recorded status when the grant is a replay of an earlier
+    // identical request, and fails when the new mount does not fit.
+    fn admit(&self, binding: &Mount) -> Result<Option<MountStatus>> {
+        if let Some(old) = self.entries.get(&binding.grant) {
+            return if old.status.binding == *binding {
+                Ok(Some(old.status.clone()))
+            } else {
+                Err(Error::Conflict(
+                    "workspace grant replay changed its mount intent",
+                ))
+            };
+        }
+
+        if self.entries.len() >= workspace::MAX_NEW_GRANTS {
+            return Err(Error::Conflict("guest workspace receipt capacity reached"));
+        }
+
+        let active = self
+            .entries
+            .values()
+            .filter(|entry| entry.status.state != MountState::Detached);
+        let mut count = 0;
+        for entry in active {
+            count += 1;
+            if entry.status.binding.attachment == binding.attachment {
+                return Err(Error::Conflict(
+                    "logical attachment still has an owned mount",
+                ));
+            }
+            if path::overlap(&entry.status.binding.target, &binding.target) {
+                return Err(Error::Conflict(
+                    "workspace target overlaps a retained mount",
+                ));
+            }
+        }
+
+        if count >= workspace::MAX_MOUNTS {
+            return Err(Error::Conflict("guest workspace mount capacity reached"));
+        }
+
+        if self.entries.values().any(|entry| {
+            entry.status.binding.attachment == binding.attachment
+                && entry.status.binding.generation >= binding.generation
+        }) {
+            return Err(Error::Conflict("workspace mount generation is stale"));
+        }
+        Ok(None)
+    }
+
     pub(crate) fn status(&self, grant: &str) -> Result<MountStatus> {
         self.entries
             .get(grant)
             .map(|entry| entry.status.clone())
-            .ok_or(Error::Rejected("unknown workspace mount grant"))
+            .ok_or(Error::NotFound("unknown workspace mount grant"))
     }
 
     pub(crate) fn unmount(&mut self, grant: &str, force: bool) -> Result<MountStatus> {
         let entry = self
             .entries
             .get_mut(grant)
-            .ok_or(Error::Rejected("unknown workspace mount grant"))?;
+            .ok_or(Error::NotFound("unknown workspace mount grant"))?;
         if entry.status.state == MountState::Detached {
             return Ok(entry.status.clone());
         }
@@ -358,7 +371,7 @@ impl Mounts {
                     match entry
                         .target
                         .as_ref()
-                        .ok_or(Error::Rejected("workspace target ownership missing"))?
+                        .ok_or(Error::NotFound("workspace target ownership missing"))?
                         .install(&entry.staging)
                     {
                         Ok(()) => {
@@ -410,7 +423,7 @@ impl Mounts {
                         entry.status.state = MountState::Busy;
                         entry.status.message = Some("workspace has open handles".to_owned());
                     }
-                    _ => entry.fail(Error::Rejected(
+                    _ => entry.fail(Error::Internal(
                         "workspace cleanup failed or exceeded its deadline",
                     )),
                 }
@@ -428,7 +441,7 @@ impl Mounts {
                     entry.status.state,
                     MountState::Detaching | MountState::Detached
                 ) {
-                    entry.fail(Error::Rejected(
+                    entry.fail(Error::Internal(
                         "workspace client ended; explicit cleanup required",
                     ));
                 }
@@ -462,7 +475,7 @@ impl Entry {
             let path = if self.installed {
                 self.target
                     .as_ref()
-                    .ok_or(Error::Rejected("workspace target ownership missing"))?
+                    .ok_or(Error::NotFound("workspace target ownership missing"))?
                     .cleanup_path()
             } else {
                 self.staging.clone()

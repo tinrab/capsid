@@ -11,7 +11,7 @@ use crate::{
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Request {
+pub(crate) struct GuestCallRequest {
     pub session: Session,
     pub call: GuestCall,
 }
@@ -22,7 +22,7 @@ pub(crate) async fn call(root: &Path, session: Session, call: GuestCall) -> Resu
         &member.cluster,
         Some(member.credentials()),
         Route::Guest,
-        &Request { session, call },
+        &GuestCallRequest { session, call },
     )
     .await
 }

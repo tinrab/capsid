@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cell_model::{AttemptId, restart::BootTime};
+use cell_model::{AttemptId, time::BootTime};
 use serde::{Deserialize, Serialize};
 
 use crate::{

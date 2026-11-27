@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use cell_model::{
     AttemptId, Instance, InstanceId, InstanceSpec, JobRunId, Launch, ProcessIdentity, ReplicaId,
     RequestId, RevisionId, RunSpec, Source, TemplateId, VolumeMount, WorkloadId, WorkspaceMount,
-    is_default, one, restart::BootTime,
+    is_default, one, time::BootTime,
+    Name,
 };
 pub use http::{Http, HttpInspection};
 use serde::{Deserialize, Serialize};
@@ -305,14 +306,14 @@ impl Template {
                 "filesystem templates require local placement; remote placement requires an image",
             ));
         }
-        Ok(self.run_for_name(self.name.clone()).validate()?)
+        Ok(self.run_for_name(Name::create(self.name.clone())?).validate()?)
     }
 
     pub(crate) fn run(&self, revision: RevisionId) -> RunSpec {
-        self.run_for_name(format!("wl-{revision}"))
+        self.run_for_name(Name::workload_run(revision.as_uuid()))
     }
 
-    fn run_for_name(&self, name: String) -> RunSpec {
+    fn run_for_name(&self, name: Name) -> RunSpec {
         RunSpec {
             name,
             auto_remove: false,

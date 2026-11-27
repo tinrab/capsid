@@ -139,14 +139,14 @@ pub(crate) async fn cancel_claim(
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Release {
+pub struct ClaimRelease {
     pub expected_attempt: AttemptId,
 }
 
 pub(crate) async fn release(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<Release>,
+    Json(request): Json<ClaimRelease>,
 ) -> Result<Json<Claim>, Error> {
     state
         .call(control::Release {

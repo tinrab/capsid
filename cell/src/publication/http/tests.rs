@@ -3,10 +3,12 @@ use std::{
     net::{Shutdown, TcpStream},
     os::unix::net::{UnixListener, UnixStream},
     slice,
-    sync::{atomic::AtomicBool, mpsc},
+    sync::mpsc,
     thread::{self, JoinHandle},
     time::Instant,
 };
+
+use cell_relay::StopFlag;
 
 use super::*;
 use crate::{
@@ -17,7 +19,7 @@ use crate::{
 
 struct TestGuest {
     stream: UnixStream,
-    stop: Arc<AtomicBool>,
+    stop: StopFlag,
     relay: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -35,8 +37,8 @@ impl TestGuest {
         let (upstream, stream) = UnixStream::pair()?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let cancel = Arc::clone(&stop);
+        let stop = StopFlag::new();
+        let cancel = stop.clone();
         let relay =
             thread::spawn(move || cell_relay::relay(upstream.into(), socket.into(), cancel));
         Ok(Self {
@@ -71,7 +73,7 @@ impl Drop for TestGuest {
             while !relay.is_finished() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(5));
             }
-            self.stop.store(true, Ordering::Release);
+            self.stop.stop();
             let _ = relay.join();
         }
     }

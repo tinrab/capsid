@@ -15,7 +15,7 @@ use crate::{
     cluster::{
         PeerDigest,
         attachments::{
-            Access, Claim, Claimed, PREPARE_TTL, PROTOCOL, Poll, Target, direct::Handshake,
+            Access, Claim, Claimed, PREPARE_TTL, PROTOCOL, AttachmentPoll, Target, direct::Handshake,
         },
         dispatch,
         registry::Registry,
@@ -49,7 +49,7 @@ pub(crate) async fn serve(
         .to_bytes();
     let peer = require_peer(peer)?;
     let (session, claim) = if route == Route::Attachments {
-        let poll: Poll = parse(&bytes, "invalid attachment poll")?;
+        let poll: AttachmentPoll = parse(&bytes, "invalid attachment poll")?;
         (poll.session, None)
     } else {
         let claim: Claim = parse(&bytes, "invalid attachment claim")?;
@@ -194,7 +194,7 @@ impl Attachment {
                     owner
                         .get()
                         .ok_or_else(|| Error::busy("attachment owner is unavailable"))?
-                        .call(dispatch::Request::AttachmentCheck { target, access })?;
+                        .call(dispatch::ControlRequest::AttachmentCheck { target, access })?;
                     Ok(())
                 })
                 .await?;

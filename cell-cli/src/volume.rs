@@ -78,7 +78,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         } => {
             let request_id = request.announce("volume", json);
             let spec = VolumeSpec {
-                name,
+                name: name.parse()?,
                 size_mib: size,
                 uid,
                 gid,

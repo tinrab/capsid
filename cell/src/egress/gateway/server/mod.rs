@@ -187,7 +187,7 @@ pub async fn serve<A: Authority>(
         return Err(Error::denied("gateway grant is revoked"));
     }
 
-    let deadline = initial.deadline(snapshot.grant.deadline_millis)?;
+    let deadline = initial.deadline(snapshot.grant.deadline_ms)?;
     let pending = Arc::new(Mutex::new(Vec::<Pending>::new()));
     let upstreams = Arc::new(Upstreams {
         resolver,
@@ -304,7 +304,7 @@ async fn monitor<A: Authority>(
             {
                 return None;
             }
-            reply.deadline(grant.deadline_millis).ok()
+            reply.deadline(grant.deadline_ms).ok()
         });
         let reachable = update.is_some();
         if let Some(next) = update {
@@ -555,7 +555,7 @@ impl<A: Authority> Owner<A> {
             return Err(Error::denied("gateway operation cannot be replayed"));
         }
 
-        let deadline = accepted.deadline(reservation.deadline_millis)?;
+        let deadline = accepted.deadline(reservation.deadline_ms)?;
         self.bound.send_replace(Some(Bound {
             deadline,
             idle: Duration::from_secs(u64::from(reservation.idle_seconds)),
@@ -589,7 +589,7 @@ impl<A: Authority> Owner<A> {
             socket,
             Arc::clone(&self.authority),
             reservation,
-            deadline.min(dispatched.deadline(reservation.deadline_millis)?),
+            deadline.min(dispatched.deadline(reservation.deadline_ms)?),
             self.activity.clone(),
         )
     }

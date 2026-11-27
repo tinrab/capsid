@@ -9,11 +9,11 @@ use std::{
         Arc, RwLock,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
-    task::{Context, Poll as TaskPoll},
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
-use cell_model::{AgentTag, Category, NodeId, ProcessIdentity};
+use cell_model::{AgentTag, Category, NodeId, ProcessIdentity, time::BootId};
 use cell_p2p::Incoming;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -25,7 +25,7 @@ use tokio::{
     time::MissedTickBehavior,
 };
 
-use super::{Poll, Snapshot};
+use super::{RelayPoll, Snapshot};
 use crate::{
     client::Stream,
     cluster::{
@@ -72,7 +72,7 @@ const WORKER_PROTOCOLS: [&[u8]; 3] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Connectivity {
+pub enum RelayConnectivity {
     Tcp {
         listen: SocketAddr,
 
@@ -83,12 +83,12 @@ pub enum Connectivity {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Status {
+pub struct RelayStatus {
     pub node: NodeId,
 
     pub agent: AgentTag,
 
-    pub host_boot_id: String,
+    pub host_boot_id: BootId,
 
     pub process: ProcessIdentity,
 
@@ -109,9 +109,9 @@ pub struct Status {
     pub error: Option<String>,
 }
 
-pub fn status(root: &Path) -> Result<Status> {
+pub fn status(root: &Path) -> Result<RelayStatus> {
     let member = membership::load_membership_as(root, Role::Proxy)?;
-    let mut value: Status = private_read(&root.join(STATUS))?;
+    let mut value: RelayStatus = private_read(&root.join(STATUS))?;
     if value.node != member.certificate.member.node {
         return Err(Error::internal("relay status belongs to another node"));
     }
@@ -135,13 +135,13 @@ impl<T: AsyncRead + Unpin> AsyncRead for Recording<T> {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
-    ) -> TaskPoll<io::Result<()>> {
+    ) -> Poll<io::Result<()>> {
         let before = buffer.filled().len();
         let result = Pin::new(&mut self.stream).poll_read(cx, buffer);
-        if self.recording && matches!(result, TaskPoll::Ready(Ok(()))) {
+        if self.recording && matches!(result, Poll::Ready(Ok(()))) {
             let bytes = &buffer.filled()[before..];
             if self.bytes.len().saturating_add(bytes.len()) > MAX_HELLO_BYTES {
-                return TaskPoll::Ready(Err(io::Error::new(
+                return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "relay TLS hello exceeds 64 KiB",
                 )));
@@ -158,15 +158,15 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Recording<T> {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         bytes: &[u8],
-    ) -> TaskPoll<io::Result<usize>> {
+    ) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.stream).poll_write(cx, bytes)
     }
 
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> TaskPoll<io::Result<()>> {
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_flush(cx)
     }
 
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> TaskPoll<io::Result<()>> {
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
@@ -268,8 +268,8 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     Ok(())
 }
 
-pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
-    if let Connectivity::Tcp { listen, advertise } = connectivity {
+pub async fn serve(root: &Path, connectivity: RelayConnectivity) -> Result<()> {
+    if let RelayConnectivity::Tcp { listen, advertise } = connectivity {
         if listen.port() == 0 {
             return Err(Error::invalid("relay requires a nonzero listener"));
         }
@@ -289,7 +289,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
 
     let definition = root.join("relay-definition.json");
     if definition.exists() {
-        let old: Connectivity = private_read(&definition)?;
+        let old: RelayConnectivity = private_read(&definition)?;
         if old != connectivity {
             return Err(Error::conflict(
                 "relay bindings are immutable; enroll another identity",
@@ -300,22 +300,22 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
     }
 
     let traffic = match connectivity {
-        Connectivity::Libp2p => PeerTraffic::Data,
-        Connectivity::Tcp { .. } => PeerTraffic::Control,
+        RelayConnectivity::Libp2p => PeerTraffic::Data,
+        RelayConnectivity::Tcp { .. } => PeerTraffic::Control,
     };
     let mut network = membership::start_peer(root, Role::Proxy, traffic).await?;
     let data_limit = match connectivity {
-        Connectivity::Libp2p => network
+        RelayConnectivity::Libp2p => network
             .as_ref()
             .ok_or_else(|| Error::invalid("peer proxy requires its enrolled runtime"))?
             .require_data()?,
-        Connectivity::Tcp { .. } => 0,
+        RelayConnectivity::Tcp { .. } => 0,
     };
     let destination = match connectivity {
-        Connectivity::Tcp { advertise, .. } => NodeAddress::Tcp {
+        RelayConnectivity::Tcp { advertise, .. } => NodeAddress::Tcp {
             endpoint: advertise,
         },
-        Connectivity::Libp2p => NodeAddress::Libp2p {
+        RelayConnectivity::Libp2p => NodeAddress::Libp2p {
             peer: network
                 .as_ref()
                 .ok_or_else(|| Error::internal("missing proxy peer runtime"))?
@@ -323,11 +323,11 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
         },
     };
     let listener = match connectivity {
-        Connectivity::Tcp { listen, .. } => Some(TcpListener::bind(listen).await?),
-        Connectivity::Libp2p => None,
+        RelayConnectivity::Tcp { listen, .. } => Some(TcpListener::bind(listen).await?),
+        RelayConnectivity::Libp2p => None,
     };
     let mut relay = Relay::start(root, destination)?;
-    let mut connections = Connections {
+    let mut connections = RelayConnections {
         set: JoinSet::new(),
         permits: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
         context: RelayContext {
@@ -381,9 +381,9 @@ struct Relay<'a> {
     agent: AgentTag,
     epoch: u64,
     sequence: NonZeroU64,
-    pending: Option<Poll>,
+    pending: Option<RelayPoll>,
     acknowledged: BTreeMap<NodeId, Ingress>,
-    status: Status,
+    status: RelayStatus,
     routes: Routes,
     active: Arc<AtomicUsize>,
     traffic: Arc<(AtomicU64, AtomicU64)>,
@@ -394,7 +394,7 @@ impl<'a> Relay<'a> {
         let member = member_of(root)?;
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_proxy()?;
-        let status = Status {
+        let status = RelayStatus {
             node: member.certificate.member.node,
             agent: started.tag,
             host_boot_id: host::boot_id()?,
@@ -432,7 +432,7 @@ impl<'a> Relay<'a> {
             self.member = member_of(self.root)?;
         }
 
-        let request = self.pending.get_or_insert_with(|| Poll {
+        let request = self.pending.get_or_insert_with(|| RelayPoll {
             version: versions::CLUSTER_PROTOCOL,
             agent: self.agent,
             sequence: self.sequence,
@@ -522,7 +522,7 @@ impl<'a> Relay<'a> {
     }
 }
 
-struct Connections {
+struct RelayConnections {
     set: JoinSet<Result<()>>,
     permits: Arc<Semaphore>,
     context: RelayContext,
@@ -530,7 +530,7 @@ struct Connections {
     data_limit: usize,
 }
 
-impl Connections {
+impl RelayConnections {
     fn collect(&mut self) {
         while let Some(result) = self.set.try_join_next() {
             report_connection(result);

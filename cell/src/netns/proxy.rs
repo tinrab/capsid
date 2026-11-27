@@ -1,6 +1,7 @@
 use std::{fs, io, path::Path, sync::Arc, time::Duration};
 
 use cell_model::{AttemptId, RequestId};
+use cell_protocol::network;
 use rustix::process::Resource;
 use tokio::net::{TcpListener, UnixListener};
 use tokio_util::sync::CancellationToken;
@@ -63,7 +64,7 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
             };
             let resolver = Resolver::create(&lease.options, &lease.node_addresses)?
                 .with_node_protection(root)?;
-            let tcp = TcpListener::bind(gateway::PROXY_ADDRESS).await?;
+            let tcp = TcpListener::bind(network::PROXY_ADDRESS).await?;
             let unix = match &lease.proxy_socket {
                 Some(path) => {
                     fs::remove_file(path).ignore_not_found()?;
@@ -74,7 +75,7 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> Result<()> {
             let proxy = if unix.is_some() {
                 gateway::CONTAINER_PROXY_ADDRESS
             } else {
-                gateway::PROXY_ADDRESS
+                network::PROXY_ADDRESS
             };
             let listeners = Listeners {
                 tcp,

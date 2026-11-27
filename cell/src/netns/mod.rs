@@ -18,7 +18,7 @@ use cell_model::AttemptId;
 pub use cleanup::cleanup;
 pub use dns::run_dns;
 pub use lease::{NetworkLease, NetworkPlan, Uplink};
-pub use options::NetworkOptions;
+pub use options::{DEFAULT_DNS_UPSTREAM, NetworkOptions};
 pub(crate) use policy::{Budget, blocked_networks};
 pub use preflight::{preflight, preflight_private};
 pub use private_gateway::run_gateway;

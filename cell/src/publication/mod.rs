@@ -16,7 +16,7 @@ use std::{
 };
 
 use cell_model::{
-    Instance, InstanceId, ProcessIdentity, PublishedPort, WorkloadId, restart::BootTime,
+    Instance, InstanceId, ProcessIdentity, PublishedPort, WorkloadId, time::BootTime,
 };
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
@@ -84,7 +84,7 @@ pub(crate) fn connection_sample(
     if metrics.version != versions::STATE_RECORD
         || !metrics.collected_at.reached_by(now)
         || !minimum.reached_by(&metrics.collected_at)
-        || now.millis.saturating_sub(metrics.collected_at.millis) > SAMPLE_MAX_AGE_MS
+        || now.ms.saturating_sub(metrics.collected_at.ms) > SAMPLE_MAX_AGE_MS
     {
         return Err(Error::internal(
             "publication sample is stale or precedes this observer",

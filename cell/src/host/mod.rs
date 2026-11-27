@@ -14,7 +14,7 @@ pub use files::{
 };
 pub(crate) use files::{NOBODY, chown_nobody, fchown_nobody};
 pub use layout::{AttemptDir, StateLayout};
-pub use process::{boot_id, process_identity, terminate_process, unix_millis};
+pub use process::{boot_id, process_identity, terminate_process};
 pub(crate) use process::{boot_time, detach_supervisor_session, inspect_process, process_is_live};
 pub(crate) use task::{ServiceTask, lock};
 

@@ -1,4 +1,4 @@
-use cell_model::{InstanceId, RevisionId};
+use cell_model::{InstanceId, RevisionId, time::UnixMillis};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
@@ -79,7 +79,7 @@ pub(crate) fn record_changes(
     }
 
     let name = events_name(&new.name);
-    let now = crate::host::unix_millis()?;
+    let now = UnixMillis::now();
     for event in events {
         record_event(connection, &name, event, now)?;
     }

@@ -3,7 +3,7 @@ use std::{
     net::SocketAddr,
 };
 
-use cell_model::{Isolation, NodeId, Runtime};
+use cell_model::{Isolation, NodeId, Runtime, time::BootId};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -39,7 +39,7 @@ pub enum Capability {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Inspection {
+pub struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_network: Option<cell_p2p::MemoryReservation>,
 
@@ -57,7 +57,7 @@ pub struct Inspection {
 
     pub id: NodeId,
 
-    pub boot_id: String,
+    pub boot_id: BootId,
 
     pub architecture: String,
 
@@ -73,7 +73,7 @@ pub struct Inspection {
     pub capacity: Capacity,
 }
 
-impl Inspection {
+impl Report {
     pub fn has(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
     }

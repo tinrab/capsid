@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use cell_model::{AttemptId, NodeId, RequestId, restart::BootTime};
+use cell_model::{AttemptId, NodeId, RequestId, time::BootTime};
 
-pub const GRACE_MILLIS: u64 = 30_000;
+pub const GRACE_MS: u64 = 30_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

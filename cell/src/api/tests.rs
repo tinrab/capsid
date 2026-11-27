@@ -90,7 +90,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
         mounts: Vec::new(),
         egress: Default::default(),
         published_ports: Vec::new(),
-        name: "retry".to_owned(),
+        name: testing::valid_name("retry"),
         image: "a".repeat(64),
         argv: vec!["/echo".to_owned()],
         environment: Default::default(),
@@ -161,7 +161,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
 
     let request_id = RequestId::new();
     let run = RunSpec {
-        name: "named-retry".to_owned(),
+        name: testing::valid_name("named-retry"),
         auto_remove: false,
         launch: Launch::new(Source::Image("alias-no-longer-present".to_owned())),
     };

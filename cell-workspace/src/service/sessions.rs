@@ -34,7 +34,7 @@ fn start_ticks(pid: u32) -> Result<Option<u64>> {
     };
     let (_, fields) = stat
         .rsplit_once(") ")
-        .ok_or(Error::Rejected("invalid process identity"))?;
+        .ok_or(Error::Corrupt("invalid process identity"))?;
     let mut fields = fields.split_whitespace();
     if matches!(fields.next(), Some("Z" | "X")) {
         return Ok(None);
@@ -42,9 +42,9 @@ fn start_ticks(pid: u32) -> Result<Option<u64>> {
 
     let ticks = fields
         .nth(18)
-        .ok_or(Error::Rejected("missing process start identity"))?
+        .ok_or(Error::Corrupt("missing process start identity"))?
         .parse()
-        .map_err(|_| Error::Rejected("invalid process start identity"))?;
+        .map_err(|_| Error::Corrupt("invalid process start identity"))?;
     Ok(Some(ticks))
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn recover(journal: &Journal, boot: &str) -> Result<()> {
         }
 
         let pid =
-            Pid::from_raw(session.pid as i32).ok_or(Error::Rejected("invalid session PID"))?;
+            Pid::from_raw(session.pid as i32).ok_or(Error::Invalid("invalid session PID"))?;
         let handle = match pidfd_open(pid, PidfdFlags::empty()) {
             Ok(handle) => handle,
             Err(rustix::io::Errno::SRCH) => continue,
@@ -86,7 +86,7 @@ pub(crate) fn recover(journal: &Journal, boot: &str) -> Result<()> {
         }
 
         if Instant::now() >= deadline {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "old storage sessions have not confirmed termination",
             ));
         }
@@ -102,21 +102,21 @@ impl Service {
         request: DataRequest,
     ) -> Result<()> {
         if request.version != VERSION || request.storage_attempt != self.attempt {
-            return Err(Error::Rejected("stale or unsupported data admission"));
+            return Err(Error::Conflict("stale or unsupported data admission"));
         }
 
         let grant = self
             .journal
             .grants
             .get(&request.grant)
-            .ok_or(Error::Rejected("unknown data grant"))?;
+            .ok_or(Error::NotFound("unknown data grant"))?;
         if grant.state != StorageGrantState::Active
             || grant.spec.attempt != request.attempt
             || grant.spec.storage_attempt != self.attempt
             || self.children.contains_key(&request.grant)
             || self.children.len() >= MAX_SESSIONS
         {
-            return Err(Error::Rejected(
+            return Err(Error::Conflict(
                 "data grant is stale, closed, busy, or at capacity",
             ));
         }
@@ -125,7 +125,7 @@ impl Service {
             .journal
             .workspaces
             .get(&grant.spec.workspace)
-            .ok_or(Error::Rejected("data grant lacks workspace"))?;
+            .ok_or(Error::NotFound("data grant lacks workspace"))?;
         let root = self.root.join("workspaces").join(&grant.spec.workspace);
         let output = OwnedFd::from(stream.socket().try_clone()?);
         let role = match grant.spec.access {
@@ -146,7 +146,7 @@ impl Service {
         self.children.insert(request.grant.clone(), child);
         let result = (|| {
             let ticks =
-                start_ticks(pid)?.ok_or(Error::Rejected("session exited before authorization"))?;
+                start_ticks(pid)?.ok_or(Error::Conflict("session exited before authorization"))?;
             self.journal.sessions.insert(
                 request.grant.clone(),
                 Session {
@@ -170,11 +170,11 @@ impl Service {
             let child = self
                 .children
                 .get_mut(&request.grant)
-                .ok_or(Error::Rejected("session disappeared"))?;
+                .ok_or(Error::NotFound("session disappeared"))?;
             let mut gate = child
                 .stdin
                 .take()
-                .ok_or(Error::Rejected("session gate missing"))?;
+                .ok_or(Error::NotFound("session gate missing"))?;
             Ok(gate.write_all(&[SESSION_GATE])?)
         })();
         if result.is_err() {
@@ -215,7 +215,7 @@ impl Service {
             let child = self
                 .children
                 .get_mut(id)
-                .ok_or(Error::Rejected("session disappeared"))?;
+                .ok_or(Error::NotFound("session disappeared"))?;
             if child.try_wait()?.is_none() {
                 child.kill()?;
             }

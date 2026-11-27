@@ -1,6 +1,6 @@
 use std::{fs, num::NonZeroU64, path::Path, thread, time::Instant};
 
-use cell_model::{ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId};
+use cell_model::{ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, time::UnixMillis};
 
 use super::*;
 use crate::{
@@ -65,7 +65,7 @@ fn stopped(root: &Path, paths: DriverPaths) -> Result<(Worker, WorkerJournal, De
 }
 
 fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent> {
-    let now = host::unix_millis()?;
+    let now = UnixMillis::now();
     let action = cell_protocol::copy::Action::Download {
         path: b"/tmp/result".to_vec(),
     };
@@ -75,8 +75,8 @@ fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent>
         source_attempt: delivery.command.instance.attempt,
         request: RequestId::new(),
         action_digest: protocol::action_digest(&action)?,
-        created_ms: now,
-        expires_ms: now + 300000,
+        created_ms: now.as_ms(),
+        expires_ms: now.after(300000).as_ms(),
         runtime_image: None,
         temporary_bytes: cell_files::MAX_BYTES,
         desired: Desired::Open,

@@ -9,7 +9,7 @@ use cell::{
 use cell_model::{JobRunId, ObservedState, WorkloadId};
 
 use super::display;
-use crate::{exit, instances, wait};
+use crate::{exit, instance, wait};
 
 const TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -53,7 +53,7 @@ pub(crate) async fn job(client: &Client, workload: WorkloadId, id: JobRunId) -> 
                         && let Some(instance) = &inspection.instance
                         && instance.attempt == *attempt
                     {
-                        instances::report_pending(instance, &mut previous);
+                        instance::report_pending(instance, &mut previous);
                     } else if let Some(message) = pending_placement(&run, &inspection.workload)
                         && previous.as_ref() != Some(&message)
                     {

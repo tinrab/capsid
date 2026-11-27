@@ -7,7 +7,7 @@ use std::{
 
 use tokio::sync::watch;
 
-use super::{Action, Grant, Reply, Request, Ticket};
+use super::{Action, DirectGrant, DirectRequest, Reply, Ticket};
 use crate::{
     client::Stream,
     cluster::{
@@ -41,7 +41,7 @@ pub(crate) struct Context {
     pub management: ManagementHandle,
 }
 
-async fn control(root: &Path, request: &Request) -> Result<Reply> {
+async fn control(root: &Path, request: &DirectRequest) -> Result<Reply> {
     let member = load_membership(root)?;
     transport::request(
         &member.cluster,
@@ -98,7 +98,7 @@ where
         .ok_or_else(|| Error::denied("attachment client certificate required"))?;
     let (grant, expires) = match &origin {
         Some(origin) => origin.attachment(certificate.as_ref())?,
-        None => Grant::parse(certificate.as_ref())?,
+        None => DirectGrant::parse(certificate.as_ref())?,
     };
     let fingerprint = PeerDigest::of(certificate.as_ref());
     if grant.cluster != member.cluster.id
@@ -117,13 +117,13 @@ where
         host::with_deadline(TICKET_TIMEOUT, "attachment ticket", read_frame(&mut stream))
             .await?
             .map_err(|error| Error::from(error).context("reading attachment ticket"))?;
-    if grant != Grant::create(member.cluster.id, &ticket, grant.proxy)? {
+    if grant != DirectGrant::create(member.cluster.id, &ticket, grant.proxy)? {
         return Err(Error::denied(
             "attachment payload differs from its signed operation",
         ));
     }
 
-    let mut request = Request {
+    let mut request = DirectRequest {
         session: selected,
         ticket: ticket.id,
         certificate_sha256: fingerprint,

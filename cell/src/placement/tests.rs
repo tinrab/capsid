@@ -3,6 +3,7 @@ use std::{fs, num::NonZeroU64, path::Path, slice};
 use cell_model::{
     DesiredState, EgressPolicy, NamedCreation, NetworkId, OperationKind, PreparationId, RunSpec,
     Runtime, SecretReference, VolumeId, private_network::Attachment,
+    time::UnixMillis,
 };
 
 use super::*;
@@ -13,7 +14,7 @@ use crate::{
     node::{Capability, Capacity, Ingress, Scheduling},
     runs::RunSource,
     store::{ControllerStore, NewInstance, Resource},
-    testing::Result,
+    testing::{Result, valid_name},
     versions,
     workload::Placement,
 };
@@ -152,7 +153,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     let group = store.create_job_group(
         RequestId::new(),
         crate::job::group::Spec {
-            name: "batch".into(),
+            name: valid_name("batch"),
             concurrency: 1.try_into()?,
         },
     )?;
@@ -418,7 +419,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
             request_id: RequestId::new(),
             timeout_seconds: 60,
         },
-        crate::host::unix_millis()?,
+        UnixMillis::now(),
     )?;
     let (input, spec) = input("placed")?;
     let request = RequestId::new();
@@ -434,7 +435,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
             request_id: RequestId::new(),
             timeout_seconds: 60,
         },
-        crate::host::unix_millis()?,
+        UnixMillis::now(),
     )?;
     assert_eq!(
         store
@@ -461,7 +462,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
     store.resume_node(
         workers[0].node,
         RequestId::new(),
-        crate::host::unix_millis()?,
+        UnixMillis::now(),
     )?;
     assert_eq!(
         store
@@ -489,7 +490,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     let volume_spec = VolumeSpec {
         runtime: Default::default(),
         filesystem: crate::volume::Filesystem::Ext4,
-        name: "data".into(),
+        name: valid_name("data"),
         size_mib: 32,
         uid: 0,
         gid: 0,
@@ -516,7 +517,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     let second = store.create_volume_on(
         RequestId::new(),
         VolumeSpec {
-            name: "other".into(),
+            name: valid_name("other"),
             ..volume_spec.clone()
         },
         Some(workers[1].node),
@@ -534,7 +535,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
     let local = store.create_volume(
         RequestId::new(),
         VolumeSpec {
-            name: "local".into(),
+            name: valid_name("local"),
             ..volume_spec
         },
     )?;
@@ -603,7 +604,7 @@ fn candidate(cpu: usize) -> Candidate {
     let node = NodeId::new();
     Candidate {
         node,
-        report: Inspection {
+        report: Report {
             peer_network: None,
             ingress: None,
             capabilities: [Capability::RemoteVolumes, Capability::Execution].into(),

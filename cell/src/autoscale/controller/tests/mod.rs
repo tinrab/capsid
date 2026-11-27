@@ -1,6 +1,6 @@
 mod zero;
 
-use cell_model::{ProcessIdentity, WorkloadId};
+use cell_model::{ProcessIdentity, WorkloadId, Name};
 
 use super::*;
 use crate::{autoscale::Policy, host::StateLayout, store::NewInstance, testing::Result};
@@ -8,7 +8,7 @@ use crate::{autoscale::Policy, host::StateLayout, store::NewInstance, testing::R
 fn time(millis: u64) -> BootTime {
     BootTime {
         boot_id: "boot".into(),
-        millis,
+        ms: millis,
     }
 }
 
@@ -103,13 +103,13 @@ fn test_route_owner_change_and_sample_gap_reset_observation_window() {
         None
     );
     assert_eq!(
-        control.window.as_ref().map(|window| window.since.millis),
+        control.window.as_ref().map(|window| window.since.ms),
         Some(4_000)
     );
     changed.collected_at = time(10_000);
     assert_eq!(evaluate(&mut control, 1, changed, &time(10_000)), None);
     assert_eq!(
-        control.window.as_ref().map(|window| window.since.millis),
+        control.window.as_ref().map(|window| window.since.ms),
         Some(10_000)
     );
 }
@@ -135,7 +135,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     for replica in &workload.replicas {
         let revision = store.find_workload_revision(replica.revision)?;
         let mut run = revision.spec.run(revision.id);
-        run.name = format!("wl-{}", replica.run_request);
+        run.name = Name::workload_run(replica.run_request.as_uuid());
         let resolved: InstanceSpec = crate::testing::small_spec(run.name.as_str());
         let instance = store
             .create_instance(

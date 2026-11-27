@@ -315,12 +315,12 @@ pub(crate) fn issue_grant(
     })
 }
 
-pub(crate) struct Grant {
+pub(crate) struct CertificateGrant {
     pub(crate) uri: String,
     pub(crate) expires_at: i64,
 }
 
-impl Grant {
+impl CertificateGrant {
     pub(crate) fn read(der: &[u8]) -> Result<Self> {
         let certificate = parse(der)?;
         let names = certificate
@@ -459,7 +459,7 @@ mod tests {
         let uri = grant_uri(identity.info.id, "enroll", &[&node, &"worker"]);
         let issued = issue_grant(&identity, uri, NOW, NOW + 60)?;
         let der = certificates(&issued.certificate)?;
-        let grant = Grant::read(der[0].as_ref())?;
+        let grant = CertificateGrant::read(der[0].as_ref())?;
         assert_eq!(grant.expires_at, NOW + 60);
         let (cluster, fields) = grant.fields("enroll")?;
         assert_eq!(cluster, identity.info.id);
