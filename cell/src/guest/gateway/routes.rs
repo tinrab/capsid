@@ -156,7 +156,7 @@ async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {
             .and_then(|ordinal| ordinal.parse::<u16>().ok()),
         node: instance.worker,
         resources: instance.spec.resources.clone(),
-        egress: instance.spec.egress.clone(),
+        egress: instance.spec.egress,
         ledgers: bindings(&context),
         children: instance.spec.children.clone(),
     })

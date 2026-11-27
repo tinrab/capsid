@@ -7,8 +7,10 @@ use std::{
 
 use cell::{client::Client, error::Result};
 use cell_files::{Root, Snapshot};
-use cell_model::RequestId;
-use cell_model::api::{CopyRequest, route};
+use cell_model::{
+    RequestId,
+    api::{CopyRequest, route},
+};
 use cell_protocol::{
     copy::{Ack, Action, Receipt, Response},
     read_frame, write_frame,

@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 
-use cell_model::volume::{self, Filesystem};
-use cell_model::workspace::{CreateRequest, Quota};
-use cell_model::{Instance, InstanceSpec, RequestId, Runtime, VolumeMount};
+use cell_model::{
+    Instance, InstanceSpec, RequestId, Runtime, VolumeMount,
+    volume::{self, Filesystem},
+    workspace::{CreateRequest, Quota},
+};
 
 use super::*;
 use crate::{
@@ -122,7 +124,7 @@ fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
     )?;
     assert_eq!(
         store
-            .find_workspace(&deleting.workspace.id.to_string())?
+            .find_workspace(deleting.workspace.id.to_string())?
             .state,
         State::Removed { request }
     );

@@ -6,6 +6,7 @@ mod tokens;
 use std::sync::Arc;
 
 use cell_model::Category;
+use cell_protocol::encoding;
 use rcgen::KeyPair;
 
 use super::*;

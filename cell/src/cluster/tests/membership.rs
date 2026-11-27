@@ -24,7 +24,12 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     let csr = pki::csr(&key)?;
     host::atomic_json(
         &state.enrollment_pending(),
-        &serde_json::json!({"grant":grant,"node":node,"key":key.serialize_pem(),"csr":csr}),
+        &serde_json::json!({
+            "grant": grant,
+            "node": node,
+            "key": key.serialize_pem(),
+            "csr": encoding::serialize(&csr, serde_json::value::Serializer)?,
+        }),
     )?;
     let request = Enrollment {
         cluster: info.id,
@@ -85,8 +90,16 @@ async fn test_copied_credentials_cannot_replace_another_workers_journal_identity
     }
     let original: serde_json::Value = private_read(&root.path().join("first/membership.json"))?;
     host::atomic_json(&root.path().join("second/membership.json"), &original)?;
-    assert!(probe(&root.path().join("second"), Role::Worker).await.is_err());
-    assert!(renew(&root.path().join("second"), Role::Worker).await.is_err());
+    assert!(
+        probe(&root.path().join("second"), Role::Worker)
+            .await
+            .is_err()
+    );
+    assert!(
+        renew(&root.path().join("second"), Role::Worker)
+            .await
+            .is_err()
+    );
     service.shutdown().await;
     Ok(())
 }
@@ -216,7 +229,13 @@ async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -
 async fn test_missing_enrollment_file_does_not_create_node_state() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("worker");
-    let result = join(&root, &temporary.path().join("missing.json"), None, Role::Worker).await;
+    let result = join(
+        &root,
+        &temporary.path().join("missing.json"),
+        None,
+        Role::Worker,
+    )
+    .await;
     assert_eq!(
         result.err().map(|error| error.category()),
         Some(Category::NotFound)

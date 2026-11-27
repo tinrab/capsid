@@ -1,7 +1,6 @@
 use std::num::NonZeroU16;
 
-use cell_model::Resources;
-use cell_model::{workload::State, workspace::CreateRequest};
+use cell_model::{Resources, workload::State, workspace::CreateRequest};
 
 use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec};
 use crate::{job::group::Spec, store::NewInstance, testing::valid_name};

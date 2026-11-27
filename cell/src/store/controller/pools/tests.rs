@@ -379,7 +379,10 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
         }
     ));
     assert!(matches!(
-        fixture.store.find_pool_claim(queued.request.request_id)?.state,
+        fixture
+            .store
+            .find_pool_claim(queued.request.request_id)?
+            .state,
         ClaimState::Ended {
             selection: None,
             reason: End::Cancelled

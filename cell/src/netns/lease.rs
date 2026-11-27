@@ -301,7 +301,7 @@ impl NetworkLease {
             self.probe(kind).map_err(io::Error::from)
         })?;
         if started.is_none() {
-            return Err(host::timed_out(&format!("{} startup", kind.as_str())).into());
+            return Err(host::timed_out(&format!("{} startup", kind.as_str())));
         }
         self.checkpoint().reach(ready)
     }
@@ -350,7 +350,7 @@ impl NetworkLease {
     fn stop_proxy(&self, mut proxy: Daemon) -> Result<()> {
         host::atomic_json(&self.directory.join(PROXY_STOP), &true)?;
         let Some(status) = proxy.wait_for_exit(PROXY_STOP_TIMEOUT)? else {
-            return Err(host::timed_out("restricted proxy cleanup").into());
+            return Err(host::timed_out("restricted proxy cleanup"));
         };
         if !status.success() {
             return Err(Error::internal(

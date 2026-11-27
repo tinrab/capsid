@@ -50,7 +50,7 @@ fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
         Err(StoreError::Conflict(_))
     ));
     assert_eq!(store.find_ledger("tasks")?, ledger);
-    assert_eq!(store.find_ledger(&ledger.id.to_string())?, ledger);
+    assert_eq!(store.find_ledger(ledger.id.to_string())?, ledger);
 
     let removal = IdempotentRequest {
         request_id: RequestId::new(),
@@ -466,7 +466,7 @@ fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Res
             &snapshot_request(6, json!(0)),
             UnixMillis::from_ms(2)
         ),
-        Err(StoreError::Conflict(_))
+        Err(StoreError::Invalid(_))
     ));
     let request = snapshot_request(3, json!({"sum": 6}));
     let snapshot =

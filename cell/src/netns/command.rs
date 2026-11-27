@@ -165,7 +165,7 @@ fn execute(
     let Some(status) = host::poll_until(TIMEOUT, POLL_INTERVAL, || child.try_wait())? else {
         child.kill()?;
         child.wait()?;
-        return Err(host::timed_out(&format!("network command {name}")).into());
+        return Err(host::timed_out(&format!("network command {name}")));
     };
     stdout.seek(SeekFrom::Start(0))?;
     stderr.seek(SeekFrom::Start(0))?;

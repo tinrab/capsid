@@ -1,7 +1,7 @@
 use std::{fs, net::TcpListener, slice};
 
-use cell_model::{AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId};
 use cell_model::{
+    AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId,
     cluster::{Endpoint, Role},
     publication::PublicationTarget,
 };

@@ -425,7 +425,7 @@ fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses() -> Re
     assert_eq!(store.remove_private_network("app", remove)?, first);
     assert_eq!(store.find_private_network("app")?, second);
     assert_eq!(store.create_private_network(create, spec()?)?, first);
-    assert!(store.find_private_network(&first.id.to_string()).is_err());
+    assert!(store.find_private_network(first.id.to_string()).is_err());
     Ok(())
 }
 

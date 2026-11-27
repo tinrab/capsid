@@ -1,5 +1,7 @@
-use cell_model::workspace::{Access, AttachRequest};
-use cell_model::{RequestId, WorkspaceGrantId};
+use cell_model::{
+    RequestId, WorkspaceGrantId,
+    workspace::{Access, AttachRequest},
+};
 
 use super::*;
 use crate::{

@@ -4,8 +4,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use cell_model::cluster::Role;
-use cell_model::{AgentId, AgentTag, AttemptId, Category, InstanceId};
+use cell_model::{AgentId, AgentTag, AttemptId, Category, InstanceId, cluster::Role};
 use rcgen::KeyPair;
 
 use super::*;

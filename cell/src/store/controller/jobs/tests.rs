@@ -393,7 +393,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     let rejected = RequestId::new();
     assert!(matches!(
         store.retry_job("batch", &retry(rejected), &now),
-        Err(StoreError::Conflict(_))
+        Err(StoreError::QuotaExceeded(_))
     ));
     assert_eq!(store.find_workload("batch")?, selected);
     assert_eq!(

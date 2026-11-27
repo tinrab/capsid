@@ -1,9 +1,10 @@
 use std::fs;
 
-use cell_model::volume;
-use cell_model::{DesiredState, Instance, NamedCreation, OperationKind, RunSpec, time::UnixMillis};
 use cell_model::{
+    DesiredState, Instance, NamedCreation, OperationKind, RunSpec,
     job::{Outcome, RetryRequest},
+    time::UnixMillis,
+    volume,
     workload::{Spec, State, UpdatePhase, Workload},
 };
 

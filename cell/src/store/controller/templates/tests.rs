@@ -420,9 +420,9 @@ fn capacity_wait(kind: cell_model::workload::Kind) -> Result {
     let (mut definition, selection) = job_source(store, &record, "waiting")?;
     definition.template.kind = kind;
     let job = store.deploy_workload_with_source(RequestId::new(), definition, Some(selection))?;
-    std::fs::create_dir_all(&root.image(&record.image))?;
+    std::fs::create_dir_all(root.image(&record.image))?;
     std::fs::write(
-        &root.image(&record.image).manifest(),
+        root.image(&record.image).manifest(),
         crate::image::test_manifest("unopened.ext4", &image_id('0'), 1, "/bin/true"),
     )?;
     core.worker.admission_mut().auxiliary = Some(crate::worker::admission::Reservations {

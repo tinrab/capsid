@@ -1,7 +1,6 @@
 use std::io;
 
-use cell_model::volume::Ownership;
-use cell_model::{Category, ObservedState, StartupStage};
+use cell_model::{Category, ObservedState, StartupStage, volume::Ownership};
 
 use super::*;
 use crate::{supervisor, testing::Result, versions};

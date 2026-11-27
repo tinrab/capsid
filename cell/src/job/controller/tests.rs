@@ -1,6 +1,6 @@
-use cell_model::job::RetryPolicy;
 use cell_model::{
     Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind,
+    job::RetryPolicy,
     time::{BootTime, UnixMillis},
 };
 

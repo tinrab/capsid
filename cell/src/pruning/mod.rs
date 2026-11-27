@@ -266,7 +266,7 @@ impl Controller {
                     + previous
                         .artifacts
                         .iter()
-                        .filter(|id| !self.root.artifact(&id).exists())
+                        .filter(|id| !self.root.artifact(id).exists())
                         .count();
                 prepared
                     .plan
@@ -500,7 +500,7 @@ fn delete(root: &Path, prepared: Prepared) -> Result<State> {
 
     host::sync_directory(root.images())?;
     for id in &prepared.plan.artifacts {
-        remove_file(&root.artifact(&id))?;
+        remove_file(&root.artifact(id))?;
     }
 
     host::sync_directory(root.artifacts())?;

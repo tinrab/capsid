@@ -1,7 +1,6 @@
 use std::{collections::BTreeSet, fs, future, io, time::Duration};
 
-use cell_model::cluster::Role;
-use cell_model::{Category, NodeId, RequestId};
+use cell_model::{Category, NodeId, RequestId, cluster::Role};
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
 use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, install_peer_profile};
@@ -358,7 +357,11 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     host::atomic_json(&file, &grant)?;
 
     let initial = profile(address()?, vec![permission(controller, vec![])]);
-    assert!(cluster::join(&node, &file, Some(&initial), Role::Worker).await.is_err());
+    assert!(
+        cluster::join(&node, &file, Some(&initial), Role::Worker)
+            .await
+            .is_err()
+    );
     let key = fs::read(node.join("peer/identity.json"))?;
     let pending = fs::read(node.enrollment_pending())?;
     assert!(node.worker_db().exists());
@@ -366,14 +369,22 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let mut invalid = initial.clone();
     invalid.peers[0].protocols.remove(CONTROL_PROTOCOL);
     let retained = fs::read(node.peer_config())?;
-    assert!(cluster::join(&node, &file, Some(&invalid), Role::Worker).await.is_err());
+    assert!(
+        cluster::join(&node, &file, Some(&invalid), Role::Worker)
+            .await
+            .is_err()
+    );
     assert_eq!(fs::read(node.peer_config())?, retained);
     assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
     assert_eq!(fs::read(node.enrollment_pending())?, pending);
 
     let mut corrected = initial;
     corrected.limits.connections += 1;
-    assert!(cluster::join(&node, &file, Some(&corrected), Role::Worker).await.is_err());
+    assert!(
+        cluster::join(&node, &file, Some(&corrected), Role::Worker)
+            .await
+            .is_err()
+    );
     let expected = super::normalize_peer_profile(&corrected)?;
     let actual: Config = super::private_read(&node.peer_config())?;
     assert_eq!(serde_json::to_vec(&actual)?, serde_json::to_vec(&expected)?);
@@ -398,7 +409,11 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
     let file = temporary.path().join("grant.json");
     host::atomic_json(&file, &grant)?;
     let invalid = profile(address()?, vec![]);
-    assert!(cluster::join(&node, &file, Some(&invalid), Role::Worker).await.is_err());
+    assert!(
+        cluster::join(&node, &file, Some(&invalid), Role::Worker)
+            .await
+            .is_err()
+    );
     assert!(!node.join("peer/identity.json").exists());
     assert!(!node.peer_config().exists());
     assert!(!node.worker_db().exists());

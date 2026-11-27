@@ -3,8 +3,7 @@ use std::{
     time::Duration,
 };
 
-use cell_model::cluster::Role;
-use cell_model::{Category, NodeId, RequestId};
+use cell_model::{Category, NodeId, RequestId, cluster::Role};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::oneshot,
@@ -28,7 +27,7 @@ use crate::{
 
 fn fixture() -> Result<(tempfile::TempDir, Context, cluster::Certificate, String)> {
     let root = tempfile::tempdir()?;
-    let directory = root.path().to_owned();
+    let directory = root.path().join("controller");
     host::private_directory(&directory)?;
     let identity = authority()?;
     Registry::initialize(&directory, &identity)?;
@@ -39,7 +38,7 @@ fn fixture() -> Result<(tempfile::TempDir, Context, cluster::Certificate, String
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     request.csr = pki::csr(&key)?;
     let certificate = registry.enroll(&request, current)?;
-    let peer_identity = cell_p2p::Identity::create(&root.path().peer_directory())?;
+    let peer_identity = cell_p2p::Identity::create(&directory.peer_directory())?;
     let proof = BindRequest::sign(&peer_identity, &certificate.member, RequestId::new())?;
     registry.bind_peer(
         &certificate.member.certificate_sha256,
@@ -50,7 +49,7 @@ fn fixture() -> Result<(tempfile::TempDir, Context, cluster::Certificate, String
     let epoch = registry.next_controller_epoch()?;
     drop(registry);
     let context = Context {
-        root: Arc::new(root.path().to_owned()),
+        root: Arc::new(directory),
         identity: Arc::new(identity),
         operations: Operations::default(),
         epoch,

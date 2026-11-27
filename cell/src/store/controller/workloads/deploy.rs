@@ -36,7 +36,7 @@ fn template_mounts(
         Placement::Local => None,
         Placement::Cluster { .. } => match mounts.first() {
             Some(mount) => Some(
-                find_volume(connection, &mount.volume.to_string())?
+                find_volume(connection, mount.volume.to_string())?
                     .worker
                     .ok_or_else(|| {
                         StoreError::conflict(

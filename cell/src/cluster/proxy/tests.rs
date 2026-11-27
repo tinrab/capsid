@@ -4,13 +4,14 @@ use cell_model::{
     Category, NodeId, RequestId,
     cluster::{Endpoint, Role},
 };
+use cell_protocol::encoding;
 use rcgen::KeyPair;
 
 use crate::{
     cluster::{
         self, Certificate, ControlTransport, Enrollment, Identity, MemberInfo, Renewal, Service,
-        digest, membership, now, pki,
-        pki::Credentials, private_read, registry::Registry, transport, transport::Route,
+        digest, membership, now, pki, pki::Credentials, private_read, registry::Registry,
+        transport, transport::Route,
     },
     host::{self, StateLayout},
     store::WorkerJournal,
@@ -124,7 +125,12 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     let csr = pki::csr(&key)?;
     host::atomic_json(
         &state.enrollment_pending(),
-        &serde_json::json!({"grant":grant,"node":node,"key":key.serialize_pem(),"csr":csr}),
+        &serde_json::json!({
+            "grant": grant,
+            "node": node,
+            "key": key.serialize_pem(),
+            "csr": encoding::serialize(&csr, serde_json::value::Serializer)?,
+        }),
     )?;
     let enrollment = Enrollment {
         cluster: info.id,
@@ -201,13 +207,18 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
             .is_err()
     );
     assert!(
-        cluster::join(&root.path().join("wrong"), &worker_file, None, Role::Worker)
+        cluster::join(&root.path().join("wrong"), &worker_file, None, Role::Proxy)
             .await
             .is_err()
     );
     assert!(!root.path().join("wrong").exists());
-    let worker_member =
-        cluster::join(&root.path().join("worker"), &worker_file, None, Role::Worker).await?;
+    let worker_member = cluster::join(
+        &root.path().join("worker"),
+        &worker_file,
+        None,
+        Role::Worker,
+    )
+    .await?;
     assert_ne!(worker_member.node, first.node);
     assert_eq!(worker_member.role, Role::Worker);
     let identity = Identity::load(root.path())?;

@@ -1,8 +1,10 @@
 use std::num::NonZeroU64;
 
-use cell_model::cluster::WorkerSession;
-use cell_model::volume::{Spec, State};
-use cell_model::{ClusterId, RequestId};
+use cell_model::{
+    ClusterId, RequestId,
+    cluster::WorkerSession,
+    volume::{Spec, State},
+};
 
 use super::*;
 use crate::{

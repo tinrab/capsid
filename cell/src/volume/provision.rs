@@ -245,7 +245,7 @@ fn run_formatter(config: &Config, claims: &mut DiskClaims, stage: &Path) -> Resu
     else {
         formatter.kill()?;
         formatter.wait()?;
-        return Err(host::timed_out("volume formatting").into());
+        return Err(host::timed_out("volume formatting"));
     };
     let diagnostic = reader
         .join()

@@ -1,5 +1,4 @@
-use cell_model::cluster::WorkerSession;
-use cell_model::{AgentId, RequestId, time::BootId};
+use cell_model::{AgentId, RequestId, cluster::WorkerSession, time::BootId};
 use rcgen::KeyPair;
 
 use super::*;

@@ -2,11 +2,13 @@ mod declarations;
 
 use std::fs;
 
-use cell_model::volume::{self, Filesystem};
-use cell_model::workspace::{
-    Access, AttachRequest, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota,
+use cell_model::{
+    NodeId, VolumeMount, WorkspaceGrantId,
+    volume::{self, Filesystem},
+    workspace::{
+        Access, AttachRequest, CreateRequest, DetachMode, DetachRequest, Grant, MountState, Quota,
+    },
 };
-use cell_model::{NodeId, VolumeMount, WorkspaceGrantId};
 
 use super::*;
 use crate::{

@@ -4,11 +4,11 @@ mod retention;
 
 use std::{num::NonZeroU64, process::Command, slice, thread, time::Duration};
 
-use cell_model::job::Outcome;
 use cell_model::{
     Category, DesiredState, EgressPolicy, InstanceId, InstanceSpec, JobGroupId, NetworkId,
     ObservedState, OperationKind, OperationState, ProcessIdentity, RequestId, Resources,
-    Runtime as InstanceRuntime, SecretReference, StartupStage, private_network::Attachment,
+    Runtime as InstanceRuntime, SecretReference, StartupStage, job::Outcome,
+    private_network::Attachment,
 };
 
 use super::{

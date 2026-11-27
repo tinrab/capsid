@@ -7,10 +7,10 @@ use std::{
     time::Instant,
 };
 
-use cell_model::RuntimeMode;
-use cell_model::cluster::{Role, WorkerSession};
 use cell_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
+    RuntimeMode,
+    cluster::{Role, WorkerSession},
     time::UnixMillis,
 };
 use cell_protocol::ContentDigest;

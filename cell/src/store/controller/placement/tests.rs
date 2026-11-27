@@ -1,13 +1,15 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, num::NonZeroU64, slice};
+    fs,
+    num::NonZeroU64,
+    slice,
+};
 
 use cell_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
-    RunSpec, Runtime, SecretReference, VolumeId, cluster::Labels, private_network::Attachment,
-    time::UnixMillis,
+    RunSpec, Runtime, SecretReference, VolumeId, cluster::Labels, job::Outcome,
+    private_network::Attachment, time::UnixMillis, workload::Placement,
 };
-use cell_model::{job::Outcome, workload::Placement};
 
 use super::*;
 use crate::{
@@ -479,9 +481,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
 
 #[test]
 fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Result {
-    use cell_model::VolumeMount;
-
-    use cell_model::volume;
+    use cell_model::{VolumeMount, volume};
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;

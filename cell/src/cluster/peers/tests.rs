@@ -1,5 +1,4 @@
-use cell_model::RequestId;
-use cell_model::cluster::Role;
+use cell_model::{RequestId, cluster::Role};
 
 use super::{BindRequest, PeerIdentity};
 use crate::{

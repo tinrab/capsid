@@ -1,7 +1,9 @@
 use std::{fs, num::NonZeroU64};
 
-use cell_model::volume::{Filesystem, Spec, State};
-use cell_model::{ObservedState, OperationKind, RequestId};
+use cell_model::{
+    ObservedState, OperationKind, RequestId,
+    volume::{Filesystem, Spec, State},
+};
 
 use super::*;
 use crate::{

@@ -74,7 +74,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     let record: serde_json::Value = serde_json::from_str(&record)?;
     assert_eq!(
         record["observation"]["observation"]["completion"]["application"]["bytes"],
-        serde_json::json!([])
+        serde_json::json!("")
     );
     assert_eq!(
         store
