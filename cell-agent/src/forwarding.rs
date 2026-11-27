@@ -22,7 +22,7 @@ pub(crate) struct Forwarding {
 }
 
 impl Forwarding {
-    pub fn start(transport: &Transport, ports: &[u16], attempt: AttemptId) -> Result<Self> {
+    pub(crate) fn start(transport: &Transport, ports: &[u16], attempt: AttemptId) -> Result<Self> {
         let ports: BTreeSet<NonZeroU16> = ports
             .iter()
             .map(|&port| NonZeroU16::new(port).ok_or(Error::Invalid("invalid TCP port")))
@@ -74,7 +74,7 @@ impl Forwarding {
         Ok(service)
     }
 
-    pub fn set_active(&self, active: bool) {
+    pub(crate) fn set_active(&self, active: bool) {
         if self.enabled.swap(active, Ordering::AcqRel)
             && !active
             && let Some(server) = &self.server
@@ -85,11 +85,11 @@ impl Forwarding {
 
     // Readiness changes gate new handshakes. Only lifecycle stop tears down
     // the service and existing streams, so recovery can reopen publication.
-    pub fn set_ready(&self, ready: bool) {
+    pub(crate) fn set_ready(&self, ready: bool) {
         self.ready.store(ready, Ordering::Release);
     }
 
-    pub fn check(&mut self) -> Result<()> {
+    pub(crate) fn check(&mut self) -> Result<()> {
         match &mut self.server {
             Some(server) => server.check(),
             None => Ok(()),

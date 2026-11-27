@@ -28,19 +28,19 @@ mod vague_errors;
 mod vague_names;
 mod visibility;
 
-pub use error_messages::without_trailing_punctuation;
+pub(crate) use error_messages::without_trailing_punctuation;
 use syn::{File, Path};
 
 use super::{context::Context, diagnostic::Diagnostic};
 
-pub struct Rule {
+pub(crate) struct Rule {
     pub id: &'static str,
     pub description: &'static str,
     pub fixable: bool,
     pub check: fn(&File, &Context<'_>) -> Vec<Diagnostic>,
 }
 
-pub const RULES: &[Rule] = &[
+pub(crate) const RULES: &[Rule] = &[
     Rule {
         id: "require-mods-before-imports",
         fixable: false,
@@ -235,11 +235,11 @@ pub const RULES: &[Rule] = &[
     },
 ];
 
-pub fn is_known(id: &str) -> bool {
+pub(crate) fn is_known(id: &str) -> bool {
     RULES.iter().any(|rule| rule.id == id)
 }
 
-pub fn path_name(path: &Path) -> String {
+pub(crate) fn path_name(path: &Path) -> String {
     path.segments
         .iter()
         .map(|segment| segment.ident.to_string())

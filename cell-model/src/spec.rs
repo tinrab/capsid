@@ -29,7 +29,7 @@ pub const MAX_ENVIRONMENT_NAME_BYTES: usize = 128;
 
 pub const MAX_ENVIRONMENT_VALUE_BYTES: usize = 4096;
 
-pub const MAX_IMAGE_REFERENCE_BYTES: usize = 4096;
+pub(crate) const MAX_IMAGE_REFERENCE_BYTES: usize = 4096;
 
 pub fn validate_process_input(
     argv: &[String],

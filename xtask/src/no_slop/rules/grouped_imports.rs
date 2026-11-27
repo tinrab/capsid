@@ -196,7 +196,7 @@ fn protected(item: &ItemUse, context: &Context<'_>) -> bool {
     })
 }
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
     for run in imports::runs(file) {
         for run in run

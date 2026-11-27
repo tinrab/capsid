@@ -42,7 +42,7 @@ type SharedState = Arc<Mutex<State>>;
 pub(crate) struct Registry(Arc<Mutex<BTreeMap<String, SharedState>>>);
 
 impl Registry {
-    pub fn insert(&self, exec_id: String, session: &Session) -> Result<()> {
+    pub(crate) fn insert(&self, exec_id: String, session: &Session) -> Result<()> {
         cell_guest::lock(&self.0, "session registry")?.insert(exec_id, session.shared());
         Ok(())
     }
@@ -166,12 +166,12 @@ impl Session {
         Arc::clone(&self.state)
     }
 
-    pub fn active(&self) -> Result<bool> {
+    pub(crate) fn active(&self) -> Result<bool> {
         let state = cell_guest::lock(&self.state, "session state")?;
         Ok(state.outcome.is_none() || !state.drained)
     }
 
-    pub fn exited(&mut self, outcome: ExitOutcome) -> Result<bool> {
+    pub(crate) fn exited(&mut self, outcome: ExitOutcome) -> Result<bool> {
         let mut state = cell_guest::lock(&self.state, "session state")?;
         if state.outcome.is_some() {
             return Ok(false);
@@ -181,7 +181,7 @@ impl Session {
         Ok(true)
     }
 
-    pub fn tick(&mut self) -> Result<()> {
+    pub(crate) fn tick(&mut self) -> Result<()> {
         let mut state = cell_guest::lock(&self.state, "session state")?;
         if state.outcome.is_none() {
             deliver_controls(&mut state, self.input.as_ref(), self.pid);
@@ -644,7 +644,11 @@ impl Pending {
 pub(crate) struct Service(Server);
 
 impl Service {
-    pub fn start(transport: &Transport, registry: Registry, attempt: AttemptId) -> Result<Self> {
+    pub(crate) fn start(
+        transport: &Transport,
+        registry: Registry,
+        attempt: AttemptId,
+    ) -> Result<Self> {
         let listener = transport.listen(ports::SESSION)?;
         Ok(Self(Server::start(
             listener,
@@ -656,7 +660,7 @@ impl Service {
         )?))
     }
 
-    pub fn check(&mut self) -> Result<()> {
+    pub(crate) fn check(&mut self) -> Result<()> {
         self.0.check()
     }
 }

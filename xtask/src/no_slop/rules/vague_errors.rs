@@ -27,7 +27,7 @@ fn vague(message: &str) -> bool {
     )
 }
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     error_support::messages(file)
         .into_iter()
         .filter(|message| vague(&message.literal.value()))

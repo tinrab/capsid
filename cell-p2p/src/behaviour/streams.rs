@@ -90,7 +90,7 @@ pub(crate) struct Behaviour {
 }
 
 impl Behaviour {
-    pub fn new(
+    pub(crate) fn new(
         protocols: Vec<StreamProtocol>,
         maximum: usize,
         cancelled: CancellationToken,
@@ -105,7 +105,7 @@ impl Behaviour {
         }
     }
 
-    pub fn open(
+    pub(crate) fn open(
         &mut self,
         peer: PeerId,
         connection: ConnectionId,
@@ -133,7 +133,7 @@ impl Behaviour {
         });
     }
 
-    pub fn revoke(&mut self, peer: PeerId) {
+    pub(crate) fn revoke(&mut self, peer: PeerId) {
         for (identity, lease) in self.leases.values() {
             if *identity == peer {
                 lease.cancel();

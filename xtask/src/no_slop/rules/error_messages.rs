@@ -54,7 +54,7 @@ fn punctuation_range(literal: &str, length: usize) -> Option<Range<usize>> {
         .then_some(start..close)
 }
 
-pub fn without_trailing_punctuation(token: &str) -> Option<String> {
+pub(crate) fn without_trailing_punctuation(token: &str) -> Option<String> {
     if !token.ends_with(['"', '#']) {
         return None;
     }
@@ -82,7 +82,7 @@ fn punctuated(context: &Context<'_>, message: &Message, length: usize) -> Diagno
     }
 }
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
     for message in error_support::messages(file) {
         let value = message.literal.value();

@@ -15,14 +15,14 @@ use super::{
 };
 
 #[derive(Clone, Copy, Default)]
-pub enum Format {
+pub(crate) enum Format {
     #[default]
     Text,
     Json,
 }
 
 #[derive(Default)]
-pub enum FixMode {
+pub(crate) enum FixMode {
     #[default]
     None,
     Apply,
@@ -30,17 +30,17 @@ pub enum FixMode {
 }
 
 impl FixMode {
-    pub const fn applies(&self) -> bool {
+    pub(crate) const fn applies(&self) -> bool {
         matches!(self, Self::Apply)
     }
 
-    pub const fn enabled(&self) -> bool {
+    pub(crate) const fn enabled(&self) -> bool {
         !matches!(self, Self::None)
     }
 }
 
 #[derive(Default)]
-pub struct Options {
+pub(crate) struct Options {
     pub manifest_path: Option<PathBuf>,
     pub packages: Vec<String>,
     pub format: Format,
@@ -50,7 +50,7 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn parse(args: &[OsString]) -> Result<Self> {
+    pub(crate) fn parse(args: &[OsString]) -> Result<Self> {
         let mut options = Self::default();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -101,7 +101,7 @@ impl Options {
     }
 }
 
-pub fn run(args: &[OsString]) -> ExitCode {
+pub(crate) fn run(args: &[OsString]) -> ExitCode {
     let options = match Options::parse(args) {
         Ok(options) => options,
         Err(error) => {

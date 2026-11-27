@@ -21,7 +21,7 @@ const MAX_SIGNAL_BYTES: usize = 32;
 
 const MAX_ENCODED_BYTES: usize = 32 * 1024;
 
-pub fn image_defaults(configuration: &ImageConfiguration) -> Result<ImageDefaults> {
+pub(crate) fn image_defaults(configuration: &ImageConfiguration) -> Result<ImageDefaults> {
     let config = configuration.config.clone().unwrap_or_default();
     let defaults = ImageDefaults {
         entrypoint: config.entrypoint.unwrap_or_default(),

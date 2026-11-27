@@ -30,7 +30,7 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
-    pub fn start(probe: &ReadinessProbe) -> io::Result<Option<Self>> {
+    pub(crate) fn start(probe: &ReadinessProbe) -> io::Result<Option<Self>> {
         let ReadinessProbe::Http {
             port,
             path,
@@ -83,7 +83,7 @@ impl Monitor {
         }))
     }
 
-    pub fn status(&self) -> Status {
+    pub(crate) fn status(&self) -> Status {
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return unavailable(CheckResult::WorkerStopped);
         }

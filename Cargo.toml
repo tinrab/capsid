@@ -108,6 +108,7 @@ zeroize = "1.9.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+unreachable_pub = "warn"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"

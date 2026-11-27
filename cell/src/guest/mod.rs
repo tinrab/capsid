@@ -26,7 +26,7 @@ use crate::{
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct GuestCall {
+pub(crate) struct GuestCall {
     pub instance: InstanceId,
 
     pub attempt: AttemptId,
@@ -34,11 +34,11 @@ pub struct GuestCall {
     pub operation: GuestOperation,
 }
 
-pub const MAX_DECISION_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const MAX_DECISION_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum GuestOperation {
+pub(crate) enum GuestOperation {
     Ledger {
         ledger: LedgerId,
 
@@ -100,7 +100,7 @@ pub(crate) struct Broker {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum ChildOperation {
+pub(crate) enum ChildOperation {
     Spawn {
         request: RequestId,
 

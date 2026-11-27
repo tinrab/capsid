@@ -9,7 +9,7 @@ use syn::{
 use super::{fix, source};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct Import {
+pub(crate) struct Import {
     pub path: Vec<String>,
     pub alias: Option<String>,
     pub glob: bool,
@@ -18,7 +18,7 @@ pub struct Import {
     pub visibility: Vec<String>,
 }
 
-pub fn flatten(item: &ItemUse, source: &str) -> Vec<Import> {
+pub(crate) fn flatten(item: &ItemUse, source: &str) -> Vec<Import> {
     fn tree(
         node: &UseTree,
         prefix: &mut Vec<String>,
@@ -80,7 +80,7 @@ pub fn flatten(item: &ItemUse, source: &str) -> Vec<Import> {
         .collect()
 }
 
-pub fn runs(file: &File) -> Vec<Vec<&ItemUse>> {
+pub(crate) fn runs(file: &File) -> Vec<Vec<&ItemUse>> {
     #[derive(Default)]
     struct Runs<'a>(Vec<Vec<&'a ItemUse>>);
 
@@ -147,7 +147,7 @@ pub fn runs(file: &File) -> Vec<Vec<&ItemUse>> {
     runs.0
 }
 
-pub fn range(run: &[&ItemUse]) -> Range<usize> {
+pub(crate) fn range(run: &[&ItemUse]) -> Range<usize> {
     let start = run[0].span().byte_range().start;
     let end = run
         .last()
@@ -156,12 +156,12 @@ pub fn range(run: &[&ItemUse]) -> Range<usize> {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub enum Token {
+pub(crate) enum Token {
     Written(String),
     Imports(Vec<Import>),
 }
 
-pub fn normalized(source: &str) -> anyhow::Result<Vec<Token>> {
+pub(crate) fn normalized(source: &str) -> anyhow::Result<Vec<Token>> {
     let prepared = source::prepare(source);
     let file = syn::parse_file(&prepared)?;
     let mut result = Vec::new();

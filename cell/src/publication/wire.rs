@@ -26,7 +26,7 @@ pub(crate) struct Route {
 }
 
 impl Route {
-    pub fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         if self.version != versions::STATE_RECORD || self.targets.len() > MAX_ROUTED_ATTEMPTS {
             return false;
         }
@@ -38,12 +38,12 @@ impl Route {
             .all(|target| attempts.insert(target.attempt) && instances.insert(target.instance))
     }
 
-    pub fn follows(&self, previous: Option<&Self>) -> bool {
+    pub(crate) fn follows(&self, previous: Option<&Self>) -> bool {
         self.version == versions::STATE_RECORD
             && previous.is_none_or(|old| self.generation > old.generation || self == old)
     }
 
-    pub fn read(path: &Path) -> Result<Self> {
+    pub(crate) fn read(path: &Path) -> Result<Self> {
         let route: Self = host::read_json(path)?;
         if route.version != versions::STATE_RECORD {
             return Err(Error::internal("unsupported publisher route version"));
@@ -52,7 +52,7 @@ impl Route {
         Ok(route)
     }
 
-    pub fn write(&self, path: &Path) -> Result<()> {
+    pub(crate) fn write(&self, path: &Path) -> Result<()> {
         if !self.valid() {
             return Err(Error::internal("invalid publisher route set"));
         }
@@ -86,7 +86,7 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn read(path: &Path, id: WorkloadId) -> Result<Self> {
+    pub(crate) fn read(path: &Path, id: WorkloadId) -> Result<Self> {
         let snapshot: Self = host::read_json(path)?;
         if snapshot.version != versions::STATE_RECORD {
             return Err(Error::internal("publisher snapshot version mismatch"));

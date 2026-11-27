@@ -259,7 +259,7 @@ pub(crate) struct AtomicEntry {
 }
 
 impl AtomicEntry {
-    pub fn file(parent: &Root) -> Result<Self> {
+    pub(crate) fn file(parent: &Root) -> Result<Self> {
         let parent = parent.duplicate()?;
         let temporary = cstring(format!(".cell-copy-{}", uuid::Uuid::new_v4()).as_bytes())?;
         let file = File::from(fs::openat(
@@ -276,7 +276,7 @@ impl AtomicEntry {
         })
     }
 
-    pub fn symlink(parent: &Root, target: &[u8]) -> Result<Self> {
+    pub(crate) fn symlink(parent: &Root, target: &[u8]) -> Result<Self> {
         let parent = parent.duplicate()?;
         let temporary = cstring(format!(".cell-copy-{}", uuid::Uuid::new_v4()).as_bytes())?;
         fs::symlinkat(cstring(target)?, &parent.fd, &temporary)?;
@@ -288,13 +288,13 @@ impl AtomicEntry {
         })
     }
 
-    pub fn output(&mut self) -> Result<&mut File> {
+    pub(crate) fn output(&mut self) -> Result<&mut File> {
         self.file
             .as_mut()
             .ok_or(Error::Invalid("not a regular-file publication"))
     }
 
-    pub fn commit(mut self, name: &CString, owner: Option<Owner>, mode: u32) -> Result<()> {
+    pub(crate) fn commit(mut self, name: &CString, owner: Option<Owner>, mode: u32) -> Result<()> {
         if let Some(file) = &self.file {
             if let Some(owner) = owner {
                 owner.apply(file)?;

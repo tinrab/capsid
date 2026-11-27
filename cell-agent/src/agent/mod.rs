@@ -48,7 +48,7 @@ pub(crate) enum MainProcess {
 }
 
 impl MainProcess {
-    pub fn running(&self) -> Option<&Process> {
+    pub(crate) fn running(&self) -> Option<&Process> {
         match self {
             Self::Started { process, .. } if process.is_running() => Some(process),
             _ => None,
@@ -93,7 +93,7 @@ pub(crate) enum BootMode {
 }
 
 impl BootMode {
-    pub fn is_management(&self) -> bool {
+    pub(crate) fn is_management(&self) -> bool {
         matches!(self, Self::Management { .. })
     }
 
@@ -142,7 +142,7 @@ pub(crate) struct Agent {
 }
 
 impl Agent {
-    pub fn create(boot: &BootConfig, root: ApplicationRoot) -> Result<Self> {
+    pub(crate) fn create(boot: &BootConfig, root: ApplicationRoot) -> Result<Self> {
         Ok(Self {
             checkpoint: None,
             checkpoint_receipt: None,
@@ -170,26 +170,26 @@ impl Agent {
         })
     }
 
-    pub fn attempt(&self) -> AttemptId {
+    pub(crate) fn attempt(&self) -> AttemptId {
         self.attempt
     }
 
-    pub fn session_registry(&self) -> &sessions::Registry {
+    pub(crate) fn session_registry(&self) -> &sessions::Registry {
         &self.session_registry
     }
 
-    pub fn is_checkpointing(&self) -> bool {
+    pub(crate) fn is_checkpointing(&self) -> bool {
         self.checkpoint.is_some()
     }
 
-    pub fn unmount_volumes(&mut self) -> Result<()> {
+    pub(crate) fn unmount_volumes(&mut self) -> Result<()> {
         match &mut self.volumes {
             Some(volumes) => volumes.unmount(),
             None => Ok(()),
         }
     }
 
-    pub fn copy_owner(&self) -> Result<Option<cell_files::Owner>> {
+    pub(crate) fn copy_owner(&self) -> Result<Option<cell_files::Owner>> {
         if self.boot.is_management() && self.stop_deadline.is_none() {
             return Ok(self.boot.file_owner().map(|record| record.owner));
         }
@@ -204,7 +204,7 @@ impl Agent {
         }
     }
 
-    pub fn forwarding_active(&self) -> bool {
+    pub(crate) fn forwarding_active(&self) -> bool {
         self.main.running().is_some() && self.stop_deadline.is_none() && self.checkpoint.is_none()
     }
 
@@ -227,7 +227,7 @@ impl Agent {
         Some(status)
     }
 
-    pub fn publication_ready(&self) -> bool {
+    pub(crate) fn publication_ready(&self) -> bool {
         self.readiness_status().is_none_or(|status| status.ready)
     }
 
@@ -267,7 +267,7 @@ impl Agent {
         ))
     }
 
-    pub fn handle(&mut self, request: GuestRequest) -> GuestResult {
+    pub(crate) fn handle(&mut self, request: GuestRequest) -> GuestResult {
         self.dispatch(request)
             .unwrap_or_else(|error| GuestResult::Error {
                 message: error.diagnostic(),
@@ -345,7 +345,7 @@ impl Agent {
         }
     }
 
-    pub fn tick(&mut self) -> Result<bool> {
+    pub(crate) fn tick(&mut self) -> Result<bool> {
         if self.checkpoint.is_some() {
             return Ok(false);
         }

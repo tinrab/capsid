@@ -7,7 +7,7 @@ use syn::{
 
 use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
-pub fn check_blanket(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check_blanket(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check_attributes(file, context, |list, context| {
         let Ok(parts) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
         else {

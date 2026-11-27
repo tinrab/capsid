@@ -4,13 +4,13 @@ use cell_model::{
     Instance, ObservedState, OperationSource, StartupStage, restart::Policy, time::Backoff,
 };
 
-pub const INITIAL_DELAY_MS: u64 = 1_000;
+pub(crate) const INITIAL_DELAY_MS: u64 = 1_000;
 
-pub const MAX_DELAY_MS: u64 = 60_000;
+pub(crate) const MAX_DELAY_MS: u64 = 60_000;
 
-pub const RESET_AFTER_MS: u64 = 60_000;
+pub(crate) const RESET_AFTER_MS: u64 = 60_000;
 
-pub fn delay_ms(consecutive: u32) -> u64 {
+pub(crate) fn delay_ms(consecutive: u32) -> u64 {
     Backoff {
         initial_ms: INITIAL_DELAY_MS,
         max_ms: MAX_DELAY_MS,

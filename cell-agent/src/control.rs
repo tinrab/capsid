@@ -51,7 +51,7 @@ pub(crate) struct Control<'a> {
 }
 
 impl<'a> Control<'a> {
-    pub fn start(
+    pub(crate) fn start(
         boot: &'a BootConfig,
         transport: &'a Transport,
         agent: &'a mut Agent,
@@ -65,7 +65,7 @@ impl<'a> Control<'a> {
         })
     }
 
-    pub fn serve(&mut self) -> Result<()> {
+    pub(crate) fn serve(&mut self) -> Result<()> {
         let listener = self.transport.listen(ports::GUEST)?;
         println!("CELL_AGENT_READY version={VERSION}");
         while !self.agent.tick()? {

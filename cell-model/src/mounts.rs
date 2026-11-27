@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, slice, str::FromStr};
 
-pub use cell_protocol::workspace::Access;
+pub(crate) use cell_protocol::workspace::Access;
 use cell_protocol::{
     path,
     workspace::{MAX_MOUNTS, validate_target},

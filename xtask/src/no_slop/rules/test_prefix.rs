@@ -7,7 +7,7 @@ use syn::{
 
 use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
         findings: Vec<Diagnostic>,
@@ -38,7 +38,7 @@ pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check.findings
 }
 
-pub fn test_attribute(meta: &Meta) -> bool {
+pub(crate) fn test_attribute(meta: &Meta) -> bool {
     if meta
         .path()
         .segments

@@ -12,7 +12,7 @@ struct Suppression<'a> {
     range: Range<usize>,
 }
 
-pub fn apply(
+pub(crate) fn apply(
     context: &Context<'_>,
     comments: &[Comment<'_>],
     diagnostics: &mut Vec<Diagnostic>,

@@ -4,7 +4,10 @@ use syn::File;
 
 use super::{context::Context, diagnostic::Diagnostic, source};
 
-pub fn findings(check: fn(&File, &Context<'_>) -> Vec<Diagnostic>, code: &str) -> Vec<String> {
+pub(crate) fn findings(
+    check: fn(&File, &Context<'_>) -> Vec<Diagnostic>,
+    code: &str,
+) -> Vec<String> {
     let prepared = source::prepare(code);
     let Ok(file) = syn::parse_file(&prepared) else {
         panic!("test source does not parse");

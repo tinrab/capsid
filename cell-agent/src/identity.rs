@@ -108,12 +108,12 @@ pub(crate) fn management_owner(user: &str) -> Result<cell_files::Owner> {
 pub(crate) struct ApplicationRoot(OwnedFd);
 
 impl ApplicationRoot {
-    pub fn initialize_clone(&self, attempt: AttemptId) -> Result<()> {
+    pub(crate) fn initialize_clone(&self, attempt: AttemptId) -> Result<()> {
         let machine = format!("{}\n", attempt.as_uuid().simple());
         write_atomic(self.etc()?, "machine-id", machine.as_bytes(), 0o444)
     }
 
-    pub fn configure_dns(&self) -> Result<()> {
+    pub(crate) fn configure_dns(&self) -> Result<()> {
         // Replace the leaf itself. Never modify an image hardlink or follow a
         // resolver symlink into the guest's management runtime.
         write_atomic(self.etc()?, "resolv.conf", RESOLV_CONF.as_bytes(), 0o644)
@@ -148,7 +148,7 @@ impl ApplicationRoot {
         }
     }
 
-    pub fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         Ok(Self(rustix::fs::open(
             path,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
@@ -167,7 +167,7 @@ impl ApplicationRoot {
         Ok(file)
     }
 
-    pub fn ready_file(&self, path: &str) -> bool {
+    pub(crate) fn ready_file(&self, path: &str) -> bool {
         self.file(path).is_ok()
     }
 
@@ -189,7 +189,7 @@ impl ApplicationRoot {
         Ok(text)
     }
 
-    pub fn resolve(&self, user: &str) -> Result<Identity> {
+    pub(crate) fn resolve(&self, user: &str) -> Result<Identity> {
         let (user, group) = user
             .split_once(':')
             .map_or((user, None), |(u, g)| (u, Some(g)));

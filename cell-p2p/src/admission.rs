@@ -26,7 +26,7 @@ pub(crate) struct Pools {
 }
 
 impl Pools {
-    pub fn new(config: &Validated) -> Self {
+    pub(crate) fn new(config: &Validated) -> Self {
         let limits = &config.config.limits;
         let management = if config.config.management.is_some() {
             limits.management_streams
@@ -48,16 +48,16 @@ impl Pools {
         }
     }
 
-    pub fn active(&self) -> usize {
+    pub(crate) fn active(&self) -> usize {
         self.application_limit - self.applications.available_permits() + self.management_limit
             - self.management.available_permits()
     }
 
-    pub fn waiting(&self) -> usize {
+    pub(crate) fn waiting(&self) -> usize {
         self.management_limit - self.waiting.available_permits()
     }
 
-    pub fn try_acquire(&self, class: StreamClass) -> Result<Permits> {
+    pub(crate) fn try_acquire(&self, class: StreamClass) -> Result<Permits> {
         let bulk = match class {
             StreamClass::Bulk => Some(
                 Arc::clone(&self.bulk)
@@ -79,7 +79,7 @@ impl Pools {
         })
     }
 
-    pub async fn priority(&self, deadline: Instant) -> Result<Permits> {
+    pub(crate) async fn priority(&self, deadline: Instant) -> Result<Permits> {
         let _waiting = Arc::clone(&self.waiting)
             .try_acquire_owned()
             .map_err(|_| Error::Overloaded)?;

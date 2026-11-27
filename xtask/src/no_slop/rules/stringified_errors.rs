@@ -58,7 +58,7 @@ fn stringifies_error(call: &ExprMethodCall) -> bool {
             .is_some_and(|ident| ident.unraw() == binding.ident.unraw())
 }
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
         findings: Vec<Diagnostic>,

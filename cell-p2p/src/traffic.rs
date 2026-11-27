@@ -18,7 +18,7 @@ struct State {
 }
 
 impl Traffic {
-    pub fn new(bytes_per_second: u64) -> Self {
+    pub(crate) fn new(bytes_per_second: u64) -> Self {
         let capacity = bytes_per_second / 50;
         Self {
             capacity,
@@ -29,7 +29,7 @@ impl Traffic {
         }
     }
 
-    pub fn take(&self, maximum: usize) -> io::Result<(usize, Instant)> {
+    pub(crate) fn take(&self, maximum: usize) -> io::Result<(usize, Instant)> {
         let mut state = self
             .state
             .lock()
@@ -45,7 +45,7 @@ impl Traffic {
         Ok((count, state.next))
     }
 
-    pub fn refund(&self, bytes: usize) -> io::Result<()> {
+    pub(crate) fn refund(&self, bytes: usize) -> io::Result<()> {
         let mut state = self
             .state
             .lock()

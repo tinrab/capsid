@@ -92,7 +92,7 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
 }
 
 impl Mounted {
-    pub fn unmount(&mut self) -> Result<()> {
+    pub(crate) fn unmount(&mut self) -> Result<()> {
         while let Some(root) = self.roots.pop() {
             let target = fs::read_link(format!("/proc/self/fd/{}", root.as_raw_fd()))?;
             drop(root);

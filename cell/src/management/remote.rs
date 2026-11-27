@@ -7,12 +7,12 @@ use crate::{
     reason,
 };
 
-pub const MAX_JOBS: usize = cell_protocol::copy::MAX_ACTIVE;
+pub(crate) const MAX_JOBS: usize = cell_protocol::copy::MAX_ACTIVE;
 
-pub const MEMORY_MIB: u32 = 256;
+pub(crate) const MEMORY_MIB: u32 = 256;
 
 #[derive(Debug, Clone)]
-pub struct Request {
+pub(crate) struct Request {
     pub instance: InstanceId,
 
     pub expected_attempt: AttemptId,
@@ -137,7 +137,7 @@ pub struct Observation {
     pub state: State,
 }
 
-pub fn action_digest(action: &cell_protocol::copy::Action) -> Result<String> {
+pub(crate) fn action_digest(action: &cell_protocol::copy::Action) -> Result<String> {
     Ok(ContentDigest::of(&serde_json::to_vec(action)?)
         .hex()
         .to_owned())

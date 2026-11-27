@@ -38,7 +38,7 @@ pub(crate) enum Access {
 }
 
 impl Access {
-    pub fn argument(self) -> &'static str {
+    pub(crate) fn argument(self) -> &'static str {
         match self {
             Self::ReadOnly => "read-only",
             Self::ReadWrite => "read-write",

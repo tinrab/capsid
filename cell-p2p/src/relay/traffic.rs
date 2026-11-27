@@ -31,7 +31,7 @@ struct Demand {
 }
 
 impl Traffic {
-    pub fn new(bytes_per_second: u64) -> Self {
+    pub(crate) fn new(bytes_per_second: u64) -> Self {
         let capacity = bytes_per_second / 50;
         Self {
             capacity,
@@ -51,7 +51,7 @@ impl Traffic {
             .map_err(|_| io::Error::other(Error::Poisoned("relay byte accounting")))
     }
 
-    pub fn direction(self: &Arc<Self>) -> io::Result<Ticket> {
+    pub(crate) fn direction(self: &Arc<Self>) -> io::Result<Ticket> {
         let mut state = self.lock()?;
         let id = state.next_id;
         state.next_id = id
@@ -78,7 +78,7 @@ pub(crate) struct Ticket {
 }
 
 impl Ticket {
-    pub fn take(&self, maximum: usize) -> io::Result<(usize, Instant)> {
+    pub(crate) fn take(&self, maximum: usize) -> io::Result<(usize, Instant)> {
         let mut state = self.traffic.lock()?;
         let now = Instant::now();
         if now >= state.next {
@@ -134,7 +134,7 @@ impl Ticket {
         Ok((count as usize, state.next))
     }
 
-    pub fn complete(
+    pub(crate) fn complete(
         &self,
         granted: usize,
         used: usize,

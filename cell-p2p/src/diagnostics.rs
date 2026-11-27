@@ -89,17 +89,17 @@ impl Default for Counters {
 }
 
 impl Counters {
-    pub fn record(&self, kind: FailureKind) {
+    pub(crate) fn record(&self, kind: FailureKind) {
         self.0[kind as usize].update(Ordering::Relaxed, Ordering::Relaxed, |count| {
             count.saturating_add(1)
         });
     }
 
-    pub fn error(&self, error: &Error) {
+    pub(crate) fn error(&self, error: &Error) {
         self.record(FailureKind::from_error(error));
     }
 
-    pub fn snapshot(&self) -> BTreeMap<FailureKind, u64> {
+    pub(crate) fn snapshot(&self) -> BTreeMap<FailureKind, u64> {
         KINDS
             .into_iter()
             .filter_map(|kind| {

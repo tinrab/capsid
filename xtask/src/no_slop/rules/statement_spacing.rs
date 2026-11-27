@@ -130,10 +130,10 @@ fn blocks_without_blank(
     }
 }
 
-pub fn check_runs(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check_runs(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check_blocks(file, context, dense_runs)
 }
 
-pub fn check_block_endings(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check_block_endings(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check_blocks(file, context, blocks_without_blank)
 }

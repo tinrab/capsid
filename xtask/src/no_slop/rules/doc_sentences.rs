@@ -24,7 +24,7 @@ struct Unit {
     text: String,
 }
 
-pub fn check(_file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(_file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     let lines = doc_lines(context);
     let mut findings = Vec::new();
     let mut block_start = 0;

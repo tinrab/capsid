@@ -20,7 +20,7 @@ struct Check<'a> {
     findings: Vec<Diagnostic>,
 }
 
-pub fn has_blank_line(context: &Context<'_>, start: usize, end: usize) -> bool {
+pub(crate) fn has_blank_line(context: &Context<'_>, start: usize, end: usize) -> bool {
     let mut offset = start;
     for (index, line) in context.source[start..end].split_inclusive('\n').enumerate() {
         let line_end = offset + line.len();
@@ -52,7 +52,7 @@ fn leading_comment(context: &Context<'_>, end: usize, start: usize) -> Option<us
         .map(|comment| comment.range.start)
 }
 
-pub fn separating_edit(
+pub(crate) fn separating_edit(
     context: &Context<'_>,
     end: usize,
     start: usize,
@@ -153,7 +153,7 @@ impl<'ast> Visit<'ast> for Check<'_> {
     }
 }
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     let mut check = Check {
         context,
         findings: Vec::new(),

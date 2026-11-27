@@ -14,7 +14,7 @@ use super::{
     source::{self, Comment},
 };
 
-pub struct Context<'a> {
+pub(crate) struct Context<'a> {
     pub path: &'a Path,
     pub source: &'a str,
     pub comments: Vec<Comment<'a>>,
@@ -27,7 +27,7 @@ pub struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub fn new(path: &'a Path, source: &'a str, file: &File, test_file: bool) -> Self {
+    pub(crate) fn new(path: &'a Path, source: &'a str, file: &File, test_file: bool) -> Self {
         let mut index = Index::default();
         index.visit_file(file);
         index
@@ -46,12 +46,12 @@ impl<'a> Context<'a> {
         }
     }
 
-    pub fn is_test(&self, span: Span) -> bool {
+    pub(crate) fn is_test(&self, span: Span) -> bool {
         let offset = span.byte_range().start;
         self.test_file || self.test_ranges.iter().any(|range| range.contains(&offset))
     }
 
-    pub fn position(&self, byte: usize) -> Position {
+    pub(crate) fn position(&self, byte: usize) -> Position {
         let prefix = &self.source[..byte];
         Position {
             line: prefix.bytes().filter(|&b| b == b'\n').count() + 1,
@@ -60,7 +60,7 @@ impl<'a> Context<'a> {
         }
     }
 
-    pub fn report(
+    pub(crate) fn report(
         &self,
         rule: &'static str,
         span: Span,
@@ -70,7 +70,7 @@ impl<'a> Context<'a> {
         self.report_range(rule, span.byte_range(), message, help)
     }
 
-    pub fn report_range(
+    pub(crate) fn report_range(
         &self,
         rule: &'static str,
         range: Range<usize>,
@@ -110,7 +110,7 @@ fn requires_test(meta: &Meta) -> bool {
     }
 }
 
-pub fn test_attributes(attrs: &[Attribute]) -> bool {
+pub(crate) fn test_attributes(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         if attr.path().is_ident("cfg") {
             attr.parse_args::<Meta>()

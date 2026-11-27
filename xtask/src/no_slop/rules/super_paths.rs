@@ -8,7 +8,7 @@ use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 const HELP: &str = "Name the item from `crate::` instead of climbing two modules.";
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
         findings: Vec<Diagnostic>,

@@ -48,7 +48,7 @@ pub(crate) struct Config {
 }
 
 impl Config {
-    pub fn new(limits: &crate::Limits, relay: Option<Arc<Budget>>) -> Self {
+    pub(crate) fn new(limits: &crate::Limits, relay: Option<Arc<Budget>>) -> Self {
         Self {
             maximum: limits.streams + limits.management_streams + INTERNAL_STREAMS,
             relay,

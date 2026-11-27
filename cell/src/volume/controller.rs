@@ -132,7 +132,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub fn open(root: &Path, drivers: Drivers, mode: RuntimeMode) -> Result<Self> {
+    pub(crate) fn open(root: &Path, drivers: Drivers, mode: RuntimeMode) -> Result<Self> {
         host::private_directory(&root.join("volumes"))?;
         Ok(Self {
             root: root.to_owned(),
@@ -143,7 +143,7 @@ impl Controller {
         })
     }
 
-    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         self.poll_admitted(context.store, |_, _| Ok(true))
     }
 

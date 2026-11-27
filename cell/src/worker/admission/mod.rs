@@ -27,14 +27,14 @@ pub(crate) struct Reservations {
 }
 
 impl Reservations {
-    pub fn fits_memory(self, available_mib: u64, needed_mib: u64) -> bool {
+    pub(crate) fn fits_memory(self, available_mib: u64, needed_mib: u64) -> bool {
         self.memory_mib
             .checked_add(needed_mib)
             .and_then(|total| total.checked_add(HEADROOM_MIB))
             .is_some_and(|total| total <= available_mib)
     }
 
-    pub fn fits_disk(self, available_bytes: u64, needed_bytes: u64) -> bool {
+    pub(crate) fn fits_disk(self, available_bytes: u64, needed_bytes: u64) -> bool {
         self.disk_bytes
             .checked_add(needed_bytes)
             .and_then(|total| total.checked_add(HEADROOM_MIB * 1024 * 1024))

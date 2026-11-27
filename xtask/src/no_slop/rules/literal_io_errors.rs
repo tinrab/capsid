@@ -6,7 +6,7 @@ use syn::{
 
 use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     // Example programs are fixtures that report failures to their driver as text.
     if context
         .path

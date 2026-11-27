@@ -44,7 +44,7 @@ pub(crate) struct Conversion {
 }
 
 impl Conversion {
-    pub fn claim(root: &Path, key: &ConversionKey) -> Result<Self> {
+    pub(crate) fn claim(root: &Path, key: &ConversionKey) -> Result<Self> {
         let directory = root.conversion(key.hex());
         host::private_directory(&directory)?;
         let lock = host::try_lock_file(&directory.join("owner.lock"))?
@@ -55,7 +55,7 @@ impl Conversion {
         })
     }
 
-    pub fn load(&self, root: &Path, key: &ConversionKey) -> Result<Option<PreparedRecord>> {
+    pub(crate) fn load(&self, root: &Path, key: &ConversionKey) -> Result<Option<PreparedRecord>> {
         let Some(record): Option<PreparedRecord> =
             host::read_json_optional(&self.directory.join("ready.json"))?
         else {
@@ -78,7 +78,7 @@ impl Conversion {
         Ok(Some(record))
     }
 
-    pub fn publish(&self, record: &PreparedRecord) -> Result<()> {
+    pub(crate) fn publish(&self, record: &PreparedRecord) -> Result<()> {
         Ok(host::atomic_json(
             &self.directory.join("ready.json"),
             record,

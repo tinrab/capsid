@@ -33,7 +33,7 @@ pub(crate) struct Publishers {
 }
 
 impl Publishers {
-    pub fn open(root: &Path, cell: PathBuf) -> Result<Self> {
+    pub(crate) fn open(root: &Path, cell: PathBuf) -> Result<Self> {
         publication::open_root(root)?;
         Ok(Self {
             root: root.into(),
@@ -43,7 +43,7 @@ impl Publishers {
         })
     }
 
-    pub fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
+    pub(crate) fn poll(&mut self, context: &mut Context<'_>) -> Result<()> {
         let store = &mut *context.store;
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
@@ -67,7 +67,7 @@ impl Publishers {
         Ok(())
     }
 
-    pub fn withdraw(&mut self) -> Result<()> {
+    pub(crate) fn withdraw(&mut self) -> Result<()> {
         publication::withdraw_all(&self.root)
     }
 

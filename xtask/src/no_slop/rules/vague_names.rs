@@ -7,7 +7,7 @@ use syn::{
 
 use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
-pub fn check_modules(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check_modules(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
         findings: Vec<Diagnostic>,
@@ -49,7 +49,7 @@ pub fn check_modules(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check.findings
 }
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
         findings: Vec<Diagnostic>,

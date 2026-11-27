@@ -53,7 +53,7 @@ fn created(
     .transpose()
 }
 
-pub struct VolumeReferences {
+pub(crate) struct VolumeReferences {
     pub instances: Vec<InstanceId>,
 
     pub runs: Vec<RequestId>,

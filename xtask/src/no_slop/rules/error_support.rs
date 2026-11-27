@@ -10,13 +10,13 @@ use syn::{
 
 use super::path_name;
 
-pub fn conditional(attributes: &[Attribute]) -> bool {
+pub(crate) fn conditional(attributes: &[Attribute]) -> bool {
     attributes
         .iter()
         .any(|attr| attr.path().is_ident("cfg_attr"))
 }
 
-pub fn derived(attributes: &[Attribute]) -> bool {
+pub(crate) fn derived(attributes: &[Attribute]) -> bool {
     !conditional(attributes)
         && attributes.iter().any(|attr| {
             attr.path().is_ident("derive")
@@ -30,7 +30,7 @@ pub fn derived(attributes: &[Attribute]) -> bool {
         })
 }
 
-pub fn is_source_field(field: &Field) -> bool {
+pub(crate) fn is_source_field(field: &Field) -> bool {
     field
         .ident
         .as_ref()
@@ -41,7 +41,7 @@ pub fn is_source_field(field: &Field) -> bool {
             .any(|attr| attr.path().is_ident("source") || attr.path().is_ident("from"))
 }
 
-pub fn unwrapped(mut expr: &Expr) -> &Expr {
+pub(crate) fn unwrapped(mut expr: &Expr) -> &Expr {
     loop {
         expr = match expr {
             Expr::Paren(paren) => &paren.expr,
@@ -76,7 +76,7 @@ fn argument(tokens: TokenStream, index: usize) -> Option<Expr> {
     .ok()
 }
 
-pub fn format_macro(mac: &Macro) -> bool {
+pub(crate) fn format_macro(mac: &Macro) -> bool {
     matches!(
         path_name(&mac.path).as_str(),
         "format" | "std::format" | "alloc::format"
@@ -98,7 +98,7 @@ fn error_macro(mac: &Macro) -> Option<usize> {
 }
 
 #[derive(Clone)]
-pub struct Message {
+pub(crate) struct Message {
     pub literal: LitStr,
     pub formatted: bool,
 }
@@ -139,7 +139,7 @@ fn lazy_message(expr: &Expr) -> Option<Message> {
     message(&closure.body, false)
 }
 
-pub fn context_message(call: &ExprMethodCall) -> Option<Message> {
+pub(crate) fn context_message(call: &ExprMethodCall) -> Option<Message> {
     if call.args.len() != 1 {
         return None;
     }
@@ -179,7 +179,7 @@ fn call_message(call: &ExprCall) -> Option<Message> {
     message(expr, false)
 }
 
-pub fn messages(file: &File) -> Vec<Message> {
+pub(crate) fn messages(file: &File) -> Vec<Message> {
     #[derive(Default)]
     struct Collect(Vec<Message>);
 

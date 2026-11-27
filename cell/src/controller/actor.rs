@@ -36,7 +36,7 @@ fn report<T, E: StdError>(step: &str, result: Result<T, E>) {
 }
 
 impl Actor {
-    pub fn run(mut self, receiver: mpsc::Receiver<Job>) {
+    pub(crate) fn run(mut self, receiver: mpsc::Receiver<Job>) {
         let mut reconciled = Instant::now();
         loop {
             match receiver.recv_timeout(RECONCILE_INTERVAL) {

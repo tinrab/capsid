@@ -2,7 +2,7 @@ use syn::{File, Item};
 
 use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     let is_mod_file = context
         .path
         .file_name()

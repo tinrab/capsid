@@ -5,13 +5,13 @@ pub const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 pub const MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
 
-pub const MAX_LAYERS: usize = 128;
+pub(crate) const MAX_LAYERS: usize = 128;
 
 pub const MAX_INDEX_DESCRIPTORS: usize = 128;
 
 pub const MAX_INDEX_DEPTH: usize = 4;
 
-pub const MAX_FILES: u64 = 500_000;
+pub(crate) const MAX_FILES: u64 = 500_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

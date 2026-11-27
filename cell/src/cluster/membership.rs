@@ -116,7 +116,7 @@ impl Renewer {
         self.error.as_deref()
     }
 
-    pub async fn renew(&mut self) -> Result<&Membership> {
+    pub(crate) async fn renew(&mut self) -> Result<&Membership> {
         let expires_at = self.membership.certificate.member.expires_at;
         let remaining = expires_at.duration_since(UnixMillis::now());
         if remaining.is_zero() {

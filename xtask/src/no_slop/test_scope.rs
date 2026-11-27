@@ -13,7 +13,7 @@ struct Edge {
     test_only: bool,
 }
 
-pub fn propagate(files: &mut [ParsedFile]) {
+pub(crate) fn propagate(files: &mut [ParsedFile]) {
     let paths: BTreeMap<_, _> = files
         .iter()
         .enumerate()

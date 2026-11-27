@@ -33,7 +33,7 @@ struct Manifest {
 }
 
 impl Assets {
-    pub fn load(path: &Path) -> Result<Self> {
+    pub(crate) fn load(path: &Path) -> Result<Self> {
         let path = fs::canonicalize(path)?;
         let root = path
             .parent()
@@ -74,7 +74,7 @@ impl Assets {
         })
     }
 
-    pub fn fingerprint(&self) -> String {
+    pub(crate) fn fingerprint(&self) -> String {
         ContentDigest::of(
             format!(
                 "{}:{}:{}:builder-v1:guest-v{}",

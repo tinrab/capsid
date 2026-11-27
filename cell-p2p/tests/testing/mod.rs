@@ -8,21 +8,21 @@ use std::{collections::BTreeSet, error::Error, net::Ipv4Addr, time::Duration};
 use cell_p2p::{Config, Limits, Multiaddr, Peer, PeerId, Runtime};
 use libp2p::multiaddr::Protocol;
 
-pub type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
-pub const ECHO: &str = "echo-v1";
+pub(crate) const ECHO: &str = "echo-v1";
 
-pub const TOPIC: &str = "objects";
+pub(crate) const TOPIC: &str = "objects";
 
 const LISTEN_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub fn localhost() -> Multiaddr {
+pub(crate) fn localhost() -> Multiaddr {
     Multiaddr::empty()
         .with(Protocol::Ip4(Ipv4Addr::LOCALHOST))
         .with(Protocol::Tcp(0))
 }
 
-pub fn config(network: &str, peers: Vec<Peer>) -> Config {
+pub(crate) fn config(network: &str, peers: Vec<Peer>) -> Config {
     Config {
         network: network.into(),
         listen: vec![localhost()],
@@ -40,7 +40,7 @@ pub fn config(network: &str, peers: Vec<Peer>) -> Config {
     }
 }
 
-pub fn peer(id: PeerId, addresses: Vec<Multiaddr>) -> Peer {
+pub(crate) fn peer(id: PeerId, addresses: Vec<Multiaddr>) -> Peer {
     Peer {
         id,
         addresses,
@@ -49,7 +49,7 @@ pub fn peer(id: PeerId, addresses: Vec<Multiaddr>) -> Peer {
     }
 }
 
-pub async fn listening(runtime: &Runtime) -> Result<Multiaddr> {
+pub(crate) async fn listening(runtime: &Runtime) -> Result<Multiaddr> {
     let address = tokio::time::timeout(LISTEN_TIMEOUT, async {
         loop {
             let status = runtime.handle().status();

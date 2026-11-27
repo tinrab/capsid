@@ -20,7 +20,7 @@ use super::{
     source,
 };
 
-pub fn newline(source: &str, at: usize) -> &'static str {
+pub(crate) fn newline(source: &str, at: usize) -> &'static str {
     let line_end = source[..at].rfind('\n').or_else(|| source.find('\n'));
     if line_end.is_some_and(|p| p > 0 && source.as_bytes()[p - 1] == b'\r') {
         "\r\n"
@@ -29,7 +29,12 @@ pub fn newline(source: &str, at: usize) -> &'static str {
     }
 }
 
-pub fn plan(path: &Path, original: &str, test_file: bool, config: &Config) -> Result<String> {
+pub(crate) fn plan(
+    path: &Path,
+    original: &str,
+    test_file: bool,
+    config: &Config,
+) -> Result<String> {
     let mut current = original.to_owned();
     let mut seen = BTreeSet::new();
     for pass in 0..=16 {
@@ -66,7 +71,7 @@ pub fn plan(path: &Path, original: &str, test_file: bool, config: &Config) -> Re
     unreachable!()
 }
 
-pub fn apply_edits(source: &str, mut edits: Vec<TextEdit>) -> Result<String> {
+pub(crate) fn apply_edits(source: &str, mut edits: Vec<TextEdit>) -> Result<String> {
     for edit in &edits {
         ensure!(
             edit.start <= edit.end
@@ -105,7 +110,7 @@ pub fn apply_edits(source: &str, mut edits: Vec<TextEdit>) -> Result<String> {
     Ok(result)
 }
 
-pub fn tokens(source: &str) -> Vec<String> {
+pub(crate) fn tokens(source: &str) -> Vec<String> {
     let prepared = source::prepare(source);
     let mut offset = 0;
     ra_ap_rustc_lexer::tokenize(&prepared, FrontmatterAllowed::No)
@@ -124,7 +129,7 @@ pub fn tokens(source: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn doc_words(source: &str) -> Vec<String> {
+pub(crate) fn doc_words(source: &str) -> Vec<String> {
     tokens(source)
         .into_iter()
         .flat_map(|token| {
@@ -142,7 +147,7 @@ pub fn doc_words(source: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn comparable_words(source: &str) -> Vec<String> {
+pub(crate) fn comparable_words(source: &str) -> Vec<String> {
     let words = doc_words(source);
     let mut comparable = Vec::with_capacity(words.len());
     let mut index = 0;
@@ -172,7 +177,7 @@ pub fn comparable_words(source: &str) -> Vec<String> {
     comparable
 }
 
-pub fn validate(original: &str, candidate: &str) -> Result<()> {
+pub(crate) fn validate(original: &str, candidate: &str) -> Result<()> {
     let prefix = source::prefix_len(original);
     ensure!(
         source::prefix_len(candidate) == prefix && candidate.starts_with(&original[..prefix]),
@@ -201,7 +206,7 @@ impl Drop for Temporary {
     }
 }
 
-pub fn commit(path: &Path, original: &str, candidate: &str) -> Result<()> {
+pub(crate) fn commit(path: &Path, original: &str, candidate: &str) -> Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let unchanged = || -> Result<()> {
         ensure!(

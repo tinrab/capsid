@@ -9,11 +9,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub type Result<T = (), E = Box<dyn Error>> = std::result::Result<T, E>;
+pub(crate) type Result<T = (), E = Box<dyn Error>> = std::result::Result<T, E>;
 
 // Writes placeholder `firecracker` and `jailer` executables into `root/bin` and
 // returns that directory. They satisfy host tool selection; no test launches a VM.
-pub fn tools(root: &Path) -> io::Result<PathBuf> {
+pub(crate) fn tools(root: &Path) -> io::Result<PathBuf> {
     let binaries = root.join("bin");
     fs::create_dir(&binaries)?;
     for name in ["firecracker", "jailer"] {

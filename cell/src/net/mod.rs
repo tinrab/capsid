@@ -16,4 +16,4 @@ pub(crate) use relay::{
     Activity, RELAY_BUFFER_BYTES, SESSION_LIFETIME, Tracked, copy, relay, relay_until_eof,
 };
 pub(crate) use socket::{bind_owned_socket, configure_socket, peer_closed};
-pub use stream::{Attachment, Stream};
+pub(crate) use stream::{Attachment, Stream};

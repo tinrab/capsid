@@ -39,7 +39,7 @@ use crate::{
 
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 
-pub const LEASE_HEADER: &str = "x-cell-lease";
+pub(crate) const LEASE_HEADER: &str = "x-cell-lease";
 
 const ATTACH_INTERVAL: Duration = Duration::from_millis(500);
 

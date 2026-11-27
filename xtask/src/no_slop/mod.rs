@@ -18,7 +18,7 @@ use std::{
 };
 
 use anyhow::Result;
-pub use cli::run;
+pub(crate) use cli::run;
 use context::Context;
 use diagnostic::{Failure, FileChange, Level, Report};
 use syn::{self, File};

@@ -101,7 +101,7 @@ fn deferrable_arguments(mac: &Macro) -> bool {
         })
 }
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
         closure_bindings: Vec<String>,

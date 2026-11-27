@@ -103,7 +103,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub fn open(root: &Path) -> Result<Self> {
+    pub(crate) fn open(root: &Path) -> Result<Self> {
         Ok(Self {
             root: root.to_owned(),
             journal: PruneJournal::open(root)?,
@@ -111,7 +111,7 @@ impl Controller {
         })
     }
 
-    pub fn get(&self, id: RequestId) -> Result<PruneOperation> {
+    pub(crate) fn get(&self, id: RequestId) -> Result<PruneOperation> {
         self.journal
             .get(id)?
             .ok_or_else(|| Error::not_found("cache prune operation not found"))
@@ -123,7 +123,7 @@ impl Controller {
             .put(operation.request.request_id, operation, plan)?)
     }
 
-    pub fn start(
+    pub(crate) fn start(
         &mut self,
         request: PruneRequest,
         store: &ControllerStore,
@@ -163,7 +163,7 @@ impl Controller {
         Ok(operation)
     }
 
-    pub fn poll(&mut self, images: &mut preparation::Controller) -> Result<()> {
+    pub(crate) fn poll(&mut self, images: &mut preparation::Controller) -> Result<()> {
         let Some(work) = self.work.take() else {
             return Ok(());
         };
@@ -233,7 +233,7 @@ impl Controller {
         Ok(())
     }
 
-    pub fn recover(
+    pub(crate) fn recover(
         &mut self,
         store: &ControllerStore,
         images: &mut preparation::Controller,

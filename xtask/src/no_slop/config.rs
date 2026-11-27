@@ -9,7 +9,7 @@ use super::{diagnostic::Level, rules};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Config {
+pub(crate) struct Config {
     #[serde(default)]
     pub exclude: Vec<String>,
     #[serde(default)]
@@ -17,7 +17,7 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn parse(metadata: &Value) -> Result<Self> {
+    pub(crate) fn parse(metadata: &Value) -> Result<Self> {
         let value = metadata.get("no-slop").cloned();
         let config: Self = match value {
             Some(value) => serde_json::from_value(value)
@@ -30,7 +30,7 @@ impl Config {
         Ok(config)
     }
 
-    pub fn exclusions(&self) -> Result<GlobSet> {
+    pub(crate) fn exclusions(&self) -> Result<GlobSet> {
         let mut builder = GlobSetBuilder::new();
         for pattern in &self.exclude {
             builder.add(
@@ -43,12 +43,12 @@ impl Config {
         builder.build().context("building exclusion patterns")
     }
 
-    pub fn level(&self, id: &str) -> Level {
+    pub(crate) fn level(&self, id: &str) -> Level {
         self.rules.get(id).copied().unwrap_or_default()
     }
 }
 
-pub fn default_excluded(path: &Path) -> bool {
+pub(crate) fn default_excluded(path: &Path) -> bool {
     path.components().any(|component| {
         matches!(
             component.as_os_str().to_str(),

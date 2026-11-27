@@ -14,20 +14,20 @@ use super::{
     diagnostic::{Failure, Report},
 };
 
-pub struct SourceFile {
+pub(crate) struct SourceFile {
     pub path: PathBuf,
     pub is_test: bool,
     pub is_crate_root: bool,
 }
 
-pub struct Workspace {
+pub(crate) struct Workspace {
     pub root: PathBuf,
     pub config: Config,
     pub files: Vec<SourceFile>,
     pub report: Report,
 }
 
-pub fn discover(options: &Options) -> Result<Workspace> {
+pub(crate) fn discover(options: &Options) -> Result<Workspace> {
     let mut command = MetadataCommand::new();
     command.no_deps().other_options(vec!["--locked".into()]);
     if let Some(path) = &options.manifest_path {

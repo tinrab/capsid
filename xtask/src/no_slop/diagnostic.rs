@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Level {
+pub(crate) enum Level {
     Off,
     Warn,
     #[default]
@@ -12,14 +12,14 @@ pub enum Level {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct Position {
+pub(crate) struct Position {
     pub line: usize,
     pub column: usize,
     pub byte: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct Diagnostic {
+pub(crate) struct Diagnostic {
     pub rule: &'static str,
     pub level: Level,
     #[serde(serialize_with = "serialize_path")]
@@ -33,7 +33,7 @@ pub struct Diagnostic {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct TextEdit {
+pub(crate) struct TextEdit {
     pub start: usize,
     pub end: usize,
     pub replacement: String,
@@ -56,7 +56,7 @@ impl Diagnostic {
 }
 
 #[derive(Debug, Serialize)]
-pub struct FileChange {
+pub(crate) struct FileChange {
     #[serde(serialize_with = "serialize_path")]
     pub path: PathBuf,
     pub diff: String,
@@ -64,7 +64,7 @@ pub struct FileChange {
 }
 
 #[derive(Debug, Serialize)]
-pub struct Failure {
+pub(crate) struct Failure {
     #[serde(serialize_with = "serialize_path")]
     pub path: PathBuf,
     pub message: String,
@@ -76,7 +76,7 @@ fn serialize_path<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S:
 }
 
 #[derive(Default, Debug, Serialize)]
-pub struct Summary {
+pub(crate) struct Summary {
     pub scanned: usize,
 
     pub skipped: usize,
@@ -86,7 +86,7 @@ pub struct Summary {
 }
 
 #[derive(Default, Debug, Serialize)]
-pub struct Report {
+pub(crate) struct Report {
     pub diagnostics: Vec<Diagnostic>,
     pub failures: Vec<Failure>,
     pub summary: Summary,
@@ -95,7 +95,7 @@ pub struct Report {
 }
 
 impl Report {
-    pub fn exit_status(&self) -> u8 {
+    pub(crate) fn exit_status(&self) -> u8 {
         if self.failures.is_empty() {
             u8::from(self.diagnostics.iter().any(|d| d.level == Level::Error))
         } else {

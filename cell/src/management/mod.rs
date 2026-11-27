@@ -130,7 +130,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub fn open(
+    pub(crate) fn open(
         root: &Path,
         mode: RuntimeMode,
         drivers: Drivers,
@@ -226,13 +226,13 @@ impl Controller {
         )?)
     }
 
-    pub fn busy(&self, instance: InstanceId) -> bool {
+    pub(crate) fn busy(&self, instance: InstanceId) -> bool {
         self.jobs
             .values()
             .any(|job| job.instance == instance && !job.terminated())
     }
 
-    pub fn reservations(&self) -> Result<Reservations> {
+    pub(crate) fn reservations(&self) -> Result<Reservations> {
         self.jobs
             .values()
             .try_fold(Reservations::default(), |sum, job| {
@@ -252,7 +252,7 @@ impl Controller {
             })
     }
 
-    pub fn start(
+    pub(crate) fn start(
         &mut self,
         instance: &Instance,
         request: RequestId,
@@ -274,7 +274,7 @@ impl Controller {
         )
     }
 
-    pub fn start_authorized(
+    pub(crate) fn start_authorized(
         &mut self,
         instance: &Instance,
         intent: &Intent,
@@ -400,7 +400,7 @@ impl Controller {
         Ok(attempt)
     }
 
-    pub fn close(&mut self, id: AttemptId, disposal: Disposal) -> Result<()> {
+    pub(crate) fn close(&mut self, id: AttemptId, disposal: Disposal) -> Result<()> {
         let path = self.directory(id).join("job.json");
         let job = self
             .jobs
@@ -415,7 +415,7 @@ impl Controller {
         Ok(host::atomic_json(&path, job)?)
     }
 
-    pub fn state(&self, id: AttemptId) -> Result<State> {
+    pub(crate) fn state(&self, id: AttemptId) -> Result<State> {
         let job = self
             .jobs
             .get(&id)
@@ -451,7 +451,7 @@ impl Controller {
         }
     }
 
-    pub fn poll(&mut self, worker: &mut Worker) -> Result<()> {
+    pub(crate) fn poll(&mut self, worker: &mut Worker) -> Result<()> {
         let ids: Vec<_> = self.jobs.keys().copied().collect();
         let mut failed = None;
         for id in ids {
@@ -462,11 +462,11 @@ impl Controller {
         failed.map_or(Ok(()), Err)
     }
 
-    pub fn ids(&self) -> Vec<AttemptId> {
+    pub(crate) fn ids(&self) -> Vec<AttemptId> {
         self.jobs.keys().copied().collect()
     }
 
-    pub fn matches(&self, intent: &Intent) -> bool {
+    pub(crate) fn matches(&self, intent: &Intent) -> bool {
         self.jobs.get(&intent.id).is_some_and(|job|job.instance==intent.instance
             && job.source_attempt==intent.source_attempt && job.request==intent.request
             && matches!(job.config.purpose,Purpose::Files{expires_ms,..} if expires_ms==intent.expires_ms))

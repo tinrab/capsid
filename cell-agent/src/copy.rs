@@ -518,7 +518,7 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    pub fn start(transport: &Transport, attempt: AttemptId) -> Result<Self> {
+    pub(crate) fn start(transport: &Transport, attempt: AttemptId) -> Result<Self> {
         let disk = Arc::new(Disk::open()?);
         let live = Arc::new(Mutex::new(Live {
             active: BTreeSet::new(),
@@ -536,12 +536,12 @@ impl Service {
         Ok(Self { owner, server })
     }
 
-    pub fn set_owner(&self, owner: Option<Owner>) -> Result<()> {
+    pub(crate) fn set_owner(&self, owner: Option<Owner>) -> Result<()> {
         *cell_guest::lock(&self.owner, "copy context")? = owner;
         Ok(())
     }
 
-    pub fn check(&mut self) -> Result<()> {
+    pub(crate) fn check(&mut self) -> Result<()> {
         self.server.check()
     }
 }

@@ -91,7 +91,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub fn open(root: &Path, options: RegistryOptions) -> Result<Self> {
+    pub(crate) fn open(root: &Path, options: RegistryOptions) -> Result<Self> {
         Ok(Self {
             root: root.to_owned(),
             journal: PullJournal::open(root)?,
@@ -100,7 +100,7 @@ impl Controller {
         })
     }
 
-    pub fn reservations(&self) -> Reservations {
+    pub(crate) fn reservations(&self) -> Reservations {
         Reservations {
             memory_mib: ACQUISITION_RESERVATION.memory_mib * self.work.len() as u64,
             disk_bytes: ACQUISITION_RESERVATION.disk_bytes * self.work.len() as u64,
@@ -125,7 +125,7 @@ impl Controller {
             .map_err(|error| acquisition_failure(&error))
     }
 
-    pub fn get(&self, id: RequestId) -> Result<PullOperation> {
+    pub(crate) fn get(&self, id: RequestId) -> Result<PullOperation> {
         get(&self.journal, id)
     }
 
@@ -133,7 +133,7 @@ impl Controller {
         Ok(self.journal.put(operation.request.request_id, operation)?)
     }
 
-    pub fn start(
+    pub(crate) fn start(
         &mut self,
         request: PullRequest,
         images: &preparation::Controller,

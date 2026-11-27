@@ -104,7 +104,7 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
-    pub fn new(limits: &RelayLimits) -> Self {
+    pub(crate) fn new(limits: &RelayLimits) -> Self {
         Self {
             traffic: Arc::new(traffic::Traffic::new(limits.bytes_per_second)),
             idle: limits.idle_timeout,
@@ -115,7 +115,7 @@ impl Budget {
         }
     }
 
-    pub fn snapshot(&self) -> RelayTraffic {
+    pub(crate) fn snapshot(&self) -> RelayTraffic {
         RelayTraffic {
             bytes_read: self.read.load(Ordering::Relaxed),
             bytes_written: self.written.load(Ordering::Relaxed),
@@ -234,7 +234,7 @@ pub(crate) struct Io<S> {
 }
 
 impl<S> Io<S> {
-    pub fn create(inner: S, budget: Option<Arc<Budget>>) -> io::Result<Self> {
+    pub(crate) fn create(inner: S, budget: Option<Arc<Budget>>) -> io::Result<Self> {
         Ok(Self {
             inner,
             policy: budget.map(Policy::create).transpose()?,

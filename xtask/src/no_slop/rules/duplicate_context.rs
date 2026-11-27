@@ -22,7 +22,7 @@ fn duplicate(outer: &ExprMethodCall) -> bool {
         && outer_message.literal.value() == inner_message.literal.value()
 }
 
-pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
+pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
         findings: Vec<Diagnostic>,

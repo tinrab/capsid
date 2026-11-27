@@ -35,7 +35,7 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
-    pub fn load() -> Result<&'static Self> {
+    pub(crate) fn load() -> Result<&'static Self> {
         BUDGET
             .as_ref()
             .map_err(|_| Error::internal("embedded network limits are invalid"))
@@ -62,7 +62,7 @@ impl Budget {
         )
     }
 
-    pub fn memory_mib(&self) -> u64 {
+    pub(crate) fn memory_mib(&self) -> u64 {
         (u64::from(self.dns_tcp_workers) + 2) * u64::from(self.dns_address_space_mib)
             + u64::from(self.kernel_memory_mib)
     }

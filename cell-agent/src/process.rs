@@ -48,11 +48,11 @@ pub(crate) struct Process {
 }
 
 impl Process {
-    pub fn is_running(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
         self.outcome.is_none()
     }
 
-    pub fn state(&self) -> Result<ExecState> {
+    pub(crate) fn state(&self) -> Result<ExecState> {
         let output = cell_guest::lock(&self.output, "process output")?;
         match (self.outcome, output.drained) {
             (Some(outcome), 2) => Ok(ExecState::Exited {
@@ -85,7 +85,7 @@ impl LogBuffer {
         self.end += bytes.len() as u64;
     }
 
-    pub fn read(&self, requested: u64) -> GuestResult {
+    pub(crate) fn read(&self, requested: u64) -> GuestResult {
         let start = self.end - self.bytes.len() as u64;
         let offset = requested.clamp(start, self.end);
         let bytes: Vec<_> = self
