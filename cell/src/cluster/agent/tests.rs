@@ -224,10 +224,12 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
         accepted.member.certificate_sha256
     );
     assert!(!worker.renewal_pending().exists());
-    let connection = rusqlite::Connection::open(root.path().join("controller.db.registry"))?;
+    let registry = Registry::open(service.authority(), Identity::load(root.path())?)?;
     assert_eq!(
-        connection.query_row("SELECT count(*) FROM certificates", [], |r| r
-            .get::<_, u32>(0))?,
+        registry
+            .connection
+            .query_row("SELECT count(*) FROM certificates", [], |r| r
+                .get::<_, u32>(0))?,
         2
     );
     service.shutdown().await;

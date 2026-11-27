@@ -13,7 +13,7 @@ use cell_model::{
 use super::*;
 use crate::{
     Authority, NewInstance,
-    testing::{Result, small_spec, valid_name},
+    testing::{self, Result, small_spec, valid_name},
 };
 
 #[test]
@@ -83,8 +83,7 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
 
 #[test]
 fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_receipts() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let node = NodeId::new();
     let request = RequestId::new();
     let spec = small_spec("accepted");
@@ -230,8 +229,7 @@ fn bound_workload(
 
 #[test]
 fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanup() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let node = NodeId::new();
     let (workload, instance) = bound_workload(&mut store, node, "job")?;
     let now = UnixMillis::now();
@@ -296,8 +294,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
 #[test]
 fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operator_intent() -> Result
 {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let node = NodeId::new();
     let (workload, instance) = bound_workload(&mut store, node, "service")?;
     let now = UnixMillis::now();

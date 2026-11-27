@@ -4,7 +4,10 @@ use cell_host::{StateLayout, secret::MAX_SECRET_BYTES};
 use cell_model::SecretReference;
 
 use super::*;
-use crate::{Authority, testing::Result};
+use crate::{
+    Authority,
+    testing::{self, Result},
+};
 
 fn key(root: &Path, byte: u8) -> Result<HostKey> {
     let path = root.join(format!("key-{byte}"));
@@ -584,8 +587,7 @@ fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits()
 #[test]
 fn test_launch_environment_rejects_invalid_complete_command_and_process_settings() -> Result {
     use std::collections::BTreeMap;
-    let root = tempfile::tempdir()?;
-    let store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let store = testing::store()?;
     for argv in [vec![], vec![String::new()], vec!["bad\0command".to_owned()]] {
         assert!(
             store

@@ -89,8 +89,7 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
 
 #[test]
 fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let target = candidate(0);
     let (named, mut spec) = input("invalid-storage")?;
     spec.mounts.push(cell_model::VolumeMount {
@@ -115,8 +114,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
 
 #[test]
 fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let mut worker = candidate(1);
     worker.report.capacity.memory_total_mib = 800;
     worker.report.capacity.memory_available_mib = 800;
@@ -413,8 +411,7 @@ fn test_secret_workloads_require_the_supported_worker_delivery_capability() -> R
 #[test]
 fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_still_replay()
 -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let workers = [candidate(2), candidate(2)];
     store.drain_node(
         workers[0].node,

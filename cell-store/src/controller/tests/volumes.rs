@@ -80,8 +80,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
 
 #[test]
 fn test_mounted_volume_location_must_match_execution_target() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let node = NodeId::new();
     let volume = store.create_volume_on(
         RequestId::new(),
@@ -176,8 +175,7 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
 #[test]
 fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_name_reuse() -> Result
 {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let spec = volume::Spec {
         runtime: Default::default(),
         filesystem: volume::Filesystem::Ext4,

@@ -1,12 +1,14 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
-use cell_host::StateLayout;
 use cell_model::{
     Category,
     management::{Observation, State},
     time::UnixMillis,
 };
-use cell_store::{Authority, NewInstance, testing::management::Fixture};
+use cell_store::{
+    NewInstance,
+    testing::{management::Fixture, small_spec, store},
+};
 
 use super::*;
 use crate::{cluster::testing::reporting, error, testing::Result};
@@ -395,11 +397,9 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
 fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_stopped_execution()
 -> Result {
     use cell_model::{InstanceSpec, ObservedState, OperationKind, RequestId};
-    let directory = tempfile::tempdir()?;
-    let mut store =
-        ControllerStore::open(&Authority::isolated(&directory.path().controller_db())?)?;
+    let mut store = store()?;
     let node = NodeId::new();
-    let spec: InstanceSpec = cell_store::testing::small_spec("remote");
+    let spec: InstanceSpec = small_spec("remote");
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
@@ -448,12 +448,9 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
 #[test]
 fn test_workspace_startup_admits_workspace_control_without_application_access() -> Result {
     use cell_model::{ObservedState, RequestId, StartupStage};
-
-    let directory = tempfile::tempdir()?;
-    let mut store =
-        ControllerStore::open(&Authority::isolated(&directory.path().controller_db())?)?;
+    let mut store = store()?;
     let node = NodeId::new();
-    let spec = cell_store::testing::small_spec("booting");
+    let spec = small_spec("booting");
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;

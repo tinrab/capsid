@@ -4,7 +4,7 @@ use cell_model::{Instance, InstanceSpec, restart::Policy};
 use super::*;
 use crate::{
     Authority, NewInstance,
-    testing::{Result, spec},
+    testing::{self, Result, spec},
 };
 
 fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {
@@ -98,8 +98,7 @@ fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
 
 #[test]
 fn test_restore_replay_allocates_once_and_failure_suppresses_cold_retry() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let instance = running(&mut store, "session")?;
     let created = store.create_checkpoint(&CreateRequest {
         request_id: RequestId::new(),

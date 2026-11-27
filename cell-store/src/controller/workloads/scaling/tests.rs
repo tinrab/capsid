@@ -6,7 +6,10 @@ use cell_model::{
 };
 
 use super::*;
-use crate::{Authority, ControllerStore, NewInstance, testing::Result};
+use crate::{
+    Authority, ControllerStore, NewInstance,
+    testing::{self, Result},
+};
 
 fn spec(count: u16) -> Result<Spec> {
     Ok(serde_json::from_value(serde_json::json!({
@@ -23,7 +26,7 @@ fn bind(
     let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = Name::workload_run(replica.run_request.as_uuid());
-    let mut resolved: cell_model::InstanceSpec = crate::testing::small_spec(run.name.as_str());
+    let mut resolved: cell_model::InstanceSpec = testing::small_spec(run.name.as_str());
     resolved.restart = revision.spec.launch.restart;
     let created = store
         .create_instance(
@@ -114,8 +117,7 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
 
 #[test]
 fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomically() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let mut definition = spec(1)?;
     definition.template.launch.restart = cell_model::restart::Policy::UnlessStopped;
     let first = store.deploy_workload(RequestId::new(), Valid::create(definition)?)?;
@@ -143,8 +145,7 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
 
 #[test]
 fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let first = store.deploy_workload(RequestId::new(), Valid::create(spec(3)?)?)?;
     let good = bind(&mut store, &first, 2)?;
     let one = store.scale_workload("web", RequestId::new(), 1)?;
@@ -163,8 +164,7 @@ fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() 
 
 #[test]
 fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_template() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let first = store.deploy_workload(RequestId::new(), Valid::create(spec(3)?)?)?;
     for index in 0..3 {
         bind(&mut store, &first, index)?;
@@ -211,8 +211,7 @@ fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_templ
 
 #[test]
 fn test_jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_allocation() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let mut job = spec(1)?;
     job.template.kind = Kind::Job;
     let first = store.deploy_workload(RequestId::new(), Valid::create(job)?)?;

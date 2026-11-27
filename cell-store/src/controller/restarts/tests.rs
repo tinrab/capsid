@@ -118,9 +118,7 @@ fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_l
 
 #[test]
 fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -> Result {
-    let directory = tempfile::tempdir()?;
-    let mut store =
-        ControllerStore::open(&Authority::isolated(&directory.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let first = instance(&mut store, Policy::UnlessStopped)?;
     let unknown = ObservedState::Unknown {
         reason: "lost supervisor".into(),

@@ -6,7 +6,10 @@ use cell_model::{
 };
 
 use super::*;
-use crate::{Authority, testing::Result};
+use crate::{
+    Authority,
+    testing::{self, Result},
+};
 
 fn spec() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(
@@ -84,8 +87,7 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
 
 #[test]
 fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let original = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let mut observed = store.get_autoscale(original.id)?.ok_or("missing policy")?;
     observed.demand = Some(demand());
@@ -122,8 +124,7 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() 
 
 #[test]
 fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let original = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     store.scale_workload("web", RequestId::new(), 0)?;
     assert_eq!(
@@ -168,8 +169,7 @@ fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
 
 #[test]
 fn test_policy_receipts_keep_original_target_after_name_reuse() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let original = store.deploy_workload(RequestId::new(), Valid::create(spec()?)?)?;
     let pause = Mutation {
         request_id: RequestId::new(),

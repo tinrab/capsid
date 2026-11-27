@@ -90,21 +90,22 @@ fn test_rejected_certificates_do_not_consume_tokens_or_leave_partial_node_owners
     let mut corrupt = enrollment(&grant, NodeId::new(), Role::Worker)?;
     *corrupt.csr.last_mut().ok_or("missing CSR")? ^= 1;
     assert!(registry.enroll(&corrupt, current).is_err());
-    let connection = rusqlite::Connection::open(root.path().join("controller.db.registry"))?;
-    connection.execute_batch(
+    registry.connection.execute_batch_unreplicated(
         "CREATE TRIGGER deny_acceptance BEFORE UPDATE ON tokens BEGIN SELECT
         RAISE(ABORT,'injected receipt failure'); END;",
     )?;
     assert!(registry.enroll(&request, current).is_err());
     assert_eq!(
-        connection.query_row(
+        registry.connection.query_row(
             "SELECT count(*) FROM nodes WHERE role<>'controller'",
             [],
             |r| r.get::<_, u32>(0)
         )?,
         0
     );
-    connection.execute_batch("DROP TRIGGER deny_acceptance")?;
+    registry
+        .connection
+        .execute_batch_unreplicated("DROP TRIGGER deny_acceptance")?;
     assert_eq!(
         registry.enroll(&request, current)?.member.node,
         request.node

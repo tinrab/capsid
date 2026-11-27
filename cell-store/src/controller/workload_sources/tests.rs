@@ -2,7 +2,10 @@ use cell_host::StateLayout;
 use cell_model::{NamedCreation, Valid, workload::Spec};
 
 use super::*;
-use crate::{Authority, NewInstance, testing::Result};
+use crate::{
+    Authority, NewInstance,
+    testing::{self, Result},
+};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(
@@ -14,9 +17,7 @@ fn ready(revision: &Revision) -> Result<AcquisitionState> {
     Ok(AcquisitionState::Ready {
         template: None,
         manifest: cell_protocol::ContentDigest::read(b"pinned manifest".as_slice())?,
-        resolved: Box::new(crate::testing::small_spec(
-            revision.spec.run(revision.id).name,
-        )),
+        resolved: Box::new(testing::small_spec(revision.spec.run(revision.id).name)),
     })
 }
 
@@ -47,7 +48,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     assert!(
         store
             .list_workload_images()?
-            .contains(&crate::testing::image_id('a'))
+            .contains(&testing::image_id('a'))
     );
     assert_eq!(
         store.deploy_workload(receipt, Valid::create(definition()?)?)?,
@@ -65,8 +66,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
 #[test]
 fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_transaction() -> Result
 {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let workload = store.deploy_workload(RequestId::new(), Valid::create(definition()?)?)?;
     let revision = store.find_workload_revision(workload.revision)?;
     let source = store.request_revision_source(revision.id)?;
@@ -99,8 +99,7 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
 
 #[test]
 fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let workload = store.deploy_workload(RequestId::new(), Valid::create(definition()?)?)?;
     let revision = store.find_workload_revision(workload.revision)?;
     let first = store.request_revision_source(revision.id)?;

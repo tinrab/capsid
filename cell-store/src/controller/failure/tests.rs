@@ -10,7 +10,7 @@ use cell_model::{
 use super::*;
 use crate::{
     Authority, NewInstance,
-    testing::{Result, valid_name},
+    testing::{self, Result, valid_name},
 };
 
 fn worker(node: NodeId, online: bool) -> WorkerPresence {
@@ -30,8 +30,7 @@ fn time(boot: &str, millis: u64) -> BootTime {
 
 #[test]
 fn test_loss_requires_continuous_grace_and_a_new_controller_or_boot_restarts_suspicion() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let id = NodeId::new();
     let offline = worker(id, false);
     store.observe_worker_availability(1, &time("a", 1000), slice::from_ref(&offline))?;
@@ -101,8 +100,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, node: NodeId) -> Resul
 #[test]
 fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cleanup_debt()
 -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let spec: Spec = serde_json::from_value(
         serde_json::json!({"name":"service","kind":"service","image":"base","replicas":2,"egress":"none","failover":"replace_unreachable","placement":{"mode":"cluster"}}),
     )?;
@@ -209,8 +207,7 @@ fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_owner
 
 #[test]
 fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let id = NodeId::new();
     let volume = store.create_volume_on(
         RequestId::new(),
@@ -340,8 +337,7 @@ fn test_replacement_policy_requires_a_cluster_service_and_rejects_unknown_choice
 
 #[test]
 fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_receipts() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let id = NodeId::new();
     let original: Spec = serde_json::from_value(serde_json::json!({
         "name":"retained", "kind":"service", "image":"base", "egress":"none",

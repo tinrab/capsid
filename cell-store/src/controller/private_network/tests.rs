@@ -436,8 +436,7 @@ fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses() -> Re
 #[test]
 fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_block_removal()
 -> Result {
-    let dir = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&dir.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     let mut instance = InstanceSpec {
         isolation: Default::default(),

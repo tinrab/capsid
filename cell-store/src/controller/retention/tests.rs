@@ -10,9 +10,7 @@ use crate::{
 
 #[test]
 fn test_collection_batches_rotate_between_owners_with_large_histories() -> Result {
-    let directory = tempfile::tempdir()?;
-    let mut store =
-        ControllerStore::open(&Authority::isolated(&directory.path().controller_db())?)?;
+    let mut store = testing::store()?;
     for name in ["one", "two"] {
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":name, "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/false"], "environment":{},

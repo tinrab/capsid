@@ -423,8 +423,7 @@ fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_exec
 
 #[test]
 fn test_removal_preserves_request_tombstone_while_allowing_name_reuse() -> Result {
-    let dir = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&dir.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let request = RequestId::new();
     let creation = store.create_instance(NewInstance::new(request, spec("hello")))?;
     let old = creation.instance;
@@ -480,8 +479,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result {
 
 #[test]
 fn test_repeated_stop_requests_all_complete_and_do_not_leave_creation_pending() -> Result {
-    let dir = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&dir.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let creation = store.create_instance(NewInstance::new(RequestId::new(), spec("hello")))?;
     let instance = creation.instance;
     let first = store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;

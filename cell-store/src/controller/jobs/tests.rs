@@ -1,9 +1,8 @@
-use cell_host::StateLayout;
 use cell_model::{Instance, OperationKind, Valid, time::UnixMillis, workload::Spec};
 
 use super::*;
 use crate::{
-    Authority, NewInstance, Placement,
+    NewInstance, Placement,
     node::Capability,
     testing::{self, Result, valid_name},
 };
@@ -421,8 +420,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
 
 #[test]
 fn test_retry_is_atomic_and_original_deploy_receipt_keeps_its_run() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let (deploy, workload, instance) = setup(&mut store)?;
     assert!(
         store
@@ -460,8 +458,7 @@ fn test_retry_is_atomic_and_original_deploy_receipt_keeps_its_run() -> Result {
 
 #[test]
 fn test_an_old_manual_stop_allows_explicit_retry_but_a_later_stop_cancels_it() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let (_, _, instance) = setup(&mut store)?;
     store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     let now = BootTime {
@@ -481,8 +478,7 @@ fn test_an_old_manual_stop_allows_explicit_retry_but_a_later_stop_cancels_it() -
 
 #[test]
 fn test_uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let (_, workload, instance) = setup(&mut store)?;
     let run = store.find_job_run("batch", workload.job.ok_or("missing job")?)?;
     let mut unknown = run.clone();
@@ -525,8 +521,7 @@ fn test_uncertainty_requires_acknowledgement_even_after_explicit_stop() -> Resul
 
 #[test]
 fn test_removing_a_job_preserves_an_observed_result_but_cancels_a_pending_retry() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let (_, workload, instance) = setup(&mut store)?;
     let id = workload.job.ok_or("missing job")?;
     let original = store.find_job_run("batch", id)?;
@@ -563,8 +558,7 @@ fn test_removing_a_job_preserves_an_observed_result_but_cancels_a_pending_retry(
 
 #[test]
 fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = testing::store()?;
     let (_, _, instance) = setup(&mut store)?;
     let now = BootTime {
         boot_id: "boot".into(),

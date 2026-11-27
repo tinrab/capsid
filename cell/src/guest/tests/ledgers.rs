@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cell_host::{Categorized, StateLayout};
+use cell_host::Categorized;
 use cell_model::{
     AttemptId, Category, Instance, InstanceSpec, LedgerId, NodeId, OperationKind, RequestId,
     Runtime, Valid,
@@ -11,8 +11,8 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_store::{
-    Authority, ControllerStore, NewInstance, StoreError,
-    testing::{Result, valid_name},
+    ControllerStore, NewInstance, StoreError,
+    testing::{Result, store, valid_name},
 };
 use serde_json::{Value, json};
 
@@ -99,8 +99,7 @@ fn execute(
 
 #[test]
 fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = store()?;
     let tasks = store
         .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
         .id;
@@ -208,8 +207,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
 
 #[test]
 fn test_stale_and_stopped_attempts_cannot_append() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = store()?;
     let ledger = store
         .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
         .id;
@@ -243,8 +241,7 @@ fn test_stale_and_stopped_attempts_cannot_append() -> Result {
 
 #[test]
 fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    let mut store = store()?;
     let ledger = store
         .create_ledger(RequestId::new(), Valid::create(spec("leader"))?)?
         .id;
