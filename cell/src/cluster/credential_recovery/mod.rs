@@ -17,14 +17,14 @@ use crate::{
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryRequest {
-    pub cluster: ClusterId,
+    pub(crate) cluster: ClusterId,
 
     pub node: NodeId,
 
-    pub request_id: RequestId,
+    pub(crate) request_id: RequestId,
 
     #[serde(with = "cell_protocol::encoding")]
-    pub csr: Vec<u8>,
+    pub(crate) csr: Vec<u8>,
 }
 
 impl RecoveryRequest {

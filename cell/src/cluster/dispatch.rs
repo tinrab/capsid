@@ -49,57 +49,57 @@ pub(crate) const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerPoll {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volumes: Option<remote::Report>,
+    pub(crate) volumes: Option<remote::Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub management_image: Option<AttemptId>,
-    pub session: WorkerSession,
-    pub receipt: Option<Receipt>,
-    pub observation: Option<Observation>,
-    pub image: Option<InstanceId>,
+    pub(crate) management_image: Option<AttemptId>,
+    pub(crate) session: WorkerSession,
+    pub(crate) receipt: Option<Receipt>,
+    pub(crate) observation: Option<Observation>,
+    pub(crate) image: Option<InstanceId>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ObservationAck {
-    pub instance: InstanceId,
-    pub attempt: AttemptId,
-    pub sequence: NonZeroU64,
+    pub(crate) instance: InstanceId,
+    pub(crate) attempt: AttemptId,
+    pub(crate) sequence: NonZeroU64,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Polled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_networks: Option<Vec<Network>>,
+    pub(crate) private_networks: Option<Vec<Network>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volumes: Option<Snapshot>,
-    pub session: WorkerSession,
-    pub acknowledged: Option<ObservationAck>,
-    pub delivery: Option<Delivery>,
-    pub image: Option<Image>,
+    pub(crate) volumes: Option<Snapshot>,
+    pub(crate) session: WorkerSession,
+    pub(crate) acknowledged: Option<ObservationAck>,
+    pub(crate) delivery: Option<Delivery>,
+    pub(crate) image: Option<Image>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Image {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub management: Option<AttemptId>,
-    pub instance: InstanceId,
-    pub id: ContentDigest,
+    pub(crate) management: Option<AttemptId>,
+    pub(crate) instance: InstanceId,
+    pub(crate) id: ContentDigest,
     #[serde(with = "cell_protocol::encoding")]
-    pub manifest: Vec<u8>,
+    pub(crate) manifest: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Asset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub management: Option<AttemptId>,
-    pub session: WorkerSession,
-    pub instance: InstanceId,
-    pub image: ContentDigest,
-    pub digest: ContentDigest,
-    pub offset: u64,
+    pub(crate) management: Option<AttemptId>,
+    pub(crate) session: WorkerSession,
+    pub(crate) instance: InstanceId,
+    pub(crate) image: ContentDigest,
+    pub(crate) digest: ContentDigest,
+    pub(crate) offset: u64,
 }
 
 pub(crate) struct Caller {

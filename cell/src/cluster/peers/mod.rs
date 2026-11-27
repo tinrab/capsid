@@ -28,46 +28,46 @@ use crate::{
     reason, versions,
 };
 
-pub const CONTROL_PROTOCOL: &str = "cell-control-v1";
+pub(crate) const CONTROL_PROTOCOL: &str = "cell-control-v1";
 
-pub const BULK_PROTOCOL: &str = "cell-bulk-v1";
+pub(crate) const BULK_PROTOCOL: &str = "cell-bulk-v1";
 
-pub const DATA_PROTOCOL: &str = "cell-data-v1";
+pub(crate) const DATA_PROTOCOL: &str = "cell-data-v1";
 
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Serialize)]
 pub struct Inspection {
-    pub node: NodeId,
+    pub(crate) node: NodeId,
 
-    pub role: Role,
+    pub(crate) role: Role,
 
-    pub cluster: ClusterId,
+    pub(crate) cluster: ClusterId,
 
-    pub control_transport: ControlTransport,
+    pub(crate) control_transport: ControlTransport,
 
-    pub control_destination: NodeAddress,
+    pub(crate) control_destination: NodeAddress,
 
-    pub controllers: Vec<Endpoint>,
+    pub(crate) controllers: Vec<Endpoint>,
 
-    pub controller_peer: Option<PeerId>,
+    pub(crate) controller_peer: Option<PeerId>,
 
-    pub local_peer: Option<PeerId>,
+    pub(crate) local_peer: Option<PeerId>,
 
-    pub data_connectivity: DataConnectivity,
+    pub(crate) data_connectivity: DataConnectivity,
 
-    pub binding: Option<Binding>,
+    pub(crate) binding: Option<Binding>,
 
-    pub binding_state: BindingState,
+    pub(crate) binding_state: BindingState,
 
-    pub authority_source: AuthoritySource,
+    pub(crate) authority_source: AuthoritySource,
 
-    pub runtime: Option<RuntimeInspection>,
+    pub(crate) runtime: Option<RuntimeInspection>,
 }
 
 #[derive(Serialize)]
 #[serde(untagged)]
-pub enum DataConnectivity {
+pub(crate) enum DataConnectivity {
     Worker(Connectivity),
 
     Relay(relay::RelayConnectivity),
@@ -81,25 +81,25 @@ pub enum DataConnectivity {
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ServiceProxy {
+pub(crate) enum ServiceProxy {
     ServiceProxy,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RouteSelection {
+pub(crate) enum RouteSelection {
     ControllerAuthorizedRoutes,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AuthoritySource {
+pub(crate) enum AuthoritySource {
     LocalSnapshot,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum BindingState {
+pub(crate) enum BindingState {
     Missing,
 
     Revoked,
@@ -113,7 +113,7 @@ pub enum BindingState {
 
 #[derive(Serialize)]
 #[serde(untagged)]
-pub enum RuntimeInspection {
+pub(crate) enum RuntimeInspection {
     Available(Box<cell_p2p::Inspection>),
 
     Unavailable { available: bool, reason: String },
@@ -319,29 +319,29 @@ pub fn replacement_proof(
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BindRequest {
-    pub version: u32,
+    pub(crate) version: u32,
 
-    pub cluster: ClusterId,
+    pub(crate) cluster: ClusterId,
 
-    pub node: NodeId,
+    pub(crate) node: NodeId,
 
-    pub role: Role,
+    pub(crate) role: Role,
 
-    pub peer: PeerId,
+    pub(crate) peer: PeerId,
 
-    pub request_id: RequestId,
+    pub(crate) request_id: RequestId,
 
-    pub certificate_sha256: PeerDigest,
-
-    #[serde(with = "cell_protocol::encoding")]
-    pub public_key: Vec<u8>,
+    pub(crate) certificate_sha256: PeerDigest,
 
     #[serde(with = "cell_protocol::encoding")]
-    pub signature: Vec<u8>,
+    pub(crate) public_key: Vec<u8>,
+
+    #[serde(with = "cell_protocol::encoding")]
+    pub(crate) signature: Vec<u8>,
 }
 
 impl BindRequest {
-    pub fn sign(
+    pub(crate) fn sign(
         identity: &PeerIdentity,
         member: &MemberInfo,
         request_id: RequestId,
@@ -398,30 +398,30 @@ impl BindRequest {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
-    pub version: u32,
+    pub(crate) version: u32,
 
-    pub cluster: ClusterId,
+    pub(crate) cluster: ClusterId,
 
-    pub node: NodeId,
+    pub(crate) node: NodeId,
 
-    pub role: Role,
+    pub(crate) role: Role,
 
-    pub peer: PeerId,
+    pub(crate) peer: PeerId,
 
-    pub certificate_sha256: PeerDigest,
+    pub(crate) certificate_sha256: PeerDigest,
 
-    pub expires_at: UnixMillis,
+    pub(crate) expires_at: UnixMillis,
 
-    pub generation: u64,
+    pub(crate) generation: u64,
 
-    pub revoked: bool,
+    pub(crate) revoked: bool,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Check {
-    pub version: u32,
-    pub peer: PeerId,
+    pub(crate) version: u32,
+    pub(crate) peer: PeerId,
 }
 
 pub(crate) async fn current_binding(

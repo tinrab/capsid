@@ -56,7 +56,7 @@ pub struct Service {
 }
 
 impl Service {
-    pub fn new(root: PathBuf) -> Self {
+    pub(crate) fn new(root: PathBuf) -> Self {
         Self {
             root,
             identity: OnceLock::new(),
@@ -161,7 +161,7 @@ impl Service {
         Ok(())
     }
 
-    pub async fn configure_peer(&self, config: cell_p2p::Config) -> Result<()> {
+    pub(crate) async fn configure_peer(&self, config: cell_p2p::Config) -> Result<()> {
         let owner = self.execution.get().cloned();
         let root = self.root.clone();
         self.operations
@@ -172,11 +172,11 @@ impl Service {
             .await
     }
 
-    pub async fn peer_bindings(&self) -> Result<Vec<peers::Binding>> {
+    pub(crate) async fn peer_bindings(&self) -> Result<Vec<peers::Binding>> {
         self.registry(|registry| registry.peer_bindings()).await
     }
 
-    pub async fn replace_peer(
+    pub(crate) async fn replace_peer(
         &self,
         expected: PeerId,
         request: peers::BindRequest,
@@ -185,7 +185,7 @@ impl Service {
             .await
     }
 
-    pub async fn recover_credentials(
+    pub(crate) async fn recover_credentials(
         &self,
         request: RecoveryRequest,
     ) -> Result<RecoveryCertificate> {
@@ -197,7 +197,7 @@ impl Service {
         self.execution.get_or_init(|| owner);
     }
 
-    pub async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) {
         self.peer_stop.cancel();
         self.peer_streams.lock().await.shutdown().await;
         if let Some(listener) = self.listener.lock().await.take() {
@@ -208,7 +208,7 @@ impl Service {
         self.operations.drain().await;
     }
 
-    pub async fn initialize(
+    pub(crate) async fn initialize(
         &self,
         node: NodeId,
         endpoint: Endpoint,
@@ -237,7 +237,7 @@ impl Service {
         Ok(info)
     }
 
-    pub async fn resume(&self, node: NodeId) -> Result<()> {
+    pub(crate) async fn resume(&self, node: NodeId) -> Result<()> {
         for path in [self.root.cluster_identity(), self.root.cluster_bootstrap()] {
             if present(&path)? {
                 let identity: Identity = private_read(&path)?;
@@ -255,17 +255,17 @@ impl Service {
         Ok(())
     }
 
-    pub async fn info(&self) -> Result<Info> {
+    pub(crate) async fn info(&self) -> Result<Info> {
         self.registry(|registry| Ok(registry.identity.info.clone()))
             .await
     }
 
-    pub async fn token(&self, role: Role, ttl: u32) -> Result<Grant> {
+    pub(crate) async fn token(&self, role: Role, ttl: u32) -> Result<Grant> {
         self.registry(move |registry| registry.token(role, ttl, UnixMillis::now()))
             .await
     }
 
-    pub async fn revoke(&self, node: NodeId) -> Result<()> {
+    pub(crate) async fn revoke(&self, node: NodeId) -> Result<()> {
         self.registry(move |registry| registry.revoke(node)).await
     }
 
@@ -288,21 +288,25 @@ impl Service {
             .await
     }
 
-    pub async fn relays(&self) -> Result<Vec<relay::Inspection>> {
+    pub(crate) async fn relays(&self) -> Result<Vec<relay::Inspection>> {
         self.registry(|registry| relay::inspect(registry)).await
     }
 
-    pub async fn proxy_ownership(&self, node: NodeId) -> Result<Ownership> {
+    pub(crate) async fn proxy_ownership(&self, node: NodeId) -> Result<Ownership> {
         self.registry(move |registry| proxy::routes::fencing::inspect(registry, node))
             .await
     }
 
-    pub async fn fence_proxy(&self, node: NodeId, request: FenceRequest) -> Result<FenceReceipt> {
+    pub(crate) async fn fence_proxy(
+        &self,
+        node: NodeId,
+        request: FenceRequest,
+    ) -> Result<FenceReceipt> {
         self.registry(move |registry| proxy::routes::fencing::fence(registry, node, request))
             .await
     }
 
-    pub async fn nodes(&self) -> Result<Vec<Node>> {
+    pub(crate) async fn nodes(&self) -> Result<Vec<Node>> {
         if self.listener.lock().await.is_none() {
             return Err(Error::busy("cluster listener is not active"));
         }

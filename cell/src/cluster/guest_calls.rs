@@ -13,8 +13,8 @@ use crate::{
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GuestCallRequest {
-    pub session: WorkerSession,
-    pub call: GuestCall,
+    pub(crate) session: WorkerSession,
+    pub(crate) call: GuestCall,
 }
 
 pub(crate) async fn call(

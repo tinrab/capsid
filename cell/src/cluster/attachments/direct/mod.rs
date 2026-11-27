@@ -48,13 +48,13 @@ const LEASE: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs(2));
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Delegation {
-    pub version: u32,
-    pub cluster: Info,
-    pub proxy: NodeId,
-    pub destination: NodeAddress,
-    pub ticket: Ticket,
-    pub certificate: String,
-    pub key: String,
+    pub(crate) version: u32,
+    pub(crate) cluster: Info,
+    pub(crate) proxy: NodeId,
+    pub(crate) destination: NodeAddress,
+    pub(crate) ticket: Ticket,
+    pub(crate) certificate: String,
+    pub(crate) key: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -172,22 +172,22 @@ pub(crate) enum Action {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DirectRequest {
-    pub session: WorkerSession,
-    pub ticket: Uuid,
-    pub certificate_sha256: PeerDigest,
-    pub action: Action,
+    pub(crate) session: WorkerSession,
+    pub(crate) ticket: Uuid,
+    pub(crate) certificate_sha256: PeerDigest,
+    pub(crate) action: Action,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reply {
-    pub ready: bool,
+    pub(crate) ready: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Handshake {
-    pub failure: Option<super::Failure>,
+    pub(crate) failure: Option<super::Failure>,
 }
 
 fn grant(state: &Delegated) -> Result<&Grant> {

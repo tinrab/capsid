@@ -43,27 +43,27 @@ struct Definition {
 
 #[derive(Serialize, Deserialize)]
 pub struct ProxyStatus {
-    pub node: NodeId,
+    pub(crate) node: NodeId,
 
-    pub agent: AgentTag,
+    pub(crate) agent: AgentTag,
 
-    pub host_boot_id: BootId,
+    pub(crate) host_boot_id: BootId,
 
-    pub process: ProcessIdentity,
+    pub(crate) process: ProcessIdentity,
 
-    pub workload: Option<WorkloadId>,
+    pub(crate) workload: Option<WorkloadId>,
 
-    pub controller_epoch: u64,
+    pub(crate) controller_epoch: u64,
 
-    pub generation: Option<u64>,
+    pub(crate) generation: Option<u64>,
 
-    pub bound: bool,
+    pub(crate) bound: bool,
 
-    pub connected: bool,
+    pub(crate) connected: bool,
 
-    pub connections: BTreeMap<AttemptId, u32>,
+    pub(crate) connections: BTreeMap<AttemptId, u32>,
 
-    pub error: Option<String>,
+    pub(crate) error: Option<String>,
 }
 
 pub fn status(root: &Path) -> Result<ProxyStatus> {

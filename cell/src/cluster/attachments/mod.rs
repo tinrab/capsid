@@ -11,14 +11,14 @@ pub(crate) const PROTOCOL: &str = "cell-worker-attachment-v1";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AttachmentPoll {
-    pub session: WorkerSession,
+    pub(crate) session: WorkerSession,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Failure {
-    pub busy: bool,
-    pub message: String,
+    pub(crate) busy: bool,
+    pub(crate) message: String,
 }
 
 impl Failure {

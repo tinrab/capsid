@@ -31,10 +31,10 @@ const DELIVERY_GRACE: Duration = Duration::from_millis(250);
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SecretEnvironmentRequest {
-    pub session: WorkerSession,
-    pub instance: InstanceId,
-    pub attempt: AttemptId,
-    pub command: NonZeroU64,
+    pub(crate) session: WorkerSession,
+    pub(crate) instance: InstanceId,
+    pub(crate) attempt: AttemptId,
+    pub(crate) command: NonZeroU64,
 }
 
 struct State {

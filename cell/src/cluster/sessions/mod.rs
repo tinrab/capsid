@@ -19,46 +19,46 @@ pub(crate) const LIVE_MS: u64 = 10_000;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Connect {
-    pub protocol: u32,
-    pub agent: AgentTag,
-    pub boot_id: BootId,
-    pub last_controller_epoch: u64,
+    pub(crate) protocol: u32,
+    pub(crate) agent: AgentTag,
+    pub(crate) boot_id: BootId,
+    pub(crate) last_controller_epoch: u64,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Connected {
-    pub protocol: u32,
-    pub session: WorkerSession,
+    pub(crate) protocol: u32,
+    pub(crate) session: WorkerSession,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Heartbeat {
-    pub protocol: u32,
-    pub session: WorkerSession,
-    pub sequence: NonZeroU64,
-    pub report: Report,
+    pub(crate) protocol: u32,
+    pub(crate) session: WorkerSession,
+    pub(crate) sequence: NonZeroU64,
+    pub(crate) report: Report,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Disconnect {
-    pub protocol: u32,
-    pub session: WorkerSession,
-    pub sequence: NonZeroU64,
+    pub(crate) protocol: u32,
+    pub(crate) session: WorkerSession,
+    pub(crate) sequence: NonZeroU64,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ack {
-    pub volumes: bool,
+    pub(crate) volumes: bool,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub controllers: Vec<Endpoint>,
-    pub protocol: u32,
-    pub session: WorkerSession,
-    pub sequence: NonZeroU64,
+    pub(crate) controllers: Vec<Endpoint>,
+    pub(crate) protocol: u32,
+    pub(crate) session: WorkerSession,
+    pub(crate) sequence: NonZeroU64,
 }
 
 impl Ack {
@@ -97,24 +97,24 @@ pub enum Availability {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub loss: Option<Loss>,
+    pub(crate) loss: Option<Loss>,
 
     #[serde(default)]
     pub draining: bool,
 
     pub id: NodeId,
 
-    pub role: Role,
+    pub(crate) role: Role,
 
     pub availability: Availability,
 
-    pub agent: Option<AgentTag>,
+    pub(crate) agent: Option<AgentTag>,
 
-    pub controller_epoch: Option<NonZeroU64>,
+    pub(crate) controller_epoch: Option<NonZeroU64>,
 
-    pub last_sequence: Option<NonZeroU64>,
+    pub(crate) last_sequence: Option<NonZeroU64>,
 
-    pub observation_age_ms: Option<u64>,
+    pub(crate) observation_age_ms: Option<u64>,
 
     pub report: Option<Report>,
 }

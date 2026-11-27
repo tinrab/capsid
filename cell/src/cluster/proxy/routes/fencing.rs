@@ -10,23 +10,23 @@ use crate::error::{Error, Result};
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ownership {
-    pub node: NodeId,
+    pub(crate) node: NodeId,
 
-    pub workload: WorkloadId,
+    pub(crate) workload: WorkloadId,
 
-    pub agent: AgentTag,
+    pub(crate) agent: AgentTag,
 
-    pub sequence: NonZeroU64,
+    pub(crate) sequence: NonZeroU64,
 
-    pub controller_epoch: NonZeroU64,
+    pub(crate) controller_epoch: NonZeroU64,
 
-    pub closed: bool,
+    pub(crate) closed: bool,
 
-    pub revoked: bool,
+    pub(crate) revoked: bool,
 
-    pub sha256: String,
+    pub(crate) sha256: String,
 
-    pub fence: Option<FenceReceipt>,
+    pub(crate) fence: Option<FenceReceipt>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -40,17 +40,17 @@ pub struct FenceRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FenceReceipt {
-    pub node: NodeId,
+    pub(crate) node: NodeId,
 
-    pub workload: WorkloadId,
+    pub(crate) workload: WorkloadId,
 
-    pub agent: AgentTag,
+    pub(crate) agent: AgentTag,
 
-    pub expected_sha256: String,
+    pub(crate) expected_sha256: String,
 
-    pub evidence: String,
+    pub(crate) evidence: String,
 
-    pub fenced_at: UnixMillis,
+    pub(crate) fenced_at: UnixMillis,
 }
 
 fn proxy(tx: &Transaction<'_>, node: NodeId) -> Result<bool> {

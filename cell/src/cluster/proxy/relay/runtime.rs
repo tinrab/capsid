@@ -77,29 +77,29 @@ pub enum RelayConnectivity {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RelayStatus {
-    pub node: NodeId,
+    pub(crate) node: NodeId,
 
-    pub agent: AgentTag,
+    pub(crate) agent: AgentTag,
 
-    pub host_boot_id: BootId,
+    pub(crate) host_boot_id: BootId,
 
-    pub process: ProcessIdentity,
+    pub(crate) process: ProcessIdentity,
 
-    pub destination: NodeAddress,
+    pub(crate) destination: NodeAddress,
 
-    pub controller_epoch: u64,
+    pub(crate) controller_epoch: u64,
 
-    pub connected: bool,
+    pub(crate) connected: bool,
 
-    pub workers: usize,
+    pub(crate) workers: usize,
 
-    pub connections: usize,
+    pub(crate) connections: usize,
 
-    pub bytes_from_clients: u64,
+    pub(crate) bytes_from_clients: u64,
 
-    pub bytes_from_workers: u64,
+    pub(crate) bytes_from_workers: u64,
 
-    pub error: Option<String>,
+    pub(crate) error: Option<String>,
 }
 
 pub fn status(root: &Path) -> Result<RelayStatus> {

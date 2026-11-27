@@ -25,21 +25,21 @@ const MAX_RELAYS: u32 = 1024;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RelayPoll {
-    pub version: u32,
-    pub agent: AgentTag,
-    pub sequence: NonZeroU64,
-    pub last_controller_epoch: u64,
-    pub destination: NodeAddress,
-    pub workers: BTreeMap<NodeId, Ingress>,
+    pub(crate) version: u32,
+    pub(crate) agent: AgentTag,
+    pub(crate) sequence: NonZeroU64,
+    pub(crate) last_controller_epoch: u64,
+    pub(crate) destination: NodeAddress,
+    pub(crate) workers: BTreeMap<NodeId, Ingress>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Snapshot {
-    pub version: u32,
-    pub node: NodeId,
-    pub epoch: NonZeroU64,
-    pub workers: BTreeMap<NodeId, Ingress>,
+    pub(crate) version: u32,
+    pub(crate) node: NodeId,
+    pub(crate) epoch: NonZeroU64,
+    pub(crate) workers: BTreeMap<NodeId, Ingress>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,27 +55,27 @@ struct Record {
 
 #[derive(Serialize, Deserialize)]
 pub struct Inspection {
-    pub node: NodeId,
+    pub(crate) node: NodeId,
 
-    pub agent: AgentTag,
+    pub(crate) agent: AgentTag,
 
-    pub destination: NodeAddress,
+    pub(crate) destination: NodeAddress,
 
-    pub epoch: NonZeroU64,
+    pub(crate) epoch: NonZeroU64,
 
-    pub online: bool,
+    pub(crate) online: bool,
 
-    pub acknowledged_workers: usize,
+    pub(crate) acknowledged_workers: usize,
 }
 
 #[derive(Clone)]
 pub(crate) struct Plan {
-    pub proxy: NodeId,
-    pub agent: AgentTag,
-    pub peer: PeerDigest,
-    pub destination: NodeAddress,
-    pub worker: NodeId,
-    pub epoch: NonZeroU64,
+    pub(crate) proxy: NodeId,
+    pub(crate) agent: AgentTag,
+    pub(crate) peer: PeerDigest,
+    pub(crate) destination: NodeAddress,
+    pub(crate) worker: NodeId,
+    pub(crate) epoch: NonZeroU64,
 }
 
 fn records(connection: &rusqlite::Connection) -> Result<Vec<Record>> {

@@ -40,19 +40,19 @@ pub(crate) fn require(root: &Path, node: NodeId, policy: EgressPolicy) -> Result
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AuthorityRequest {
-    pub version: u32,
-    pub session: WorkerSession,
-    pub action: Action,
+    pub(crate) version: u32,
+    pub(crate) session: WorkerSession,
+    pub(crate) action: Action,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Termination {
-    pub instance: InstanceId,
-    pub attempt: AttemptId,
-    pub host_boot_id: BootId,
-    pub supervisor: Option<ProcessIdentity>,
-    pub cleanup: CleanupState,
+    pub(crate) instance: InstanceId,
+    pub(crate) attempt: AttemptId,
+    pub(crate) host_boot_id: BootId,
+    pub(crate) supervisor: Option<ProcessIdentity>,
+    pub(crate) cleanup: CleanupState,
 }
 
 #[derive(Serialize, Deserialize)]

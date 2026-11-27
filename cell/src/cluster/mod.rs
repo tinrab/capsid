@@ -90,24 +90,24 @@ impl FromStr for ControlTransport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Info {
-    pub version: u32,
+    pub(crate) version: u32,
 
-    pub id: ClusterId,
+    pub(crate) id: ClusterId,
 
-    pub ca_certificate: String,
+    pub(crate) ca_certificate: String,
 
-    pub control_transport: ControlTransport,
+    pub(crate) control_transport: ControlTransport,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub libp2p: Option<cell_p2p::PeerId>,
+    pub(crate) libp2p: Option<cell_p2p::PeerId>,
 
-    pub controllers: Vec<Endpoint>,
+    pub(crate) controllers: Vec<Endpoint>,
     #[serde(skip)]
     pub(crate) peer_directory: Option<PathBuf>,
 }
 
 impl Info {
-    pub fn control_destination(&self, target: Endpoint) -> Result<NodeAddress> {
+    pub(crate) fn control_destination(&self, target: Endpoint) -> Result<NodeAddress> {
         self.validate()?;
         match self.control_transport {
             ControlTransport::Tcp => Ok(NodeAddress::Tcp {
@@ -121,7 +121,7 @@ impl Info {
         }
     }
 
-    pub fn primary(&self) -> Result<Endpoint> {
+    pub(crate) fn primary(&self) -> Result<Endpoint> {
         self.controllers
             .first()
             .copied()
@@ -157,13 +157,13 @@ impl Info {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Grant {
-    pub cluster: Info,
+    pub(crate) cluster: Info,
 
-    pub role: Role,
+    pub(crate) role: Role,
 
-    pub expires_at: UnixMillis,
+    pub(crate) expires_at: UnixMillis,
 
-    pub token: String,
+    pub(crate) token: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -188,15 +188,15 @@ pub struct TokenRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemberInfo {
-    pub cluster: ClusterId,
+    pub(crate) cluster: ClusterId,
 
-    pub node: NodeId,
+    pub(crate) node: NodeId,
 
-    pub role: Role,
+    pub(crate) role: Role,
 
-    pub expires_at: UnixMillis,
+    pub(crate) expires_at: UnixMillis,
 
-    pub certificate_sha256: PeerDigest,
+    pub(crate) certificate_sha256: PeerDigest,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

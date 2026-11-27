@@ -145,8 +145,8 @@ pub(crate) fn normalize_peer_profile(config: &Config) -> Result<Config> {
 }
 
 pub(crate) struct PreparedProfile {
-    pub config: Config,
-    pub memory: cell_p2p::MemoryReservation,
+    pub(crate) config: Config,
+    pub(crate) memory: cell_p2p::MemoryReservation,
 }
 
 // Whether a node's peer runtime must also carry data streams for its workloads.
@@ -291,7 +291,7 @@ pub(crate) fn runtime_belongs_to(
 pub(crate) struct Network {
     data_streams: Option<usize>,
     runtime: Option<Runtime>,
-    pub incoming: mpsc::Receiver<Incoming>,
+    pub(crate) incoming: mpsc::Receiver<Incoming>,
     api: JoinSet<Result<()>>,
     stop: CancellationToken,
 }

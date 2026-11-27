@@ -39,8 +39,8 @@ fn session_changed() -> Error {
 
 #[derive(Clone)]
 pub(crate) struct Context {
-    pub current: watch::Receiver<Option<WorkerSession>>,
-    pub management: ManagementHandle,
+    pub(crate) current: watch::Receiver<Option<WorkerSession>>,
+    pub(crate) management: ManagementHandle,
 }
 
 async fn control(root: &Path, request: &DirectRequest) -> Result<Reply> {

@@ -53,17 +53,17 @@ fn peer_traffic(root: &Path, role: Role) -> Result<PeerTraffic> {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Activation {
-    pub version: u32,
+    pub(crate) version: u32,
 
-    pub cluster: ClusterId,
+    pub(crate) cluster: ClusterId,
 
-    pub node: NodeId,
+    pub(crate) node: NodeId,
 
-    pub role: Role,
+    pub(crate) role: Role,
 
-    pub expected: PeerId,
+    pub(crate) expected: PeerId,
 
-    pub peer: PeerId,
+    pub(crate) peer: PeerId,
 }
 
 pub fn activate(

@@ -46,13 +46,13 @@ pub(crate) enum Observation {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RoutePoll {
-    pub version: u32,
-    pub agent: AgentTag,
-    pub sequence: NonZeroU64,
-    pub last_controller_epoch: u64,
-    pub service: String,
-    pub ports: Vec<PublishedPort>,
-    pub observation: Observation,
+    pub(crate) version: u32,
+    pub(crate) agent: AgentTag,
+    pub(crate) sequence: NonZeroU64,
+    pub(crate) last_controller_epoch: u64,
+    pub(crate) service: String,
+    pub(crate) ports: Vec<PublishedPort>,
+    pub(crate) observation: Observation,
 }
 
 // The controller's acknowledgement that a proxy actor released its listeners.
@@ -63,25 +63,25 @@ pub(crate) struct Released {}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Close {
-    pub version: u32,
-    pub agent: AgentTag,
-    pub workload: Option<WorkloadId>,
+    pub(crate) version: u32,
+    pub(crate) agent: AgentTag,
+    pub(crate) workload: Option<WorkloadId>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Snapshot {
-    pub version: u32,
-    pub cluster: ClusterId,
-    pub node: NodeId,
-    pub epoch: NonZeroU64,
-    pub workload: WorkloadId,
-    pub route: Route,
-    pub stop: bool,
-    pub ingress: Vec<Configuration>,
+    pub(crate) version: u32,
+    pub(crate) cluster: ClusterId,
+    pub(crate) node: NodeId,
+    pub(crate) epoch: NonZeroU64,
+    pub(crate) workload: WorkloadId,
+    pub(crate) route: Route,
+    pub(crate) stop: bool,
+    pub(crate) ingress: Vec<Configuration>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub controllers: Vec<Endpoint>,
+    pub(crate) controllers: Vec<Endpoint>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

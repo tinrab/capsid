@@ -51,7 +51,7 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum State {
+pub(crate) enum State {
     Starting,
 
     Connected {
@@ -72,36 +72,36 @@ pub enum State {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Record {
-    pub cluster: ClusterId,
+pub(crate) struct Record {
+    pub(crate) cluster: ClusterId,
 
-    pub node: NodeId,
+    pub(crate) node: NodeId,
 
-    pub agent: AgentTag,
+    pub(crate) agent: AgentTag,
 
-    pub host_boot_id: BootId,
+    pub(crate) host_boot_id: BootId,
 
-    pub process: ProcessIdentity,
+    pub(crate) process: ProcessIdentity,
 
-    pub state: State,
+    pub(crate) state: State,
 
-    pub certificate_sha256: PeerDigest,
+    pub(crate) certificate_sha256: PeerDigest,
 
-    pub certificate_expires_at: UnixMillis,
+    pub(crate) certificate_expires_at: UnixMillis,
 
-    pub renewal_error: Option<String>,
+    pub(crate) renewal_error: Option<String>,
 
     #[serde(default)]
-    pub execution_error: Option<String>,
+    pub(crate) execution_error: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AgentStatus {
-    pub record: Record,
+    pub(crate) record: Record,
 
-    pub process_live: bool,
+    pub(crate) process_live: bool,
 
-    pub connectivity: Connectivity,
+    pub(crate) connectivity: Connectivity,
 }
 
 pub fn status(root: &Path) -> Result<AgentStatus> {
