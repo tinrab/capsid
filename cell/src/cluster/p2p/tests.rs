@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, future, io, time::Duration};
+use std::{collections::BTreeSet, fs, future, time::Duration};
 
 use cell_host::{StateLayout, net};
 use cell_identity::{ControlTransport, MemberInfo};
@@ -239,7 +239,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             assert_eq!(response, payload);
             service.revoke(enrolled.node).await?;
             assert!(stream.read_u8().await.is_err());
-            Ok::<_, io::Error>(())
+            Ok::<_, Error>(())
         };
         let (served, requested) = tokio::time::timeout(Duration::from_secs(15), async {
             tokio::join!(serving, requesting)
@@ -704,7 +704,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                 .connect(name, socket)
                 .await?;
             assert!(stream.read_u8().await.is_err());
-            Ok::<_, io::Error>(())
+            Ok::<_, Error>(())
         };
         let (served, requested) = tokio::time::timeout(Duration::from_secs(15), async {
             tokio::join!(serving, requesting)

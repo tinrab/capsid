@@ -1,28 +1,29 @@
-use std::{io, path::Path};
+use std::{error::Error, path::Path};
 
 use cell::disk::{Disk, DiskLease};
 use cell_model::{AttemptId, InstanceId, ProcessIdentity, VolumeId};
 
-fn main() -> io::Result<()> {
+fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     if let [operation, pid, start_ticks] = arguments.as_slice()
         && operation == "kill"
     {
-        return cell_host::terminate_process(&ProcessIdentity {
-            pid: pid.parse().map_err(io::Error::other)?,
-            start_ticks: start_ticks.parse().map_err(io::Error::other)?,
-        });
+        cell_host::terminate_process(&ProcessIdentity {
+            pid: pid.parse()?,
+            start_ticks: start_ticks.parse()?,
+        })?;
+        return Ok(());
     }
 
     let [operation, root, id] = arguments.as_slice() else {
-        return Err(io::Error::other(
-            "use claim|remove ROOT INSTANCE or claim-volume|remove-volume ROOT VOLUME",
-        ));
+        return Err(
+            "use claim|remove ROOT INSTANCE or claim-volume|remove-volume ROOT VOLUME".into(),
+        );
     };
     let disk = if operation.ends_with("-volume") {
-        Disk::Volume(id.parse::<VolumeId>().map_err(io::Error::other)?)
+        Disk::Volume(id.parse::<VolumeId>()?)
     } else {
-        Disk::Instance(id.parse::<InstanceId>().map_err(io::Error::other)?)
+        Disk::Instance(id.parse::<InstanceId>()?)
     };
     match operation.as_str() {
         "claim" | "claim-volume" => {
@@ -32,6 +33,6 @@ fn main() -> io::Result<()> {
             drop(DiskLease::begin_removal(Path::new(root), disk)?);
             Ok(())
         }
-        _ => Err(io::Error::other("unknown disk probe operation")),
+        _ => Err("unknown disk probe operation".into()),
     }
 }

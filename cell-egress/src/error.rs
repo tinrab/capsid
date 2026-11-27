@@ -98,6 +98,13 @@ impl Error {
         }
     }
 
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::Io(error) => error,
+            error => io::Error::new(error.category().io_kind(), error),
+        }
+    }
+
     pub fn category(&self) -> Category {
         match self {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
@@ -220,14 +227,5 @@ impl From<hyper::http::Error> for Error {
 impl From<tokio::task::JoinError> for Error {
     fn from(error: tokio::task::JoinError) -> Self {
         Self::internal("background task failed").with_source(error)
-    }
-}
-
-impl From<Error> for io::Error {
-    fn from(error: Error) -> Self {
-        match error {
-            Error::Io(error) => error,
-            error => io::Error::new(error.category().io_kind(), error),
-        }
     }
 }

@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, time::Duration};
 
+use cell_model::Category;
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
 use super::*;
@@ -137,13 +138,13 @@ fn test_object_replies_distinguish_payloads_and_bounded_failures() -> Result {
     );
     let missing = object_reply(ObjectStatus::Missing, &[]);
     assert_eq!(
-        object_payload(&missing).err().map(|error| error.kind()),
-        Some(io::ErrorKind::NotFound)
+        object_payload(&missing).err().map(|error| error.category()),
+        Some(Category::NotFound)
     );
     let invalid = object_reply(ObjectStatus::InvalidDigest, &[]);
     assert_eq!(
-        object_payload(&invalid).err().map(|error| error.kind()),
-        Some(io::ErrorKind::InvalidData)
+        object_payload(&invalid).err().map(|error| error.category()),
+        Some(Category::InvalidInput)
     );
     assert!(object_payload(b"unversioned bytes").is_err());
     Ok(())

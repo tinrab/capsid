@@ -45,14 +45,12 @@ impl Traffic {
         }
     }
 
-    fn lock(&self) -> io::Result<MutexGuard<'_, State>> {
-        self.state
-            .lock()
-            .map_err(|_| io::Error::other(Error::Poisoned("relay byte accounting")))
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn direction(self: &Arc<Self>) -> io::Result<Ticket> {
-        let mut state = self.lock()?;
+        let mut state = self.lock();
         let id = state.next_id;
         state.next_id = id
             .checked_add(1)
@@ -79,7 +77,7 @@ pub(crate) struct Ticket {
 
 impl Ticket {
     pub(crate) fn take(&self, maximum: usize) -> io::Result<(usize, Instant)> {
-        let mut state = self.traffic.lock()?;
+        let mut state = self.traffic.lock();
         let now = Instant::now();
         if now >= state.next {
             state.remaining = self.traffic.capacity;
@@ -134,14 +132,8 @@ impl Ticket {
         Ok((count as usize, state.next))
     }
 
-    pub(crate) fn complete(
-        &self,
-        granted: usize,
-        used: usize,
-        epoch: Instant,
-        pending: bool,
-    ) -> io::Result<()> {
-        let mut state = self.traffic.lock()?;
+    pub(crate) fn complete(&self, granted: usize, used: usize, epoch: Instant, pending: bool) {
+        let mut state = self.traffic.lock();
         if state.next == epoch {
             let unused = (granted - used) as u64;
             state.remaining = (state.remaining + unused).min(self.traffic.capacity);
@@ -155,20 +147,12 @@ impl Ticket {
             // until that wakeup polls this direction again.
             demand.active = used > 0 && !pending;
         }
-        Ok(())
     }
 }
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        // Poisoned accounting already fails I/O. Still release the registration
-        // so resource ownership cannot accumulate after an unrelated task panic.
-        let mut state = self
-            .traffic
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        state.directions.remove(&self.id);
+        self.traffic.lock().directions.remove(&self.id);
     }
 }
 
@@ -191,7 +175,7 @@ mod tests {
         for ticket in &tickets {
             let (bytes, epoch) = ticket.take(1)?;
             if bytes > 0 {
-                ticket.complete(bytes, bytes, epoch, false)?;
+                ticket.complete(bytes, bytes, epoch, false);
             }
         }
         for _ in 0..6 {
@@ -200,14 +184,14 @@ mod tests {
                 let (bytes, epoch) = ticket.take(1)?;
                 counts[index] += bytes;
                 if bytes > 0 {
-                    ticket.complete(bytes, bytes, epoch, false)?;
+                    ticket.complete(bytes, bytes, epoch, false);
                 }
             }
         }
         assert!(counts.into_iter().all(|count| count > 0));
         assert_eq!(counts.into_iter().sum::<usize>(), 6);
         drop(tickets);
-        assert!(traffic.lock()?.directions.is_empty());
+        assert!(traffic.lock().directions.is_empty());
         Ok(())
     }
 }

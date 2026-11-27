@@ -481,7 +481,7 @@ pub fn import_manifest(
 
     let staging = publication
         .staging()
-        .map_err(|source| io_error(root)(source.into()))?
+        .map_err(|source| io_error(root)(source.into_io()))?
         .join("image");
     let build = (|| -> io::Result<()> {
         fs::create_dir(&staging)?;
@@ -509,7 +509,7 @@ pub fn import_manifest(
 
     publication
         .publish_manifest(id, &staging)
-        .map_err(|source| io_error(&destination)(source.into()))?;
+        .map_err(|source| io_error(&destination)(source.into_io()))?;
     verify_prepared(&manifest, &destination)
 }
 

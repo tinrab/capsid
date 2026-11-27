@@ -40,19 +40,15 @@ fn test_dangling_fence_cannot_bypass_recovery() -> Result {
     Ok(())
 }
 
-pub(crate) fn node() -> io::Result<tempfile::TempDir> {
+pub(crate) fn node() -> Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("daemon.lock"), b"")?;
-    ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)
-        .map_err(io::Error::other)?;
-    cell_store::WorkerJournal::open(&root.path().worker_db()).map_err(io::Error::other)?;
-    let images = Connection::open(root.path().join("images.db")).map_err(io::Error::other)?;
+    ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
+    cell_store::WorkerJournal::open(&root.path().worker_db())?;
+    let images = Connection::open(root.path().join("images.db"))?;
     images
-        .execute_batch("CREATE TABLE preparations (id TEXT PRIMARY KEY, record TEXT NOT NULL);")
-        .map_err(io::Error::other)?;
-    images
-        .pragma_update(None, "user_version", versions::STORE_SCHEMA)
-        .map_err(io::Error::other)?;
+        .execute_batch("CREATE TABLE preparations (id TEXT PRIMARY KEY, record TEXT NOT NULL);")?;
+    images.pragma_update(None, "user_version", versions::STORE_SCHEMA)?;
     Ok(root)
 }
 

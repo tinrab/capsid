@@ -165,9 +165,3 @@ impl Error {
         }
     }
 }
-
-impl From<Error> for io::Error {
-    fn from(error: Error) -> Self {
-        io::Error::new(error.category().io_kind(), error)
-    }
-}

@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeSet, HashSet},
     io,
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -65,10 +65,7 @@ impl DataTransform for Admission {
             ));
         }
 
-        let mut rate = self
-            .rate
-            .lock()
-            .map_err(|_| io::Error::other(Error::Poisoned("gossip admission")))?;
+        let mut rate = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
         if rate.start.elapsed() >= RATE_WINDOW {
             rate.start = Instant::now();
             rate.count = 0;

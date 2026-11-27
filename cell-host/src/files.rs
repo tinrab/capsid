@@ -159,7 +159,7 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
                     "{} must be an owned private directory; existing directories are never chmodded implicitly",
                     path.display()
                 ))
-                .into());
+                .into_io());
             }
             Ok(())
         }
@@ -189,6 +189,7 @@ pub fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
-    path.parent()
-        .ok_or_else(|| Error::invalid(format!("{} has no parent directory", path.display())).into())
+    path.parent().ok_or_else(|| {
+        Error::invalid(format!("{} has no parent directory", path.display())).into_io()
+    })
 }

@@ -1,5 +1,4 @@
 use std::{
-    io,
     num::NonZeroU64,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -188,7 +187,7 @@ impl Source {
             let command =
                 WorkerJournal::open(&root.worker_db())?.accepted_execution_command(&selected)?;
             let membership = super::membership::load_membership(&root, Role::Worker)?;
-            Ok::<_, io::Error>((command, membership))
+            Ok::<_, Error>((command, membership))
         })
         .await??;
         let request = SecretEnvironmentRequest {

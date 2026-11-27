@@ -1,6 +1,5 @@
 use std::{
     fs::File,
-    io,
     net::{SocketAddr, TcpStream},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -80,7 +79,7 @@ impl Kind {
 pub(crate) struct Daemon {
     kind: Kind,
     child: Child,
-    log: Option<JoinHandle<io::Result<()>>>,
+    log: Option<JoinHandle<Result<()>>>,
     log_path: PathBuf,
     pub(crate) identity: ProcessIdentity,
 }

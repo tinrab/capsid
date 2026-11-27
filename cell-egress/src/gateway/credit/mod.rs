@@ -129,7 +129,7 @@ impl<S: AsyncRead + Unpin, A: Authority> AsyncRead for Metered<S, A> {
             return Poll::Ready(Ok(()));
         }
 
-        let credit = ready!(this.credit(cx)).map_err(io::Error::from)?;
+        let credit = ready!(this.credit(cx)).map_err(Error::into_io)?;
         let mut limited =
             ReadBuf::new(buffer.initialize_unfilled_to(credit.min(buffer.remaining())));
         ready!(Pin::new(&mut this.inner).poll_read(cx, &mut limited))?;
@@ -154,7 +154,7 @@ impl<S: AsyncWrite + Unpin, A: Authority> AsyncWrite for Metered<S, A> {
             return Poll::Ready(Ok(0));
         }
 
-        let credit = ready!(this.credit(cx)).map_err(io::Error::from)?;
+        let credit = ready!(this.credit(cx)).map_err(Error::into_io)?;
         let length =
             ready!(Pin::new(&mut this.inner).poll_write(cx, &bytes[..credit.min(bytes.len())]))?;
         this.used += u64::try_from(length).map_err(io::Error::other)?;

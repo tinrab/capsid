@@ -213,9 +213,7 @@ struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if let Ok(mut live) = self.live.lock() {
-            live.active.remove(&self.id);
-        }
+        cell_guest::lock(&self.live).active.remove(&self.id);
     }
 }
 
@@ -331,7 +329,7 @@ fn transfer(
     stop: StopFlag,
 ) -> Result<()> {
     let request: Request = read_frame(&mut handshake)?;
-    let owner = *cell_guest::lock(owner, "copy context")?;
+    let owner = *cell_guest::lock(owner);
     if !valid_request(&request, attempt, owner) {
         return respond(
             &mut handshake,
@@ -340,7 +338,7 @@ fn transfer(
     }
 
     {
-        let mut live = cell_guest::lock(&live, "copy admission")?;
+        let mut live = cell_guest::lock(&live);
         if live.active.len() >= copy::MAX_ACTIVE || !live.active.insert(request.request_id) {
             return respond(
                 &mut handshake,
@@ -419,7 +417,7 @@ fn admit_upload(
         }
         Some(record) => record,
         None => {
-            let mut live = cell_guest::lock(live, "copy admission")?;
+            let mut live = cell_guest::lock(live);
             if live.history >= copy::MAX_HISTORY {
                 respond(
                     wire,
@@ -537,7 +535,7 @@ impl Service {
     }
 
     pub(crate) fn set_owner(&self, owner: Option<Owner>) -> Result<()> {
-        *cell_guest::lock(&self.owner, "copy context")? = owner;
+        *cell_guest::lock(&self.owner) = owner;
         Ok(())
     }
 

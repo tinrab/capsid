@@ -1,5 +1,3 @@
-use std::io;
-
 use crate::digest::DigestError;
 
 #[derive(Debug, thiserror::Error)]
@@ -36,13 +34,3 @@ pub enum Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
-
-impl From<Error> for io::Error {
-    fn from(error: Error) -> Self {
-        let kind = match error {
-            Error::Rejected => io::ErrorKind::ConnectionRefused,
-            _ => io::ErrorKind::InvalidInput,
-        };
-        io::Error::new(kind, error)
-    }
-}

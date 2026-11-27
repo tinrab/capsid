@@ -53,11 +53,10 @@ pub(crate) struct Plan {
     pub authority: GrantSpec,
 }
 
-fn denied() -> io::Error {
+fn denied() -> Error {
     Error::denied(
         "workspace data no longer belongs to the authorized client, grant, or storage execution",
     )
-    .into()
 }
 
 pub(crate) fn authorize(
@@ -65,7 +64,7 @@ pub(crate) fn authorize(
     source: Source,
     node: Option<NodeId>,
     opening: bool,
-) -> io::Result<(workspace::Attachment, Instance)> {
+) -> Result<(workspace::Attachment, Instance)> {
     let attachment = store.find_workspace_attachment(source.attachment)?;
     let client = store.find_instance(source.instance)?;
     let workspace = store.find_workspace(attachment.workspace)?;
@@ -106,7 +105,7 @@ pub(crate) fn select(
     store: &ControllerStore,
     source: Source,
     node: Option<NodeId>,
-) -> io::Result<Plan> {
+) -> Result<Plan> {
     let (attachment, storage) = authorize(store, source, node, true)?;
     let destination = if let Some(node) = storage.worker {
         cluster::require_online_worker(
@@ -138,7 +137,7 @@ pub(crate) fn check_destination(
     target: &Target,
     id: WorkspaceAttachmentId,
     grant: WorkspaceGrantId,
-) -> io::Result<()> {
+) -> Result<()> {
     let attachment = store.find_workspace_attachment(id)?;
     let client = store.find_instance(attachment.instance)?;
     let (_, storage) = authorize(
@@ -161,7 +160,7 @@ pub(crate) fn check_destination(
     Ok(())
 }
 
-pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> io::Result<UnixStream> {
+pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> Result<UnixStream> {
     let mut wire = channel.connect(cell_protocol::ports::WORKSPACE_DATA, CONNECT_TIMEOUT)?;
     cell_protocol::write_frame(
         &mut wire,
@@ -184,12 +183,11 @@ pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> io::Result<Unix
     Ok(socket.into())
 }
 
-pub(crate) async fn backend(plan: Plan, broker: Arc<Broker>) -> io::Result<Attachment> {
+pub(crate) async fn backend(plan: Plan, broker: Arc<Broker>) -> Result<Attachment> {
     match plan.destination {
         DataRoute::Local { channel } => {
-            let socket = tokio::task::spawn_blocking(move || admit(&channel, &plan.authority))
-                .await
-                .map_err(io::Error::other)??;
+            let socket =
+                tokio::task::spawn_blocking(move || admit(&channel, &plan.authority)).await??;
             Ok(Box::new(tokio::net::UnixStream::from_std(socket)?))
         }
         DataRoute::Remote { target } => Ok(Box::new(
@@ -215,17 +213,13 @@ impl Drop for Handshake {
     }
 }
 
-pub(crate) async fn http_open<T>(
-    stream: T,
-    path: &str,
-    body: &impl Serialize,
-) -> io::Result<Attachment>
+pub(crate) async fn http_open<T>(stream: T, path: &str, body: &impl Serialize) -> Result<Attachment>
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let bytes = serde_json::to_vec(body).map_err(io::Error::other)?;
+    let bytes = serde_json::to_vec(body)?;
     if bytes.len() > 4096 {
-        return Err(Error::invalid("workspace source request exceeds bound").into());
+        return Err(Error::invalid("workspace source request exceeds bound"));
     }
 
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
@@ -258,7 +252,7 @@ where
             .await
             .map_err(io::Error::other)?
             .to_bytes();
-        return Err(Error::response(status.as_u16(), &body).into());
+        return Err(Error::response(status.as_u16(), &body));
     }
     Ok(Box::new(TokioIo::new(
         hyper::upgrade::on(&mut response)

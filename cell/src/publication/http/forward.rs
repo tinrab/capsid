@@ -100,7 +100,7 @@ impl Body for ResponseBody {
                     return Poll::Ready(Some(Err(Error::timed_out(
                         "HTTP response deadline expired",
                     )
-                    .into())));
+                    .into_io())));
                 }
 
                 // Drive the socket and Incoming together, without a detached upstream task.

@@ -102,6 +102,13 @@ impl Error {
         }
     }
 
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::Io(error) => error,
+            error => io::Error::new(error.category().io_kind(), error),
+        }
+    }
+
     pub fn category(&self) -> Category {
         match self {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
@@ -162,15 +169,6 @@ impl From<io::Error> for Error {
     }
 }
 
-impl From<Error> for io::Error {
-    fn from(error: Error) -> Self {
-        match error {
-            Error::Io(error) => error,
-            error => io::Error::new(error.category().io_kind(), error),
-        }
-    }
-}
-
 impl From<serde_json::Error> for Error {
     fn from(error: serde_json::Error) -> Self {
         Self::Io(error.into())
@@ -212,7 +210,7 @@ mod tests {
 
     #[test]
     fn test_an_error_survives_an_io_round_trip() {
-        let wrapped: io::Error = Error::conflict("taken").into();
+        let wrapped = Error::conflict("taken").into_io();
         assert_eq!(wrapped.kind(), Category::Conflict.io_kind());
         assert_eq!(Error::from(wrapped).category(), Category::Conflict);
     }

@@ -21,12 +21,6 @@ pub enum DigestError {
     Encoding,
 }
 
-impl From<DigestError> for io::Error {
-    fn from(error: DigestError) -> Self {
-        io::Error::new(io::ErrorKind::InvalidData, error)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ContentDigest(String);
 

@@ -6,12 +6,12 @@ use std::{
 };
 
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf},
     sync::watch,
     time::Instant,
 };
 
-use crate::timed_out;
+use crate::{timed_out, with_deadline};
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -61,9 +61,9 @@ impl Activity {
     ) -> Result<T, E> {
         tokio::select! {
             result = tokio::time::timeout(SESSION_LIFETIME, transfer) => {
-                result.map_err(|_| io::Error::from(timed_out("relay session lifetime")))?
+                result.map_err(|_| timed_out("relay session lifetime").into_io())?
             }
-            () = self.idle() => Err(io::Error::from(timed_out("relay idle deadline")).into()),
+            () = self.idle() => Err(timed_out("relay idle deadline").into_io().into()),
         }
     }
 }
@@ -158,9 +158,40 @@ where
     }
 }
 
+// Copies each direction and half-closes its destination at EOF. Once one
+// direction ends, the other has `drain` to finish, so a peer that keeps its
+// write half open cannot hold the stream.
+pub async fn relay_with_drain<A, B>(left: A, right: B, drain: Duration) -> io::Result<()>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut left_read, mut left_write) = tokio::io::split(left);
+    let (mut right_read, mut right_write) = tokio::io::split(right);
+    let outbound = async {
+        tokio::io::copy(&mut left_read, &mut right_write).await?;
+        right_write.shutdown().await
+    };
+    let inbound = async {
+        tokio::io::copy(&mut right_read, &mut left_write).await?;
+        left_write.shutdown().await
+    };
+    tokio::pin!(outbound, inbound);
+    tokio::select! {
+        result = &mut outbound => {
+            result?;
+            with_deadline(drain, "relay drain", &mut inbound).await?
+        }
+        result = &mut inbound => {
+            result?;
+            with_deadline(drain, "relay drain", &mut outbound).await?
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::AsyncReadExt as _;
 
     use super::*;
     use crate::testing::Result;
@@ -199,6 +230,41 @@ mod tests {
             relay_until_eof(&mut source, &mut destination),
         )
         .await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_a_half_close_cannot_hold_the_other_direction_open_past_the_drain() -> Result {
+        let (guest, mut client) = tokio::io::duplex(128);
+        let (upstream, mut application) = tokio::io::duplex(128);
+        let forwarding = relay_with_drain(guest, upstream, Duration::from_secs(1));
+        let application = async {
+            application.write_all(b"response").await?;
+            application.shutdown().await?;
+            // Keep its read half alive while the guest keeps its write half alive.
+            let mut byte = [0; 1];
+            application.read(&mut byte).await
+        };
+        let client = async {
+            let mut bytes = [0; 8];
+            client.read_exact(&mut bytes).await?;
+            assert_eq!(&bytes, b"response");
+            let mut byte = [0; 1];
+            assert_eq!(client.read(&mut byte).await?, 0);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok::<_, io::Error>(())
+        };
+        tokio::pin!(application, client, forwarding);
+        let result = tokio::select! {
+            result = &mut forwarding => result,
+            _ = &mut application => return Err("application closed before the drain".into()),
+            _ = &mut client => return Err("client closed before the bounded drain".into()),
+            _ = tokio::time::sleep(Duration::from_secs(2)) => return Err("drain deadline passed".into()),
+        };
+        let error = result
+            .err()
+            .ok_or("unbounded half-close reported complete")?;
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         Ok(())
     }
 }

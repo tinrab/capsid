@@ -109,7 +109,7 @@ impl Channel {
 
     pub fn connect(&self, port: u32, timeout: Duration) -> io::Result<DeadlineStream> {
         if timeout.is_zero() {
-            return Err(Error::timed_out("guest request deadline expired").into());
+            return Err(Error::timed_out("guest request deadline expired").into_io());
         }
 
         let deadline = Instant::now() + timeout;
@@ -246,7 +246,7 @@ fn accepted(acknowledgement: &[u8]) -> io::Result<()> {
 }
 
 fn oversized_acknowledgement() -> io::Error {
-    Error::invalid("oversized vsock acknowledgement").into()
+    Error::invalid("oversized vsock acknowledgement").into_io()
 }
 
 pub struct DeadlineStream {
@@ -285,7 +285,7 @@ impl DeadlineStream {
 }
 
 fn deadline_expired() -> io::Error {
-    Error::timed_out("guest operation deadline expired").into()
+    Error::timed_out("guest operation deadline expired").into_io()
 }
 
 fn expired(error: io::Error) -> io::Error {

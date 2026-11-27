@@ -56,9 +56,7 @@ impl Monitor {
                 while !stopped.is_stopped() {
                     let started = Instant::now();
                     let result = check(port.get(), &path, timeout);
-                    let Ok(mut state) = output.lock() else {
-                        return;
-                    };
+                    let mut state = cell_guest::lock(&output);
                     state
                         .status
                         .observe(result, success_threshold, failure_threshold);
@@ -88,9 +86,7 @@ impl Monitor {
             return unavailable(CheckResult::WorkerStopped);
         }
 
-        let Ok(state) = self.state.lock() else {
-            return unavailable(CheckResult::WorkerStopped);
-        };
+        let state = cell_guest::lock(&self.state);
         if state
             .checked_at
             .is_some_and(|last| last.elapsed() > self.stale_after)

@@ -19,9 +19,6 @@ pub enum Error {
     #[error("{0}")]
     Internal(&'static str),
 
-    #[error("{0} lock poisoned")]
-    Poisoned(&'static str),
-
     #[error("{0} timed out")]
     TimedOut(&'static str),
 

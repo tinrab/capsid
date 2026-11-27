@@ -59,5 +59,5 @@ pub async fn with_deadline<T>(
 ) -> io::Result<T> {
     tokio::time::timeout(timeout, future)
         .await
-        .map_err(|_| timed_out(what).into())
+        .map_err(|_| timed_out(what).into_io())
 }

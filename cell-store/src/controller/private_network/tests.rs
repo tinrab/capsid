@@ -198,7 +198,7 @@ fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt
     Ok(())
 }
 
-fn spec() -> Result<NetworkSpec, std::io::Error> {
+fn spec() -> Result<NetworkSpec> {
     Ok(NetworkSpec {
         name: "app".parse()?,
         services: vec!["db:5432".parse()?],

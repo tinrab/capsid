@@ -48,7 +48,10 @@ impl cell_raft::Transport for RaftPeers {
         node: &BasicNode,
         request: RaftRequest,
     ) -> std::io::Result<RaftResponse> {
-        Ok(self.0.raft(&node.addr, request).await?)
+        self.0
+            .raft(&node.addr, request)
+            .await
+            .map_err(Error::into_io)
     }
 }
 

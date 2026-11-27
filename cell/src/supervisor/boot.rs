@@ -284,7 +284,7 @@ struct Launched {
     disk: Option<DiskClaims>,
     network: Option<NetworkLease>,
     publications: TcpPorts,
-    serial: Option<JoinHandle<io::Result<()>>>,
+    serial: Option<JoinHandle<Result<()>>>,
 }
 
 impl Attempt<'_> {
@@ -692,7 +692,7 @@ fn claim_disks(state: &Path, config: &SupervisorConfig) -> Result<Option<DiskCla
 fn capture_serial(
     process: &mut Process,
     directory: &AttemptDir,
-) -> Result<Option<JoinHandle<io::Result<()>>>> {
+) -> Result<Option<JoinHandle<Result<()>>>> {
     let Process::Child(child) = process else {
         return Ok(None);
     };

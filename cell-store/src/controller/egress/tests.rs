@@ -13,7 +13,7 @@ use crate::{
     testing::{self, Result},
 };
 
-fn policy(host: &str) -> std::io::Result<Definition> {
+fn policy(host: &str) -> Result<Definition> {
     Ok(Definition::Policy(Policy {
         brokers: Default::default(),
         permissions: vec![Permission {

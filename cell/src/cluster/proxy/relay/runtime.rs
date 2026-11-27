@@ -141,7 +141,9 @@ impl<T: AsyncRead + Unpin> AsyncRead for Recording<T> {
         if self.recording && matches!(result, Poll::Ready(Ok(()))) {
             let bytes = &buffer.filled()[before..];
             if self.bytes.len().saturating_add(bytes.len()) > MAX_HELLO_BYTES {
-                return Poll::Ready(Err(Error::invalid("relay TLS hello exceeds 64 KiB").into()));
+                return Poll::Ready(Err(
+                    Error::invalid("relay TLS hello exceeds 64 KiB").into_io()
+                ));
             }
 
             self.bytes.extend_from_slice(bytes);

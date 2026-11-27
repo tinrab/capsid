@@ -167,7 +167,7 @@ impl Transport for Isolated {
         _node: &BasicNode,
         _request: Request,
     ) -> std::io::Result<Response> {
-        Err(StoreError::authority("controller has no peer transport").into())
+        Err(StoreError::authority("controller has no peer transport").into_io())
     }
 }
 

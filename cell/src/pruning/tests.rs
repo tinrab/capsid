@@ -14,7 +14,7 @@ use crate::{
     testing::Result,
 };
 
-fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {
+fn setup() -> Result<(tempfile::TempDir, ArtifactCache)> {
     let root = tempfile::tempdir()?;
     for directory in ["artifacts", "images", "attempts", "conversions"] {
         cell_host::private_directory(&root.path().join(directory))?;

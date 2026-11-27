@@ -266,7 +266,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Io<S> {
         policy
             .read
             .ticket
-            .complete(maximum, count, epoch, result.is_pending())?;
+            .complete(maximum, count, epoch, result.is_pending());
         policy.progress(count, true);
         result
     }
@@ -296,7 +296,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Io<S> {
         policy
             .write
             .ticket
-            .complete(maximum, count, epoch, result.is_pending())?;
+            .complete(maximum, count, epoch, result.is_pending());
         policy.progress(count, false);
         result
     }

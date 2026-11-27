@@ -53,7 +53,7 @@ struct Console {
 }
 
 impl Console {
-    fn size(&self) -> io::Result<Size> {
+    fn size(&self) -> Result<Size> {
         let dimensions = termios::tcgetwinsize(&self.file)?;
         let size = Size {
             rows: dimensions.ws_row,
@@ -95,7 +95,7 @@ pub(crate) struct Terminal {
 
 impl Terminal {
     pub(crate) fn size(&self) -> Result<Option<Size>> {
-        Ok(self.console.as_ref().map(Console::size).transpose()?)
+        self.console.as_ref().map(Console::size).transpose()
     }
 
     #[expect(
@@ -315,12 +315,12 @@ impl Exchange {
         }
     }
 
-    fn output(&mut self, event: Option<io::Result<Event>>) -> Result<Option<ExitOutcome>> {
+    fn output(&mut self, event: Option<Result<Event>>) -> Result<Option<ExitOutcome>> {
         let offset = self.offset;
         let event = event
             .ok_or_else(|| Error::internal("output reader stopped"))?
             .map_err(|error| {
-                Error::from(error).context(format!(
+                error.context(format!(
                     "exec connection lost at output offset {offset}; retry the original request ID to reattach, command was not rerun"
                 ))
             })?;
@@ -377,10 +377,10 @@ async fn send(writer: &mut (impl AsyncWrite + Unpin), value: &impl Serialize) ->
     Ok(())
 }
 
-async fn receive(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Event> {
+async fn receive(reader: &mut (impl AsyncRead + Unpin)) -> Result<Event> {
     let size = reader.read_u32().await? as usize;
     if size == 0 || size > MAX_FRAME_BYTES {
-        return Err(Error::invalid("invalid output frame size").into());
+        return Err(Error::invalid("invalid output frame size"));
     }
 
     let mut bytes = vec![0; size];

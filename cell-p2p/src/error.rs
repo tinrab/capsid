@@ -54,9 +54,6 @@ pub enum Error {
     #[error("relay substream idle deadline expired")]
     RelayIdle,
 
-    #[error("{0} is unavailable after a panic")]
-    Poisoned(&'static str),
-
     #[error("peer byte accounting failed: {0}")]
     Accounting(&'static str),
 

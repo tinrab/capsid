@@ -53,7 +53,7 @@ impl Process {
     }
 
     pub(crate) fn state(&self) -> Result<ExecState> {
-        let output = cell_guest::lock(&self.output, "process output")?;
+        let output = cell_guest::lock(&self.output);
         match (self.outcome, output.drained) {
             (Some(outcome), 2) => Ok(ExecState::Exited {
                 outcome,
@@ -206,26 +206,23 @@ fn capture(
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            if let Some(logs) = &logs
-                && let Ok(mut logs) = logs.lock()
-            {
-                logs.append(bytes);
+            if let Some(logs) = &logs {
+                cell_guest::lock(logs).append(bytes);
             }
-            if let Ok(mut output) = output.lock() {
-                let target = if stderr {
-                    &mut output.stderr
-                } else {
-                    &mut output.stdout
-                };
-                let keep = bytes
-                    .len()
-                    .min(MAX_EXEC_OUTPUT.saturating_sub(target.len()));
-                target.extend_from_slice(&bytes[..keep]);
-                output.truncated |= keep < bytes.len();
-            }
+
+            let mut output = cell_guest::lock(&output);
+            let target = if stderr {
+                &mut output.stderr
+            } else {
+                &mut output.stdout
+            };
+            let keep = bytes
+                .len()
+                .min(MAX_EXEC_OUTPUT.saturating_sub(target.len()));
+            target.extend_from_slice(&bytes[..keep]);
+            output.truncated |= keep < bytes.len();
         }
-        if let Ok(mut output) = output.lock() {
-            output.drained += 1;
-        }
+
+        cell_guest::lock(&output).drained += 1;
     });
 }

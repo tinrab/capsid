@@ -298,7 +298,7 @@ impl NetworkLease {
         self.record.write(&self.directory)?;
         let started =
             cell_host::poll_until(kind.startup_timeout(), daemons::POLL_INTERVAL, || {
-                self.probe(kind).map_err(io::Error::from)
+                self.probe(kind)
             })?;
         if started.is_none() {
             return Err(cell_host::timed_out(&format!("{} startup", kind.as_str())).into());

@@ -48,8 +48,8 @@ These choices apply across the workspace. Where older code differs, change it to
 - **Paths.** Put imports at the top of the file. Do not write `super::super::` or long inline paths in function bodies.
 - **Concurrency.** Network servers are Tokio tasks with `select!` accept loops and `CancellationToken` shutdown. The control actor and SQLite work stay synchronous. A process builds its Tokio runtime once, in its entry point.
   On the host, a long-running process waits for SIGTERM or SIGINT with `cell_host::Shutdown`, an await whose timeout is an error goes through `cell_host::with_deadline`, and an exclusive lock file is taken with `cell_host::try_lock_file`.
-- **Mutex poisoning.** The host crates lock through `cell_host::lock` and `cell-raft` recovers its SQLite connection guards: both continue with the guarded value after a holder panicked.
-  `cell-guest` and `cell-p2p` return a `Poisoned` error from operations instead, and recover only in `Drop` to release a resource.
+- **Mutex poisoning.** Every crate continues with the guarded value after a holder panicked: the host crates lock through `cell_host::lock`, the guest programs through `cell_guest::lock`, and `cell-raft`, `cell-client`, and `cell-p2p` call `unwrap_or_else(PoisonError::into_inner)`.
+  Tokio catches a task's panic and the process keeps serving, so an error on every later lock would fail each request until a restart; holders keep the guarded data consistent between statements instead.
 
 ## Contents
 

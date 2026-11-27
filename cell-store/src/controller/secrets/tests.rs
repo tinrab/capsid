@@ -6,7 +6,7 @@ use cell_model::SecretReference;
 use super::*;
 use crate::{Authority, testing::Result};
 
-fn key(root: &Path, byte: u8) -> std::io::Result<HostKey> {
+fn key(root: &Path, byte: u8) -> Result<HostKey> {
     let path = root.join(format!("key-{byte}"));
     let mut file = fs::OpenOptions::new()
         .create_new(true)

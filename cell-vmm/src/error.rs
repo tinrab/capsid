@@ -95,6 +95,13 @@ impl Error {
         }
     }
 
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::Io(error) => error,
+            error => io::Error::new(error.category().io_kind(), error),
+        }
+    }
+
     pub fn category(&self) -> Category {
         match self {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
@@ -163,14 +170,5 @@ impl From<serde_json::Error> for Error {
 impl From<rustix::io::Errno> for Error {
     fn from(error: rustix::io::Errno) -> Self {
         Self::Io(error.into())
-    }
-}
-
-impl From<Error> for io::Error {
-    fn from(error: Error) -> Self {
-        match error {
-            Error::Io(error) => error,
-            error => io::Error::new(error.category().io_kind(), error),
-        }
     }
 }

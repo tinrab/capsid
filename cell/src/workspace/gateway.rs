@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     fs::Permissions,
-    io,
     os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     pin::Pin,
@@ -51,7 +50,7 @@ impl Handle {
     }
 }
 
-pub(crate) type Connection = Pin<Box<dyn Future<Output = io::Result<Attachment>> + Send>>;
+pub(crate) type Connection = Pin<Box<dyn Future<Output = Result<Attachment>> + Send>>;
 
 // Opens a workspace data stream through the cluster for a worker's session.
 pub(crate) type Connector = Arc<dyn Fn(WorkerSession, Source) -> Connection + Send + Sync>;

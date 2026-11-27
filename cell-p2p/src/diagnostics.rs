@@ -75,7 +75,7 @@ impl FailureKind {
             | Error::FrameSize => Self::Protocol,
             Error::Identity(_) | Error::Key(_) | Error::Signing(_) => Self::Validation,
             Error::Uncertain(_) => Self::Uncertain,
-            Error::Task(_) | Error::Poisoned(_) | Error::Accounting(_) => Self::Task,
+            Error::Task(_) | Error::Accounting(_) => Self::Task,
         }
     }
 }

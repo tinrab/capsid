@@ -33,7 +33,7 @@ async fn test_complete_control_reply_does_not_wait_for_a_peer_that_keeps_its_wri
     let operation = async {
         let result: serde_json::Value = client.get("/probe").await?;
         assert_eq!(result, serde_json::json!({}));
-        Ok::<_, io::Error>(())
+        Ok::<_, Error>(())
     };
     let (server, result) = tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(server, operation)

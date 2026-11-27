@@ -4,7 +4,7 @@ pub mod files;
 mod server;
 pub mod transport;
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use cell_protocol::read_bounded;
 pub use error::{Error, MAX_DIAGNOSTIC_CHARS, Result, diagnostic};
@@ -23,8 +23,10 @@ pub fn canonical_id(value: &str) -> Result<()> {
     }
 }
 
-pub fn lock<'a, T>(mutex: &'a Mutex<T>, name: &'static str) -> Result<MutexGuard<'a, T>> {
-    mutex.lock().map_err(|_| Error::Poisoned(name))
+// A poisoned lock means a holder panicked; the guarded state is plain data that
+// every holder leaves consistent, so later holders continue with it.
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

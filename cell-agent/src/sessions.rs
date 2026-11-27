@@ -43,14 +43,12 @@ pub(crate) struct Registry(Arc<Mutex<BTreeMap<String, SharedState>>>);
 
 impl Registry {
     pub(crate) fn insert(&self, exec_id: String, session: &Session) -> Result<()> {
-        cell_guest::lock(&self.0, "session registry")?.insert(exec_id, session.shared());
+        cell_guest::lock(&self.0).insert(exec_id, session.shared());
         Ok(())
     }
 
     fn get(&self, exec_id: &str) -> Result<Option<SharedState>> {
-        Ok(cell_guest::lock(&self.0, "session registry")?
-            .get(exec_id)
-            .cloned())
+        Ok(cell_guest::lock(&self.0).get(exec_id).cloned())
     }
 }
 
@@ -167,12 +165,12 @@ impl Session {
     }
 
     pub(crate) fn active(&self) -> Result<bool> {
-        let state = cell_guest::lock(&self.state, "session state")?;
+        let state = cell_guest::lock(&self.state);
         Ok(state.outcome.is_none() || !state.drained)
     }
 
     pub(crate) fn exited(&mut self, outcome: ExitOutcome) -> Result<bool> {
-        let mut state = cell_guest::lock(&self.state, "session state")?;
+        let mut state = cell_guest::lock(&self.state);
         if state.outcome.is_some() {
             return Ok(false);
         }
@@ -182,7 +180,7 @@ impl Session {
     }
 
     pub(crate) fn tick(&mut self) -> Result<()> {
-        let mut state = cell_guest::lock(&self.state, "session state")?;
+        let mut state = cell_guest::lock(&self.state);
         if state.outcome.is_none() {
             deliver_controls(&mut state, self.input.as_ref(), self.pid);
             write_input(&mut state, &mut self.input);
@@ -471,9 +469,7 @@ struct Attachment(Arc<Mutex<State>>);
 
 impl Drop for Attachment {
     fn drop(&mut self) {
-        if let Ok(mut state) = self.0.lock() {
-            state.attached = false;
-        }
+        cell_guest::lock(&self.0).attached = false;
     }
 }
 
@@ -507,16 +503,16 @@ fn attach(
 
         // Leave bytes in the transport when the command cannot accept more input.
         let can_read = {
-            let state = cell_guest::lock(&state, "session state")?;
+            let state = cell_guest::lock(&state);
             state.input.len() <= BUFFER_BYTES - CHUNK && state.signals.len() < 16
         };
         if can_read && let Some(input) = decoder.read::<Input>(&mut socket)? {
             progress = true;
-            cell_guest::lock(&state, "session state")?.apply(input)?;
+            cell_guest::lock(&state).apply(input)?;
         }
 
         let event = if pending.is_none() && !terminal_sent {
-            cell_guest::lock(&state, "session state")?.event(offset)
+            cell_guest::lock(&state).event(offset)
         } else {
             None
         };
@@ -533,7 +529,7 @@ fn attach(
                     if frame.written == frame.bytes.len() {
                         offset = frame.next;
                         terminal_sent = frame.terminal;
-                        cell_guest::lock(&state, "session state")?.sent = offset;
+                        cell_guest::lock(&state).sent = offset;
                         pending = None;
                     }
                 }
@@ -566,7 +562,7 @@ fn claim(
         return Ok(Err(Rejection::Unknown));
     };
     {
-        let mut claimed = cell_guest::lock(&state, "session state")?;
+        let mut claimed = cell_guest::lock(&state);
         if claimed.attached {
             return Ok(Err(Rejection::Busy));
         }
@@ -733,11 +729,7 @@ mod tests {
         assert!(!previous.exited(ExitOutcome::Signal(15))?);
         assert!(current.exited(ExitOutcome::Signal(15))?);
         assert_eq!(
-            previous
-                .shared()
-                .lock()
-                .map_err(|_| Error::Internal("poisoned test state"))?
-                .outcome,
+            cell_guest::lock(&previous.shared()).outcome,
             Some(ExitOutcome::Code(7))
         );
         Ok(())

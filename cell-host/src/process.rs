@@ -18,14 +18,14 @@ pub fn boot_id() -> io::Result<BootId> {
 }
 
 pub fn process_identity(pid: u32) -> io::Result<ProcessIdentity> {
-    inspect_process(pid)?.ok_or_else(|| Error::not_found("process is no longer live").into())
+    inspect_process(pid)?.ok_or_else(|| Error::not_found("process is no longer live").into_io())
 }
 
 pub fn inspect_process(pid: u32) -> io::Result<Option<ProcessIdentity>> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat"))?;
     let fields = text
         .rsplit_once(')')
-        .ok_or_else(|| io::Error::from(Error::invalid("invalid /proc stat")))?
+        .ok_or_else(|| Error::invalid("invalid /proc stat").into_io())?
         .1
         .split_whitespace()
         .collect::<Vec<_>>();
@@ -35,7 +35,7 @@ pub fn inspect_process(pid: u32) -> io::Result<Option<ProcessIdentity>> {
 
     let start_ticks = fields
         .get(19)
-        .ok_or_else(|| io::Error::from(Error::invalid("missing process start time")))?
+        .ok_or_else(|| Error::invalid("missing process start time").into_io())?
         .parse()
         .map_err(io::Error::other)?;
     Ok(Some(ProcessIdentity { pid, start_ticks }))
@@ -60,7 +60,7 @@ pub fn terminate_process(identity: &ProcessIdentity) -> io::Result<()> {
     let pid = i32::try_from(identity.pid)
         .ok()
         .and_then(rustix::process::Pid::from_raw)
-        .ok_or_else(|| io::Error::from(Error::invalid("invalid process identity")))?;
+        .ok_or_else(|| Error::invalid("invalid process identity").into_io())?;
     let fd = match rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) {
         Ok(fd) => fd,
         Err(rustix::io::Errno::SRCH) => return Ok(()),

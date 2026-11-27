@@ -14,7 +14,7 @@ use crate::{
     testing::{self, Result, small_spec},
 };
 
-fn completion(text: &str) -> std::io::Result<Completion> {
+fn completion(text: &str) -> Result<Completion> {
     let mut application = RetainedLog::default();
     application.append(0, text.as_bytes())?;
     Ok(Completion {

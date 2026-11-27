@@ -12,5 +12,6 @@ pub use frame::{read_frame, write_frame};
 pub use framed::relay_framed;
 pub use relay::{
     Activity, RELAY_BUFFER_BYTES, SESSION_LIFETIME, Tracked, copy, relay, relay_until_eof,
+    relay_with_drain,
 };
 pub use socket::{bind_owned_socket, configure_socket, peer_closed};

@@ -72,11 +72,10 @@ impl Stream {
         Ok(bytes)
     }
 
-    fn refund(&self, bytes: usize) -> io::Result<()> {
+    fn refund(&self, bytes: usize) {
         if let Some(traffic) = &self.traffic {
-            traffic.refund(bytes)?;
+            traffic.refund(bytes);
         }
-        Ok(())
     }
 }
 
@@ -124,7 +123,7 @@ impl Guard {
         let Some(traffic) = traffic else {
             return Poll::Ready(Ok(maximum));
         };
-        let (count, next) = traffic.take(maximum)?;
+        let (count, next) = traffic.take(maximum);
         if count > 0 {
             return Poll::Ready(Ok(count));
         }
@@ -160,7 +159,7 @@ impl AsyncRead for Stream {
         let mut limited = ReadBuf::new(buffer.initialize_unfilled_to(maximum));
         let result = Pin::new(&mut this.inner).poll_read(cx, &mut limited);
         let read = limited.filled().len();
-        this.refund(maximum - read)?;
+        this.refund(maximum - read);
         buffer.advance(read);
         this.remaining -= read as u64;
         result
@@ -189,12 +188,12 @@ impl AsyncWrite for Stream {
         let maximum = task::ready!(this.write.allowance(this.traffic.as_deref(), maximum, cx))?;
         match Pin::new(&mut this.inner).poll_write(cx, &bytes[..maximum]) {
             Poll::Ready(Ok(written)) => {
-                this.refund(maximum - written)?;
+                this.refund(maximum - written);
                 this.remaining -= written as u64;
                 Poll::Ready(Ok(written))
             }
             other => {
-                this.refund(maximum)?;
+                this.refund(maximum);
                 other
             }
         }

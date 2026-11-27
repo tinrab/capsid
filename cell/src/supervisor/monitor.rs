@@ -747,7 +747,7 @@ pub(crate) fn capture(
     stdout: impl Read + Send + 'static,
     stderr: impl Read + Send + 'static,
     path: PathBuf,
-) -> thread::JoinHandle<io::Result<()>> {
+) -> thread::JoinHandle<Result<()>> {
     thread::spawn(move || {
         let (sender, receiver) = mpsc::sync_channel(8);
         let stdout = pipe(stdout, sender.clone());
@@ -777,7 +777,7 @@ pub(crate) fn capture(
         stderr
             .join()
             .map_err(|_| Error::internal("serial stderr reader panicked"))??;
-        cell_host::atomic_json(&path, &log)
+        Ok(cell_host::atomic_json(&path, &log)?)
     })
 }
 

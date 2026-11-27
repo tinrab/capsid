@@ -182,8 +182,9 @@ async fn fetch(
             continue;
         }
 
-        let mut staging =
-            tokio::task::block_in_place(|| tempfile::NamedTempFile::new_in(writer.staging()?))?;
+        let mut staging = tokio::task::block_in_place(|| -> Result<_> {
+            Ok(tempfile::NamedTempFile::new_in(writer.staging()?)?)
+        })?;
         let mut offset = 0;
         while offset < object.bytes {
             let bytes = request(

@@ -19,7 +19,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Body, Listeners, MAX_CONNECTIONS, body, exchange, rejection, relay, request, response, server,
+    Body, Listeners, MAX_CONNECTIONS, TUNNEL_DRAIN, body, exchange, rejection, request, response,
+    server,
 };
 use crate::{
     error::{Error, Result},
@@ -83,7 +84,7 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     if let (Ok(()), Some((upgrade, upstream))) = (served, tunnel)
         && let Ok(upgraded) = upgrade.await
     {
-        let _ = relay(TokioIo::new(upgraded), upstream).await;
+        let _ = net::relay_with_drain(TokioIo::new(upgraded), upstream, TUNNEL_DRAIN).await;
     }
 }
 

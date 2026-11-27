@@ -268,11 +268,7 @@ mod tests {
         }
     }
 
-    fn desired_route(
-        root: &Path,
-        id: WorkloadId,
-        targets: Vec<PublicationTarget>,
-    ) -> io::Result<()> {
+    fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -> Result<()> {
         let old = publication::read_route(root, id).ok().flatten();
         if old.as_ref().is_some_and(|old| old.targets == targets) {
             return Ok(());

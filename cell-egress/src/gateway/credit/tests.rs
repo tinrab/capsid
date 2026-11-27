@@ -55,7 +55,7 @@ impl Authority for Fixture {
     }
 }
 
-fn fixture(limit: u64) -> io::Result<Arc<Fixture>> {
+fn fixture(limit: u64) -> Result<Arc<Fixture>> {
     Ok(Arc::new(Fixture {
         reservation: Reservation {
             id: RequestId::new(),

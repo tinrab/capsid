@@ -337,9 +337,7 @@ impl Agent {
             } => self.exec_session(id, argv, overrides, options, initial_size),
             GuestAction::Exec { argv, overrides } => self.exec(id, argv, overrides),
             GuestAction::ExecStatus { exec_id } => self.exec_status(&exec_id),
-            GuestAction::Logs { offset } => {
-                Ok(cell_guest::lock(&self.logs, "log buffer")?.read(offset))
-            }
+            GuestAction::Logs { offset } => Ok(cell_guest::lock(&self.logs).read(offset)),
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
             GuestAction::AckExit => self.acknowledge_exit(),
         }

@@ -31,7 +31,7 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 pub use public::serve_public;
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt as _},
+    io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream, UnixListener},
     sync::watch,
     task::JoinSet,
@@ -699,7 +699,7 @@ async fn connection<A: Authority, S: AsyncRead + AsyncWrite + Unpin + Send + 'st
             let upgraded = tunnel.upgrade.await.map_err(|error| {
                 Error::internal("guest CONNECT upgrade failed").with_source(error)
             })?;
-            relay(TokioIo::new(upgraded), tunnel.upstream).await?;
+            net::relay_with_drain(TokioIo::new(upgraded), tunnel.upstream, TUNNEL_DRAIN).await?;
             owner.complete.store(true, Ordering::Release);
         }
         Ok::<_, Error>(())
@@ -722,34 +722,6 @@ async fn connection<A: Authority, S: AsyncRead + AsyncWrite + Unpin + Send + 'st
         }
     }
     Ok(())
-}
-
-async fn relay<S: AsyncRead + AsyncWrite + Unpin, T: AsyncRead + AsyncWrite + Unpin>(
-    mut guest: S,
-    mut upstream: T,
-) -> io::Result<()> {
-    let (mut read_guest, mut write_guest) = tokio::io::split(&mut guest);
-    let (mut read_upstream, mut write_upstream) = tokio::io::split(&mut upstream);
-    let outbound = async {
-        tokio::io::copy(&mut read_guest, &mut write_upstream).await?;
-        write_upstream.shutdown().await
-    };
-    let inbound = async {
-        tokio::io::copy(&mut read_upstream, &mut write_guest).await?;
-        write_guest.shutdown().await
-    };
-    tokio::pin!(outbound, inbound);
-    // Once one direction ends, the other has a bounded time to drain.
-    tokio::select! {
-        result = &mut outbound => {
-            result?;
-            cell_host::with_deadline(TUNNEL_DRAIN, "tunnel drain", &mut inbound).await?
-        }
-        result = &mut inbound => {
-            result?;
-            cell_host::with_deadline(TUNNEL_DRAIN, "tunnel drain", &mut outbound).await?
-        }
-    }
 }
 
 #[cfg(test)]

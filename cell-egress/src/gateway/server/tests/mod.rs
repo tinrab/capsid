@@ -1,7 +1,7 @@
 mod lifecycle;
 
 use cell_model::EgressGrantId;
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
 use crate::{error::io_category, gateway::authority_error, testing};
@@ -13,7 +13,7 @@ fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transpor
         (Category::Busy, "authority_unavailable"),
     ] {
         // Worker -> local helper, including plain-text adapter errors.
-        let remote: io::Error = Error::new(category, "authority rejected the operation").into();
+        let remote = Error::new(category, "authority rejected the operation").into_io();
         assert_eq!(io_category(&remote), category);
         let remote = io::Error::other(io::Error::other(remote));
         assert_eq!(io_category(&remote), category);
@@ -140,41 +140,5 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
         }
     ));
     assert!(lock(&pending).is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_tunnel_half_close_cannot_hold_the_other_direction_open_indefinitely()
--> testing::Result {
-    let (guest, mut client) = tokio::io::duplex(128);
-    let (upstream, mut application) = tokio::io::duplex(128);
-    let forwarding = relay(guest, upstream);
-    let application = async {
-        application.write_all(b"response").await?;
-        application.shutdown().await?;
-        // Keep its read half alive while the guest keeps its write half alive.
-        let mut byte = [0; 1];
-        application.read(&mut byte).await
-    };
-    let client = async {
-        let mut bytes = [0; 8];
-        client.read_exact(&mut bytes).await?;
-        assert_eq!(&bytes, b"response");
-        let mut byte = [0; 1];
-        assert_eq!(client.read(&mut byte).await?, 0);
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        Ok::<_, io::Error>(())
-    };
-    tokio::pin!(application, client, forwarding);
-    let result = tokio::select! {
-        result = &mut forwarding => result,
-        _ = &mut application => return Err("application closed before the drain".into()),
-        _ = &mut client => return Err("client closed before the bounded drain".into()),
-        _ = tokio::time::sleep(Duration::from_secs(2)) => return Err("drain deadline passed".into()),
-    };
-    let error = result
-        .err()
-        .ok_or("unbounded half-close reported complete")?;
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     Ok(())
 }

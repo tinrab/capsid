@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs::OpenOptions, io, path::Path};
+use std::{collections::BTreeMap, fs::OpenOptions, path::Path};
 
 use cell_host::StateLayout;
 use cell_model::{
@@ -62,7 +62,7 @@ fn test_route_generations_reject_backwards_and_same_generation_target_changes() 
     );
 }
 
-fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -> io::Result<()> {
+fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -> Result<()> {
     let old = wire::load_route(&root.publisher(id).route()).ok();
     if old.as_ref().is_some_and(|old| old.targets == targets) {
         return Ok(());

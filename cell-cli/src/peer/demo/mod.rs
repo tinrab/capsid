@@ -1,11 +1,11 @@
 use std::{
     collections::BTreeMap,
-    io,
     path::{Path, PathBuf},
     str,
     sync::Arc,
 };
 
+use cell::error::Error as CellError;
 use cell_p2p::{Error, GossipMessage, Incoming, LocalServer, Result, Runtime, Validator};
 use cell_protocol::ContentDigest;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
@@ -35,9 +35,9 @@ enum ObjectStatus {
 pub(crate) struct Objects(BTreeMap<ContentDigest, Vec<u8>>);
 
 impl Objects {
-    pub(crate) async fn load(paths: &[PathBuf], frame_bytes: usize) -> io::Result<Self> {
+    pub(crate) async fn load(paths: &[PathBuf], frame_bytes: usize) -> cell::error::Result<Self> {
         if paths.len() > MAX_OBJECTS {
-            return Err(cell::error::Error::invalid("object store limit exceeded").into());
+            return Err(CellError::invalid("object store limit exceeded"));
         }
 
         let maximum = frame_bytes
@@ -86,13 +86,8 @@ fn object_reply(status: ObjectStatus, bytes: &[u8]) -> Vec<u8> {
     response
 }
 
-pub(crate) fn object_payload(response: &[u8]) -> io::Result<&[u8]> {
-    let invalid = |reason: &'static str| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            cell::error::Error::invalid(reason),
-        )
-    };
+pub(crate) fn object_payload(response: &[u8]) -> cell::error::Result<&[u8]> {
+    let invalid = CellError::invalid;
     let Some((status, payload)) = response
         .strip_prefix(OBJECT_RESPONSE)
         .and_then(|bytes| bytes.split_first())
@@ -101,7 +96,7 @@ pub(crate) fn object_payload(response: &[u8]) -> io::Result<&[u8]> {
     };
     match *status {
         0 => Ok(payload),
-        1 => Err(cell::error::Error::not_found("object not found").into()),
+        1 => Err(CellError::not_found("object not found")),
         2 => Err(invalid("invalid object digest")),
         _ => Err(invalid("invalid object response")),
     }

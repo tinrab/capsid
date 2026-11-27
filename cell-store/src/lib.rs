@@ -93,15 +93,6 @@ pub enum StoreError {
     Egress(cell_egress::Error),
 }
 
-impl From<StoreError> for io::Error {
-    fn from(error: StoreError) -> Self {
-        match error {
-            StoreError::Io(error) => error,
-            error => io::Error::new(error.category().io_kind(), error),
-        }
-    }
-}
-
 impl From<cell_egress::Error> for StoreError {
     fn from(error: cell_egress::Error) -> Self {
         match error {
@@ -125,11 +116,18 @@ impl From<cell_host::Error> for StoreError {
 
 impl From<cell_protocol::Error> for StoreError {
     fn from(error: cell_protocol::Error) -> Self {
-        Self::Io(error.into())
+        Self::Model(error.into())
     }
 }
 
 impl StoreError {
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::Io(error) => error,
+            error => io::Error::new(error.category().io_kind(), error),
+        }
+    }
+
     pub fn not_found(resource: Resource, name: impl Into<String>) -> Self {
         Self::NotFound {
             resource,

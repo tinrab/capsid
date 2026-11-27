@@ -6,6 +6,7 @@ use std::{
 };
 
 use cell::{
+    error::Error,
     internal,
     netns::{NetworkLease, NetworkOptions, NetworkPlan, Uplink},
 };
@@ -18,7 +19,7 @@ use cell_host::StateLayout;
 use cell_model::{
     EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, Valid, api::route,
 };
-use cell_store::{ControllerStore, NewInstance};
+use cell_store::{ControllerStore, NewInstance, StoreError};
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
 use tokio_util::sync::CancellationToken;
@@ -61,7 +62,8 @@ fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
             private: None,
             proxy_socket: None,
         },
-    )?;
+    )
+    .map_err(Error::into_io)?;
     serde_json::to_writer(
         io::stdout().lock(),
         &serde_json::json!({"event":"network_ready", "pid":std::process::id(), "attempt":attempt}),
@@ -70,13 +72,13 @@ fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
     io::stdout().flush()?;
     for line in io::stdin().lock().lines() {
         match line?.as_str() {
-            "check" => lease.check()?,
+            "check" => lease.check().map_err(Error::into_io)?,
             "stop" => break,
             _ => return Err(io::Error::other("unknown network fixture command")),
         }
     }
 
-    lease.close()?;
+    lease.close().map_err(Error::into_io)?;
     println!("{{\"event\":\"network_stopped\"}}");
     io::stdout().flush()
 }
@@ -85,7 +87,7 @@ fn main() -> io::Result<()> {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     match arguments.as_slice() {
         [subcommand, helper @ ..] if subcommand == internal::SUBCOMMAND => {
-            Ok(internal::run(helper.iter().cloned())?)
+            internal::run(helper.iter().cloned()).map_err(Error::into_io)
         }
         [command, path] if command == "--network" => run_network(path),
         [path] => tokio::runtime::Builder::new_current_thread()
@@ -141,7 +143,9 @@ impl Fixture {
             .lock()
             .map_err(|_| io::Error::other("fixture authority poisoned"))?;
         let now_ms = now()?;
-        let response = store.egress_request(&self.handle, action, now_ms)?;
+        let response = store
+            .egress_request(&self.handle, action, now_ms)
+            .map_err(StoreError::into_io)?;
         let mut loss = self
             .loss
             .lock()
@@ -184,7 +188,8 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
         ("node.fixture.test:80", Operation::Http),
     ] {
         permissions.push(Permission {
-            destination: Destination::authority(authority, None)?,
+            destination: Destination::authority(authority, None)
+                .map_err(cell_egress::Error::into_io)?,
             operation,
         });
     }
@@ -198,7 +203,8 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
                 permissions,
                 brokers: Default::default(),
                 limits: config.limits,
-            }))?,
+            }))
+            .map_err(cell_egress::Error::into_io)?,
         )
         .map_err(io::Error::other)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -235,9 +241,10 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     });
     let resolver = cell_egress::resolver::Resolver::create(
         SocketAddrV4::new(config.dns_upstream, DNS_PORT),
-        cell::netns::blocked_networks()?,
+        cell::netns::blocked_networks().map_err(Error::into_io)?,
         config.protected.iter().copied().collect(),
-    )?;
+    )
+    .map_err(cell_egress::Error::into_io)?;
     let stop = CancellationToken::new();
     let serving: std::pin::Pin<Box<dyn Future<Output = io::Result<()>>>> = if let Some(socket) =
         config.authority_socket
@@ -265,7 +272,11 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
         };
         let authority = Arc::clone(&authority);
         let stop = stop.clone();
-        Box::pin(async move { Ok(gateway::serve(listeners, resolver, authority, stop).await?) })
+        Box::pin(async move {
+            gateway::serve(listeners, resolver, authority, stop)
+                .await
+                .map_err(cell_egress::Error::into_io)
+        })
     };
     print(&grant, "ready")?;
     tokio::pin!(serving);

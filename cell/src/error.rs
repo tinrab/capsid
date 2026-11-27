@@ -358,6 +358,13 @@ impl Error {
         }
     }
 
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::Io(error) => error,
+            error => io::Error::new(error.category().io_kind(), error),
+        }
+    }
+
     pub fn is_not_found(&self) -> bool {
         self.category() == Category::NotFound
     }
@@ -506,15 +513,6 @@ impl From<rustix::io::Errno> for Error {
     }
 }
 
-impl From<Error> for io::Error {
-    fn from(error: Error) -> Self {
-        match error {
-            Error::Io(error) => error,
-            error => io::Error::new(error.category().io_kind(), error),
-        }
-    }
-}
-
 // A delegated operation reports its failure to the client with the category
 // it had in the host.
 impl From<Error> for cell_client::Error {
@@ -547,7 +545,7 @@ mod tests {
         assert_eq!(io_category(&wrapped), Category::Conflict);
         let twice = io::Error::other(io::Error::other(StoreError::busy("full")));
         assert_eq!(io_category(&twice), Category::Busy);
-        let converted: io::Error = StoreError::quota_exceeded("spent").into();
+        let converted = StoreError::quota_exceeded("spent").into_io();
         assert_eq!(io_category(&converted), Category::QuotaExceeded);
         assert_eq!(
             io_category(&io::Error::other("unclassified")),
@@ -566,7 +564,7 @@ mod tests {
 
     #[test]
     fn test_a_wrapped_host_error_keeps_its_category() {
-        let wrapped: io::Error = cell_host::Error::denied("not owned").into();
+        let wrapped = cell_host::Error::denied("not owned").into_io();
         assert_eq!(io_category(&wrapped), Category::PermissionDenied);
         let moved = Error::from(cell_host::Error::timed_out("drain timed out"));
         assert_eq!(moved.category(), Category::TimedOut);
@@ -590,7 +588,7 @@ mod tests {
 
     #[test]
     fn test_a_wrapped_vmm_error_keeps_its_category() {
-        let wrapped: io::Error = cell_vmm::Error::conflict("command already attached").into();
+        let wrapped = cell_vmm::Error::conflict("command already attached").into_io();
         assert_eq!(io_category(&wrapped), Category::Conflict);
         let moved = Error::from(cell_vmm::Error::unsupported("no docker runtime"));
         assert_eq!(moved.category(), Category::Unsupported);
@@ -603,7 +601,7 @@ mod tests {
 
     #[test]
     fn test_an_error_survives_an_io_round_trip() {
-        let quota: io::Error = Error::quota("spent").into();
+        let quota = Error::quota("spent").into_io();
         assert_eq!(io_category(&quota), Category::QuotaExceeded);
         let back = Error::from(quota);
         assert!(matches!(
@@ -613,7 +611,7 @@ mod tests {
                 ..
             }
         ));
-        let invalid: io::Error = Error::invalid("bad name").into();
+        let invalid = Error::invalid("bad name").into_io();
         assert_eq!(invalid.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(io_category(&invalid).status(), 400);
     }
