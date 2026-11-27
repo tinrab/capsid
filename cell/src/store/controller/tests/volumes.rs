@@ -18,7 +18,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> 
         gid: 0,
     };
     let first = store.create_volume_on(request, Valid::create(spec.clone())?, Some(node))?;
-    for index in 0..crate::volume::MAX_PROVISIONING_JOBS {
+    for index in 0..volume::MAX_PROVISIONING_JOBS {
         store.create_volume(
             RequestId::new(),
             Valid::create(volume::Spec {

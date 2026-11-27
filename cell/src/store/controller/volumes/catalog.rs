@@ -1,6 +1,6 @@
 use cell_model::{
     AttemptId, InstanceId, NodeId, RequestId, Valid, VolumeId, VolumeMount, VolumeMountRequest,
-    volume::{Spec, State, Volume, remote::CAPACITY},
+    volume::{MAX_PROVISIONING_JOBS, Spec, State, Volume, remote::CAPACITY},
 };
 use rusqlite::Connection;
 
@@ -9,7 +9,6 @@ use super::{
     receipts::{self, RequestKind},
     records, resolve_mounts,
 };
-use crate::volume::MAX_PROVISIONING_JOBS;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

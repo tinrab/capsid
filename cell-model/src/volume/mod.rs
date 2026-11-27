@@ -10,6 +10,10 @@ use crate::{
     error::{Error, Result},
 };
 
+pub const MAX_PROVISIONING_JOBS: usize = 2;
+
+pub const PROVISIONER_MEMORY_MIB: u64 = 256;
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {

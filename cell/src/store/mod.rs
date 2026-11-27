@@ -12,7 +12,7 @@ mod sql;
 mod target;
 pub(crate) mod worker;
 
-use std::{borrow::Cow, fmt, path::Path, str::FromStr};
+use std::{borrow::Cow, error::Error as StdError, fmt, io, path::Path, str::FromStr};
 
 pub(crate) use authority::{
     Authority, FIRST_MEMBER, Leadership, ReplicatedConnection, check_recovery_projection,
@@ -38,15 +38,13 @@ pub(crate) use target::Target;
 pub use worker::WorkerJournal;
 pub(crate) use worker::{check_enrollment_state, check_worker_cluster, cluster_worker};
 
-use crate::error::{Error, io_category};
-
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("{resource} not found: {name}")]
     NotFound { resource: Resource, name: String },
 
     #[error("state filesystem")]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 
     #[error("controller recovery authority: {0}")]
     Authority(Cow<'static, str>),
@@ -88,21 +86,17 @@ pub enum StoreError {
     NotLeader,
 
     #[error(transparent)]
-    Rejected(Box<Error>),
-}
-
-impl From<Error> for StoreError {
-    fn from(error: Error) -> Self {
-        match error {
-            Error::Store(error) => error,
-            error => Self::Rejected(Box::new(error)),
-        }
-    }
+    Egress(cell_egress::Error),
 }
 
 impl From<cell_egress::Error> for StoreError {
     fn from(error: cell_egress::Error) -> Self {
-        Error::from(error).into()
+        match error {
+            cell_egress::Error::Io(error) => Self::Io(error),
+            cell_egress::Error::Model(error) => Self::Model(error),
+            cell_egress::Error::Host(error) => error.into(),
+            error => Self::Egress(error),
+        }
     }
 }
 
@@ -182,7 +176,7 @@ impl StoreError {
             Self::Invalid(_) => Category::InvalidInput,
             Self::Model(error) => error.category(),
             Self::Host(error) => error.category(),
-            Self::Rejected(error) => error.category(),
+            Self::Egress(error) => error.category(),
             Self::Authority(_)
             | Self::Corrupt(_)
             | Self::Sqlite(_)
@@ -251,6 +245,32 @@ impl fmt::Display for Resource {
             Self::ManagementIntent => "management intent",
         })
     }
+}
+
+const MAX_CHAIN_DEPTH: usize = 16;
+
+// The category an I/O error carries when it wraps a typed error from below.
+fn io_category(error: &io::Error) -> Category {
+    let wrapped = error
+        .get_ref()
+        .map(|inner| inner as &(dyn StdError + 'static));
+    std::iter::successors(wrapped, |&inner| inner.source())
+        .take(MAX_CHAIN_DEPTH)
+        .find_map(|inner| {
+            if let Some(store) = inner.downcast_ref::<StoreError>() {
+                return Some(store.category());
+            }
+
+            if let Some(model) = inner.downcast_ref::<cell_model::Error>() {
+                return Some(model.category());
+            }
+
+            match inner.downcast_ref::<cell_host::Error>()? {
+                cell_host::Error::Io(_) => None,
+                host => Some(host.category()),
+            }
+        })
+        .unwrap_or_else(|| Category::from_io_kind(error.kind()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

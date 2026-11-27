@@ -1,6 +1,6 @@
 use cell_model::{
     RequestId, Valid,
-    volume::{CreateRequest, Inspection, Ownership, Volume},
+    volume::{CreateRequest, Inspection, MAX_PROVISIONING_JOBS, Ownership, Volume},
 };
 
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
     disk::{Disk, DiskLease},
     error::{Error, Result},
     node::Capability,
-    volume::{self, MAX_PROVISIONING_JOBS},
+    volume,
     worker::admission::VOLUME_PROVISIONING_MEMORY_MIB,
 };
 

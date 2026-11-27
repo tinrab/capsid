@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use cell_model::VolumeId;
 pub(crate) use controller::Controller;
-pub(crate) use provision::{PROVISIONER_MEMORY_MIB, run as run_provisioner};
+pub(crate) use provision::run as run_provisioner;
 
 use crate::error::{Error, Result};
 
@@ -25,5 +25,3 @@ pub(crate) fn check_backend(path: &Path) -> Result<()> {
         )),
     }
 }
-
-pub(crate) const MAX_PROVISIONING_JOBS: usize = 2;

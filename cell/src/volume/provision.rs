@@ -25,7 +25,6 @@ use crate::{
 
 // A provisioning worker and its formatter can coexist. Bound both processes
 // and reserve their combined address-space budget alongside applications.
-pub(crate) const PROVISIONER_MEMORY_MIB: u64 = 256;
 const MAX_OPEN_FILES: u64 = 128;
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(180);
 const FORMAT_POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -132,7 +131,7 @@ fn limit_resources() -> Result<()> {
     for (resource, value) in [
         (
             rustix::process::Resource::As,
-            PROVISIONER_MEMORY_MIB * 1024 * 1024,
+            cell_model::volume::PROVISIONER_MEMORY_MIB * 1024 * 1024,
         ),
         (rustix::process::Resource::Nofile, MAX_OPEN_FILES),
     ] {

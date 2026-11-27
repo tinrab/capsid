@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use cell_host::StateLayout;
+use cell_host::{Categorized, StateLayout};
 use cell_model::{
     AttemptId, Category, IdempotentRequest, Instance, InstanceSpec, NodeId, OperationKind,
     RequestId, Runtime,
@@ -10,12 +10,13 @@ use cell_model::{
 
 use super::*;
 use crate::{
+    error::Error,
     guest::{GuestCall, GuestOperation, GuestReply},
     store::{ControllerStore, NewInstance, StoreError},
     testing::{Result, valid_name},
 };
 
-fn conflicted(result: std::result::Result<LedgerReply, StoreError>) -> bool {
+fn conflicted<E: Categorized>(result: std::result::Result<LedgerReply, E>) -> bool {
     result.is_err_and(|error| error.category() == Category::Conflict)
 }
 
@@ -276,7 +277,7 @@ fn execute(
     node: Option<NodeId>,
     call: &GuestCall,
     now: u64,
-) -> std::result::Result<LedgerReply, StoreError> {
+) -> crate::error::Result<LedgerReply> {
     match crate::guest::execute(
         Path::new("/nonexistent"),
         store,
@@ -285,8 +286,8 @@ fn execute(
         UnixMillis::from_ms(now),
     ) {
         Ok(GuestReply::Ledger(reply)) => Ok(reply),
-        Ok(_) => Err(StoreError::conflict("unexpected reply")),
-        Err(error) => Err(error.into()),
+        Ok(_) => Err(Error::conflict("unexpected reply")),
+        Err(error) => Err(error),
     }
 }
 
@@ -340,8 +341,8 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
         }
     );
 
-    let denied = |result: std::result::Result<LedgerReply, StoreError>| {
-        matches!(result, Err(StoreError::Denied(_)))
+    let denied = |result: crate::error::Result<LedgerReply>| {
+        matches!(result, Err(Error::Store(StoreError::Denied(_))))
     };
     // A read binding cannot append, and an unbound ledger is invisible.
     assert!(denied(execute(

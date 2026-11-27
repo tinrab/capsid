@@ -14,7 +14,7 @@ use cell_model::{EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runti
 
 use crate::{
     error::{Error, Result},
-    netns, volume,
+    netns,
 };
 
 const HEADROOM_MIB: u64 = 512;
@@ -181,7 +181,8 @@ pub(crate) const PUBLISHER_MEMORY_MIB: u64 = 32;
 
 pub(crate) const EGRESS_AUTHORITY_MEMORY_MIB: u64 = 64;
 
-pub(crate) const VOLUME_PROVISIONING_MEMORY_MIB: u64 = 2 * volume::PROVISIONER_MEMORY_MIB;
+pub(crate) const VOLUME_PROVISIONING_MEMORY_MIB: u64 =
+    2 * cell_model::volume::PROVISIONER_MEMORY_MIB;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Footprint<'a> {
