@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ControllerStore, Resource, Target, StoreError, find_instance,
+    ControllerStore, Resource, StoreError, Target, find_instance,
     receipts::{self, RequestKind},
     records::{self, Named},
     workloads,
@@ -64,8 +64,7 @@ const OPERATIONS: &str = "
 
 const NAME_IN_USE: &str = "SELECT EXISTS(SELECT 1 FROM templates WHERE name = ?1)";
 
-const INSERT_TEMPLATE: &str =
-    "INSERT INTO templates (id, name, instance, state, record)
+const INSERT_TEMPLATE: &str = "INSERT INTO templates (id, name, instance, state, record)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
 
 const LIVE_TEMPLATES: &str = "SELECT COUNT(*) FROM templates WHERE state <> 'deleted'";
@@ -333,9 +332,7 @@ impl ControllerStore {
         if let Some(name) = &request.name
             && records::exists(&tx, NAME_IN_USE, [name])?
         {
-            return Err(StoreError::conflict(
-                "template name is already in use",
-            ));
+            return Err(StoreError::conflict("template name is already in use"));
         }
 
         let instance: Instance = records::find_named(&tx, &request.instance)?;
@@ -371,14 +368,20 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Template, StoreError> {
         let tx = self.connection.write()?;
-        let replayed = receipts::replay(&tx, RequestKind::Template, request, |old: Receipt| match old {
-            Receipt::Remove { selector, template }
-                if target == selector || target == template.to_string() =>
-            {
-                Some(template)
-            }
-            _ => None,
-        })?;
+        let replayed =
+            receipts::replay(
+                &tx,
+                RequestKind::Template,
+                request,
+                |old: Receipt| match old {
+                    Receipt::Remove { selector, template }
+                        if target == selector || target == template.to_string() =>
+                    {
+                        Some(template)
+                    }
+                    _ => None,
+                },
+            )?;
         if let Some(template) = replayed {
             return find_template(&tx, template);
         }

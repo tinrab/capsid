@@ -130,7 +130,9 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         || spec.autoscale.is_some()
         || spec.template.placement != Placement::Local
     {
-        return Err(StoreError::denied("children cannot publish ports, mount storage, join private networks, receive secrets, autoscale, or choose placement"));
+        return Err(StoreError::denied(
+            "children cannot publish ports, mount storage, join private networks, receive secrets, autoscale, or choose placement",
+        ));
     }
 
     if let Some(own) = &spec.template.launch.children {
@@ -158,9 +160,7 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
             .ledgers
             .iter()
             .find(|own| own.name == binding.name)
-            .ok_or_else(|| {
-                StoreError::denied("a child can bind only its parent's ledgers")
-            })?;
+            .ok_or_else(|| StoreError::denied("a child can bind only its parent's ledgers"))?;
         if binding.access == Access::Append && granted.access != Access::Append {
             return Err(StoreError::denied(
                 "a child cannot write a ledger its parent only reads",
@@ -193,9 +193,10 @@ impl ControllerStore {
         spec.template.name = workload_name(parent.id, &name);
         let tx = self.connection.write()?;
         if receipts::get::<workloads::Request>(&tx, RequestKind::Workload, request_id)?.is_none() {
-            let budget = parent.spec.children.as_ref().ok_or_else(|| {
-                StoreError::denied("this sandbox declares no children budget")
-            })?;
+            let budget =
+                parent.spec.children.as_ref().ok_or_else(|| {
+                    StoreError::denied("this sandbox declares no children budget")
+                })?;
             if depth(&tx, parent.id)? >= MAX_DEPTH {
                 return Err(StoreError::denied(
                     "this tree of children is already four levels deep",

@@ -290,7 +290,9 @@ impl Controller {
                 },
             },
             State::Deleting => {
-                if !store.removable(volume.id)? || !self.drivers.engine()?.remove_volume(volume.id)? {
+                if !store.removable(volume.id)?
+                    || !self.drivers.engine()?.remove_volume(volume.id)?
+                {
                     return Ok(());
                 }
                 State::Removed

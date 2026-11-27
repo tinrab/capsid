@@ -12,8 +12,7 @@ use std::{
 
 use cell_model::{
     AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
-    RuntimeMode,
-    time::UnixMillis,
+    RuntimeMode, time::UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 

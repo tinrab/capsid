@@ -106,7 +106,7 @@ pub(crate) fn ensure_events(connection: &Connection, name: &str) -> Result<(), S
 
     let ledger = Ledger {
         id: LedgerId::new(),
-        name: name.to_owned(),
+        name: name.parse()?,
         limits: Default::default(),
         first: 1,
         next: 1,
@@ -231,13 +231,22 @@ fn input_digest(request: &AppendRequest, data: &[u8]) -> String {
 }
 
 impl ControllerStore {
-    pub(crate) fn create_ledger(&mut self, request: RequestId, spec: Spec) -> Result<Ledger, StoreError> {
+    pub(crate) fn create_ledger(
+        &mut self,
+        request: RequestId,
+        spec: Spec,
+    ) -> Result<Ledger, StoreError> {
         spec.validate()?;
         let tx = self.connection.write()?;
-        if let Some(ledger) = receipts::replay(&tx, RequestKind::Ledger, request, |old: Receipt| match old {
-            Receipt::Create { spec: old, ledger } if old == spec => Some(ledger),
-            _ => None,
-        })? {
+        if let Some(ledger) = receipts::replay(
+            &tx,
+            RequestKind::Ledger,
+            request,
+            |old: Receipt| match old {
+                Receipt::Create { spec: old, ledger } if old == spec => Some(ledger),
+                _ => None,
+            },
+        )? {
             return Ok(ledger);
         }
 
@@ -283,7 +292,10 @@ impl ControllerStore {
         )
     }
 
-    pub(crate) fn find_ledger(&self, target: impl Into<Target<LedgerId>>) -> Result<Ledger, StoreError> {
+    pub(crate) fn find_ledger(
+        &self,
+        target: impl Into<Target<LedgerId>>,
+    ) -> Result<Ledger, StoreError> {
         records::find_named(&self.connection, target)
     }
 
@@ -293,13 +305,18 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Ledger, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(ledger) = receipts::replay(&tx, RequestKind::Ledger, request, |old: Receipt| match old {
-            Receipt::Remove {
-                target: old,
-                ledger,
-            } if old == target => Some(ledger),
-            _ => None,
-        })? {
+        if let Some(ledger) = receipts::replay(
+            &tx,
+            RequestKind::Ledger,
+            request,
+            |old: Receipt| match old {
+                Receipt::Remove {
+                    target: old,
+                    ledger,
+                } if old == target => Some(ledger),
+                _ => None,
+            },
+        )? {
             return Ok(ledger);
         }
 
@@ -346,8 +363,11 @@ impl ControllerStore {
         let data = request.encoded()?;
         let input = input_digest(request, &data);
         let tx = self.connection.write()?;
-        let replayed = receipts::replay(&tx, RequestKind::Ledger, request.request_id, |old: Receipt| {
-            match old {
+        let replayed = receipts::replay(
+            &tx,
+            RequestKind::Ledger,
+            request.request_id,
+            |old: Receipt| match old {
                 Receipt::Append {
                     ledger: old,
                     writer: old_writer,
@@ -355,8 +375,8 @@ impl ControllerStore {
                     index,
                 } if old == ledger && old_writer == writer && old_input == input => Some(index),
                 _ => None,
-            }
-        })?;
+            },
+        )?;
         if let Some(index) = replayed {
             return Ok(Appended { ledger, index });
         }
@@ -481,8 +501,11 @@ impl ControllerStore {
         hasher.update(&data);
         let input = format!("{:x}", hasher.finalize());
         let tx = self.connection.write()?;
-        let replayed = receipts::replay(&tx, RequestKind::Ledger, request.request_id, |old: Receipt| {
-            match old {
+        let replayed = receipts::replay(
+            &tx,
+            RequestKind::Ledger,
+            request.request_id,
+            |old: Receipt| match old {
                 Receipt::Snapshot {
                     ledger: old,
                     writer: old_writer,
@@ -490,8 +513,8 @@ impl ControllerStore {
                     snapshot,
                 } if old == ledger && old_writer == writer && old_input == input => Some(snapshot),
                 _ => None,
-            }
-        })?;
+            },
+        )?;
         if let Some(snapshot) = replayed {
             return Ok(snapshot);
         }
@@ -571,7 +594,9 @@ impl ControllerStore {
         }
 
         let held = match current.lease {
-            Some(lease) if !now.reached(lease.expires_ms) && holds(&tx, lease.holder)? => Some(lease),
+            Some(lease) if !now.reached(lease.expires_ms) && holds(&tx, lease.holder)? => {
+                Some(lease)
+            }
             _ => None,
         };
         let next = match (held, request.release) {
@@ -654,7 +679,11 @@ fn snapshot(connection: &Connection, ledger: LedgerId) -> Result<Option<Snapshot
     )
 }
 
-fn check_lease(ledger: &Ledger, token: Option<LeaseToken>, now: UnixMillis) -> Result<(), StoreError> {
+fn check_lease(
+    ledger: &Ledger,
+    token: Option<LeaseToken>,
+    now: UnixMillis,
+) -> Result<(), StoreError> {
     let held = ledger.lease.filter(|lease| !now.reached(lease.expires_ms));
     match (held, token) {
         (Some(lease), Some(token)) if lease.token == token => Ok(()),

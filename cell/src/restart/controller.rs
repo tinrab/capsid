@@ -1,7 +1,8 @@
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use cell_model::{
     Category, DesiredState, Instance, ObservedState, RequestId,
+    cluster::Labels,
     restart::{Control, Phase, Plan, Waiting},
     time::BootTime,
 };
@@ -63,7 +64,7 @@ fn admit(
     match instance.worker {
         Some(node) => {
             require_worker(root, node, &[Capability::Execution])?;
-            let candidates = placement_candidates(root, &BTreeMap::new())?;
+            let candidates = placement_candidates(root, &Labels::default())?;
             if !candidates.iter().any(|candidate| candidate.node == node) {
                 return Err(Error::busy("the instance's worker is not available"));
             }

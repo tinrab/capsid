@@ -4,7 +4,7 @@ use cell_model::{
     StartupStage, VolumeId, VolumeMount, VolumeMountRequest,
     api::Creation,
     restart::{Phase, Policy},
-    volume::{Volume, self},
+    volume::{self, Volume},
     workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -16,7 +16,7 @@ use super::{
 use crate::{
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
     restart::{self, Origin},
-    runs::{RunIntent, self},
+    runs::{self, RunIntent},
     worker::HISTORY_CAPACITY,
 };
 
@@ -75,8 +75,7 @@ pub(crate) fn validate_placed_mounts(
         let volume = find_volume(connection, mount.volume)?;
         if volume.worker != worker {
             return Err(StoreError::conflict(
-                "volume storage belongs to a different node than the selected execution target"
-                    ,
+                "volume storage belongs to a different node than the selected execution target",
             ));
         }
     }
@@ -168,10 +167,7 @@ pub(crate) fn put_operation(
 ) -> Result<(), StoreError> {
     connection
         .prepare_cached(UPDATE_OPERATION)?
-        .execute(params![
-            operation.id,
-            records::encode(operation)?
-        ])?;
+        .execute(params![operation.id, records::encode(operation)?])?;
     Ok(())
 }
 
@@ -411,7 +407,11 @@ impl ControllerStore {
         Ok(history)
     }
 
-    pub(crate) fn find_attempt(&self, target: &str, attempt: AttemptId) -> Result<Attempt, StoreError> {
+    pub(crate) fn find_attempt(
+        &self,
+        target: &str,
+        attempt: AttemptId,
+    ) -> Result<Attempt, StoreError> {
         self.list_attempts(target)?
             .into_iter()
             .find(|record| record.id == attempt)
@@ -729,8 +729,7 @@ fn admit_owners(
         }
     {
         return Err(StoreError::conflict(
-            "group member already has this desired state; replay the accepted lifecycle request"
-                ,
+            "group member already has this desired state; replay the accepted lifecycle request",
         ));
     }
     Ok(())
@@ -833,8 +832,7 @@ fn begin_attempt(
         || (instance.desired != DesiredState::Stopped && !unknown_recovery)
     {
         return Err(StoreError::conflict(
-            "start requires a stopped or failed instance; stop and confirm termination first"
-                ,
+            "start requires a stopped or failed instance; stop and confirm termination first",
         ));
     }
 
@@ -926,7 +924,9 @@ pub(crate) fn bind_copy_in(
         .optional()?;
     if let Some((target, original)) = old {
         if target != instance {
-            return Err(StoreError::conflict("copy request ID was already bound to a different instance; name reuse cannot retarget an upload"));
+            return Err(StoreError::conflict(
+                "copy request ID was already bound to a different instance; name reuse cannot retarget an upload",
+            ));
         }
 
         let original: cell_protocol::copy::Action = records::decode(&original)?;
@@ -943,7 +943,9 @@ pub(crate) fn bind_copy_in(
         "SELECT COUNT(*) FROM copy_requests WHERE instance = ?1",
         [instance],
         cell_protocol::copy::MAX_HISTORY as u64,
-        StoreError::quota_exceeded("copy request history limit reached for this instance; existing receipts remain available"),
+        StoreError::quota_exceeded(
+            "copy request history limit reached for this instance; existing receipts remain available",
+        ),
     )?;
     connection.execute(
         "INSERT INTO copy_requests (request, instance, action) VALUES (?1, ?2, ?3)",

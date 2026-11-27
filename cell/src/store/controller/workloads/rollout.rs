@@ -15,8 +15,7 @@ use super::{
 };
 use crate::{
     drain::Mode,
-    reason,
-    runs,
+    reason, runs,
     store::controller::{drain, find_instance, find_intent, save_intent},
 };
 
@@ -43,13 +42,9 @@ pub(crate) fn begin_rollout(
         .replicas
         .iter_mut()
         .find(|replica| replica.id == replica_id)
-        .ok_or_else(|| {
-            StoreError::conflict("replica is no longer owned by this workload")
-        })?;
+        .ok_or_else(|| StoreError::conflict("replica is no longer owned by this workload"))?;
     let State::Bound { instance } = replica.state else {
-        return Err(StoreError::conflict(
-            "service has no serving instance",
-        ));
+        return Err(StoreError::conflict("service has no serving instance"));
     };
     insert_launch(connection, workload.id, &selected)?;
     workload.revision = selected.revision;

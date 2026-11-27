@@ -100,11 +100,7 @@ fn demand_changed(old: Option<&Demand>, demand: &HttpDemand) -> bool {
         || old.route_generation != demand.route_generation
         || old.policy_generation != demand.policy_generation
         || old.collected_at.boot_id != demand.collected_at.boot_id
-        || demand
-            .collected_at
-            .ms
-            .saturating_sub(old.collected_at.ms)
-            > SAMPLE_MAX_AGE_MS
+        || demand.collected_at.ms.saturating_sub(old.collected_at.ms) > SAMPLE_MAX_AGE_MS
 }
 
 fn settled(needed: u64, policy: &Policy) -> Progress {
@@ -127,10 +123,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        workload::autoscale::Controller,
         host::{self, StateLayout},
         testing::Result,
         versions,
+        workload::autoscale::Controller,
     };
 
     #[test]

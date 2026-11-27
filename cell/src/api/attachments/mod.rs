@@ -15,12 +15,10 @@ use hyper::upgrade::OnUpgrade;
 use serde::{Deserialize, Serialize};
 pub(crate) use session::attach_session;
 
-use super::{
-    ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols,
-};
+use super::{ApiState, PeerSocket, control::instances::Select, proxy_session, switching_protocols};
 use crate::{
-    attachment::{Access, Operation, Target},
-    cluster::{self, attachments as transport, proxy::relay::Plan},
+    attachment::{self, Access, Operation, Target},
+    cluster::{self, attachments::direct, proxy::relay::Plan},
     error::{Error, Result},
     host::{self, StateLayout},
     logs::LogStream,
@@ -51,10 +49,7 @@ pub(crate) enum Selection {
     },
 }
 
-pub(crate) fn check_expected(
-    instance: &Instance,
-    expected: Option<AttemptId>,
-) -> Result<()> {
+pub(crate) fn check_expected(instance: &Instance, expected: Option<AttemptId>) -> Result<()> {
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
         return Err(Error::conflict(
             "selected VM attempt changed; command was not rerun",
@@ -157,7 +152,7 @@ fn select_command(
             instance: instance.id,
             attempt: instance.attempt,
         };
-        transport::check(store, &target, Access::Application)?;
+        attachment::check(store, &target, Access::Application)?;
         cluster::require_online_worker(root, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote { target });
     }
@@ -213,7 +208,7 @@ impl ApiState {
         let result: cell_protocol::GuestResult = host::with_deadline(
             REMOTE_RESPONSE_TIMEOUT,
             "remote command response (its outcome may be uncertain)",
-            transport::result(&mut channel),
+            attachment::result(&mut channel),
         )
         .await??;
         Ok(Json(result).into_response())
@@ -251,18 +246,13 @@ impl ApiState {
 }
 
 pub(crate) fn accepts_proxy(headers: &HeaderMap) -> bool {
-    headers
-        .get(transport::direct::HEADER)
-        .is_some_and(|v| v == "1")
+    headers.get(direct::HEADER).is_some_and(|v| v == "1")
 }
 
-pub(crate) fn delegated(value: transport::direct::Delegation) -> Response {
+pub(crate) fn delegated(value: direct::Delegation) -> Response {
     (
         StatusCode::ACCEPTED,
-        [
-            (transport::direct::HEADER, "1"),
-            ("cache-control", "no-store"),
-        ],
+        [(direct::HEADER, "1"), ("cache-control", "no-store")],
         Json(value),
     )
         .into_response()
@@ -275,9 +265,7 @@ impl ApiState {
         if !proxy {
             return Ok(None);
         }
-        self.cluster
-            .attachment_plan(node)
-            .await
+        self.cluster.attachment_plan(node).await
     }
 
     pub(crate) async fn delegate(

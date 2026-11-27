@@ -1,7 +1,7 @@
 use std::fs;
 
-use cell_model::{DesiredState, Instance, NamedCreation, OperationKind, RunSpec, time::UnixMillis};
 use cell_model::volume;
+use cell_model::{DesiredState, Instance, NamedCreation, OperationKind, RunSpec, time::UnixMillis};
 use cell_model::{
     job::{Outcome, RetryRequest},
     workload::{Spec, State, UpdatePhase, Workload},
@@ -30,7 +30,9 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
     let resume = RequestId::new();
     store.resume_node(node, resume, UnixMillis::from_ms(200))?;
     assert_eq!(
-        store.drain_node(node, first.clone(), UnixMillis::from_ms(300))?.phase,
+        store
+            .drain_node(node, first.clone(), UnixMillis::from_ms(300))?
+            .phase,
         Phase::Enabled
     );
     let second = drain::DrainRequest {

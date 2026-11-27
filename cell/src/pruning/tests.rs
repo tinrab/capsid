@@ -98,10 +98,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     };
     pruner.start(request.clone(), &store, &images)?;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while matches!(
-        pruner.get(request.request_id)?.state,
-        State::Running { .. }
-    ) {
+    while matches!(pruner.get(request.request_id)?.state, State::Running { .. }) {
         assert!(Instant::now() < deadline);
         pruner.poll(&mut images)?;
         thread::sleep(Duration::from_millis(5));
@@ -115,11 +112,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
         }
     ));
     assert!(root.path().image(&id).exists());
-    assert!(
-        root.path()
-            .artifact(&object.digest)
-            .exists()
-    );
+    assert!(root.path().artifact(&object.digest).exists());
     assert!(
         pruner
             .start(
@@ -242,11 +235,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     assert!(!directory.join("ready.json").exists());
     assert_eq!(fs::metadata(directory.join("owner.lock"))?.ino(), inode);
     assert!(!root.path().image(&id).exists());
-    assert!(
-        root.path()
-            .artifact(&object.digest)
-            .exists()
-    );
+    assert!(root.path().artifact(&object.digest).exists());
     let receipt = writer.finish()?;
     cache.lock()?.consume(receipt.transfer)?;
     let state = delete(
@@ -307,11 +296,7 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> 
     )?;
     let mut reopened = Controller::open(root.path())?;
     reopened.recover(&store, &mut images)?;
-    assert!(
-        root.path()
-            .artifact(&object.digest)
-            .exists()
-    );
+    assert!(root.path().artifact(&object.digest).exists());
     assert!(matches!(
         reopened.get(request.request_id)?.state,
         State::Complete { .. }

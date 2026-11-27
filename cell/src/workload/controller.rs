@@ -237,7 +237,10 @@ fn execution_lifecycle(
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     if let Some((epoch, nodes)) = cluster::worker_inventory(context.root)? {
-        let workers: Vec<_> = nodes.iter().filter_map(cluster::Node::worker_presence).collect();
+        let workers: Vec<_> = nodes
+            .iter()
+            .filter_map(cluster::Node::worker_presence)
+            .collect();
         context
             .store
             .observe_worker_availability(epoch, &context.boot, &workers)?;
@@ -279,11 +282,7 @@ fn finish_removal(context: &mut Context<'_>, id: WorkloadId) -> Result<()> {
     Ok(())
 }
 
-fn poll_replica(
-    context: &mut Context<'_>,
-    workload: &Workload,
-    replica: &Replica,
-) -> Result<()> {
+fn poll_replica(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> Result<()> {
     if workload.state == Lifecycle::Active
         && matches!(replica.state, State::Bound { .. })
         && let Some(rollout) = &replica.rollout
@@ -399,11 +398,9 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
         }
         Err(error) if infrastructure(&error) => return Err(error),
         Err(error) if error.category() == Category::Busy => {
-            context.store.block_replica(
-                workload.id,
-                replica.id,
-                Some(reason::of(&error)),
-            )?;
+            context
+                .store
+                .block_replica(workload.id, replica.id, Some(reason::of(&error)))?;
             return Ok(());
         }
         Err(error) => State::Failed {
@@ -453,8 +450,7 @@ fn retire(
                 .iter()
                 .map(|instance| instance.id)
                 .collect::<Vec<_>>();
-            let Some(publication) = publishers::withdrawn(context.root, workload.id, &ids)?
-            else {
+            let Some(publication) = publishers::withdrawn(context.root, workload.id, &ids)? else {
                 return Ok(());
             };
             Some(publication)

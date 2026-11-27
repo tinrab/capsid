@@ -208,17 +208,14 @@ pub(crate) fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
         ));
     }
 
-    let trust = [
-        root.cluster_identity(),
-        root.cluster_bootstrap(),
-    ]
-    .into_iter()
-    .find_map(|path| match present(&path) {
-        Ok(true) => Some(private_read::<super::Identity>(&path).map(|v| v.info)),
-        Ok(false) => None,
-        Err(error) => Some(Err(error)),
-    })
-    .transpose()?;
+    let trust = [root.cluster_identity(), root.cluster_bootstrap()]
+        .into_iter()
+        .find_map(|path| match present(&path) {
+            Ok(true) => Some(private_read::<super::Identity>(&path).map(|v| v.info)),
+            Ok(false) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .transpose()?;
     if let Some(cluster) = trust {
         cluster.validate()?;
         if cluster.libp2p != Some(identity.peer_id()) {
@@ -403,8 +400,7 @@ impl Network {
         let mut config: Config = private_read(&directory.join("config.json"))?;
         let identity = Identity::load(&directory)?;
         super::peers::check_activation(root, cluster.id, identity.peer_id())?;
-        let data_streams =
-            resolve_peer_profile(&mut config, cluster, identity.peer_id(), traffic)?;
+        let data_streams = resolve_peer_profile(&mut config, cluster, identity.peer_id(), traffic)?;
         let memory = config.memory_reservation()?;
         let available = admission::host_memory()?.available_mib;
         if !Reservations::default().fits_memory(available, memory.memory_mib) {

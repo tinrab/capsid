@@ -48,7 +48,9 @@ pub(crate) async fn peer_closed(socket: &impl AsFd) -> io::Result<()> {
         Interest::READABLE | Interest::ERROR,
     )?;
     loop {
-        let mut ready = descriptor.ready(Interest::READABLE | Interest::ERROR).await?;
+        let mut ready = descriptor
+            .ready(Interest::READABLE | Interest::ERROR)
+            .await?;
         if ready.ready().is_read_closed() || ready.ready().is_error() {
             return Ok(());
         }

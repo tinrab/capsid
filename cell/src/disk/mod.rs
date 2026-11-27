@@ -10,7 +10,9 @@ use std::{
 };
 
 pub(crate) use backing::{Ext4, allocate, mib, reserve};
-use cell_model::{AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId, volume::Ownership};
+use cell_model::{
+    AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId, volume::Ownership,
+};
 pub(crate) use formatter::{preparation_terminated, recover_formatter, run as run_formatter};
 use serde::{Deserialize, Serialize};
 
@@ -250,8 +252,8 @@ impl DiskLease {
         let directory = root.join("disk-leases");
         host::private_directory(&directory)?;
         let stem = disk.stem();
-        let lock = host::try_lock_file(&directory.join(format!("{stem}.lock")))?
-            .ok_or_else(|| {
+        let lock =
+            host::try_lock_file(&directory.join(format!("{stem}.lock")))?.ok_or_else(|| {
                 Error::busy(format!("writable disk {stem} has an active ownership lock"))
             })?;
         let lock = DiskLock(lock);

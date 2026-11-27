@@ -30,9 +30,7 @@ pub(crate) fn resolve(
         .map(|request| {
             let workspace = find(connection, &request.workspace)?;
             if workspace.state != State::Ready {
-                return Err(StoreError::conflict(
-                    "declared workspace is not ready",
-                ));
+                return Err(StoreError::conflict("declared workspace is not ready"));
             }
             Ok(WorkspaceMount {
                 workspace: workspace.id,
@@ -51,9 +49,7 @@ pub(crate) fn validate(
     WorkspaceMount::validate_all(mounts)?;
     for mount in mounts {
         if find(connection, mount.workspace)?.state != State::Ready {
-            return Err(StoreError::conflict(
-                "declared workspace is not ready",
-            ));
+            return Err(StoreError::conflict("declared workspace is not ready"));
         }
         if blocks
             .iter()

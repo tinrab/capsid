@@ -398,11 +398,7 @@ fn run_builder(
             .stderr
             .take()
             .ok_or_else(|| Error::internal("missing builder stderr"))?;
-        capture = Some(supervisor::capture(
-            stdout,
-            stderr,
-            directory.serial(),
-        ));
+        capture = Some(supervisor::capture(stdout, stderr, directory.serial()));
         selection = negotiate(root, directory, config, snapshot, &mut child, deadline)?;
         wait(&mut child, deadline, "image preparation")
     })();
@@ -443,7 +439,11 @@ fn reported_failure(directory: &PreparationDir, config: &Config) -> Option<Image
         .map(|report| report.failure)
 }
 
-fn builder_report(directory: &PreparationDir, config: &Config, status: &ExitStatus) -> Result<Report> {
+fn builder_report(
+    directory: &PreparationDir,
+    config: &Config,
+    status: &ExitStatus,
+) -> Result<Report> {
     if !status.success() {
         return Err(Error::internal(format!("builder VMM exited: {status}")));
     }

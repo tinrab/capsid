@@ -1,8 +1,8 @@
 use std::{collections::BTreeSet, fs, future, io, time::Duration};
 
+use cell_model::cluster::Role;
 use cell_model::{Category, NodeId, RequestId};
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
-use cell_model::cluster::Role;
 
 use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, install_peer_profile};
 use crate::{
@@ -121,7 +121,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         };
         assert!(
             service
-                .initialize(cluster::Identity::load(&controller)?.node,
+                .initialize(
+                    cluster::Identity::load(&controller)?.node,
                     cluster::Identity::load(&controller)?.endpoint,
                     other,
                 )
@@ -143,20 +144,21 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             &enrolled,
             RequestId::new(),
         )?;
-        assert!(
-            service
-                .replace_peer(worker_peer, reserved)
-                .await
-                .is_err()
+        assert!(service.replace_peer(worker_peer, reserved).await.is_err());
+        assert_eq!(
+            cluster::probe(&worker, Role::Worker).await?.node,
+            enrolled.node
         );
-        assert_eq!(cluster::probe(&worker, Role::Worker).await?.node, enrolled.node);
         let renewed = cluster::renew(&worker, Role::Worker).await?;
         assert_eq!(renewed.node, enrolled.node);
         assert_ne!(renewed.certificate_sha256, enrolled.certificate_sha256);
         let bindings = service.peer_bindings().await?;
         assert_eq!(bindings[0].peer, worker_peer);
         assert_eq!(bindings[0].generation, 2);
-        assert_eq!(Identity::load(&worker.peer_directory())?.peer_id(), worker_peer);
+        assert_eq!(
+            Identity::load(&worker.peer_directory())?.peer_id(),
+            worker_peer
+        );
         let member = cluster::membership::load_membership(&worker, Role::Worker)?;
         let mut network = super::Network::start(&worker, &member.cluster, PeerTraffic::Control)?
             .ok_or("missing worker peer runtime")?;
@@ -443,10 +445,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let service = Service::new(controller.clone());
         let endpoint = free_address()?.try_into()?;
         let info = service
-            .initialize(NodeId::new(),
-                endpoint,
-                cluster::ControlTransport::Libp2p,
-            )
+            .initialize(NodeId::new(), endpoint, cluster::ControlTransport::Libp2p)
             .await?;
         let grant = service.token(role, 900).await?;
         let file = temporary.path().join("grant.json");
@@ -521,13 +520,13 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert_eq!(fs::read(node.peer_config())?, profile);
         assert!(!node.join("peer/peer.sock").exists());
         service.shutdown().await;
-        let mut controller_profile: Config =
-            super::private_read(&controller.peer_config())?;
+        let mut controller_profile: Config = super::private_read(&controller.peer_config())?;
         controller_profile.limits.connections += 1;
         peers::configure_profile(&controller, &controller_profile)?;
         let restarted = Service::new(controller.clone());
         let retained = restarted
-            .initialize(cluster::Identity::load(&controller)?.node,
+            .initialize(
+                cluster::Identity::load(&controller)?.node,
                 cluster::Identity::load(&controller)?.endpoint,
                 cluster::ControlTransport::Libp2p,
             )
@@ -613,10 +612,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     let service = Service::new(controller.clone());
     let endpoint = free_address()?.try_into()?;
     service
-        .initialize(NodeId::new(),
-            endpoint,
-            cluster::ControlTransport::Libp2p,
-        )
+        .initialize(NodeId::new(), endpoint, cluster::ControlTransport::Libp2p)
         .await?;
     for root in [&source, &destination] {
         let grant = service.token(Role::Worker, 900).await?;
@@ -741,10 +737,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let endpoint = free_address()?.try_into()?;
     let service = Service::new(controller.clone());
     service
-        .initialize(NodeId::new(),
-            endpoint,
-            cluster::ControlTransport::Tcp,
-        )
+        .initialize(NodeId::new(), endpoint, cluster::ControlTransport::Tcp)
         .await?;
     let grant = service.token(Role::Worker, 900).await?;
     let file = temporary.path().join("grant.json");

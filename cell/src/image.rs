@@ -7,7 +7,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use cell_model::{Category, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings};
+use cell_model::{
+    Category, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings,
+};
 use cell_protocol::{ContentDigest, DigestError, image::ImageFailure, read_bounded};
 use serde::{Deserialize, Serialize};
 
@@ -623,7 +625,11 @@ fn transport_manifest(id: &ContentDigest, bytes: &[u8]) -> Result<Prepared, Imag
     }
 
     let manifest = Prepared::parse(bytes)?;
-    if manifest.artifacts().iter().any(|artifact| !artifact.is_cached()) {
+    if manifest
+        .artifacts()
+        .iter()
+        .any(|artifact| !artifact.is_cached())
+    {
         return Err(ImageError::Uncached);
     }
     Ok(manifest)
@@ -806,9 +812,10 @@ mod tests {
         let path = fixture(root.path())?;
         PreparedImage::load(&path)?;
         fs::write(root.path().join("data"), b"changed test fixture")?;
-        assert!(
-            matches!(PreparedImage::load(&path), Err(ImageError::Checksum { .. }))
-        );
+        assert!(matches!(
+            PreparedImage::load(&path),
+            Err(ImageError::Checksum { .. })
+        ));
         Ok(())
     }
 
@@ -819,9 +826,10 @@ mod tests {
         let mut manifest: Manifest = serde_json::from_slice(&fs::read(&path)?)?;
         manifest.kernel.path = "../data".into();
         fs::write(&path, serde_json::to_vec(&manifest)?)?;
-        assert!(
-            matches!(PreparedImage::load(&path), Err(ImageError::ArtifactPath))
-        );
+        assert!(matches!(
+            PreparedImage::load(&path),
+            Err(ImageError::ArtifactPath)
+        ));
         Ok(())
     }
 

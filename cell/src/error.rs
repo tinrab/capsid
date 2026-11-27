@@ -449,8 +449,8 @@ mod tests {
 
     #[test]
     fn test_a_response_body_reports_the_whole_chain() -> Result {
-        let error = Error::internal("outer")
-            .with_source(io::Error::other(StoreError::conflict("taken")));
+        let error =
+            Error::internal("outer").with_source(io::Error::other(StoreError::conflict("taken")));
         assert_eq!(error.to_string(), "outer");
         let body = Error::response(500, &serde_json::to_vec(&error)?);
         assert_eq!(body.to_string(), "outer: taken");

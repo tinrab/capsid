@@ -108,6 +108,12 @@ impl TryFrom<SocketAddr> for Endpoint {
     }
 }
 
+impl Endpoint {
+    pub fn address(self) -> SocketAddr {
+        self.0
+    }
+}
+
 impl From<Endpoint> for SocketAddr {
     fn from(value: Endpoint) -> Self {
         value.0

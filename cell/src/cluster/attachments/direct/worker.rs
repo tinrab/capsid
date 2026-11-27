@@ -92,9 +92,10 @@ async fn admit<T: Stream>(
         ));
     }
 
-    let ticket: Ticket = host::with_deadline(TICKET_TIMEOUT, "attachment ticket", read_frame(stream))
-        .await?
-        .map_err(|error| Error::from(error).context("reading attachment ticket"))?;
+    let ticket: Ticket =
+        host::with_deadline(TICKET_TIMEOUT, "attachment ticket", read_frame(stream))
+            .await?
+            .map_err(|error| Error::from(error).context("reading attachment ticket"))?;
     if grant != DirectGrant::create(member.cluster.id, &ticket, grant.proxy)? {
         return Err(Error::denied(
             "attachment payload differs from its signed operation",

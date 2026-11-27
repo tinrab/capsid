@@ -10,7 +10,7 @@ use super::{rollout::insert_launch, scaling::desired, *};
 use crate::{
     host::StateLayout,
     ledger::{Limits, Query, Writer},
-    runs::{RunSource, RunStage, self},
+    runs::{self, RunSource, RunStage},
     store::{NewInstance, controller::ledgers::record_event},
     testing::{Result, valid_name},
     workload::AcquisitionState,

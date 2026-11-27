@@ -87,7 +87,9 @@ pub(crate) fn check_bound_epoch(
 ) -> Result<(), StoreError> {
     let path = log_path(controller);
     if !regular(&path)? {
-        return Err(StoreError::authority("bound controller log is missing; restore its accepted history before starting this node"));
+        return Err(StoreError::authority(
+            "bound controller log is missing; restore its accepted history before starting this node",
+        ));
     }
 
     if label(&path)? != *expected {
@@ -111,7 +113,9 @@ pub(crate) fn check_recovery_projection(
 
     // A single controller's logged entries are all committed when it starts.
     if !caught_up(&path, CONTROLLER, source)? {
-        return Err(StoreError::authority("controller database has not applied the accepted history; start the controller before offline recovery inspection"));
+        return Err(StoreError::authority(
+            "controller database has not applied the accepted history; start the controller before offline recovery inspection",
+        ));
     }
     Ok(())
 }

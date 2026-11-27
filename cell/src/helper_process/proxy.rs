@@ -123,7 +123,11 @@ async fn serve_until_stopped(
 }
 
 // The node's protected addresses are re-read while the proxy runs, since they change.
-fn resolver(root: &Path, options: &NetworkOptions, node_addresses: &[Ipv4Addr]) -> Result<Resolver> {
+fn resolver(
+    root: &Path,
+    options: &NetworkOptions,
+    node_addresses: &[Ipv4Addr],
+) -> Result<Resolver> {
     options.validate()?;
     if node_addresses.len() > MAX_NODE_ADDRESSES {
         return Err(Error::invalid("too many protected node addresses"));

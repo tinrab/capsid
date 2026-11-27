@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
-use cell_model::{Instance, InstanceSpec, RequestId, Runtime, VolumeMount};
-use cell_model::volume::{Filesystem, self};
+use cell_model::volume::{self, Filesystem};
 use cell_model::workspace::{CreateRequest, Quota};
+use cell_model::{Instance, InstanceSpec, RequestId, Runtime, VolumeMount};
 
 use super::*;
 use crate::{

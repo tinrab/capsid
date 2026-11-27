@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use server::{Config, bind, serve};
 use tokio::sync::Semaphore;
 
+pub use crate::attachment::AttachmentUsage;
 use crate::{
     cluster::Service,
     controller::{self, Request},
@@ -48,7 +49,6 @@ use crate::{
     runtime,
     storage::ArtifactCache,
 };
-pub use crate::attachment::AttachmentUsage;
 
 pub(crate) const UPLOAD_CONCURRENCY: u32 = 2;
 
@@ -151,9 +151,7 @@ pub(crate) async fn proxy_session(
     descriptor: Arc<OwnedFd>,
 ) -> Result<()> {
     let mut client = hyper_util::rt::TokioIo::new(upgraded);
-    let relay = async {
-        net::copy(&mut client, &mut guest).await.map(|_| ())
-    };
+    let relay = async { net::copy(&mut client, &mut guest).await.map(|_| ()) };
     tokio::select! {
         result = relay => Ok(result?),
         result = client_disconnected(descriptor) => Ok(result?),

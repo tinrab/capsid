@@ -68,9 +68,9 @@ impl Drivers {
     }
 
     pub(crate) fn minimum_isolation(&self) -> Isolation {
-        self.docker
-            .as_ref()
-            .map_or(Isolation::Standard, |docker| docker.settings.minimum_isolation)
+        self.docker.as_ref().map_or(Isolation::Standard, |docker| {
+            docker.settings.minimum_isolation
+        })
     }
 
     pub(crate) fn gpus(&self) -> &[String] {

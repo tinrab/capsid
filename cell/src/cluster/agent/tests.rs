@@ -25,7 +25,8 @@ async fn fixture(age: i64) -> Result<(tempfile::TempDir, Service, PathBuf, Repor
     let endpoint = free_address()?.try_into()?;
     let service = Service::new(root.path().to_owned());
     let info = service
-        .initialize(NodeId::new(),
+        .initialize(
+            NodeId::new(),
             endpoint,
             crate::cluster::ControlTransport::Tcp,
         )
@@ -145,15 +146,10 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     );
     assert_ne!(digest(after.key.as_bytes()), old_key);
     assert!(!worker.renewal_pending().exists());
-    assert_eq!(
-        service.nodes().await?[0].availability,
-        Availability::Online
-    );
+    assert_eq!(service.nodes().await?[0].availability, Availability::Online);
     service.shutdown().await;
     let restarted = Service::new(root.path().to_owned());
-    restarted
-        .resume(Identity::load(root.path())?.node)
-        .await?;
+    restarted.resume(Identity::load(root.path())?.node).await?;
     assert!(client.tick(report.clone()).await.is_err());
     let second = client.tick(report.clone()).await?;
     assert!(second.session.controller_epoch > first.session.controller_epoch);

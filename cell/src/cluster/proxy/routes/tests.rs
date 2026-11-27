@@ -133,9 +133,9 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
     assert!(fixture.send(&conflicting).is_err());
     assert_eq!(fixture.publication()?.connections.get(&old), Some(&3));
     fixture.route.generation = 2;
-    fixture.route.write(
-        &fixture.cluster.path().publisher(fixture.workload).route(),
-    )?;
+    fixture
+        .route
+        .write(&fixture.cluster.path().publisher(fixture.workload).route())?;
     assert!(!fixture.publication()?.bound);
     poll.sequence = NonZeroU64::new(3).ok_or("sequence")?;
     poll.observation = Observation::Serving {

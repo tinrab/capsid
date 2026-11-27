@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{Registry, certificates::Receipt, ensure_capacity};
 use crate::{
-    cluster::{CERT_SECONDS, Certificate, Enrollment, Grant, digest, pki},
+    cluster::{CERT_SECONDS, Certificate, Enrollment, Grant, Identity, digest, pki},
     error::{Error, Result},
 };
 
@@ -173,7 +173,7 @@ impl Registry {
             return Err(Error::denied("enrollment credential has expired"));
         }
 
-        let certificate = self.issue_enrollment(&tx, request, current)?;
+        let certificate = Self::issue_enrollment(&self.identity, &tx, request, current)?;
         let record = serde_json::to_string(&certificate)?;
         tx.execute(
             "INSERT INTO certificates VALUES(?1,?2,?3,?4,?5,?6)",
@@ -195,7 +195,7 @@ impl Registry {
     }
 
     fn issue_enrollment(
-        &self,
+        identity: &Identity,
         tx: &Transaction<'_>,
         request: &Enrollment,
         current: i64,
@@ -205,7 +205,7 @@ impl Registry {
             [request.node],
             |r| r.get(0),
         )?;
-        if exists || request.node == self.identity.node {
+        if exists || request.node == identity.node {
             return Err(Error::conflict(
                 "node identity is already owned by this cluster",
             ));
@@ -218,13 +218,7 @@ impl Registry {
             MAX_NODES,
             "cluster node identity capacity is full",
         )?;
-        let certificate = pki::sign(
-            &self.identity,
-            request.node,
-            request.role,
-            &request.csr,
-            current,
-        )?;
+        let certificate = pki::sign(identity, request.node, request.role, &request.csr, current)?;
         tx.execute(
             "INSERT INTO nodes(id,role) VALUES(?1,?2)",
             params![request.node, request.role],

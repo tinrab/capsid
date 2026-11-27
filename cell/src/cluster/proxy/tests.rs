@@ -26,22 +26,25 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
     let root = tempfile::tempdir()?;
     let service = Service::new(root.path().to_owned());
     let info = service
-        .initialize(NodeId::new(),
-            endpoint()?,
-            ControlTransport::Tcp,
-        )
+        .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
     let grant = service.token(Role::Proxy, 900).await?;
     let file = root.path().join("proxy-grant.json");
     host::atomic_json(&file, &grant)?;
     let state = root.path().join("proxy");
     let wrong = root.path().join("wrong");
-    assert!(crate::cluster::join(&wrong, &file, None, Role::Worker).await.is_err());
+    assert!(
+        crate::cluster::join(&wrong, &file, None, Role::Worker)
+            .await
+            .is_err()
+    );
     assert!(!wrong.exists());
     let first = cluster::join(&state, &file, None, Role::Proxy).await?;
     assert_eq!(first.role, Role::Proxy);
     assert_eq!(
-        cluster::join(&state, &file, None, Role::Proxy).await?.certificate_sha256,
+        cluster::join(&state, &file, None, Role::Proxy)
+            .await?
+            .certificate_sha256,
         first.certificate_sha256
     );
     assert_eq!(cluster::probe(&state, Role::Proxy).await?.node, first.node);
@@ -87,7 +90,11 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
     service.revoke(first.node).await?;
     assert!(cluster::probe(&state, Role::Proxy).await.is_err());
     assert!(cluster::renew(&state, Role::Proxy).await.is_err());
-    assert!(cluster::join(&state, &file, None, Role::Proxy).await.is_err());
+    assert!(
+        cluster::join(&state, &file, None, Role::Proxy)
+            .await
+            .is_err()
+    );
     service.shutdown().await;
     Ok(())
 }
@@ -98,10 +105,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     let root = tempfile::tempdir()?;
     let service = Service::new(root.path().to_owned());
     let info = service
-        .initialize(NodeId::new(),
-            endpoint()?,
-            ControlTransport::Tcp,
-        )
+        .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
     let grant = service.token(Role::Proxy, 900).await?;
     let file = root.path().join("grant.json");
@@ -132,7 +136,9 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     let accepted: Certificate = transport::request(&info, None, Route::Enroll, &enrollment).await?;
     assert!(!state.membership().exists());
     assert_eq!(
-        cluster::join(&state, &file, None, Role::Proxy).await?.certificate_sha256,
+        cluster::join(&state, &file, None, Role::Proxy)
+            .await?
+            .certificate_sha256,
         accepted.member.certificate_sha256
     );
     let new_key = KeyPair::generate()?;
@@ -155,7 +161,9 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     )
     .await?;
     assert_eq!(
-        cluster::renew(&state, Role::Proxy).await?.certificate_sha256,
+        cluster::renew(&state, Role::Proxy)
+            .await?
+            .certificate_sha256,
         accepted.member.certificate_sha256
     );
     let retained = membership::load_membership(&state, Role::Proxy)?;
@@ -172,10 +180,7 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     let root = tempfile::tempdir()?;
     let service = Service::new(root.path().to_owned());
     service
-        .initialize(NodeId::new(),
-            endpoint()?,
-            ControlTransport::Tcp,
-        )
+        .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
     let proxy_grant = service.token(Role::Proxy, 900).await?;
     let worker_grant = service.token(Role::Worker, 900).await?;

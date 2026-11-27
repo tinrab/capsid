@@ -1,10 +1,6 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
-use cell_model::{
-    AttemptId, Instance, RequestId,
-    job::State,
-    workload::Workload,
-};
+use cell_model::{AttemptId, Instance, RequestId, job::State, workload::Workload};
 use cell_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
 use serde::{Deserialize, Serialize};
 
@@ -72,9 +68,7 @@ pub(crate) fn execute(
                 stream: *stream,
             };
             match select(store, root, &target, *attempt, purpose)? {
-                Selection::Complete { result } => {
-                    logs(result, attempt.unwrap_or(instance.attempt))
-                }
+                Selection::Complete { result } => logs(result, attempt.unwrap_or(instance.attempt)),
                 Selection::Remote { target } => {
                     Ok(GuestReply::Attach(Box::new(Attachment::Logs {
                         target,

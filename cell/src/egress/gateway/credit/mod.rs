@@ -95,9 +95,7 @@ impl<S, A: Authority> Metered<S, A> {
         let result = ready!(pending.as_mut().poll(cx));
         self.pending = None;
         let authorized = result?;
-        self.deadline = self
-            .deadline
-            .min(authorized.deadline(self.deadline_ms)?);
+        self.deadline = self.deadline.min(authorized.deadline(self.deadline_ms)?);
         let Reply::Reservation(reservation) = authorized.response.reply else {
             return Poll::Ready(Err(Error::internal("invalid gateway credit response")));
         };

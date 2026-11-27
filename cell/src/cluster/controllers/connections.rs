@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use cell_model::cluster::Role;
 use cell_raft::{BasicNode, NodeId as MemberId, Request as RaftRequest, Response as RaftResponse};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -17,7 +18,6 @@ use rcgen::KeyPair;
 use rustls::pki_types::ServerName;
 use serde::Serialize;
 use tokio_rustls::TlsConnector;
-use cell_model::cluster::Role;
 
 use super::{BODY_LIMIT, controller_address, peer_info};
 use crate::{

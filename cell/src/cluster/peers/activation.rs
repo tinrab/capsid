@@ -17,17 +17,14 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<cell_p2p::Memo
     let directory = root.peer_directory();
     let _store = IdentityStore::open(&directory)?;
     let peer = Identity::load(&directory)?.peer_id();
-    let identity = [
-        root.cluster_identity(),
-        root.cluster_bootstrap(),
-    ]
-    .into_iter()
-    .find_map(|path| match cluster::present(&path) {
-        Ok(true) => Some(Ok(path)),
-        Ok(false) => None,
-        Err(error) => Some(Err(error)),
-    })
-    .transpose()?;
+    let identity = [root.cluster_identity(), root.cluster_bootstrap()]
+        .into_iter()
+        .find_map(|path| match cluster::present(&path) {
+            Ok(true) => Some(Ok(path)),
+            Ok(false) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .transpose()?;
     let (cluster, traffic) = if let Some(path) = identity {
         let identity: cluster::Identity = private_read(&path)?;
         (identity.info, PeerTraffic::Control)

@@ -1,5 +1,6 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
+use cell_model::cluster::Endpoint;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::Bytes,
@@ -11,7 +12,6 @@ use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio_rustls::TlsConnector;
-use cell_model::cluster::Endpoint;
 
 use super::{CREDENTIAL_VERSION, HttpError, LEADER_HEADER, REQUEST_TIMEOUT, Route, connect};
 use crate::{
@@ -69,7 +69,7 @@ async fn attachment_once(
     host::with_deadline(ATTACHMENT_TIMEOUT, "worker attachment handshake", async {
         let route = Route::Attachment;
         let stream = connect(info, target, route.traffic()).await?;
-        let name = ServerName::IpAddress(target.0.ip().into());
+        let name = ServerName::IpAddress(target.address().ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
             .await
@@ -183,7 +183,7 @@ async fn request_once(
     let body = Bytes::copy_from_slice(body);
     let exchange = async {
         let stream = connect(info, target, route.traffic()).await?;
-        let name = ServerName::IpAddress(target.0.ip().into());
+        let name = ServerName::IpAddress(target.address().ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
             .await

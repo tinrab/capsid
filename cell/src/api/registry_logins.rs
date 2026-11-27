@@ -3,13 +3,11 @@ use axum::{
     extract::State,
     routing::{get, post},
 };
-use cell_registry::RegistryReference;
 use cell_model::api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route};
+use cell_registry::RegistryReference;
 
 use super::{ApiState, control::registry_logins as control};
-use crate::{
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 fn normalize(registry: &str) -> Result<String> {
     let invalid = || Error::invalid("invalid registry host");

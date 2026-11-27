@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use crate::{
-    attachment::Broker,
+    attachment,
     egress::{
         access::Destination,
         gateway::proxy_address,
@@ -208,7 +208,7 @@ where
 
 pub(crate) async fn attach(
     reply: GuestReply,
-    broker: &Arc<Broker>,
+    broker: &Arc<attachment::Broker>,
 ) -> Result<GuestReply> {
     match reply {
         GuestReply::Attach(attachment) => children::attach(*attachment, broker).await,

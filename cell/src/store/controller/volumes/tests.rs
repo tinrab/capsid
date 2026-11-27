@@ -1,8 +1,8 @@
 use std::num::NonZeroU64;
 
-use cell_model::{ClusterId, RequestId};
 use cell_model::cluster::WorkerSession;
 use cell_model::volume::{Spec, State};
+use cell_model::{ClusterId, RequestId};
 
 use super::*;
 use crate::{
@@ -59,8 +59,7 @@ fn test_worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewou
     let mut f = Fixture::create()?;
     let creating = f.snapshot()?;
     f.worker.accept_volumes(f.session, &creating)?;
-    f.worker
-        .observe_worker_volume(f.volume.id, State::Ready)?;
+    f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
     f.source
         .observe_volumes(&creating, &f.worker.volume_report()?)?;
     assert_eq!(f.source.find_volume("data")?.state, State::Ready);
@@ -87,8 +86,7 @@ fn test_removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurre
     let mut f = Fixture::create()?;
     let creating = f.snapshot()?;
     f.worker.accept_volumes(f.session, &creating)?;
-    f.worker
-        .observe_worker_volume(f.volume.id, State::Ready)?;
+    f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
     let stale = f.worker.volume_report()?;
     f.source.observe_volumes(&creating, &stale)?;
     f.source.remove_volume("data", RequestId::new())?;

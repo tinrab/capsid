@@ -459,11 +459,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
         Err(StoreError::Busy(_))
     ));
     assert!(store.get_creation(blocked)?.is_none());
-    store.resume_node(
-        workers[0].node,
-        RequestId::new(),
-        UnixMillis::now(),
-    )?;
+    store.resume_node(workers[0].node, RequestId::new(), UnixMillis::now())?;
     assert_eq!(
         store
             .create_instance(

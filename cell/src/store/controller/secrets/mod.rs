@@ -39,9 +39,7 @@ fn check_key(connection: &Connection, key: &HostKey, authority: Uuid) -> Result<
         .optional()?;
     if let Some(envelope) = envelope {
         if key.open(key_context(authority)?, &envelope)?.expose() != KEY_CHECK {
-            return Err(StoreError::conflict(
-                "invalid managed secret key binding",
-            ));
+            return Err(StoreError::conflict("invalid managed secret key binding"));
         }
         Ok(true)
     } else {

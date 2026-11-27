@@ -1,12 +1,14 @@
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, LeaseId, ObservedState, PoolId, RequestId,
-    pool::{self, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Pool, Selection, State},
+    pool::{
+        self, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Pool, Selection, State,
+    },
     time::{BootTime, UnixMillis},
 };
 use rusqlite::{Connection, params};
 
 use super::{
-    ControllerStore, Receipt, RequestKind, Resource, Target, StoreError, budget, find_instance,
+    ControllerStore, Receipt, RequestKind, Resource, StoreError, Target, budget, find_instance,
     find_pool,
     members::{member, members, save_member},
     receipts, records,
@@ -28,13 +30,17 @@ pub(crate) fn list(connection: &Connection, pool: PoolId) -> Result<Vec<Claim>, 
     )
 }
 
+fn get_claim(connection: &Connection, request: RequestId) -> Result<Option<Claim>, StoreError> {
+    records::get(
+        connection,
+        "SELECT record FROM pool_claims WHERE request = ?1 OR id = ?1",
+        [request],
+    )
+}
+
 fn find_claim(connection: &Connection, target: Target<RequestId>) -> Result<Claim, StoreError> {
     let claim = match &target {
-        Target::Id(id) => records::get(
-            connection,
-            "SELECT record FROM pool_claims WHERE request = ?1 OR id = ?1",
-            [id],
-        )?,
+        Target::Id(id) => get_claim(connection, *id)?,
         Target::Name(_) => None,
     };
     claim.ok_or_else(|| StoreError::not_found(Resource::Pool, target.to_string()))
@@ -183,7 +189,7 @@ impl ControllerStore {
         wall: UnixMillis,
     ) -> Result<Claim, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(old) = get_claim(&tx, &request.request_id.to_string())? {
+        if let Some(old) = get_claim(&tx, request.request_id)? {
             let owner = find_pool(&tx, old.pool)?;
             if old.request != request
                 || (target != owner.spec.name && target != owner.id.to_string())
@@ -214,9 +220,7 @@ impl ControllerStore {
         }
 
         if record.state != State::Active {
-            return Err(StoreError::conflict(
-                "pool is paused or being removed",
-            ));
+            return Err(StoreError::conflict("pool is paused or being removed"));
         }
 
         let mut value = Claim {
@@ -315,7 +319,7 @@ impl ControllerStore {
         expected: Option<AttemptId>,
     ) -> Result<Claim, StoreError> {
         let tx = self.connection.write()?;
-        let mut value = find_claim(&tx, target)?;
+        let mut value = find_claim(&tx, target.into())?;
         let captured = match &value.state {
             ClaimState::Reserved { selection }
             | ClaimState::Active { selection }
@@ -349,9 +353,7 @@ impl ControllerStore {
                         claim: value.request.request_id,
                     })
                 {
-                    return Err(StoreError::conflict(
-                        "lease no longer owns selected member",
-                    ));
+                    return Err(StoreError::conflict("lease no longer owns selected member"));
                 }
 
                 owned.state = MemberState::Retiring;

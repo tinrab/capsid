@@ -162,23 +162,27 @@ impl ControllerStore {
         })
     }
 
-    pub(crate) fn cancel_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
+    pub(crate) fn cancel_job_group(
+        &mut self,
+        target: &str,
+        id: RequestId,
+    ) -> Result<Group, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(group) = receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
-            Request::Cancel {
-                target: accepted,
-                group,
-            } if matches_target(target, &accepted, group) => Some(group),
-            _ => None,
-        })? {
+        if let Some(group) =
+            receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
+                Request::Cancel {
+                    target: accepted,
+                    group,
+                } if matches_target(target, &accepted, group) => Some(group),
+                _ => None,
+            })?
+        {
             return find_by_id(&tx, group);
         }
 
         let mut group = find(&tx, target)?;
         if matches!(group.state, State::Removing | State::Removed) {
-            return Err(StoreError::conflict(
-                "group removal is already in progress",
-            ));
+            return Err(StoreError::conflict("group removal is already in progress"));
         }
 
         if group.state == State::Active {
@@ -190,9 +194,9 @@ impl ControllerStore {
             let mut workload = workloads::find_by_id(&tx, member.workload)?;
             let mut run = jobs::find(
                 &tx,
-                workload.job.ok_or_else(|| {
-                    StoreError::conflict("group member is not a finite job")
-                })?,
+                workload
+                    .job
+                    .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?,
             )?;
             if matches!(run.state, JobState::Finished { .. }) || workload.state != Lifecycle::Active
             {
@@ -250,15 +254,21 @@ impl ControllerStore {
         Ok(group)
     }
 
-    pub(crate) fn remove_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
+    pub(crate) fn remove_job_group(
+        &mut self,
+        target: &str,
+        id: RequestId,
+    ) -> Result<Group, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(group) = receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
-            Request::Remove {
-                target: accepted,
-                group,
-            } if matches_target(target, &accepted, group) => Some(group),
-            _ => None,
-        })? {
+        if let Some(group) =
+            receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
+                Request::Remove {
+                    target: accepted,
+                    group,
+                } if matches_target(target, &accepted, group) => Some(group),
+                _ => None,
+            })?
+        {
             return find_by_id(&tx, group);
         }
 
@@ -267,9 +277,9 @@ impl ControllerStore {
             let workload = workloads::find_by_id(&tx, member.workload)?;
             let run = jobs::find(
                 &tx,
-                workload.job.ok_or_else(|| {
-                    StoreError::conflict("group member is not a finite job")
-                })?,
+                workload
+                    .job
+                    .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?,
             )?;
             if member.slot.is_some()
                 || workload.state != Lifecycle::Removed
@@ -278,7 +288,9 @@ impl ControllerStore {
                         JobState::Finished { .. } | JobState::Unknown { .. }
                     )
             {
-                return Err(StoreError::conflict("group still owns queued, active, or uncertain execution; cancel and wait for termination before removal"));
+                return Err(StoreError::conflict(
+                    "group still owns queued, active, or uncertain execution; cancel and wait for termination before removal",
+                ));
             }
         }
 

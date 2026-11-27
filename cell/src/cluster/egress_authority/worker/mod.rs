@@ -16,7 +16,7 @@ use cell_model::{
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
-    http::{AuthorityRequest as HttpRequest, HeaderValue, Method, Response, StatusCode},
+    http::{HeaderValue, Method, Request as HttpRequest, Response, StatusCode},
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};

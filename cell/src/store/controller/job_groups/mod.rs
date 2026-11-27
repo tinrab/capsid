@@ -7,11 +7,13 @@ use cell_model::{
     workload::{Spec, Workload},
 };
 pub(crate) use dispatch::Observation;
-use rusqlite::{Connection, Error::FromSqlConversionFailure, OptionalExtension, Row, params, types::Type};
+use rusqlite::{
+    Connection, Error::FromSqlConversionFailure, OptionalExtension, Row, params, types::Type,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ControllerStore, Resource, Target, StoreError,
+    ControllerStore, Resource, StoreError, Target,
     receipts::{self, RequestKind},
     records::{self, Named},
     workloads,

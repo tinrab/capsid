@@ -31,12 +31,12 @@ use std::{path::Path, sync::Arc};
 
 use cell_model::{Instance, InstanceId, VolumeId, volume::Volume};
 pub(crate) use dispatch::{recovery_ownership, referenced_images};
+pub(crate) use instances::find_volume;
 use instances::{
     CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, bind_copy_in, find_creation,
     find_instance, find_intent, insert_instance, insert_operation, put_instance, put_operation,
     request_in_transaction, resolve_mounts, save_intent, validate_placed_mounts,
 };
-pub(crate) use instances::find_volume;
 pub use management::ManagementLease;
 pub(crate) use management::reservations as management_reservations;
 pub(crate) use pools::PoolAccess;

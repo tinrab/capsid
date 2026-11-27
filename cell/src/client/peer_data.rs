@@ -6,10 +6,7 @@ use hyper::{Method, Request, StatusCode, body::Bytes, header::HOST};
 
 use super::{Client, PEER_DATA_UPGRADE, exchange};
 use crate::{
-    cluster::attachments::direct::delegated::PeerDialer,
-    error::Result,
-    host,
-    net::Attachment,
+    cluster::attachments::direct::delegated::PeerDialer, error::Result, host, net::Attachment,
 };
 
 const PEER_DATA_TIMEOUT: Duration = Duration::from_secs(5);

@@ -130,7 +130,9 @@ pub async fn serve(config: Config) -> Result<()> {
         builder_concurrency,
         registry,
     )?;
-    controllers.pruner.recover(&store, &mut controllers.images)?;
+    controllers
+        .pruner
+        .recover(&store, &mut controllers.images)?;
     let listener = api::bind(&socket).await?;
     cluster.resume(worker.inspect_node()?.id).await?;
     let (controller, receiver) = Channel::create();

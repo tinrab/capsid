@@ -27,9 +27,7 @@ impl ControllerStore {
 
         let generation = old
             .map_or(Some(0), |old| old.generation.checked_add(1))
-            .ok_or(StoreError::conflict(
-                "publisher route generation exhausted",
-            ))?;
+            .ok_or(StoreError::conflict("publisher route generation exhausted"))?;
         let route = Route {
             version: versions::STATE_RECORD,
             generation,

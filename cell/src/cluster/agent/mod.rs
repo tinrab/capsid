@@ -368,11 +368,7 @@ struct Agent {
 }
 
 impl Agent {
-    fn start(
-        root: &Path,
-        connectivity: Connectivity,
-        labels: Labels,
-    ) -> Result<Self> {
+    fn start(root: &Path, connectivity: Connectivity, labels: Labels) -> Result<Self> {
         let client = ClientState::open(root)?;
         let membership = client.renewer.membership();
         let record = Record {

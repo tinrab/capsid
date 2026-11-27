@@ -462,7 +462,10 @@ fn parameters<T>(query: Parameters<T>) -> Result<T> {
 }
 
 fn deadline(wait_ms: Option<u64>, default: Duration) -> Instant {
-    Instant::now() + wait_ms.map_or(default, Duration::from_millis).min(MAX_READ_WAIT)
+    Instant::now()
+        + wait_ms
+            .map_or(default, Duration::from_millis)
+            .min(MAX_READ_WAIT)
 }
 
 fn bindings(context: &Context) -> Vec<LedgerBinding> {

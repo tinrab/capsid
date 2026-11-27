@@ -191,9 +191,7 @@ pub(crate) fn store() -> Result<ControllerStore, StoreError> {
 
 // Opens the worker journal at `path` as a worker enrolled in a new cluster
 // that has accepted the first controller epoch, and returns its session.
-pub(crate) fn enrolled_journal(
-    path: &Path,
-) -> Result<(WorkerJournal, WorkerSession), StoreError> {
+pub(crate) fn enrolled_journal(path: &Path) -> Result<(WorkerJournal, WorkerSession), StoreError> {
     let mut journal = WorkerJournal::open(path)?;
     let cluster = ClusterId::new();
     journal.join_cluster(cluster, &"b".repeat(64), Role::Worker)?;

@@ -78,14 +78,19 @@ fn replayed_deployment(
     id: RequestId,
     spec: &Spec,
 ) -> Result<Option<Workload>, StoreError> {
-    receipts::replay(connection, RequestKind::Workload, id, |old: Request| match old {
-        Request::Deploy {
-            spec: original,
-            workload,
-            ..
-        } if original.as_ref() == spec => Some(workload),
-        _ => None,
-    })?
+    receipts::replay(
+        connection,
+        RequestKind::Workload,
+        id,
+        |old: Request| match old {
+            Request::Deploy {
+                spec: original,
+                workload,
+                ..
+            } if original.as_ref() == spec => Some(workload),
+            _ => None,
+        },
+    )?
     .map(|workload| find_by_id(connection, workload))
     .transpose()
 }
@@ -96,17 +101,22 @@ fn replayed_scale(
     id: RequestId,
     replicas: u16,
 ) -> Result<Option<Workload>, StoreError> {
-    receipts::replay(connection, RequestKind::Workload, id, |old: Request| match old {
-        Request::Scale {
-            target: original,
-            workload,
-            replicas: accepted,
-            ..
-        } if accepted == replicas && (target == original || target == workload.to_string()) => {
-            Some(workload)
-        }
-        _ => None,
-    })?
+    receipts::replay(
+        connection,
+        RequestKind::Workload,
+        id,
+        |old: Request| match old {
+            Request::Scale {
+                target: original,
+                workload,
+                replicas: accepted,
+                ..
+            } if accepted == replicas && (target == original || target == workload.to_string()) => {
+                Some(workload)
+            }
+            _ => None,
+        },
+    )?
     .map(|workload| find_by_id(connection, workload))
     .transpose()
 }
@@ -117,17 +127,22 @@ fn replayed_rollback(
     id: RequestId,
     selected: RevisionId,
 ) -> Result<Option<Workload>, StoreError> {
-    receipts::replay(connection, RequestKind::Workload, id, |old: Request| match old {
-        Request::Rollback {
-            target: original,
-            workload,
-            revision,
-            ..
-        } if revision == selected && (target == original || target == workload.to_string()) => {
-            Some(workload)
-        }
-        _ => None,
-    })?
+    receipts::replay(
+        connection,
+        RequestKind::Workload,
+        id,
+        |old: Request| match old {
+            Request::Rollback {
+                target: original,
+                workload,
+                revision,
+                ..
+            } if revision == selected && (target == original || target == workload.to_string()) => {
+                Some(workload)
+            }
+            _ => None,
+        },
+    )?
     .map(|workload| find_by_id(connection, workload))
     .transpose()
 }
@@ -158,15 +173,12 @@ fn redeclare(
 ) -> Result<Workload, StoreError> {
     if job_groups::membership(tx, workload.id)?.is_some() {
         return Err(StoreError::conflict(
-            "group members are immutable; replay their accepted submission or use workload retry"
-                ,
+            "group members are immutable; replay their accepted submission or use workload retry",
         ));
     }
 
     if workload.state != Lifecycle::Active {
-        return Err(StoreError::conflict(
-            "workload removal is in progress",
-        ));
+        return Err(StoreError::conflict("workload removal is in progress"));
     }
 
     let replicas =

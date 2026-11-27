@@ -85,9 +85,7 @@ pub(crate) fn read(connection: &Connection) -> Result<Option<Receipt>, StoreErro
                 digest,
             }))
         }
-        _ => Err(StoreError::conflict(
-            "worker execution history is invalid",
-        )),
+        _ => Err(StoreError::conflict("worker execution history is invalid")),
     }
 }
 
@@ -188,9 +186,7 @@ impl WorkerJournal {
         }
 
         if receipt.sequence.get() != old.map_or(1, |old| old.sequence.get() + 1) {
-            return Err(StoreError::conflict(
-                "execution command sequence has a gap",
-            ));
+            return Err(StoreError::conflict("execution command sequence has a gap"));
         }
 
         let ownership = check_command(&tx, delivery)?;
@@ -246,7 +242,10 @@ impl WorkerJournal {
         Ok(accepted.command)
     }
 
-    pub(crate) fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
+    pub(crate) fn list_execution_attempts(
+        &self,
+        id: InstanceId,
+    ) -> Result<Vec<Attempt>, StoreError> {
         attempts(&self.connection, id)
     }
 
@@ -460,7 +459,10 @@ fn check_command(
 ) -> Result<CommandOwnership, StoreError> {
     let command = &delivery.command;
     let incoming = &command.instance;
-    if incoming.worker.is_some_and(|node| node != delivery.session.node) {
+    if incoming
+        .worker
+        .is_some_and(|node| node != delivery.session.node)
+    {
         return Err(StoreError::conflict(
             "execution command targets another worker",
         ));

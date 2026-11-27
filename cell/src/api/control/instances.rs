@@ -752,7 +752,7 @@ fn stopped_remote_copy_target(
             action: request.action.clone(),
             runtime_image: prepared.image.clone(),
             temporary_bytes: prepared.temporary_bytes,
-            now_ms: wall,
+            now: wall,
         },
         &report,
     )?;

@@ -151,13 +151,7 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::WORKLOAD_ROLLBACK, post(rollback))
         .route(route::WORKLOAD_SCALE, post(scale))
         .route(route::WORKLOAD_AUTOSCALE, post(autoscale))
-        .route(
-            route::WORKLOAD_QUEUE,
-            get(queue).post(queue_mutate),
-        )
-        .route(
-            route::WORKLOAD_QUEUE_REPORT,
-            post(queue_report),
-        )
+        .route(route::WORKLOAD_QUEUE, get(queue).post(queue_mutate))
+        .route(route::WORKLOAD_QUEUE_REPORT, post(queue_report))
         .route(route::WORKLOAD_REMOVE, post(remove))
 }

@@ -75,9 +75,7 @@ impl Group {
         transport: impl Transport,
     ) -> Result<Self, StoreError> {
         let lock = host::try_lock_file(&lock_path(log))?.ok_or_else(|| {
-            StoreError::authority(
-                "controller state is already open by another controller process",
-            )
+            StoreError::authority("controller state is already open by another controller process")
         })?;
         let runtime = runtime()?;
         let (databases, log_path) = (databases.to_vec(), log.to_owned());

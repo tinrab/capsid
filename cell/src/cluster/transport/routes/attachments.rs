@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use cell_model::cluster::WorkerSession;
 use cell_protocol::ErrorReport;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -9,7 +10,6 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use tokio::io::DuplexStream;
-use cell_model::cluster::WorkerSession;
 
 use super::parse;
 use crate::{
@@ -30,7 +30,6 @@ use crate::{
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
-
 
 pub(crate) async fn serve(
     mut request: Request<Incoming>,

@@ -5,14 +5,9 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     let root = tempfile::tempdir()?;
     let service = Service::new(root.path().to_owned());
     let info = service
-        .initialize(NodeId::new(),
-            endpoint()?,
-            ControlTransport::Tcp,
-        )
+        .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
-    let grant = service
-        .token(Role::Worker, 900)
-        .await?;
+    let grant = service.token(Role::Worker, 900).await?;
     let grant_path = root.path().join("grant.json");
     host::atomic_json(&grant_path, &grant)?;
     let state = root.path().join("worker");
@@ -80,15 +75,10 @@ async fn test_copied_credentials_cannot_replace_another_workers_journal_identity
     let root = tempfile::tempdir()?;
     let service = Service::new(root.path().to_owned());
     service
-        .initialize(NodeId::new(),
-            endpoint()?,
-            ControlTransport::Tcp,
-        )
+        .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
     for name in ["first", "second"] {
-        let grant = service
-            .token(Role::Worker, 900)
-            .await?;
+        let grant = service.token(Role::Worker, 900).await?;
         let path = root.path().join(format!("{name}.json"));
         host::atomic_json(&path, &grant)?;
         join(&root.path().join(name), &path, None, Role::Worker).await?;
@@ -149,15 +139,15 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
     let info = service
         .initialize(controller, address, ControlTransport::Tcp)
         .await?;
-    let grant = service
-        .token(Role::Worker, 900)
-        .await?;
+    let grant = service.token(Role::Worker, 900).await?;
     let grant_path = root.path().join("grant.json");
     host::atomic_json(&grant_path, &grant)?;
     let state = root.path().join("worker");
     let member = join(&state, &grant_path, None, Role::Worker).await?;
     assert_eq!(
-        join(&state, &grant_path, None, Role::Worker).await?.certificate_sha256,
+        join(&state, &grant_path, None, Role::Worker)
+            .await?
+            .certificate_sha256,
         member.certificate_sha256
     );
     assert_eq!(probe(&state, Role::Worker).await?.node, member.node);
@@ -183,9 +173,7 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
         probe(&state, Role::Worker).await?.certificate_sha256,
         rotated.certificate_sha256
     );
-    restarted
-        .revoke(member.node)
-        .await?;
+    restarted.revoke(member.node).await?;
     assert!(probe(&state, Role::Worker).await.is_err());
     assert!(renew(&state, Role::Worker).await.is_err());
     restarted.shutdown().await;

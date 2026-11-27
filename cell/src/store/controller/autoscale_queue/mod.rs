@@ -371,8 +371,7 @@ impl ControllerStore {
             }
             if report.sequence <= old.report.sequence {
                 return Err(StoreError::conflict(
-                    "queue report sequence is reordered or conflicts with its original payload"
-                        ,
+                    "queue report sequence is reordered or conflicts with its original payload",
                 ));
             }
         }
@@ -409,7 +408,9 @@ impl ControllerStore {
             }
 
             if !current_target(&tx, &workload, &worker.target)? {
-                return Err(StoreError::conflict("queue report includes a stale worker attempt; inspect current workers before reporting again"));
+                return Err(StoreError::conflict(
+                    "queue report includes a stale worker attempt; inspect current workers before reporting again",
+                ));
             }
 
             active += u64::from(worker.active);

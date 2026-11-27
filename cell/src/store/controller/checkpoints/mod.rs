@@ -1,6 +1,6 @@
 use cell_model::{
-    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationKind,
-    OperationState, RequestId,
+    AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, Operation,
+    OperationKind, OperationState, RequestId,
     checkpoint::{Checkpoint, CreateRequest, RestoreSource, State},
     restart::Phase,
 };
@@ -55,8 +55,7 @@ const OPERATION_BUSY: &str = "
         WHERE instance = ?1 AND state IN ('creating', 'captured', 'restoring', 'deleting')
     )";
 
-const INSERT_CHECKPOINT: &str =
-    "INSERT INTO checkpoints (id, name, instance, state, record)
+const INSERT_CHECKPOINT: &str = "INSERT INTO checkpoints (id, name, instance, state, record)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
 
 const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
@@ -141,8 +140,7 @@ fn check_source(connection: &Connection, instance: &Instance) -> Result<(), Stor
 
     if workspaces::protects_instance(connection, instance.id)? {
         return Err(StoreError::conflict(
-            "checkpoint requires shared workspace attachments and their cleanup to be released"
-                ,
+            "checkpoint requires shared workspace attachments and their cleanup to be released",
         ));
     }
 
@@ -191,8 +189,11 @@ fn mutation_target(
     request: RequestId,
     kind: MutationKind,
 ) -> Result<(Checkpoint, bool), StoreError> {
-    let replayed = receipts::replay(connection, RequestKind::Checkpoint, request, |old: Receipt| {
-        match (kind, old) {
+    let replayed = receipts::replay(
+        connection,
+        RequestKind::Checkpoint,
+        request,
+        |old: Receipt| match (kind, old) {
             (
                 MutationKind::Restore,
                 Receipt::Restore {
@@ -209,8 +210,8 @@ fn mutation_target(
                 },
             ) if target == selector || target == checkpoint.to_string() => Some(checkpoint),
             _ => None,
-        }
-    })?;
+        },
+    )?;
     match replayed {
         Some(checkpoint) => Ok((find(connection, checkpoint)?, true)),
         None => Ok((records::find_named(connection, target)?, false)),
@@ -312,7 +313,10 @@ impl ControllerStore {
             }))
     }
 
-    pub(crate) fn create_checkpoint(&mut self, request: &CreateRequest) -> Result<Checkpoint, StoreError> {
+    pub(crate) fn create_checkpoint(
+        &mut self,
+        request: &CreateRequest,
+    ) -> Result<Checkpoint, StoreError> {
         if let Some(record) = self.replay_create_checkpoint(request)? {
             return Ok(record);
         }
@@ -399,9 +403,7 @@ impl ControllerStore {
         }
 
         if !matches!(record.state, State::Ready) {
-            return Err(StoreError::conflict(
-                "checkpoint is not ready for restore",
-            ));
+            return Err(StoreError::conflict("checkpoint is not ready for restore"));
         }
 
         if records::exists(&tx, CATALOG_BUSY, [])? {

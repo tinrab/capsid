@@ -2,8 +2,7 @@ use std::path::Path;
 
 use cell_model::{
     Category, InstanceId, InstanceSpec, NamedCreation, NodeId, PreparationId, RequestId, RunSpec,
-    Source, TemplateId, VolumeMount, WorkspaceMount,
-    api::Creation,
+    Source, TemplateId, VolumeMount, WorkspaceMount, api::Creation,
 };
 use serde::{Deserialize, Serialize};
 

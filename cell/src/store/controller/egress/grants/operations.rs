@@ -35,9 +35,7 @@ impl ControllerStore {
             }
 
             if now_ms >= old.deadline_ms {
-                return Err(StoreError::conflict(
-                    "network operation deadline expired",
-                ));
+                return Err(StoreError::conflict("network operation deadline expired"));
             }
             return Ok(old);
         }
@@ -108,9 +106,7 @@ impl ControllerStore {
 
         let mut additional = through_bytes
             .checked_sub(reservation.bytes)
-            .ok_or_else(|| {
-                StoreError::conflict("network byte credit cannot move backwards")
-            })?;
+            .ok_or_else(|| StoreError::conflict("network byte credit cannot move backwards"))?;
         let policy = policy(&tx, &grant)?;
         let route_limits = target_limits(&tx, &policy, &reservation.target)?;
         if credit == Credit::Available {
@@ -168,9 +164,7 @@ impl ControllerStore {
         let mut grant = load(&tx, handle.grant)?;
         // Cleanup is allowed after expiry or VM stop, but never for another owner.
         if grant.scope != handle.scope {
-            return Err(StoreError::conflict(
-                "network cleanup scope mismatch",
-            ));
+            return Err(StoreError::conflict("network cleanup scope mismatch"));
         }
 
         let mut reservation = owned_operation(&tx, id, handle)?;
@@ -207,9 +201,7 @@ impl ControllerStore {
         scope(&grant, handle)?;
         if let Some(reservation) = operation(&tx, id)? {
             if reservation.grant != handle.grant || reservation.target != target {
-                return Err(StoreError::conflict(
-                    "network cancellation input mismatch",
-                ));
+                return Err(StoreError::conflict("network cancellation input mismatch"));
             }
 
             let outcome = match reservation.state {
@@ -267,15 +259,11 @@ fn open_operation(
 ) -> Result<Reservation, StoreError> {
     let reservation = owned_operation(connection, id, handle)?;
     if now_ms >= reservation.deadline_ms {
-        return Err(StoreError::conflict(
-            "network operation deadline expired",
-        ));
+        return Err(StoreError::conflict("network operation deadline expired"));
     }
 
     if matches!(reservation.state, OperationState::Closed { .. }) {
-        return Err(StoreError::conflict(
-            "network operation is already closed",
-        ));
+        return Err(StoreError::conflict("network operation is already closed"));
     }
     Ok(reservation)
 }

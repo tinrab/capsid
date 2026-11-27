@@ -7,12 +7,12 @@ use std::{
     time::Instant,
 };
 
+use cell_model::RuntimeMode;
+use cell_model::cluster::{Role, WorkerSession};
 use cell_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
     time::UnixMillis,
 };
-use cell_model::cluster::{Role, WorkerSession};
-use cell_model::RuntimeMode;
 use cell_protocol::ContentDigest;
 
 use super::{
@@ -120,9 +120,10 @@ fn sync(
     delivery: &mut Delivery,
 ) -> Result {
     for _ in 0..32 {
-        if let Some(command) =
-            source.worker_command(delivery.session.node, journal.get_execution_receipt()?.as_ref())?
-        {
+        if let Some(command) = source.worker_command(
+            delivery.session.node,
+            journal.get_execution_receipt()?.as_ref(),
+        )? {
             delivery.command = command;
             journal.accept_execution(delivery)?;
             continue;

@@ -77,9 +77,7 @@ pub(crate) fn accept_template(
 
     let mut source = find(connection, revision.id)?;
     if source.state != AcquisitionState::Deferred {
-        return Err(StoreError::conflict(
-            "revision source was already selected",
-        ));
+        return Err(StoreError::conflict("revision source was already selected"));
     }
 
     let mut resolved = spec.clone();
@@ -107,7 +105,10 @@ pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
 }
 
 impl ControllerStore {
-    pub(crate) fn find_revision_source(&self, revision: RevisionId) -> Result<Acquisition, StoreError> {
+    pub(crate) fn find_revision_source(
+        &self,
+        revision: RevisionId,
+    ) -> Result<Acquisition, StoreError> {
         find(&self.connection, revision)
     }
 

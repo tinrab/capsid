@@ -10,8 +10,7 @@ use std::{
 };
 
 use cell_model::{
-    AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, RuntimeMode,
-    api::route,
+    AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, RuntimeMode, api::route,
     cluster::WorkerSession,
 };
 use cell_protocol::{
@@ -256,7 +255,9 @@ fn bind(path: &Path, uid: u32) -> Result<UnixListener> {
     if path.try_exists()? {
         let metadata = std::fs::symlink_metadata(path)?;
         if !metadata.file_type().is_socket() || metadata.uid() != uid {
-            return Err(Error::denied("workspace gateway path is not an owned socket"));
+            return Err(Error::denied(
+                "workspace gateway path is not an owned socket",
+            ));
         }
 
         std::fs::remove_file(path)?;
@@ -305,8 +306,8 @@ async fn forward(context: Context, mut guest: UnixStream) -> Result<()> {
         let source = Source {
             instance: context.instance.id,
             attempt: context.instance.attempt,
-            attachment: request.attachment.parse().map_err(io::Error::other)?,
-            grant: request.grant.parse().map_err(io::Error::other)?,
+            attachment: request.attachment,
+            grant: request.grant,
         };
         let (socket, process) =
             super::storage::execution_endpoint(&context.root, &context.instance)?;

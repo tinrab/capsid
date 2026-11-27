@@ -15,7 +15,8 @@ const ATTEMPT_HISTORY: &str = "SELECT id,record FROM attempt_history";
 
 const INSTANCES: &str = "SELECT id,record FROM instances";
 
-const REMOTE_INSTANCES: &str = "SELECT id,record FROM instances WHERE json_extract(record,'$.worker') IS
+const REMOTE_INSTANCES: &str =
+    "SELECT id,record FROM instances WHERE json_extract(record,'$.worker') IS
     NOT NULL ORDER BY id";
 
 const VOLUMES: &str = "SELECT id,record FROM volumes";

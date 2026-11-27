@@ -335,7 +335,10 @@ impl WorkerJournal {
         Ok(tx.commit()?)
     }
 
-    pub(crate) fn observe_management(&mut self, observation: &Observation) -> Result<(), StoreError> {
+    pub(crate) fn observe_management(
+        &mut self,
+        observation: &Observation,
+    ) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         let mut local = find_local(&tx, observation.id)?;
         observation.validate(&local.intent)?;

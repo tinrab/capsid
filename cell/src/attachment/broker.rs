@@ -93,9 +93,10 @@ pub(crate) struct Claimed {
 
 impl Broker {
     pub(crate) fn data_permit(&self, grant: WorkspaceGrantId) -> Result<DataPermit> {
-        let permit = Arc::clone(self.data.get_or_init(|| {
-            Arc::new(tokio::sync::Semaphore::new(GLOBAL_LIMIT))
-        }))
+        let permit = Arc::clone(
+            self.data
+                .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(GLOBAL_LIMIT))),
+        )
         .try_acquire_owned()
         .map_err(|_| Error::busy("workspace data capacity is unavailable"))?;
         let mut grants = host::lock(&self.data_grants);

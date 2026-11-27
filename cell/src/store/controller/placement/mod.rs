@@ -1,6 +1,5 @@
 use cell_model::{
-    Instance, InstanceId, InstanceSpec, NodeId, ObservedState, RequestId, WorkloadId,
-    volume,
+    Instance, InstanceId, InstanceSpec, NodeId, ObservedState, RequestId, WorkloadId, volume,
 };
 use rusqlite::Connection;
 
@@ -71,7 +70,8 @@ fn gather<'a>(
         .map(|candidate| {
             let unavailable = failure::unavailable(connection, candidate.node)?.is_some()
                 || drain::draining(connection, candidate.node)?.is_some();
-            let management = management_reservations(connection, candidate.node, &candidate.report)?;
+            let management =
+                management_reservations(connection, candidate.node, &candidate.report)?;
             let volumes = volumes::reservations(connection, candidate.node)?;
             Ok(Node {
                 candidate,
@@ -119,9 +119,7 @@ fn storage_node(
         }
 
         let owner = volume.worker.ok_or_else(|| {
-            StoreError::conflict(
-                "controller-local volumes cannot be placed on enrolled workers",
-            )
+            StoreError::conflict("controller-local volumes cannot be placed on enrolled workers")
         })?;
         if storage_node.is_some_and(|node| node != owner) {
             return Err(StoreError::conflict(

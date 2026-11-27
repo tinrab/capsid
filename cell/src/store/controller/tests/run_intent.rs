@@ -6,7 +6,7 @@ use cell_model::{
 use super::*;
 use crate::{
     host::StateLayout,
-    runs::{RunSource, RunStage, self},
+    runs::{self, RunSource, RunStage},
     testing::{Result, valid_name},
 };
 

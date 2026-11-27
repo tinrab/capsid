@@ -4,11 +4,7 @@ use cell_model::Category;
 
 use super::*;
 use crate::{
-    cluster::testing::reporting,
-    error,
-    host::StateLayout,
-    store::NewInstance,
-    testing::Result,
+    cluster::testing::reporting, error, host::StateLayout, store::NewInstance, testing::Result,
 };
 
 fn target() -> Target {
@@ -146,10 +142,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
     for _ in 0..MAX_STREAMS_PER_NODE {
         tasks.push(queued(&broker, destination.clone()).await);
     }
-    assert_eq!(
-        broker.usage()?.workspace_data,
-        workspace::data::NODE_LIMIT
-    );
+    assert_eq!(broker.usage()?.workspace_data, workspace::data::NODE_LIMIT);
     assert_eq!(broker.usage()?.pending, MAX_STREAMS_PER_NODE);
     let control: Vec<Ticket> = serde_json::from_slice(&broker.poll(
         selected,

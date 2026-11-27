@@ -43,10 +43,7 @@ const COPY_SETUP_TIMEOUT: Duration = Duration::from_secs(45);
 const UPLOAD_STACK_BYTES: usize = 256 * 1024;
 
 enum Connection {
-    Stream {
-        stream: Attachment,
-        drain: bool,
-    },
+    Stream { stream: Attachment, drain: bool },
     Complete(Receipt),
 }
 
@@ -211,7 +208,9 @@ impl Client {
 fn expect_eof(wire: &mut impl io::Read) -> Result<()> {
     let mut byte = [0; 1];
     if wire.read(&mut byte)? != 0 {
-        return Err(Error::invalid("unexpected bytes after copy acknowledgement"));
+        return Err(Error::invalid(
+            "unexpected bytes after copy acknowledgement",
+        ));
     }
     Ok(())
 }

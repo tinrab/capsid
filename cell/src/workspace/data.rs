@@ -2,7 +2,7 @@ use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
-    workspace::{Attachment, DetachMode, Grant, Intent, MountState},
+    workspace::{self, DetachMode, Grant, Intent, MountState},
 };
 use cell_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -65,7 +65,7 @@ pub(crate) fn authorize(
     source: Source,
     node: Option<NodeId>,
     opening: bool,
-) -> io::Result<(Attachment, Instance)> {
+) -> io::Result<(workspace::Attachment, Instance)> {
     let attachment = store.find_workspace_attachment(source.attachment)?;
     let client = store.find_instance(source.instance)?;
     let workspace = store.find_workspace(attachment.workspace)?;
@@ -196,12 +196,8 @@ pub(crate) async fn backend(plan: Plan, broker: Arc<Broker>) -> io::Result<Attac
                 .open(
                     target,
                     Operation::WorkspaceData {
-                        attachment: plan
-                            .authority
-                            .attachment
-                            .parse()
-                            .map_err(io::Error::other)?,
-                        id: plan.authority.id.parse().map_err(io::Error::other)?,
+                        attachment: plan.authority.attachment,
+                        id: plan.authority.id,
                         grant: plan.authority,
                     },
                 )
@@ -272,7 +268,9 @@ where
 
 pub(crate) fn require_upgrade(headers: &hyper::http::HeaderMap) -> Result<()> {
     if !hop::requests_upgrade(headers, PROTOCOL) {
-        return Err(Error::invalid("workspace data requires its HTTP upgrade protocol"));
+        return Err(Error::invalid(
+            "workspace data requires its HTTP upgrade protocol",
+        ));
     }
     Ok(())
 }

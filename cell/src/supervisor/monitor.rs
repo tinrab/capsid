@@ -49,8 +49,7 @@ pub(crate) fn supervise_files(
     attempt.status.write()?;
     let startup_deadline = Instant::now() + STARTUP_TIMEOUT;
     let expiry = Instant::now()
-        + Duration::from_millis(UnixMillis::now().until(expires_ms))
-            .min(MAX_MANAGEMENT_LIFETIME);
+        + Duration::from_millis(UnixMillis::now().until(expires_ms)).min(MAX_MANAGEMENT_LIFETIME);
     let config = attempt.config;
     let channel = Channel::of(attempt.state, &config.launch());
     let mut ready = false;

@@ -147,8 +147,7 @@ pub(crate) fn merge(
                     connections,
                 },
                 Some(wanted),
-            ) if seen.get() == epoch && row.epoch.get() == epoch && applied == wanted =>
-            {
+            ) if seen.get() == epoch && row.epoch.get() == epoch && applied == wanted => {
                 for (attempt, count) in connections {
                     let value = publication.connections.entry(*attempt).or_default();
                     *value = value
@@ -341,7 +340,11 @@ fn check_successor(
     Ok(())
 }
 
-fn check_first(tx: &rusqlite::Transaction<'_>, workload: &Workload, request: &RoutePoll) -> Result<()> {
+fn check_first(
+    tx: &rusqlite::Transaction<'_>,
+    workload: &Workload,
+    request: &RoutePoll,
+) -> Result<()> {
     if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
         return Err(Error::conflict(
             "cannot publish a deleting or removed service",

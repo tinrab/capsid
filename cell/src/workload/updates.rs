@@ -12,8 +12,7 @@ use crate::{
     fault, host,
     host::StateLayout,
     logs::{LogStream, RetainedLog},
-    reason,
-    runs,
+    reason, runs,
     worker::admission::Footprint,
 };
 
@@ -144,10 +143,7 @@ pub(crate) fn poll(
     }
 }
 
-fn advance(
-    context: &mut Context<'_>,
-    update: &Update<'_>,
-) -> Result<()> {
+fn advance(context: &mut Context<'_>, update: &Update<'_>) -> Result<()> {
     let rollout = update.rollout;
     let candidate = context
         .store
@@ -358,8 +354,7 @@ fn traffic_moved(
         return Ok(true);
     }
 
-    let Some(publication) = publishers::acknowledged(context.root, update.workload.id)?
-    else {
+    let Some(publication) = publishers::acknowledged(context.root, update.workload.id)? else {
         return Ok(false);
     };
     let promoted = publication.targets.iter().any(|target| {

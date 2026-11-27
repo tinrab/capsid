@@ -8,11 +8,11 @@ use std::{
 use cell::{client::Client, error::Result};
 use cell_files::{Root, Snapshot};
 use cell_model::RequestId;
+use cell_model::api::{CopyRequest, route};
 use cell_protocol::{
     copy::{Ack, Action, Receipt, Response},
     read_frame, write_frame,
 };
-use cell_model::api::{CopyRequest, route};
 
 #[tokio::test]
 async fn test_a_peer_cannot_substitute_a_source_basename_to_overwrite_another_host_file()

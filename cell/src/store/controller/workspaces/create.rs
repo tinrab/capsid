@@ -25,15 +25,18 @@ impl ControllerStore {
     ) -> Result<Workspace, StoreError> {
         input.quota.validate()?;
         let tx = self.connection.write()?;
-        let replayed = receipts::replay(&tx, RequestKind::Workspace, input.request_id, |old: Receipt| {
-            match old {
+        let replayed = receipts::replay(
+            &tx,
+            RequestKind::Workspace,
+            input.request_id,
+            |old: Receipt| match old {
                 Receipt::Create {
                     input: previous,
                     workspace,
                 } if previous == input => Some(workspace),
                 _ => None,
-            }
-        })?;
+            },
+        )?;
         if let Some(workspace) = replayed {
             return find(&tx, workspace);
         }
@@ -90,9 +93,7 @@ fn check_catalogue(connection: &Connection, name: &str) -> Result<(), StoreError
         "SELECT EXISTS(SELECT 1 FROM workspaces WHERE name = ?1)",
         [name],
     )? {
-        return Err(StoreError::conflict(
-            "workspace name is already in use",
-        ));
+        return Err(StoreError::conflict("workspace name is already in use"));
     }
     Ok(())
 }
@@ -126,11 +127,7 @@ fn storage_volume(connection: &Connection, storage: &Instance) -> Result<Volume,
     Ok(volume)
 }
 
-fn check_quota(
-    connection: &Connection,
-    volume: &Volume,
-    quota: &Quota,
-) -> Result<(), StoreError> {
+fn check_quota(connection: &Connection, volume: &Volume, quota: &Quota) -> Result<(), StoreError> {
     let (reserved, inodes): (i64, i64) = connection.query_row(
         VOLUME_RESERVATIONS,
         params![volume.id, workspace::METADATA_BYTES as i64],

@@ -11,11 +11,9 @@ use serde::{Deserialize, Serialize};
 use super::{Registry, authorize, authorize_peer, controller_epoch, controllers};
 use crate::{
     cluster::{
-        MemberInfo, PeerDigest, digest, now,
+        Identity, MemberInfo, PeerDigest, digest, now,
         proxy::relay,
-        sessions::{
-            Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node,
-        },
+        sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node},
     },
     error::{Error, Result},
     host,
@@ -96,9 +94,14 @@ fn protocol(value: u32) -> Result<()> {
 }
 
 impl Registry {
-    fn session(&self, node: NodeId, agent: AgentTag, epoch: NonZeroU64) -> WorkerSession {
+    fn worker_session(
+        identity: &Identity,
+        node: NodeId,
+        agent: AgentTag,
+        epoch: NonZeroU64,
+    ) -> WorkerSession {
         WorkerSession {
-            cluster: self.identity.info.id,
+            cluster: identity.info.id,
             node,
             agent,
             controller_epoch: epoch,
@@ -107,7 +110,7 @@ impl Registry {
 
     // Authorizes the caller and loads the session it reports under.
     fn authorize_session(
-        &self,
+        identity: &Identity,
         tx: &Transaction<'_>,
         peer: &PeerDigest,
         session: WorkerSession,
@@ -122,7 +125,7 @@ impl Registry {
 
         let stored = load(tx, member.node)?
             .ok_or_else(|| Error::conflict("worker must establish a session before reporting"))?;
-        if session != self.session(member.node, stored.agent, epoch)
+        if session != Self::worker_session(identity, member.node, stored.agent, epoch)
             || stored.controller_epoch != epoch
         {
             return Err(Error::conflict(
@@ -151,9 +154,9 @@ impl Registry {
         action: impl FnOnce(&Report) -> Result<T>,
     ) -> Result<T> {
         let tx = self.connection.write()?;
-        let (_, stored) = self
-            .authorize_session(&tx, peer, session, epoch, now()?)
-            .map_err(execution_pending)?;
+        let (_, stored) =
+            Self::authorize_session(&self.identity, &tx, peer, session, epoch, now()?)
+                .map_err(execution_pending)?;
         if let Some(proxy) = proxy {
             relay::check(&tx, proxy)?;
         }
@@ -220,7 +223,7 @@ impl Registry {
         let member = authorize(&tx, peer, current, Role::Worker)?;
         let connected = Connected {
             protocol: versions::CLUSTER_PROTOCOL,
-            session: self.session(member.node, request.agent, epoch),
+            session: Self::worker_session(&self.identity, member.node, request.agent, epoch),
         };
         if let Some(stored) = load(&tx, member.node)? {
             if request.agent.generation < stored.agent.generation
@@ -267,8 +270,16 @@ impl Registry {
         protocol(request.protocol)?;
         let tx = self.connection.write()?;
         let (member, mut stored) =
-            self.authorize_session(&tx, peer, request.session, epoch, current)?;
-        self.check_report(&tx, peer, &member, &stored, &request.report, current)?;
+            Self::authorize_session(&self.identity, &tx, peer, request.session, epoch, current)?;
+        Self::check_report(
+            &self.identity,
+            &tx,
+            peer,
+            &member,
+            &stored,
+            &request.report,
+            current,
+        )?;
         let Phase::Connected { last } = &stored.phase else {
             return Err(Error::conflict("worker incarnation was closed"));
         };
@@ -310,7 +321,7 @@ impl Registry {
     }
 
     fn check_report(
-        &self,
+        identity: &Identity,
         tx: &Transaction<'_>,
         peer: &PeerDigest,
         member: &MemberInfo,
@@ -323,8 +334,7 @@ impl Registry {
             ..
         }) = report.ingress
         {
-            let binding =
-                authorize_peer(tx, self.identity.info.id, transport_peer, peer, current)?;
+            let binding = authorize_peer(tx, identity.info.id, transport_peer, peer, current)?;
             if binding.node != member.node || binding.role != Role::Worker {
                 return Err(Error::invalid(
                     "reported peer destination belongs to another worker",
@@ -337,7 +347,7 @@ impl Registry {
                 "capacity observation belongs to a different worker or boot",
             ));
         }
-        report.validate(self.identity.info.libp2p.is_some())
+        report.validate(identity.info.libp2p.is_some())
     }
 
     pub(crate) fn disconnect(
@@ -350,7 +360,7 @@ impl Registry {
         protocol(request.protocol)?;
         let tx = self.connection.write()?;
         let (member, mut stored) =
-            self.authorize_session(&tx, peer, request.session, epoch, current)?;
+            Self::authorize_session(&self.identity, &tx, peer, request.session, epoch, current)?;
         let closed = Ack::closed(request.session, request.sequence);
         let last = match stored.phase {
             Phase::Disconnected { sequence, .. } if sequence == request.sequence => {
@@ -433,9 +443,9 @@ impl Registry {
     }
 
     fn nodes_at(&self, epoch: NonZeroU64, current_ms: u64) -> Result<Vec<Node>> {
-        let mut statement = self.connection.prepare(
-            "SELECT id,role,revoked FROM nodes WHERE role<>'controller' ORDER BY id",
-        )?;
+        let mut statement = self
+            .connection
+            .prepare("SELECT id,role,revoked FROM nodes WHERE role<>'controller' ORDER BY id")?;
         let records = statement.query_map([], |r| {
             Ok((
                 r.get::<_, NodeId>(0)?,

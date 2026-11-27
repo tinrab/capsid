@@ -1,8 +1,8 @@
 use std::mem;
 
 use cell_model::{
-    AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind,
-    RequestId, time::UnixMillis,
+    AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState,
+    OperationKind, RequestId, time::UnixMillis,
 };
 
 use super::*;
@@ -134,7 +134,8 @@ impl Fixture {
     }
 
     fn another_worker(&mut self) -> Result {
-        let (_, nodes) = cluster::worker_inventory(self.cluster.path())?.ok_or("missing inventory")?;
+        let (_, nodes) =
+            cluster::worker_inventory(self.cluster.path())?.ok_or("missing inventory")?;
         let mut report = nodes
             .into_iter()
             .find(|node| node.id == self.session.node)
@@ -224,10 +225,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     fixture.session = owner_session;
     // Reopen from disk; the previous owner must close the state first.
     let path = fixture.cluster.path().controller_db();
-    drop(mem::replace(
-        &mut fixture.store,
-        testing::store()?,
-    ));
+    drop(mem::replace(&mut fixture.store, testing::store()?));
     fixture.store = ControllerStore::open(&path)?;
     for _ in 0..2 {
         fixture.request(terminated(handle.scope.clone()))?;
@@ -433,7 +431,8 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let previous = fixture.epoch;
-    let (_, nodes) = cluster::worker_inventory(fixture.cluster.path())?.ok_or("missing inventory")?;
+    let (_, nodes) =
+        cluster::worker_inventory(fixture.cluster.path())?.ok_or("missing inventory")?;
     let report = nodes
         .into_iter()
         .find(|node| node.id == fixture.session.node)

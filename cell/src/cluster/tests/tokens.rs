@@ -115,21 +115,36 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
         request_id: RequestId::new(),
         csr: pki::csr(&KeyPair::generate()?)?,
     };
-    let second = registry.renew(&first.member.certificate_sha256, &renewal, current + 1, Role::Worker)?;
+    let second = registry.renew(
+        &first.member.certificate_sha256,
+        &renewal,
+        current + 1,
+        Role::Worker,
+    )?;
     assert_ne!(
         second.member.certificate_sha256,
         first.member.certificate_sha256
     );
     assert_eq!(
         registry
-            .renew(&first.member.certificate_sha256, &renewal, current + 2, Role::Worker)?
+            .renew(
+                &first.member.certificate_sha256,
+                &renewal,
+                current + 2,
+                Role::Worker
+            )?
             .certificate,
         second.certificate
     );
     renewal.csr = pki::csr(&KeyPair::generate()?)?;
     assert!(
         registry
-            .renew(&first.member.certificate_sha256, &renewal, current + 2, Role::Worker)
+            .renew(
+                &first.member.certificate_sha256,
+                &renewal,
+                current + 2,
+                Role::Worker
+            )
             .is_err()
     );
     registry.revoke(first.member.node)?;
@@ -137,7 +152,11 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
     for certificate in [first, second] {
         assert!(
             registry
-                .authenticate(&certificate.member.certificate_sha256, current + 2, Role::Worker)
+                .authenticate(
+                    &certificate.member.certificate_sha256,
+                    current + 2,
+                    Role::Worker
+                )
                 .is_err()
         );
         assert!(

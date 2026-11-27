@@ -6,9 +6,7 @@ use cell_model::{
     workload::Workload,
 };
 
-use super::{
-    Blocked, Control, Demand, Direction, Progress, Source, ready_targets, step, waiting,
-};
+use super::{Blocked, Control, Demand, Direction, Progress, Source, ready_targets, step, waiting};
 use crate::{error::Error, store::ControllerStore};
 
 pub(crate) fn observe(
@@ -152,11 +150,7 @@ fn demand_changed(old: Option<&Demand>, sample: &Observation, report_ttl_ms: u64
                 .any(|worker| worker.target == old_worker.target)
         })
         || old.received_at.boot_id != sample.received_at.boot_id
-        || sample
-            .received_at
-            .ms
-            .saturating_sub(old.received_at.ms)
-            > report_ttl_ms
+        || sample.received_at.ms.saturating_sub(old.received_at.ms) > report_ttl_ms
 }
 
 fn balanced(control: &Control, sample: &Observation, capacity_per_replica: u32) -> Progress {

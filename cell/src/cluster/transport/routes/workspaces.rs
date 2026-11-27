@@ -55,7 +55,11 @@ pub(crate) async fn open(
     .await?
     {
         Reply::Plan(plan) => plan,
-        _ => return Err(Error::internal("workspace data call returned another reply")),
+        _ => {
+            return Err(Error::internal(
+                "workspace data call returned another reply",
+            ));
+        }
     };
     let mut backend = data::backend(plan, Arc::clone(&context.attachments)).await?;
     let broker = Arc::clone(&context.attachments);

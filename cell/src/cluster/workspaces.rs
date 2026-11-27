@@ -47,7 +47,12 @@ pub(crate) fn execute(worker: Worker<'_>, request: WorkspaceDataRequest) -> Resu
         }
         Ok(())
     })?;
-    Ok(data::select(root, store, request.source, Some(request.session.node))?)
+    Ok(data::select(
+        root,
+        store,
+        request.source,
+        Some(request.session.node),
+    )?)
 }
 
 pub(crate) fn connector(root: PathBuf) -> Connector {
@@ -67,9 +72,12 @@ async fn connect(root: &Path, session: WorkerSession, source: Source) -> Result<
         async move {
             let route = Route::WorkspaceData;
             let stream = transport::connect(info, target, route.traffic()).await?;
-            let name = rustls::pki_types::ServerName::IpAddress(target.0.ip().into());
+            let name = rustls::pki_types::ServerName::IpAddress(target.address().ip().into());
             let tls = TlsConnector::from(config).connect(name, stream).await?;
-            Ok(data::http_open(tls, route.path(), &WorkspaceDataRequest { session, source }).await?)
+            Ok(
+                data::http_open(tls, route.path(), &WorkspaceDataRequest { session, source })
+                    .await?,
+            )
         }
     })
     .await

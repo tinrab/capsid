@@ -13,9 +13,7 @@ pub(crate) fn read_identity(connection: &Connection) -> Result<NodeId, StoreErro
         })
         .optional()?
         .ok_or_else(|| {
-            StoreError::conflict(
-                "worker node identity is missing; restore its worker journal",
-            )
+            StoreError::conflict("worker node identity is missing; restore its worker journal")
         })?
         .parse()
         .map_err(|_| StoreError::corrupt("worker node identity"))
@@ -30,9 +28,11 @@ pub(crate) fn create_identity(connection: &Connection) -> Result<(), StoreError>
 }
 
 pub(crate) fn read_role(connection: &Connection) -> Result<Role, StoreError> {
-    Ok(connection.query_row("SELECT role FROM node_role WHERE id = 1", [], |row| {
-        row.get(0)
-    })?)
+    Ok(
+        connection.query_row("SELECT role FROM node_role WHERE id = 1", [], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 pub(crate) fn read_cluster(
@@ -68,9 +68,7 @@ pub(crate) fn cluster_worker(root: &Path) -> Result<bool, StoreError> {
     match file_kind(&path)? {
         FileKind::Missing => return Ok(false),
         FileKind::Other => {
-            return Err(StoreError::conflict(
-                "worker journal is not a regular file",
-            ));
+            return Err(StoreError::conflict("worker journal is not a regular file"));
         }
         FileKind::Regular => {}
     }
@@ -107,10 +105,7 @@ impl WorkerJournal {
                     "UPDATE node_cluster SET cluster = ?1, ca = ?2 WHERE id = 1",
                     rusqlite::params![cluster, ca],
                 )?;
-                tx.execute(
-                    "UPDATE node_role SET role = ?1 WHERE id = 1",
-                    [role],
-                )?;
+                tx.execute("UPDATE node_role SET role = ?1 WHERE id = 1", [role])?;
             }
         }
 
@@ -131,13 +126,13 @@ pub(crate) fn check_worker_cluster(
     role: Role,
 ) -> Result<(), StoreError> {
     let path = root.worker_db();
-    if !fs::symlink_metadata(&path)?.file_type().is_file() {
+    if !matches!(file_kind(&path)?, FileKind::Regular) {
         return Err(StoreError::conflict(
             "worker journal must be a regular file",
         ));
     }
 
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     if read_identity(&connection)? != node
         || read_cluster(&connection)? != Some((cluster, ca.to_owned()))
         || read_role(&connection)? != role

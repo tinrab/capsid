@@ -61,8 +61,11 @@ pub(crate) enum PrivateServiceRequest {
 }
 
 pub(crate) fn require(root: &Path, node: NodeId) -> Result<()> {
-    let denied =
-        || Error::denied("private worker requires online private-service capability and direct ingress");
+    let denied = || {
+        Error::denied(
+            "private worker requires online private-service capability and direct ingress",
+        )
+    };
     let report = super::require_online_worker(root, node, &[Capability::PrivateNetworks])
         .map_err(|error| denied().with_source(error))?;
     if !report.serves_private_networks() {
@@ -122,7 +125,10 @@ fn connect(worker: Worker<'_>, session: WorkerSession, source: ConnectRequest) -
             let node = nodes.iter().find(|node| {
                 Some(node.id) == target.worker
                     && node.serves(&[Capability::PrivateNetworks])
-                    && node.report.as_ref().is_some_and(Report::serves_private_networks)
+                    && node
+                        .report
+                        .as_ref()
+                        .is_some_and(Report::serves_private_networks)
             })?;
             Some((target, node))
         })
@@ -195,7 +201,10 @@ fn check(
     Ok(())
 }
 
-async fn control<T: serde::de::DeserializeOwned>(root: &Path, request: &PrivateServiceRequest) -> Result<T> {
+async fn control<T: serde::de::DeserializeOwned>(
+    root: &Path,
+    request: &PrivateServiceRequest,
+) -> Result<T> {
     let member = load_membership(root, Role::Worker)?;
     tokio::time::timeout(
         forwarding::CONNECT_TIMEOUT,
@@ -260,7 +269,11 @@ impl Gateway {
     }
 }
 
-async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<WorkerSession>) -> Result<()> {
+async fn outgoing(
+    root: &Path,
+    mut stream: UnixStream,
+    session: Option<WorkerSession>,
+) -> Result<()> {
     let session = session.ok_or_else(|| Error::denied("private source worker is disconnected"))?;
     let source: ConnectRequest = host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
@@ -317,7 +330,11 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<WorkerSes
         },
     )
     .await??;
-    write_frame(&mut stream, &forwarding::Response::new(source.attempt, true)).await?;
+    write_frame(
+        &mut stream,
+        &forwarding::Response::new(source.attempt, true),
+    )
+    .await?;
     Ok(net::relay(&mut stream, &mut remote).await?)
 }
 
@@ -356,8 +373,7 @@ where
     let attempt = dial.attempt;
     let guest = tokio::task::spawn_blocking(move || guest(&root, &dial)).await??;
     let mut guest = UnixStream::from_std(guest)?;
-    write_frame(&mut stream, &forwarding::Response::new(attempt, true))
-    .await?;
+    write_frame(&mut stream, &forwarding::Response::new(attempt, true)).await?;
     Ok(net::relay(&mut stream, &mut guest).await?)
 }
 

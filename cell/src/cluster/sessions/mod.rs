@@ -123,9 +123,10 @@ impl Node {
     pub(crate) fn serves(&self, required: &[Capability]) -> bool {
         self.role == Role::Worker
             && self.availability == Availability::Online
-            && self.report.as_ref().is_some_and(|report| {
-                required.iter().all(|capability| report.has(*capability))
-            })
+            && self
+                .report
+                .as_ref()
+                .is_some_and(|report| required.iter().all(|capability| report.has(*capability)))
     }
 
     pub(crate) fn worker_presence(&self) -> Option<WorkerPresence> {

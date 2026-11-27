@@ -564,7 +564,10 @@ fn test_stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key() -
     use std::os::unix::fs::PermissionsExt;
     worker.drivers.executable = root.path().join("cleanup-probe");
     fs::write(&worker.drivers.executable, "#!/bin/sh\nexit 0\n")?;
-    fs::set_permissions(&worker.drivers.executable, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(
+        &worker.drivers.executable,
+        fs::Permissions::from_mode(0o700),
+    )?;
     worker.retry_bootstrap(&instance, &store)?;
     assert_eq!(worker.children.len(), 1);
     assert!(worker.children[0].wait()?.success());

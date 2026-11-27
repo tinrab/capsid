@@ -219,7 +219,9 @@ fn retry_instance(
         .ok_or_else(|| StoreError::conflict("finite job allocation is missing"))?;
     if workload.state != Lifecycle::Active || !matches!(replica.state, WorkloadState::Bound { .. })
     {
-        return Err(StoreError::conflict("job must have a retained instance before retry; remove and redeploy if acquisition failed or the declaration was removed"));
+        return Err(StoreError::conflict(
+            "job must have a retained instance before retry; remove and redeploy if acquisition failed or the declaration was removed",
+        ));
     }
 
     if !matches!(
@@ -282,9 +284,7 @@ impl ControllerStore {
         let workload = workloads::find(&self.connection, target)?;
         let run = find(&self.connection, id)?;
         if run.workload != workload.id {
-            return Err(StoreError::conflict(
-                "job run belongs to another workload",
-            ));
+            return Err(StoreError::conflict("job run belongs to another workload"));
         }
         Ok(run)
     }
@@ -352,7 +352,9 @@ impl ControllerStore {
         let uncertain = matches!(current.state, State::Unknown { .. })
             || matches!(instance.observed, ObservedState::Unknown { .. });
         if uncertain && !request.allow_unknown {
-            return Err(StoreError::conflict("job outcome is unknown; retry requires --allow-unknown because application effects may repeat"));
+            return Err(StoreError::conflict(
+                "job outcome is unknown; retry requires --allow-unknown because application effects may repeat",
+            ));
         }
 
         let next = retry_run(&workload, &current, &instance, now);

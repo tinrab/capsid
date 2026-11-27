@@ -16,12 +16,10 @@ use crate::worker::admission::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB};
 const PENDING_RECORDS_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE worker = ?1 AND state IN ('creating', 'deleting')";
 
-const INSERT_VOLUME: &str =
-    "INSERT INTO volumes (id, name, worker, state, record)
+const INSERT_VOLUME: &str = "INSERT INTO volumes (id, name, worker, state, record)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
 
-const UPDATE_VOLUME: &str =
-    "UPDATE volumes SET name = ?2, state = json_extract(?3, '$.state.kind'), record = ?3 WHERE id = ?1";
+const UPDATE_VOLUME: &str = "UPDATE volumes SET name = ?2, state = json_extract(?3, '$.state.kind'), record = ?3 WHERE id = ?1";
 
 fn insert_volume(connection: &Connection, volume: &Volume) -> Result<(), StoreError> {
     connection.execute(
@@ -40,11 +38,7 @@ fn put_volume(connection: &Connection, volume: &Volume) -> Result<(), StoreError
     let name = (volume.state != State::Removed).then_some(&volume.spec.name);
     connection.execute(
         UPDATE_VOLUME,
-        params![
-            volume.id,
-            name,
-            records::encode(volume)?
-        ],
+        params![volume.id, name, records::encode(volume)?],
     )?;
     Ok(())
 }

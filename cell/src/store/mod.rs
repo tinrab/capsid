@@ -14,14 +14,14 @@ pub(crate) mod worker;
 use std::{borrow::Cow, fmt, path::Path, str::FromStr};
 
 pub(crate) use authority::{
-    Authority, FIRST_MEMBER, Leadership, NOT_LEADER, ReplicatedConnection, check_recovery_projection,
-    prepare_join, registry_path, serve_raft,
+    Authority, FIRST_MEMBER, Leadership, NOT_LEADER, ReplicatedConnection,
+    check_recovery_projection, prepare_join, registry_path, serve_raft,
 };
 pub use authority::{ControllerRole, ControllerStatus};
 use cell_model::Category;
 pub(crate) use controller::{
-    Backend, Backends, GrantReport, Placement, PoolAccess, has_local_instances,
-    recovery_ownership, referenced_images,
+    Backend, Backends, GrantReport, Placement, PoolAccess, has_local_instances, recovery_ownership,
+    referenced_images,
 };
 pub use controller::{ControllerStore, ManagementLease, NewInstance};
 pub(crate) use images::{ImageCatalog, ImageTransaction};

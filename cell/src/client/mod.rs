@@ -16,7 +16,7 @@ use std::{
 use cell_image::{MAX_SOURCE_BYTES, pack_layout};
 use cell_model::{
     Category, InstanceId, RequestId, TransferId,
-    api::{self, route},
+    api::{self, SecretMetadata, route},
 };
 use cell_protocol::ContentDigest;
 use futures_util::TryStreamExt;
@@ -222,13 +222,8 @@ impl Client {
         let body =
             StreamBody::new(ReaderStream::new(tokio::fs::File::from_std(file)).map_ok(Frame::data))
                 .boxed_unsync();
-        self.send(
-            Method::PUT,
-            &route::artifact(&digest),
-            body,
-            length,
-        )
-        .await?;
+        self.send(Method::PUT, &route::artifact(&digest), body, length)
+            .await?;
         Ok(digest)
     }
 

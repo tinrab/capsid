@@ -3,8 +3,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use cell_model::AttemptId;
 
 use super::*;
-use crate::testing;
 use crate::netns::{Uplink, lease::LeaseRecord};
+use crate::testing;
 
 #[test]
 fn test_snapshot_retains_old_addresses_and_rejects_dns_conflicts() -> testing::Result {
@@ -20,7 +20,8 @@ fn test_snapshot_retains_old_addresses_and_rejects_dns_conflicts() -> testing::R
 }
 
 #[test]
-fn test_snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files() -> testing::Result {
+fn test_snapshot_rejects_missing_unsupported_oversized_public_and_symlink_files() -> testing::Result
+{
     let root = tempfile::tempdir()?;
     let path = root.path().join(SNAPSHOT);
     assert!(read(root.path()).is_err());
@@ -49,7 +50,8 @@ fn ruleset(value: serde_json::Value) -> Result<Ruleset> {
 }
 
 #[test]
-fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership() -> testing::Result {
+fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership() -> testing::Result
+{
     let lease = LeaseRecord {
         schema_version: versions::STATE_RECORD,
         attempt: AttemptId::new(),

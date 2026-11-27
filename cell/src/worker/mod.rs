@@ -1,10 +1,10 @@
 pub(crate) mod admission;
+mod enrolled;
 mod intent;
 mod launch;
 mod reconcile;
 mod record;
 mod retention;
-mod enrolled;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -19,15 +19,14 @@ use std::{
 
 use admission::{Admission, SUPERVISOR_MEMORY_MIB};
 use cell_model::{
-    AttemptId, Category, Instance, InstanceId, NetworkId, PendingReason,
-    RuntimeMode, private_network::Network,
-    time::BootId,
+    AttemptId, Category, Instance, InstanceId, NetworkId, PendingReason, RuntimeMode,
+    private_network::Network, time::BootId,
 };
 use cell_protocol::ErrorReport;
+pub(crate) use enrolled::{Authority, Enrolled, ManagementHandle};
 pub use intent::IntentStore;
 pub use record::{CleanupState, WorkerRecord};
 pub(crate) use retention::{COLLECTION_BATCH, HISTORY_CAPACITY, admit_metadata};
-pub(crate) use enrolled::{Authority, Enrolled, ManagementHandle};
 
 use crate::{
     cluster, diagnostic,

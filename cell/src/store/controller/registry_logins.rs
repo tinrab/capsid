@@ -1,5 +1,5 @@
-use rusqlite::{OptionalExtension, params};
 use cell_model::api::RegistryLogin;
+use rusqlite::{OptionalExtension, params};
 
 use super::{ControllerStore, StoreError};
 use crate::secrets::{HostKey, Value};

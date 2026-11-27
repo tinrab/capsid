@@ -233,7 +233,11 @@ impl Controller {
         Ok(())
     }
 
-    pub fn recover(&mut self, store: &ControllerStore, images: &mut preparation::Controller) -> Result<()> {
+    pub fn recover(
+        &mut self,
+        store: &ControllerStore,
+        images: &mut preparation::Controller,
+    ) -> Result<()> {
         let pending: Vec<(PruneOperation, Option<Plan>)> = self.journal.running()?;
         for (operation, previous) in pending {
             let guard = ArtifactCache::open(&self.root).lock()?;
@@ -289,7 +293,12 @@ impl Controller {
     }
 }
 
-fn roots(root: &Path, store: &ControllerStore, images: &preparation::Controller, all: bool) -> Result<Roots> {
+fn roots(
+    root: &Path,
+    store: &ControllerStore,
+    images: &preparation::Controller,
+    all: bool,
+) -> Result<Roots> {
     let mut roots = images.cache_roots(all)?;
     for record in store.list_templates()? {
         if record.state != template::State::Deleted {
@@ -337,10 +346,9 @@ fn prepare(
     // A cache-hit supervisor can finish after the controller captured its roots.
     // It publishes Ready before releasing its conversion lock. Refresh snapshots
     // after claiming those locks, so that handoff cannot lose the last reference.
-    roots.images.extend(preparation::snapshot_images(
-        root,
-        &roots.preparations,
-    )?);
+    roots
+        .images
+        .extend(preparation::snapshot_images(root, &roots.preparations)?);
     let required = roots.images.clone();
     guard.protect(&mut roots)?;
     protect_manifest_objects(root, &mut roots, &required)?;

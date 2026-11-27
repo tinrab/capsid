@@ -53,7 +53,8 @@ async fn first() -> Result<Controller> {
     let store = ControllerStore::open(&root.path().controller_db())?;
     let service = Service::new(root.path().to_owned());
     service
-        .initialize(NodeId::new(),
+        .initialize(
+            NodeId::new(),
             Endpoint::try_from(address()?)?,
             ControlTransport::Tcp,
         )
@@ -68,10 +69,7 @@ async fn first() -> Result<Controller> {
 }
 
 async fn join(leader: &Controller) -> Result<Controller> {
-    let grant = leader
-        .service
-        .token(Role::Controller, 600)
-        .await?;
+    let grant = leader.service.token(Role::Controller, 600).await?;
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
     join_cluster(root.path(), &grant, node, address()?).await?;
@@ -240,9 +238,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
 }
 
 fn identity(controller: &Controller) -> Result<Identity> {
-    Ok(private_read(
-        &controller.root.path().cluster_identity(),
-    )?)
+    Ok(private_read(&controller.root.path().cluster_identity())?)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

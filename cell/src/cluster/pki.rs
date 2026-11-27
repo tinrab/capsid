@@ -5,8 +5,8 @@ use cell_model::{
     cluster::{Endpoint, Role},
 };
 use rcgen::{
-    BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName, DnType,
-    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
+    BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
+    DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
 };
 use rustls::{
     RootCertStore,
@@ -47,6 +47,9 @@ pub(crate) enum Error {
 
     #[error("{0}")]
     Invalid(&'static str),
+
+    #[error("noncanonical {0} grant")]
+    Noncanonical(&'static str),
 }
 
 impl From<rcgen::Error> for crate::error::Error {
@@ -59,7 +62,7 @@ impl From<Error> for crate::error::Error {
     fn from(error: Error) -> Self {
         let category = match error {
             Error::Request => Category::InvalidInput,
-            Error::Invalid(_) => Category::PermissionDenied,
+            Error::Invalid(_) | Error::Noncanonical(_) => Category::PermissionDenied,
             _ => Category::Internal,
         };
         Self::new(category, "cluster certificate authority").with_source(error)
@@ -205,7 +208,7 @@ pub(crate) fn node_server(
 pub(crate) fn server(identity: &Identity, current: i64) -> Result<rustls::ServerConfig> {
     let key = KeyPair::generate()?;
     let mut params = CertificateParams::default();
-    params.subject_alt_names = vec![SanType::IpAddress(identity.endpoint.0.ip())];
+    params.subject_alt_names = vec![SanType::IpAddress(identity.endpoint.address().ip())];
     params.distinguished_name = DistinguishedName::new();
     params.distinguished_name.push(
         DnType::CommonName,
@@ -323,7 +326,7 @@ pub(crate) trait ScopedGrant: Sized {
 
     fn fields(&self) -> Vec<&dyn Display>;
 
-    fn from_fields(cluster: ClusterId, fields: &[&str]) -> Result<Self>;
+    fn from_fields(cluster: ClusterId, fields: &[&str]) -> Result<Self, Error>;
 
     fn uri(&self) -> String {
         grant_uri(self.cluster(), Self::SCOPE, &self.fields())
@@ -334,7 +337,7 @@ pub(crate) trait ScopedGrant: Sized {
         let (cluster, fields) = certificate.fields(Self::SCOPE)?;
         let grant = Self::from_fields(cluster, &fields)?;
         if grant.uri() != certificate.uri {
-            return Err(Error::denied(format!("noncanonical {} grant", Self::SCOPE)));
+            return Err(Error::Noncanonical(Self::SCOPE));
         }
         Ok((grant, certificate.expires_at))
     }

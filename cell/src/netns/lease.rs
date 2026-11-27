@@ -383,7 +383,10 @@ fn create_tap(tap_uid: u32) -> Result<()> {
         current,
         &["link", "set", "guest0", "address", network::HOST_MAC],
     )?;
-    command::ip(current, &["addr", "add", network::HOST_CIDR, "dev", "guest0"])?;
+    command::ip(
+        current,
+        &["addr", "add", network::HOST_CIDR, "dev", "guest0"],
+    )?;
     command::ip(
         current,
         &[

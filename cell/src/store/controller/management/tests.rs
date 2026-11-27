@@ -489,7 +489,8 @@ fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_i
 -> Result {
     let mut f = Fixture::create()?;
     let (_, lease) = f.grant()?;
-    f.source.expire_management(UnixMillis::from_ms(lease.intent.expires_ms))?;
+    f.source
+        .expire_management(UnixMillis::from_ms(lease.intent.expires_ms))?;
     f.source
         .expire_management(UnixMillis::from_ms(lease.intent.expires_ms + 1))?;
     let closed = f.source.find_management_lease(lease.intent.id)?;

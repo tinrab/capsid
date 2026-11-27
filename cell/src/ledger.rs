@@ -1,8 +1,4 @@
-use std::{
-    collections::HashMap,
-    sync::Mutex,
-    time::Duration,
-};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 use cell_model::{AttemptId, InstanceId, LedgerId, Name, RequestId};
 use serde::{Deserialize, Serialize};

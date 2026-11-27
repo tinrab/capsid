@@ -202,13 +202,14 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
 async fn inspect_runtime(root: &Path, peer: PeerId, cluster: ClusterId) -> RuntimeInspection {
     let query = async {
         let mut socket =
-            cell_p2p::connect_control(&root.peer_directory(), &cell_p2p::LocalRequest::Inspect).await?;
+            cell_p2p::connect_control(&root.peer_directory(), &cell_p2p::LocalRequest::Inspect)
+                .await?;
         cell_p2p::receive_local::<cell_p2p::LocalReply>(&mut socket).await
     };
     match tokio::time::timeout(INSPECT_TIMEOUT, query).await {
         Ok(Ok(cell_p2p::LocalReply::Inspected(inspection))) => {
             if p2p::runtime_belongs_to(&inspection.status, peer, cluster) {
-                RuntimeInspection::Available(Box::new(inspection))
+                RuntimeInspection::Available(inspection)
             } else {
                 RuntimeInspection::unavailable(
                     "runtime identity or management domain differs from enrollment",
@@ -373,7 +374,7 @@ impl BindRequest {
         Ok(bytes)
     }
 
-    fn verify(&self, member: &MemberInfo) -> Result<()> {
+    pub(crate) fn verify(&self, member: &MemberInfo) -> Result<()> {
         if self.version != versions::STATE_RECORD
             || self.cluster != member.cluster
             || self.node != member.node

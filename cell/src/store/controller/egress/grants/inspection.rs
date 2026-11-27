@@ -79,9 +79,7 @@ impl ControllerStore {
         now_ms: i64,
     ) -> Result<Inspection, StoreError> {
         if now_ms < 0 {
-            return Err(StoreError::conflict(
-                "invalid network inspection time",
-            ));
+            return Err(StoreError::conflict("invalid network inspection time"));
         }
 
         let tx = self.connection.snapshot()?;

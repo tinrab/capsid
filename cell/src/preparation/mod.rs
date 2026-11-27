@@ -18,15 +18,14 @@ use assets::Assets;
 pub use cache::ConversionKey;
 use cell_image::MAX_SOURCE_BYTES;
 use cell_model::{
-    AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime, RuntimeMode,
-    time::BootId,
+    AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime, RuntimeMode, time::BootId,
 };
 use cell_protocol::{
     ContentDigest,
     image::{FailureCategory, ImageDefaults, ImageFailure},
 };
-use executor::{Config, ExecutionState, Snapshot};
 pub(crate) use executor::run as run_executor;
+use executor::{Config, ExecutionState, Snapshot};
 pub(crate) use guard::{recovery_blockers, run as run_guard};
 pub use inspection::{
     CacheFootprint, CachedPreparation, CachedSource, ImageCacheInspection, ImageInspection,
@@ -409,15 +408,9 @@ impl Controller {
     pub(crate) fn reservations(&self) -> Result<Reservations> {
         self.jobs()?
             .iter()
-            .filter(|job| {
-                matches!(
-                    job.state,
-                    State::Preparing { .. } | State::Unknown { .. }
-                )
-            })
+            .filter(|job| matches!(job.state, State::Preparing { .. } | State::Unknown { .. }))
             .try_fold(Reservations::default(), |reserved, job| {
-                let config: Config =
-                    host::read_json(&self.root.preparation(job.id).config())?;
+                let config: Config = host::read_json(&self.root.preparation(job.id).config())?;
                 Ok(reserved
                     + Reservations {
                         memory_mib: BUILDER_MEMORY_MIB,
@@ -457,9 +450,14 @@ impl Controller {
         &self,
         images: &[ContentDigest],
     ) -> Result<Vec<PreparationId>> {
-        Ok(self.jobs()?.into_iter().filter_map(|job| {
-            matches!(&job.state, State::Ready { image, .. } if images.contains(&image.id)).then_some(job.id)
-        }).collect())
+        Ok(self
+            .jobs()?
+            .into_iter()
+            .filter_map(|job| {
+                matches!(&job.state, State::Ready { image, .. } if images.contains(&image.id))
+                    .then_some(job.id)
+            })
+            .collect())
     }
 
     pub(crate) fn newer_cache_roots(
@@ -609,7 +607,11 @@ impl Controller {
         Ok(true)
     }
 
-    fn remove_resources(&mut self, job: &mut Preparation, directory: &PreparationDir) -> Result<()> {
+    fn remove_resources(
+        &mut self,
+        job: &mut Preparation,
+        directory: &PreparationDir,
+    ) -> Result<()> {
         let config: Config = host::read_json(&directory.config())?;
         if config.mode == RuntimeMode::Jailed && systemd::cgroup_directory(config.attempt).exists()
         {
@@ -788,10 +790,7 @@ fn admitted(
 }
 
 fn disk_reservation(root: &Path, config: &Config) -> Result<u64> {
-    let archive = root
-        .artifact(&config.request.archive)
-        .metadata()?
-        .len();
+    let archive = root.artifact(&config.request.archive).metadata()?.len();
     let input_disk = (archive.div_ceil(1024 * 1024) + 16).max(32) * 1024 * 1024;
     Ok(2048 * 1024 * 1024
         + archive
@@ -934,10 +933,7 @@ mod tests {
             )?,
         )?;
         let archive = ContentDigest::read(&b"opaque archive"[..])?;
-        fs::write(
-            root.artifact(&archive),
-            b"opaque archive",
-        )?;
+        fs::write(root.artifact(&archive), b"opaque archive")?;
         let drivers = crate::testing::drivers;
         let mut store = Controller::open(
             root.clone(),

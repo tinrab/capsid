@@ -28,9 +28,9 @@ use crate::{
         proxy::{self, FenceReceipt, FenceRequest, Ownership, relay},
         registry::Registry,
     },
+    controller::ExecutionHandle,
     error::{Error, Result},
     host::{self, StateLayout},
-    controller::ExecutionHandle,
     net::{self, ErrorLog},
     node::NodeAddress,
 };

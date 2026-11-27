@@ -381,7 +381,9 @@ impl Worker {
         }
 
         if instance.spec.runtime == Runtime::Docker {
-            if !self.drivers.engine()?.exists(instance.id)? && !restart::unallocated_admission(instance) {
+            if !self.drivers.engine()?.exists(instance.id)?
+                && !restart::unallocated_admission(instance)
+            {
                 return Err(Error::conflict(
                     "retained instance container is missing; refusing to create an empty replacement",
                 ));

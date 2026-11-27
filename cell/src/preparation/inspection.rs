@@ -106,14 +106,13 @@ pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
         .map(|reference| reference.to_string())
         .or_else(|| job.request.reference.clone());
     let mut files = Files::default();
-    let source_archive =
-        match files.observe(&root.artifact(&job.request.archive)) {
-            Ok(bytes) => CachedSource::Present { bytes },
-            Err(error) if error.is_not_found() => CachedSource::Missing,
-            Err(error) => CachedSource::Unavailable {
-                reason: reason::of(&error),
-            },
-        };
+    let source_archive = match files.observe(&root.artifact(&job.request.archive)) {
+        Ok(bytes) => CachedSource::Present { bytes },
+        Err(error) if error.is_not_found() => CachedSource::Missing,
+        Err(error) => CachedSource::Unavailable {
+            reason: reason::of(&error),
+        },
+    };
     let prepared = match &job.state {
         State::Ready { image, .. } => prepared(root, &image.id, &mut files),
         _ => CachedPreparation::NoResult,

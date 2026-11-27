@@ -125,7 +125,12 @@ pub(crate) struct Guest {
 impl Request for Guest {
     type Reply = GuestReply;
 
-    fn run(self, Context { root, store, wall, .. }: Context<'_>) -> Result<GuestReply> {
+    fn run(
+        self,
+        Context {
+            root, store, wall, ..
+        }: Context<'_>,
+    ) -> Result<GuestReply> {
         guest::execute(root, store, None, &self.call, wall)
     }
 }

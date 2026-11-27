@@ -3,13 +3,13 @@ use std::{
     time::Duration,
 };
 
+use cell_model::cluster::Role;
 use cell_model::{Category, NodeId, RequestId};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::oneshot,
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
-use cell_model::cluster::Role;
 
 use super::{Peer, bridge, serve};
 use crate::{
@@ -76,7 +76,8 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
             key: &key,
         }),
     )?;
-    let name = rustls::pki_types::ServerName::IpAddress(context.identity.endpoint.0.ip().into());
+    let name =
+        rustls::pki_types::ServerName::IpAddress(context.identity.endpoint.address().ip().into());
     let (client, server) = tokio::io::duplex(4096);
     let serving = serve(server, acceptor, context.clone());
     let requesting = async {
@@ -95,8 +96,7 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
             }
         })
         .await?;
-        Registry::open(&context.root, context.identity.clone())?
-            .revoke(certificate.member.node)?;
+        Registry::open(&context.root, context.identity.clone())?.revoke(certificate.member.node)?;
         let mut byte = [0];
         let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
         assert!(closed.is_err() || matches!(closed, Ok(0)));

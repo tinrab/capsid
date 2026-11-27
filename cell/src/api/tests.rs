@@ -38,11 +38,8 @@ fn remove(core: &mut Core, created: &Creation) -> Result<()> {
         created.instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    core.store.request_operation(
-        created.instance.id,
-        RequestId::new(),
-        OperationKind::Remove,
-    )?;
+    core.store
+        .request_operation(created.instance.id, RequestId::new(), OperationKind::Remove)?;
     core.store.observe_instance(
         created.instance.id,
         created.instance.attempt,
@@ -62,7 +59,9 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
         argv: vec!["/echo".to_owned()],
         ..testing::spec("retry")
     };
-    let original = core.store.create_instance(NewInstance::new(request_id, spec.clone()))?;
+    let original = core
+        .store
+        .create_instance(NewInstance::new(request_id, spec.clone()))?;
     remove(&mut core, &original)?;
     let retry = dispatch(
         Create {
@@ -172,8 +171,7 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
 }
 
 #[test]
-fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch()
--> testing::Result {
+fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() -> testing::Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
     let mut core = testing::core(&root)?;

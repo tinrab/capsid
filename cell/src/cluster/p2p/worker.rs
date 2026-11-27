@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
+use cell_model::cluster::WorkerSession;
 use cell_p2p::{Incoming, PeerId};
 use tokio::{
     sync::watch,
     task::{JoinError, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
-use cell_model::cluster::WorkerSession;
 
 use super::Network;
 use crate::{

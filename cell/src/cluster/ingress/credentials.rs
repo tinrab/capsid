@@ -55,9 +55,9 @@ impl ScopedGrant for IngressGrant {
         ]
     }
 
-    fn from_fields(cluster: ClusterId, fields: &[&str]) -> Result<Self> {
+    fn from_fields(cluster: ClusterId, fields: &[&str]) -> pki::Result<Self> {
         let [node, workload, revision, instance, attempt, port] = fields else {
-            return Err(Error::denied(
+            return Err(pki::Error::Invalid(
                 "certificate does not authorize service ingress",
             ));
         };

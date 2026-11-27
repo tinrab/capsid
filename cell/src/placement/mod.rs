@@ -230,15 +230,21 @@ impl Rejected {
             Some(Rejection::RestrictedEgress) => {
                 "placement blocked: no online worker supports restricted egress through an authenticated network authority"
             }
-            Some(Rejection::PublicEgress) => "placement blocked: no online worker permits public egress",
+            Some(Rejection::PublicEgress) => {
+                "placement blocked: no online worker permits public egress"
+            }
             Some(Rejection::PrivateNetwork) => {
                 "placement blocked: no online worker supports private networks"
             }
             Some(Rejection::SecretEnvironment) => {
                 "placement blocked: no online worker supports managed secret environment delivery"
             }
-            Some(Rejection::Ingress) => "placement blocked: no online worker supports published ports",
-            Some(Rejection::Workspaces) => "placement blocked: no online worker supports workspace data",
+            Some(Rejection::Ingress) => {
+                "placement blocked: no online worker supports published ports"
+            }
+            Some(Rejection::Workspaces) => {
+                "placement blocked: no online worker supports workspace data"
+            }
             Some(Rejection::Storage) => {
                 "placement blocked: the worker owning the mounted volumes is not available for storage placement"
             }

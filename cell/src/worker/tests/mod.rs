@@ -4,20 +4,18 @@ mod retention;
 
 use std::{num::NonZeroU64, process::Command, slice, thread, time::Duration};
 
+use cell_model::job::Outcome;
 use cell_model::{
     Category, DesiredState, EgressPolicy, InstanceId, InstanceSpec, JobGroupId, NetworkId,
     ObservedState, OperationState, Runtime as InstanceRuntime, SecretReference, StartupStage,
     private_network::Attachment,
 };
-use cell_model::job::Outcome;
 
 use super::*;
 use crate::{
     cluster,
     host::StateLayout,
-    image,
-    job,
-    recovery,
+    image, job, recovery,
     store::NewInstance,
     supervisor,
     supervisor::{ProcessState, Snapshot},

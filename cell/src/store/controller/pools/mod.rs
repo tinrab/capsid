@@ -12,7 +12,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ControllerStore, INSTANCE_BY_CREATION, Resource, Target, StoreError, find_instance,
+    ControllerStore, INSTANCE_BY_CREATION, Resource, StoreError, Target, find_instance,
     find_intent,
     receipts::{self, RequestKind},
     records::{self, Named},

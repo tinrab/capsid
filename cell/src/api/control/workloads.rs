@@ -91,7 +91,8 @@ impl Request for Deploy {
                     resource: Resource::Workload,
                     ..
                 }) => {
-                    worker.admission_mut().publication_memory_mib = store.publication_memory_mib()?;
+                    worker.admission_mut().publication_memory_mib =
+                        store.publication_memory_mib()?;
                     worker.admit_publication(
                         &store.list_instances()?,
                         template.http.as_ref().map_or(0, Http::memory_mib),
@@ -190,7 +191,12 @@ impl Request for JobRetry {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { root, store, boot, .. }: Context<'_>) -> Result<Inspection> {
+    fn run(
+        self,
+        Context {
+            root, store, boot, ..
+        }: Context<'_>,
+    ) -> Result<Inspection> {
         let workload = store.retry_job(&self.target, &self.request, &boot)?;
         let mut inspection = controller::inspect(root, store, workload)?;
         inspection.job_submission = job_submission(store, &inspection, self.request.request_id)?;

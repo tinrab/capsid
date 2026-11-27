@@ -68,7 +68,7 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
 fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reuse() -> Result {
     use cell_model::{PreparationId, RunSpec};
 
-    use crate::runs::{RunSource, self};
+    use crate::runs::{self, RunSource};
 
     let mut f = Fixture::create()?;
     let run: RunSpec = serde_json::from_value(serde_json::json!({

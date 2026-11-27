@@ -10,11 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Context, REQUEST_TIMEOUT, listener::serve_connection};
 use crate::{
-    cluster::{
-        now,
-        peers::Binding,
-        registry::Registry,
-    },
+    cluster::{now, peers::Binding, registry::Registry},
     error::{Error, Result},
     host,
     net::{DRAIN_TIMEOUT, Stream, splice},

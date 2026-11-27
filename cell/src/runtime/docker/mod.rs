@@ -135,8 +135,7 @@ impl Engine {
         let archive = image.archive.clone();
         let manifest = image.manifest.clone();
         let mut body = spec(state, launch, docker, &reference, &channel)?;
-        let require_existing =
-            matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
+        let require_existing = matches!(launch.disk, DiskSource::Existing | DiskSource::Checkpoint);
         let gpus = usize::from(launch.spec.resources.gpus);
         let available = docker.gpus.clone();
         let lock = state.join("docker-gpus.lock");

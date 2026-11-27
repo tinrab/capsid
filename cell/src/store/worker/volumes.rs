@@ -62,9 +62,10 @@ pub(crate) fn check_worker_mounts(
 
     let volumes = worker_volumes(connection)?;
     for mount in &instance.spec.mounts {
-        if !volumes.iter().any(|v| {
-            v.id == mount.volume && v.worker == Some(node) && v.state == State::Ready
-        }) {
+        if !volumes
+            .iter()
+            .any(|v| v.id == mount.volume && v.worker == Some(node) && v.state == State::Ready)
+        {
             return Err(StoreError::invalid(
                 "application mount requires ready storage accepted on this worker",
             ));
@@ -109,10 +110,8 @@ fn advances(old: &State, next: &State) -> bool {
             (
                 State::Creating,
                 State::Ready | State::Failed { .. } | State::Deleting
-            ) | (
-                State::Ready | State::Failed { .. },
-                State::Deleting
-            ) | (State::Deleting, State::Removed)
+            ) | (State::Ready | State::Failed { .. }, State::Deleting)
+                | (State::Deleting, State::Removed)
         )
 }
 
@@ -213,10 +212,8 @@ impl WorkerJournal {
         let mut value: Volume = records::decode(&record)?;
         if !matches!(
             (&value.state, &state),
-            (
-                State::Creating,
-                State::Ready | State::Failed { .. }
-            ) | (State::Deleting, State::Removed)
+            (State::Creating, State::Ready | State::Failed { .. })
+                | (State::Deleting, State::Removed)
         ) {
             return Ok(false);
         }

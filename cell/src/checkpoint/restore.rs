@@ -6,13 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_protocol::{
-    CheckpointId, Hasher,
-    checkpoint::{Action, Phase},
-};
 use cell_model::{
     RuntimeMode,
     checkpoint::{Artifact, Manifest},
+};
+use cell_protocol::{
+    CheckpointId, Hasher,
+    checkpoint::{Action, Phase},
 };
 
 use super::{TIMEOUT, capture, directory, open_file, validate, verify_manifest};
@@ -198,11 +198,7 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
     )?
     .ok_or_else(|| Error::invalid("restored guest did not bind to the accepted new attempt"))?;
 
-    let status = capture::guest(
-        config,
-        vm,
-        Action::Resume { checkpoint },
-    )?;
+    let status = capture::guest(config, vm, Action::Resume { checkpoint })?;
     if status.phase != Phase::Running {
         return Err(Error::invalid(
             "restored guest did not release its application barrier",

@@ -20,7 +20,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
+    sync::{OwnedSemaphorePermit, Semaphore},
     task::JoinSet,
     time::Instant,
 };
@@ -332,11 +332,7 @@ async fn serve_port(
     .await
 }
 
-async fn connection(
-    stream: TcpStream,
-    shared: Arc<Shared>,
-    binding: PublishedPort,
-) {
+async fn connection(stream: TcpStream, shared: Arc<Shared>, binding: PublishedPort) {
     if stream.set_nodelay(true).is_err() {
         shared.failure(Failure::ConnectionClosed);
         return;

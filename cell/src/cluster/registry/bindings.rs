@@ -127,7 +127,12 @@ impl Registry {
         let tx = self.connection.write()?;
         // Recheck enrollment after taking the write transaction. Revocation can race
         // the cryptographic preflight, but must never race binding acceptance.
-        let actual = authorize(&tx, &member.certificate_sha256, current, node_role(member.role)?)?;
+        let actual = authorize(
+            &tx,
+            &member.certificate_sha256,
+            current,
+            node_role(member.role)?,
+        )?;
         if actual.node != member.node || actual.cluster != member.cluster {
             return Err(Error::denied(
                 "enrollment changed before peer binding acceptance",

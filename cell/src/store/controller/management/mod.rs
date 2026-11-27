@@ -1,6 +1,9 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
-use cell_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, time::UnixMillis};
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId,
+    time::UnixMillis,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -117,9 +120,7 @@ pub(crate) fn observed_leases(
     incoming: &[Observation],
 ) -> Result<Vec<ManagementLease>, StoreError> {
     if incoming.len() > protocol::MAX_JOBS {
-        return Err(StoreError::conflict(
-            "too many management observations",
-        ));
+        return Err(StoreError::conflict("too many management observations"));
     }
 
     let mut ids = HashSet::new();
@@ -280,7 +281,10 @@ fn admit(
 }
 
 impl ControllerStore {
-    pub(crate) fn find_management_lease(&self, id: AttemptId) -> Result<ManagementLease, StoreError> {
+    pub(crate) fn find_management_lease(
+        &self,
+        id: AttemptId,
+    ) -> Result<ManagementLease, StoreError> {
         records::find(
             &self.connection,
             "SELECT record FROM remote_management WHERE id = ?1",
@@ -354,9 +358,9 @@ impl ControllerStore {
             source_attempt: parent.attempt,
             request: request.request,
             action_digest: protocol::action_digest(&request.action)?,
-            created_ms: request.now_ms.as_ms(),
+            created_ms: request.now.as_ms(),
             expires_ms: request
-                .now_ms
+                .now
                 .as_ms()
                 .checked_add(cell_protocol::copy::DEADLINE.as_millis() as u64)
                 .ok_or_else(|| StoreError::conflict("management expiry overflow"))?,

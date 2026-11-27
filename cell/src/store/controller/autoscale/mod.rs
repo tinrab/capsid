@@ -137,7 +137,10 @@ pub(crate) fn pause(
 }
 
 impl ControllerStore {
-    pub(crate) fn get_autoscale(&self, workload: WorkloadId) -> Result<Option<Control>, StoreError> {
+    pub(crate) fn get_autoscale(
+        &self,
+        workload: WorkloadId,
+    ) -> Result<Option<Control>, StoreError> {
         get(&self.connection, workload)
     }
 
@@ -151,8 +154,11 @@ impl ControllerStore {
         mutation: &Mutation,
     ) -> Result<Workload, StoreError> {
         let tx = self.connection.write()?;
-        let replayed = receipts::replay(&tx, RequestKind::Workload, mutation.request_id, |old: workloads::Request| {
-            match old {
+        let replayed = receipts::replay(
+            &tx,
+            RequestKind::Workload,
+            mutation.request_id,
+            |old: workloads::Request| match old {
                 workloads::Request::Autoscale {
                     target: original,
                     workload,
@@ -163,8 +169,8 @@ impl ControllerStore {
                     Some(workload)
                 }
                 _ => None,
-            }
-        })?;
+            },
+        )?;
         if let Some(workload) = replayed {
             return workloads::find_by_id(&tx, workload);
         }
@@ -187,8 +193,7 @@ impl ControllerStore {
                     || workload.desired_replicas > control.policy.max_replicas
                 {
                     return Err(StoreError::conflict(
-                        "scale the service within autoscale bounds before resuming the policy"
-                            ,
+                        "scale the service within autoscale bounds before resuming the policy",
                     ));
                 }
 

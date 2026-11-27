@@ -129,10 +129,7 @@ mod tests {
             host::private_directory(&root.path().join(name))?;
         }
         let disk = ContentDigest::read(b"test artifact".as_slice())?;
-        fs::write(
-            root.path().artifact(&disk),
-            b"test artifact",
-        )?;
+        fs::write(root.path().artifact(&disk), b"test artifact")?;
         let bytes = crate::image::test_manifest(disk.hex(), &disk, 13, "/echo");
         let id = ContentDigest::of(&bytes);
         let cache = crate::storage::ArtifactCache::configure(root.path(), None)?;

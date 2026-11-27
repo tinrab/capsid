@@ -2,7 +2,7 @@ use cell_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId,
     job::State,
     time::UnixMillis,
-    workload::{Lifecycle, Placement, UpdatePhase, Workload},
+    workload::{Lifecycle, Migration, Placement, UpdatePhase, Workload},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -48,10 +48,10 @@ pub(crate) fn policy(connection: &Connection, node: NodeId) -> Result<Option<Pol
 pub(crate) fn draining(
     connection: &Connection,
     node: NodeId,
-) -> Result<Option<drain::Migration>, StoreError> {
+) -> Result<Option<Migration>, StoreError> {
     Ok(policy(connection, node)?
         .filter(|p| matches!(p.mode, Mode::Draining { .. }))
-        .map(|p| drain::Migration {
+        .map(|p| Migration {
             node,
             request_id: p.request_id,
         }))
@@ -75,9 +75,12 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<drain::Inspection, StoreError> {
         let tx = self.connection.write()?;
-        let replayed = receipts::replay(&tx, RequestKind::NodePolicy, request, |previous: Mutation| {
-            (previous == input).then_some(())
-        })?;
+        let replayed = receipts::replay(
+            &tx,
+            RequestKind::NodePolicy,
+            request,
+            |previous: Mutation| (previous == input).then_some(()),
+        )?;
         if replayed.is_none() {
             let mode = match &input {
                 Mutation::Drain {

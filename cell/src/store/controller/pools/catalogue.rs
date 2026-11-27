@@ -5,12 +5,12 @@ use cell_model::{
 use rusqlite::params;
 
 use super::{
-    ControllerStore, INSTANCE_BY_CREATION, Receipt, RequestKind, Target, StoreError, budget,
+    ControllerStore, INSTANCE_BY_CREATION, Receipt, RequestKind, StoreError, Target, budget,
     claims, find_intent, find_pool, members, previous, receipts, records, save, templates,
 };
 use crate::{
     pool::{Inspection, MemberInspection},
-    runs::{RunSource, RunStage, self},
+    runs::{self, RunSource, RunStage},
 };
 
 impl ControllerStore {
@@ -121,9 +121,7 @@ impl ControllerStore {
         if matches!(record.state, State::Removing | State::Removed)
             && !matches!(request.change, Change::Remove { .. })
         {
-            return Err(StoreError::conflict(
-                "pool removal already fences changes",
-            ));
+            return Err(StoreError::conflict("pool removal already fences changes"));
         }
 
         match request.change {
@@ -158,7 +156,10 @@ impl ControllerStore {
         Ok(record)
     }
 
-    pub(crate) fn inspect_pool(&self, target: impl Into<Target<PoolId>>) -> Result<Inspection, StoreError> {
+    pub(crate) fn inspect_pool(
+        &self,
+        target: impl Into<Target<PoolId>>,
+    ) -> Result<Inspection, StoreError> {
         let tx = self.connection.snapshot()?;
         let record: Pool = records::find_named(&tx, target)?;
         let members = members::members(&tx, record.id)?
@@ -219,9 +220,7 @@ impl ControllerStore {
     pub(crate) fn observe_pool(&mut self, old: &Pool, next: &Pool) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         if records::encode(&find_pool(&tx, old.id)?)? != records::encode(old)? {
-            return Err(StoreError::conflict(
-                "pool observation was superseded",
-            ));
+            return Err(StoreError::conflict("pool observation was superseded"));
         }
 
         save(&tx, next)?;

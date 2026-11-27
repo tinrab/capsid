@@ -689,10 +689,7 @@ async fn connection<A: Authority, S: AsyncRead + AsyncWrite + Unpin + Send + 'st
     });
     let serving = async {
         server()
-            .serve_connection(
-                TokioIo::new(Tracked::new(stream, activity)),
-                service,
-            )
+            .serve_connection(TokioIo::new(Tracked::new(stream, activity)), service)
             .with_upgrades()
             .await
             .map_err(|error| Error::internal("guest HTTP connection ended").with_source(error))?;

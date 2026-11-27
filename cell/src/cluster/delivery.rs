@@ -290,9 +290,7 @@ fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
     } else {
         Some(journal.find_execution_instance(image.instance)?.spec.image)
     };
-    if expected.as_ref() != Some(&image.id)
-        || !wanted(journal, image.instance, image.management)?
-    {
+    if expected.as_ref() != Some(&image.id) || !wanted(journal, image.instance, image.management)? {
         return Err(Error::denied(
             "artifact reply is outside accepted worker image ownership",
         ));
@@ -417,12 +415,8 @@ mod tests {
             let digest = crate::image::file_digest(temporary.path())?;
             let artifact = root.path().artifact(&digest);
             std::fs::rename(temporary.path(), &artifact)?;
-            let manifest = crate::image::test_manifest(
-                digest.hex(),
-                &digest,
-                16 * 1024 * 1024,
-                "/bin/true",
-            );
+            let manifest =
+                crate::image::test_manifest(digest.hex(), &digest, 16 * 1024 * 1024, "/bin/true");
             let id = ContentDigest::of(&manifest);
             let directory = root.path().image(&id);
             std::fs::create_dir(&directory)?;

@@ -99,9 +99,7 @@ impl Worker {
 
         let directory = self.root.attempt(attempt.id);
         if let Some(snapshot) = host::read_json_optional::<Snapshot>(&directory.status())? {
-            if snapshot.attempt != attempt.id
-                || snapshot.schema_version != versions::STATE_RECORD
-            {
+            if snapshot.attempt != attempt.id || snapshot.schema_version != versions::STATE_RECORD {
                 return Err(Error::internal(
                     "historical snapshot identity or version mismatch",
                 ));

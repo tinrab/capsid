@@ -1,3 +1,4 @@
+use cell_model::api::route;
 use http_body_util::{BodyExt, Full};
 use hyper::{
     Method, StatusCode,
@@ -5,7 +6,6 @@ use hyper::{
     header::{CONNECTION, CONTENT_ENCODING, CONTENT_TYPE},
 };
 use zeroize::Zeroizing;
-use cell_model::api::route;
 
 use super::{Client, exchange};
 use crate::{

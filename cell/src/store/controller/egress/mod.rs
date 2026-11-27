@@ -57,9 +57,7 @@ struct Receipt {
 
 fn revision(reference: PolicyReference) -> Result<i64, StoreError> {
     if reference.id.is_nil() {
-        return Err(StoreError::conflict(
-            "invalid network catalogue identity",
-        ));
+        return Err(StoreError::conflict("invalid network catalogue identity"));
     }
     i64::try_from(reference.revision.get())
         .map_err(|_| StoreError::conflict("invalid network catalogue revision"))
@@ -88,8 +86,7 @@ pub(crate) fn validate_selection(
     if let Some(reference) = selection.policy() {
         let Definition::Policy(policy) = resolve(connection, reference)?.definition else {
             return Err(StoreError::conflict(
-                "restricted and brokered egress require a policy revision, not a broker route"
-                    ,
+                "restricted and brokered egress require a policy revision, not a broker route",
             ));
         };
         validate_brokers(connection, &policy)?;
@@ -126,7 +123,10 @@ fn previous(
 }
 
 impl ControllerStore {
-    pub(crate) fn list_egress_entries(&self, after: Option<&str>) -> Result<Vec<Entry>, StoreError> {
+    pub(crate) fn list_egress_entries(
+        &self,
+        after: Option<&str>,
+    ) -> Result<Vec<Entry>, StoreError> {
         records::list(&self.connection, ENTRIES, [after])
     }
 
@@ -161,9 +161,7 @@ impl ControllerStore {
                 SECRET_REVISION_EXISTS,
                 params![route.secret.id.to_string(), secret_revision],
             )? {
-                return Err(StoreError::conflict(
-                    "broker secret revision unavailable",
-                ));
+                return Err(StoreError::conflict("broker secret revision unavailable"));
             }
         }
 
@@ -220,7 +218,10 @@ impl ControllerStore {
         Ok(entry)
     }
 
-    pub(crate) fn find_egress_revision(&self, reference: PolicyReference) -> Result<Entry, StoreError> {
+    pub(crate) fn find_egress_revision(
+        &self,
+        reference: PolicyReference,
+    ) -> Result<Entry, StoreError> {
         resolve(&self.connection, reference)
     }
 

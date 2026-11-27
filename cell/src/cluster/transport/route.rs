@@ -62,7 +62,12 @@ struct Attributes {
     response_limit: usize,
 }
 
-const fn post(path: &'static str, audience: Audience, traffic: Traffic, limit: usize) -> Attributes {
+const fn post(
+    path: &'static str,
+    audience: Audience,
+    traffic: Traffic,
+    limit: usize,
+) -> Attributes {
     Attributes {
         path,
         method: Method::POST,
@@ -78,11 +83,21 @@ const fn leader(path: &'static str) -> Attributes {
 }
 
 const fn execution(path: &'static str) -> Attributes {
-    post(path, Audience::Leader, Traffic::Control, EXECUTION_BODY_LIMIT)
+    post(
+        path,
+        Audience::Leader,
+        Traffic::Control,
+        EXECUTION_BODY_LIMIT,
+    )
 }
 
 const fn controller(path: &'static str, traffic: Traffic) -> Attributes {
-    post(path, Audience::Controllers, traffic, controllers::BODY_LIMIT)
+    post(
+        path,
+        Audience::Controllers,
+        traffic,
+        controllers::BODY_LIMIT,
+    )
 }
 
 const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'static str {
@@ -165,7 +180,12 @@ impl Route {
             Self::SecretEnvironment => execution("/worker/v1/secret-environment"),
             Self::Egress => Attributes {
                 response_limit: egress_authority::RESPONSE_LIMIT,
-                ..post("/worker/v1/egress", Leader, Bulk, egress_authority::BODY_LIMIT)
+                ..post(
+                    "/worker/v1/egress",
+                    Leader,
+                    Bulk,
+                    egress_authority::BODY_LIMIT,
+                )
             },
             Self::EgressCredential => Attributes {
                 response_limit: MAX_CREDENTIAL_BYTES,

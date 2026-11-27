@@ -111,9 +111,8 @@ impl WorkerJournal {
             "UPDATE agent_state SET agent = ?1, generation = ?2 WHERE id = 1",
             params![
                 tag.id,
-                i64::try_from(generation.get()).map_err(|_| StoreError::conflict(
-                    "worker agent generation exhausted"
-                ))?
+                i64::try_from(generation.get())
+                    .map_err(|_| StoreError::conflict("worker agent generation exhausted"))?
             ],
         )?;
         tx.commit()?;
@@ -130,7 +129,9 @@ impl WorkerJournal {
             || epoch.get() < state.controller_epoch
             || epoch.get() > i64::MAX as u64
         {
-            return Err(StoreError::conflict("controller epoch moved backwards or is invalid; restore accepted controller history"));
+            return Err(StoreError::conflict(
+                "controller epoch moved backwards or is invalid; restore accepted controller history",
+            ));
         }
 
         tx.execute(

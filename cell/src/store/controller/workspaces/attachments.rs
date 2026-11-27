@@ -11,6 +11,7 @@ use super::{
     ControllerStore, Receipt, RequestKind, StoreError, accepts_attachment, attachment, attachments,
     find, insert_attachment, insert_receipt, receipts, records, save_attachment,
 };
+use crate::workspace;
 
 impl ControllerStore {
     pub(crate) fn attach_workspace(
@@ -30,15 +31,18 @@ impl ControllerStore {
         input: DetachRequest,
     ) -> Result<Attachment, StoreError> {
         let tx = self.connection.write()?;
-        let replayed = receipts::replay(&tx, RequestKind::Workspace, input.request_id, |old: Receipt| {
-            match old {
+        let replayed = receipts::replay(
+            &tx,
+            RequestKind::Workspace,
+            input.request_id,
+            |old: Receipt| match old {
                 Receipt::Detach {
                     attachment: old,
                     input: previous,
                 } if old == id && previous == input => Some(()),
                 _ => None,
-            }
-        })?;
+            },
+        )?;
         if replayed.is_some() {
             return attachment(&tx, id);
         }
@@ -85,8 +89,7 @@ pub(crate) fn apply_detach(value: &mut Attachment, input: &DetachRequest) {
         value.execution.mount = MountState::Detached;
     }
 
-    if input.mode == DetachMode::Revoke || value.execution.mount == MountState::Detached
-    {
+    if input.mode == DetachMode::Revoke || value.execution.mount == MountState::Detached {
         value.execution.grant = match value.execution.grant {
             Grant::Granting { storage_attempt } | Grant::Active { storage_attempt } => {
                 Grant::Revoking { storage_attempt }
@@ -108,16 +111,19 @@ pub(crate) fn attach(
     input: AttachRequest,
 ) -> Result<Attachment, StoreError> {
     cell_protocol::workspace::validate_target(&input.target)?;
-    let replayed = receipts::replay(connection, RequestKind::Workspace, input.request_id, |old: Receipt| {
-        match old {
+    let replayed = receipts::replay(
+        connection,
+        RequestKind::Workspace,
+        input.request_id,
+        |old: Receipt| match old {
             Receipt::Attach {
                 target: previous,
                 input: old,
                 attachment: id,
             } if previous == target && old == input => Some(id),
             _ => None,
-        }
-    })?;
+        },
+    )?;
     if let Some(id) = replayed {
         return attachment(connection, id);
     }
@@ -201,8 +207,7 @@ fn check_target(
             .any(|value| cell_protocol::path::overlap(&value.target, target))
     {
         return Err(StoreError::conflict(
-            "workspace target overlaps an existing attachment or the guest mount limit is reached"
-                ,
+            "workspace target overlaps an existing attachment or the guest mount limit is reached",
         ));
     }
 

@@ -7,8 +7,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use super::{Client, Selection};
 use crate::{
     api::ApiState,
-    attachment::Operation,
-    cluster::attachments as transport,
+    attachment::{self, Operation},
     error::{Error, Result},
     host,
     net::Stream,
@@ -39,7 +38,7 @@ pub(crate) async fn attach_session(
             let event = host::with_deadline(
                 REMOTE_HANDSHAKE_TIMEOUT,
                 "remote exec attachment",
-                transport::read(&mut channel),
+                attachment::read(&mut channel),
             )
             .await??;
             runtime::attached(event)?;

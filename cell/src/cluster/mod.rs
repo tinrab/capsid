@@ -43,8 +43,7 @@ pub use credential_recovery::{
     PendingRequest, RecoveryCertificate, RecoveryRequest, recover, recovery_request,
 };
 pub(crate) use dispatch::{
-    ConfigurePeer, placement_candidates, require_online_worker, require_worker,
-    worker_inventory,
+    ConfigurePeer, placement_candidates, require_online_worker, require_worker, worker_inventory,
 };
 pub use membership::{join, probe, renew};
 pub(crate) use p2p::{
@@ -353,7 +352,8 @@ fn initialize(
         let mut identity = pki::bootstrap(node, endpoint, now()?)?;
         identity.info.control_transport = control_transport;
         if p2p::configured(root)? {
-            identity.info.libp2p = Some(cell_p2p::Identity::load(&root.peer_directory())?.peer_id());
+            identity.info.libp2p =
+                Some(cell_p2p::Identity::load(&root.peer_directory())?.peer_id());
         }
 
         host::atomic_json(&pending, &identity)?;

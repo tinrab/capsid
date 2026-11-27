@@ -17,7 +17,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ControllerStore, Resource, Target, StoreError,
+    ControllerStore, Resource, StoreError, Target,
     receipts::{self, RequestKind},
     records::{self, Named},
 };
@@ -289,7 +289,10 @@ impl ControllerStore {
         )
     }
 
-    pub(crate) fn list_workload_revisions(&self, target: &str) -> Result<Vec<Revision>, StoreError> {
+    pub(crate) fn list_workload_revisions(
+        &self,
+        target: &str,
+    ) -> Result<Vec<Revision>, StoreError> {
         let workload = find(&self.connection, target)?;
         records::list(
             &self.connection,
@@ -349,7 +352,10 @@ impl ControllerStore {
         )
     }
 
-    pub(crate) fn list_volume_workloads(&self, volume: VolumeId) -> Result<Vec<WorkloadId>, StoreError> {
+    pub(crate) fn list_volume_workloads(
+        &self,
+        volume: VolumeId,
+    ) -> Result<Vec<WorkloadId>, StoreError> {
         self.list_workloads()?
             .into_iter()
             .map(|workload| {

@@ -370,14 +370,12 @@ pub(crate) async fn logs(
         Selection::Complete { result } => Ok(Json(result).into_response()),
         Selection::Remote { target } => {
             if attachments::accepts_proxy(&headers)
-                && let Some(plan) = state
-                    .cluster
-                    .attachment_plan(target.node)
-                    .await?
+                && let Some(plan) = state.cluster.attachment_plan(target.node).await?
             {
                 let value = state
                     .cluster
-                    .delegate_attachment(plan,
+                    .delegate_attachment(
+                        plan,
                         target,
                         AttachmentOperation::Logs {
                             offset: query.offset,
@@ -441,10 +439,7 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::INSTANCE_FILES, post(copy_files))
         .route(route::INSTANCE_TCP, get(tcp::attach))
         .route(route::INSTANCE_EXEC_SESSIONS, post(exec_session))
-        .route(
-            route::INSTANCE_EXEC_SESSION_ATTACH,
-            get(session_attach),
-        )
+        .route(route::INSTANCE_EXEC_SESSION_ATTACH, get(session_attach))
         .route(route::INSTANCE_EXEC_STATUS, get(exec_status))
         .route(route::INSTANCE_LOGS, get(logs))
         .route(route::OPERATION, get(operation))

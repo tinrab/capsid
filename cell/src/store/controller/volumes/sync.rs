@@ -111,9 +111,7 @@ impl ControllerStore {
         }
 
         if report.volumes.len() != snapshot.volumes.len() {
-            return Err(StoreError::conflict(
-                "worker volume report is incomplete",
-            ));
+            return Err(StoreError::conflict("worker volume report is incomplete"));
         }
 
         let mut seen = HashSet::new();

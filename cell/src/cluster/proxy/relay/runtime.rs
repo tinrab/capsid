@@ -134,9 +134,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for Recording<T> {
         if self.recording && matches!(result, Poll::Ready(Ok(()))) {
             let bytes = &buffer.filled()[before..];
             if self.bytes.len().saturating_add(bytes.len()) > MAX_HELLO_BYTES {
-                return Poll::Ready(Err(
-                    Error::invalid("relay TLS hello exceeds 64 KiB").into()
-                ));
+                return Poll::Ready(Err(Error::invalid("relay TLS hello exceeds 64 KiB").into()));
             }
 
             self.bytes.extend_from_slice(bytes);
@@ -346,7 +344,8 @@ impl Endpoint {
     async fn open(root: &Path, connectivity: RelayConnectivity) -> Result<Self> {
         match connectivity {
             RelayConnectivity::Tcp { listen, advertise } => {
-                let network = membership::start_peer(root, Role::Proxy, PeerTraffic::Control).await?;
+                let network =
+                    membership::start_peer(root, Role::Proxy, PeerTraffic::Control).await?;
                 let listener = match TcpListener::bind(listen).await {
                     Ok(listener) => listener,
                     Err(error) => return Network::finish(network, Err(error.into())).await,

@@ -24,7 +24,11 @@ use crate::{
 const MAX_BROKER_CREDENTIAL_BYTES: usize = 4096;
 
 impl ControllerStore {
-    pub(crate) fn ensure_egress_grant(&mut self, scope: Scope, now_ms: i64) -> Result<Grant, StoreError> {
+    pub(crate) fn ensure_egress_grant(
+        &mut self,
+        scope: Scope,
+        now_ms: i64,
+    ) -> Result<Grant, StoreError> {
         if let Some(id) = attempt_grant(&self.connection, scope.attempt)? {
             let grant = self.find_egress_grant(id)?;
             let handle = Handle {
@@ -326,9 +330,7 @@ fn close_pending(connection: &Connection, grant: &mut Grant) -> Result<(), Store
             OperationState::Admitted => Outcome::Cancelled,
             OperationState::Dispatched => Outcome::Uncertain,
             OperationState::Closed { .. } => {
-                return Err(StoreError::conflict(
-                    "invalid pending network handler",
-                ));
+                return Err(StoreError::conflict("invalid pending network handler"));
             }
         };
         release(grant, &operation.target)?;

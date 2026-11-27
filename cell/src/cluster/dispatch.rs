@@ -206,7 +206,11 @@ impl Request for WorkspaceDataCheck {
 
     fn run(self, context: Context<'_>) -> Result<()> {
         let registry = Registry::load(context.root)?;
-        if registry.authenticate(&self.peer, super::now()?, Role::Worker)?.node != self.node {
+        if registry
+            .authenticate(&self.peer, super::now()?, Role::Worker)?
+            .node
+            != self.node
+        {
             return Err(Error::denied(
                 "workspace source credential changed its node",
             ));
@@ -292,10 +296,7 @@ pub(crate) fn worker_inventory(root: &Path) -> Result<Option<(u64, Vec<super::No
     Ok(Some((epoch.get(), nodes)))
 }
 
-pub(crate) fn placement_candidates(
-    root: &Path,
-    labels: &Labels,
-) -> Result<Vec<Candidate>> {
+pub(crate) fn placement_candidates(root: &Path, labels: &Labels) -> Result<Vec<Candidate>> {
     let (_, nodes) = worker_inventory(root)?.ok_or_else(|| {
         Error::busy("cluster placement requires cell cluster init and an enrolled online worker")
     })?;
@@ -336,16 +337,17 @@ impl Worker<'_> {
             Call::SecretEnvironment(request) => self
                 .secret_environment(request, secret_key)
                 .map(Reply::Bytes),
-            Call::DirectAttachment { request, broker } => self
-                .direct_attachment(&request, &broker)
-                .map(Reply::Direct),
-            Call::ProxyRoutes(request) => {
-                proxy_routes::execute(self, request).map(|snapshot| Reply::Routes(Box::new(snapshot)))
+            Call::DirectAttachment { request, broker } => {
+                self.direct_attachment(&request, &broker).map(Reply::Direct)
             }
+            Call::ProxyRoutes(request) => proxy_routes::execute(self, request)
+                .map(|snapshot| Reply::Routes(Box::new(snapshot))),
             Call::ProxyClose(request) => {
                 proxy_routes::close(self.registry, self.peer, request).map(Reply::Released)
             }
-            Call::Poll(request) => self.poll(*request).map(|polled| Reply::Polled(Box::new(polled))),
+            Call::Poll(request) => self
+                .poll(*request)
+                .map(|polled| Reply::Polled(Box::new(polled))),
             Call::Asset(request) => self.asset(&request).map(Reply::Bytes),
         }
     }
@@ -412,8 +414,10 @@ impl Worker<'_> {
             epoch,
             ..
         } = self;
-        let (target, access, plan) = registry
-            .with_execution(peer, request.session, epoch, |_| broker.direct_target(request))?;
+        let (target, access, plan) =
+            registry.with_execution(peer, request.session, epoch, |_| {
+                broker.direct_target(request)
+            })?;
         let closing = matches!(request.action, direct::Action::Close);
         registry.with_attachment_execution(
             peer,

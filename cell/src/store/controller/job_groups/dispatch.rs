@@ -77,9 +77,9 @@ fn observe_member(
         return Ok(None);
     }
 
-    let replica = workload.job_replica().ok_or_else(|| {
-        StoreError::conflict("group member lost its finite-job allocation")
-    })?;
+    let replica = workload
+        .job_replica()
+        .ok_or_else(|| StoreError::conflict("group member lost its finite-job allocation"))?;
     let instance = workloads::created(tx, replica.run_request)?;
     if !same_instance(instance.as_ref(), observation.instance.as_ref()) {
         return Ok(None);

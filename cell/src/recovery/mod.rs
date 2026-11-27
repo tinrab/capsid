@@ -446,7 +446,12 @@ fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {
             let path = Path::new(OsStr::from_bytes(arg));
             path.is_absolute() && path.starts_with(root)
         }) {
-            if host::inspect_process(pid).ignore_not_found()?.flatten().as_ref() == Some(&identity) {
+            if host::inspect_process(pid)
+                .ignore_not_found()?
+                .flatten()
+                .as_ref()
+                == Some(&identity)
+            {
                 processes.push(identity);
             }
         }

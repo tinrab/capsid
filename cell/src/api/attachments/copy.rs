@@ -23,8 +23,7 @@ use crate::{
         control::instances::{CloseRemoteManagement, CopyEndpoint, CopyTarget, ManagementAccepted},
         files, proxy_session, switching_protocols,
     },
-    attachment::{Operation, Target},
-    cluster::attachments as transport,
+    attachment::{self, Operation, Target},
     diagnostic,
     error::{Error, Result},
     host, reason,
@@ -136,7 +135,7 @@ async fn remote(
     let response: copy::Response = host::with_deadline(
         REMOTE_HANDSHAKE_TIMEOUT,
         "remote copy handshake (retry the original request identity to inspect its outcome)",
-        transport::read(&mut channel),
+        attachment::read(&mut channel),
     )
     .await??;
     match response {
@@ -157,7 +156,7 @@ async fn remote(
     }
 }
 
-async fn acknowledge(channel: &mut transport::Channel, receipt: &copy::Receipt) -> Result<()> {
+async fn acknowledge(channel: &mut attachment::Channel, receipt: &copy::Receipt) -> Result<()> {
     let mut bytes = Vec::new();
     cell_protocol::write_frame(
         &mut bytes,
@@ -291,7 +290,7 @@ async fn open_managed(
     state: &ApiState,
     target: Target,
     request: &CopyRequest,
-) -> Result<transport::Channel> {
+) -> Result<attachment::Channel> {
     host::poll_until_async(
         MANAGEMENT_ACCEPT_TIMEOUT,
         MANAGEMENT_ACCEPT_INTERVAL,
@@ -321,7 +320,7 @@ async fn open_managed(
     let response: copy::Response = host::with_deadline(
         copy::DEADLINE,
         "management asset or guest startup",
-        transport::read(&mut channel),
+        attachment::read(&mut channel),
     )
     .await??;
     match response {

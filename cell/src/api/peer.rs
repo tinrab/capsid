@@ -28,9 +28,6 @@ pub(crate) async fn data(
         .try_acquire_owned()
         .map_err(|_| Error::busy("streaming attachment limit reached"))?;
     let upgrade = hyper::upgrade::on(&mut request);
-    state
-        .cluster
-        .peer_data(node, peer, upgrade, permit)
-        .await?;
+    state.cluster.peer_data(node, peer, upgrade, permit).await?;
     Ok(switching_protocols(PEER_DATA_UPGRADE))
 }

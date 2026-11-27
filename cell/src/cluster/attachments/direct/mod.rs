@@ -98,9 +98,9 @@ impl ScopedGrant for DirectGrant {
         ]
     }
 
-    fn from_fields(cluster: ClusterId, fields: &[&str]) -> Result<Self> {
+    fn from_fields(cluster: ClusterId, fields: &[&str]) -> pki::Result<Self> {
         let [node, instance, attempt, ticket, operation, proxy] = fields else {
-            return Err(Error::denied(
+            return Err(pki::Error::Invalid(
                 "certificate does not authorize an attachment",
             ));
         };
@@ -109,7 +109,7 @@ impl ScopedGrant for DirectGrant {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
-            return Err(Error::denied("noncanonical attachment grant"));
+            return Err(pki::Error::Invalid("noncanonical attachment grant"));
         }
         Ok(Self {
             cluster,

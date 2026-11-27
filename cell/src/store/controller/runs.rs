@@ -1,17 +1,15 @@
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId,
     ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
-    RequestId, RunSpec, StartupStage,
-    api::Creation,
-    restart::Control,
+    RequestId, RunSpec, StartupStage, api::Creation, restart::Control,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     ControllerStore, CreationLookup, INSTANCE_BY_CREATION, OPERATION_BY_REQUEST, Resource,
     StoreError, drain, egress, failure, find_creation, find_intent, insert_instance,
-    insert_operation, job_groups, ledgers, placement, pools, private_network, put_instance, records,
-    resolve_mounts, save_intent, templates, validate_placed_mounts, workloads, workspaces,
+    insert_operation, job_groups, ledgers, placement, pools, private_network, put_instance,
+    records, resolve_mounts, save_intent, templates, validate_placed_mounts, workloads, workspaces,
 };
 use crate::{
     execution::ACTIVE_CAPACITY,
@@ -113,7 +111,10 @@ const LOCAL_INSTANCES: &str = "
     )";
 
 impl ControllerStore {
-    pub(crate) fn get_run_intent(&self, request: RequestId) -> Result<Option<RunIntent>, StoreError> {
+    pub(crate) fn get_run_intent(
+        &self,
+        request: RequestId,
+    ) -> Result<Option<RunIntent>, StoreError> {
         find_intent(&self.connection, request)
     }
 
@@ -251,9 +252,7 @@ impl ControllerStore {
             runs::State::Created { instance } => Err(StoreError::conflict(format!(
                 "run request already created instance {instance}; use stop on that instance"
             ))),
-            runs::State::Failed { .. } => Err(StoreError::conflict(
-                "run request already failed",
-            )),
+            runs::State::Failed { .. } => Err(StoreError::conflict("run request already failed")),
         }
     }
 
@@ -387,8 +386,7 @@ fn place(
     // leader cannot reach; it would launch the instance a second time.
     if worker.is_none() && several {
         return Err(StoreError::conflict(
-            "local execution needs a single controller; place the workload on an enrolled worker"
-                ,
+            "local execution needs a single controller; place the workload on an enrolled worker",
         ));
     }
 
@@ -443,9 +441,7 @@ fn admit_creation(
         .as_ref()
         .is_some_and(|intent| !matches!(intent.state, runs::State::Pending { .. }))
     {
-        return Err(StoreError::conflict(
-            "run request is already terminal",
-        ));
+        return Err(StoreError::conflict("run request is already terminal"));
     }
 
     let name_owner: Option<RequestId> = tx

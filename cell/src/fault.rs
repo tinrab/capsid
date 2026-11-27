@@ -5,7 +5,9 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, Category, ProcessIdentity, RequestId, TransferId, WorkloadId, time::BootId};
+use cell_model::{
+    AttemptId, Category, ProcessIdentity, RequestId, TransferId, WorkloadId, time::BootId,
+};
 use serde::Serialize;
 
 use crate::{
@@ -210,7 +212,9 @@ pub(crate) async fn reply(root: &Path, name: &str, binding: &str) -> Result<()> 
         return Ok(());
     }
 
-    Err(Error::internal("injected lost response after owner side effect"))
+    Err(Error::internal(
+        "injected lost response after owner side effect",
+    ))
 }
 
 #[cfg(feature = "fault-injection")]

@@ -269,11 +269,7 @@ fn evaluate(
             || old.ready_replicas != sample.ready_replicas
             || old.collected_at.boot_id != sample.collected_at.boot_id
             || old.collected_at.ms > sample.collected_at.ms
-            || sample
-                .collected_at
-                .ms
-                .saturating_sub(old.collected_at.ms)
-                > SAMPLE_MAX_AGE_MS
+            || sample.collected_at.ms.saturating_sub(old.collected_at.ms) > SAMPLE_MAX_AGE_MS
     });
     if changed_owner {
         control.window = None;

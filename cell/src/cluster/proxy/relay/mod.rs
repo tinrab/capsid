@@ -114,8 +114,7 @@ pub(crate) fn execute(
         peer: transport_peer,
     } = request.destination
     {
-        let binding =
-            authorize_peer(&tx, registry.identity.info.id, transport_peer, peer, now()?)?;
+        let binding = authorize_peer(&tx, registry.identity.info.id, transport_peer, peer, now()?)?;
         if binding.node != member.node || binding.role != Role::Proxy {
             return Err(Error::conflict(
                 "relay peer destination belongs to another node",

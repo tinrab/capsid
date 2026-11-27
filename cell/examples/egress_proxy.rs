@@ -16,8 +16,7 @@ use cell::{
     store::{ControllerStore, NewInstance},
 };
 use cell_model::{
-    EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources,
-    api::route,
+    EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, api::route,
 };
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;

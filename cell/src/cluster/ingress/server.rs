@@ -5,10 +5,10 @@ use std::{
     sync::Arc,
 };
 
+use cell_model::cluster::{Endpoint, Role, WorkerSession};
 use cell_protocol::forwarding;
 use tokio::{net::TcpListener, sync::watch};
 use tokio_rustls::TlsAcceptor;
-use cell_model::cluster::{Endpoint, Role, WorkerSession};
 
 use super::{
     ALPN,
@@ -16,8 +16,12 @@ use super::{
 };
 use crate::{
     cluster::{
-        PeerDigest, attachments::direct, backend::Backend, membership::load_membership,
-        now, p2p::Origin,
+        PeerDigest,
+        attachments::direct,
+        backend::Backend,
+        membership::load_membership,
+        now,
+        p2p::Origin,
         pki::{self, ScopedGrant},
         private_services,
     },

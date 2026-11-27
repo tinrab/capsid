@@ -165,13 +165,10 @@ impl ControllerStore {
                     name: instance.spec.name.to_string(),
                     attempt: instance.attempt,
                     worker: instance.worker,
-                    active: private_network::active(instance)
-                        && roles[&instance.id].may_call,
+                    active: private_network::active(instance) && roles[&instance.id].may_call,
                     ready: instance.serves_traffic() && roles[&instance.id].may_serve,
                     attachment: attachment.clone(),
-                    denial: if !private_network::active(instance)
-                        || !roles[&instance.id].may_call
-                    {
+                    denial: if !private_network::active(instance) || !roles[&instance.id].may_call {
                         Some(Denial::CallerInactive)
                     } else if attachment.allow.is_empty() {
                         Some(Denial::NoServicePermission)
@@ -239,9 +236,11 @@ impl ControllerStore {
             ));
         }
 
-        let attachment = source.spec.private_network.as_ref().ok_or_else(|| {
-            StoreError::conflict("caller has no private network attachment")
-        })?;
+        let attachment = source
+            .spec
+            .private_network
+            .as_ref()
+            .ok_or_else(|| StoreError::conflict("caller has no private network attachment"))?;
         let network = self.find_private_network(attachment.network)?;
         let service = network
             .services
@@ -273,9 +272,7 @@ impl ControllerStore {
     ) -> Result<Backend, StoreError> {
         let Backends { service, instances } = self.private_destinations(request, worker)?;
         let instance = instances.into_iter().next().ok_or_else(|| {
-            StoreError::conflict(
-                "private service has no ready backend on a reachable worker",
-            )
+            StoreError::conflict("private service has no ready backend on a reachable worker")
         })?;
         Ok(Backend { service, instance })
     }
@@ -391,12 +388,15 @@ impl ControllerStore {
     ) -> Result<Network, StoreError> {
         spec.validate()?;
         let tx = self.connection.write()?;
-        if let Some(network) =
-            receipts::replay(&tx, RequestKind::PrivateNetwork, request, |old: Receipt| match old {
+        if let Some(network) = receipts::replay(
+            &tx,
+            RequestKind::PrivateNetwork,
+            request,
+            |old: Receipt| match old {
                 Receipt::Create { spec: old, network } if old == spec => Some(network),
                 _ => None,
-            })?
-        {
+            },
+        )? {
             return Ok(network);
         }
 
@@ -473,15 +473,18 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Network, StoreError> {
         let tx = self.connection.write()?;
-        if let Some(network) =
-            receipts::replay(&tx, RequestKind::PrivateNetwork, request, |old: Receipt| match old {
+        if let Some(network) = receipts::replay(
+            &tx,
+            RequestKind::PrivateNetwork,
+            request,
+            |old: Receipt| match old {
                 Receipt::Remove {
                     target: old,
                     network,
                 } if old == target => Some(network),
                 _ => None,
-            })?
-        {
+            },
+        )? {
             return Ok(network);
         }
 

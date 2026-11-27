@@ -181,10 +181,13 @@ pub(crate) fn open_root(root: &Path) -> Result<()> {
 pub(crate) fn request_stop(root: &Path, id: WorkloadId) -> Result<()> {
     let path = root.publisher(id).stop();
     if !path.exists() {
-        host::atomic_json(&path, &Stop {
-            version: versions::STATE_RECORD,
-            workload: id,
-        })?;
+        host::atomic_json(
+            &path,
+            &Stop {
+                version: versions::STATE_RECORD,
+                workload: id,
+            },
+        )?;
     }
     Ok(())
 }

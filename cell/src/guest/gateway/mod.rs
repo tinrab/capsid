@@ -10,8 +10,7 @@ use std::{
 };
 
 use cell_model::{
-    AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime, RuntimeMode,
-    api::route,
+    AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime, RuntimeMode, api::route,
     cluster::WorkerSession,
 };
 use cell_protocol::{ErrorReport, ports};
@@ -302,9 +301,9 @@ async fn authority(context: &Context, operation: GuestOperation) -> Result<Guest
     };
     let decided = async {
         match &context.endpoint {
-            Endpoint::Local(socket) => {
-                Ok(Client::new(socket.clone()).post(route::GUEST, &call).await?)
-            }
+            Endpoint::Local(socket) => Ok(Client::new(socket.clone())
+                .post(route::GUEST, &call)
+                .await?),
             Endpoint::Worker => {
                 let session = (*context.session.borrow())
                     .ok_or_else(|| Error::internal("worker is disconnected"))?;

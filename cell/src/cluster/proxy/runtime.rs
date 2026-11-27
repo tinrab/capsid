@@ -2,8 +2,7 @@ use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc, time::D
 
 use cell_model::{
     AgentTag, AttemptId, Category, NodeId, ProcessIdentity, PublishedPort, WorkloadId,
-    cluster::Role,
-    time::BootId,
+    cluster::Role, time::BootId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +31,6 @@ const STATUS: &str = "proxy-status.json";
 const ROUTE: &str = "proxy-route.json";
 
 const MAX_SERVICE_BYTES: usize = 128;
-
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 

@@ -189,7 +189,6 @@ pub(crate) fn try_lock_file(path: &Path) -> io::Result<Option<File>> {
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
-    path.parent().ok_or_else(|| {
-        Error::invalid(format!("{} has no parent directory", path.display())).into()
-    })
+    path.parent()
+        .ok_or_else(|| Error::invalid(format!("{} has no parent directory", path.display())).into())
 }

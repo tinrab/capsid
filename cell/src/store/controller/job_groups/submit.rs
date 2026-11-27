@@ -22,17 +22,22 @@ fn submitted(
     id: RequestId,
     spec: &Spec,
 ) -> Result<Option<Workload>, StoreError> {
-    receipts::replay(connection, RequestKind::JobGroup, id, |old: Request| match old {
-        Request::Submit {
-            target: accepted,
-            group,
-            spec: original,
-            workload,
-        } if (target == accepted || target == group.to_string()) && *original == *spec => {
-            Some(workload)
-        }
-        _ => None,
-    })?
+    receipts::replay(
+        connection,
+        RequestKind::JobGroup,
+        id,
+        |old: Request| match old {
+            Request::Submit {
+                target: accepted,
+                group,
+                spec: original,
+                workload,
+            } if (target == accepted || target == group.to_string()) && *original == *spec => {
+                Some(workload)
+            }
+            _ => None,
+        },
+    )?
     .map(|workload| workloads::find_by_id(connection, workload))
     .transpose()
 }
@@ -54,13 +59,15 @@ impl ControllerStore {
     ) -> Result<Group, StoreError> {
         spec.validate()?;
         let tx = self.connection.write()?;
-        if let Some(group) = receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
-            Request::Create {
-                spec: accepted,
-                group,
-            } if accepted == spec => Some(group),
-            _ => None,
-        })? {
+        if let Some(group) =
+            receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
+                Request::Create {
+                    spec: accepted,
+                    group,
+                } if accepted == spec => Some(group),
+                _ => None,
+            })?
+        {
             return find_by_id(&tx, group);
         }
 
@@ -76,9 +83,7 @@ impl ControllerStore {
             "SELECT EXISTS(SELECT 1 FROM job_groups WHERE name = ?1)",
             [&spec.name],
         )? {
-            return Err(StoreError::conflict(
-                "job-group name is already in use",
-            ));
+            return Err(StoreError::conflict("job-group name is already in use"));
         }
 
         let group = Group {
@@ -122,15 +127,11 @@ impl ControllerStore {
     ) -> Result<Workload, StoreError> {
         spec.validate()?;
         if spec.template.kind != Kind::Job {
-            return Err(StoreError::conflict(
-                "job groups accept finite jobs only",
-            ));
+            return Err(StoreError::conflict("job groups accept finite jobs only"));
         }
 
         if serde_json::to_vec(&spec)?.len() > MAX_SUBMISSION_BYTES {
-            return Err(StoreError::invalid(
-                "group job definition exceeds 64 KiB",
-            ));
+            return Err(StoreError::invalid("group job definition exceeds 64 KiB"));
         }
 
         let tx = self.connection.write()?;

@@ -93,7 +93,7 @@ impl Listener {
         let tcp = if identity.info.control_transport == ControlTransport::Libp2p {
             None
         } else {
-            Some(TcpListener::bind(identity.endpoint.0).await?)
+            Some(TcpListener::bind(identity.endpoint.address()).await?)
         };
         let root = Arc::new(root);
         let epoch = {

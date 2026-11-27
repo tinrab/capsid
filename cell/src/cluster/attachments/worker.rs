@@ -48,7 +48,6 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 const GUEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-
 pub(crate) struct Attachments {
     poller: SessionPoller<WorkerSession>,
 }
@@ -404,12 +403,9 @@ impl Running<'_> {
             cell_protocol::ports::FORWARDING,
             forwarding::CONNECT_TIMEOUT,
         )?;
-        cell_protocol::write_frame(
-            &mut wire,
-            &forwarding::Request::new(attempt.to_string(), port),
-        )?;
+        cell_protocol::write_frame(&mut wire, &forwarding::Request::new(attempt, port))?;
         let response: forwarding::Response = cell_protocol::read_frame(&mut wire)?;
-        response.verify(&attempt.to_string())?;
+        response.verify(attempt)?;
         Ok(Prepared::Tcp(detach(wire)?))
     }
 }

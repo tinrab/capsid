@@ -1,16 +1,16 @@
+use cell_model::job::RetryPolicy;
 use cell_model::{
     Category, EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind,
     time::{BootTime, UnixMillis},
 };
-use cell_model::job::RetryPolicy;
 
 use super::*;
 use crate::{
+    controller::Core,
     egress::{
         access::{Definition, Destination, Limits, Operation, Permission, Policy},
         grants::{Handle, Issue, Scope, Target},
     },
-    controller::Core,
     host::StateLayout,
     store::{NewInstance, Placement, controller::failure::WorkerPresence},
 };
@@ -128,7 +128,8 @@ impl Fixture {
 
     fn observe(&mut self, state: ObservedState) -> Result {
         let instance = self.core.store.find_instance(self.instance.id)?;
-        self.core.store
+        self.core
+            .store
             .observe_instance(instance.id, instance.attempt, state)?;
         Ok(())
     }
@@ -161,7 +162,11 @@ fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating
     fixture.poll(61000)?;
     assert_eq!(fixture.run()?, finished);
     assert_eq!(
-        fixture.core.store.find_instance(fixture.instance.id)?.attempt,
+        fixture
+            .core
+            .store
+            .find_instance(fixture.instance.id)?
+            .attempt,
         fixture.instance.attempt
     );
     Ok(())
@@ -186,7 +191,11 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_s
             }
         );
         assert_eq!(
-            fixture.core.store.find_instance(fixture.instance.id)?.observed,
+            fixture
+                .core
+                .store
+                .find_instance(fixture.instance.id)?
+                .observed,
             ObservedState::Pending {
                 stage: StartupStage::Admission,
                 reason: Some(PendingReason::ResourceCapacity),
@@ -195,10 +204,11 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_s
         assert!(!fixture.state.attempt(fixture.instance.attempt).exists());
     }
     assert!(flag.with_extension("reached").exists());
-    fixture
-        .core
-        .store
-        .request_operation(fixture.instance.id, RequestId::new(), OperationKind::Stop)?;
+    fixture.core.store.request_operation(
+        fixture.instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+    )?;
     fixture.core.worker.reconcile(&mut fixture.core.store)?;
     fixture.poll(122000)?;
     assert_eq!(fixture.run()?.attempts, 0);
@@ -266,10 +276,11 @@ fn test_preparation_survives_controller_reopen_without_spending_attempts_or_time
 fn test_manual_stop_during_preparation_does_not_spend_an_application_attempt() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
-    fixture
-        .core
-        .store
-        .request_operation(fixture.instance.id, RequestId::new(), OperationKind::Stop)?;
+    fixture.core.store.request_operation(
+        fixture.instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+    )?;
     fixture.poll(61000)?;
     let run = fixture.run()?;
     assert_eq!(run.attempts, 0);
@@ -297,7 +308,11 @@ fn test_unknown_preparation_is_charged_once_and_never_automatically_retried() ->
     fixture.poll(121000)?;
     assert_eq!(fixture.run()?, unknown);
     assert_eq!(
-        fixture.core.store.find_instance(fixture.instance.id)?.attempt,
+        fixture
+            .core
+            .store
+            .find_instance(fixture.instance.id)?
+            .attempt,
         fixture.instance.attempt
     );
     Ok(())
@@ -334,7 +349,11 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
     fixture.poll(61000)?;
     assert_eq!(fixture.run()?, unknown);
     assert_eq!(
-        fixture.core.store.find_instance(fixture.instance.id)?.attempt,
+        fixture
+            .core
+            .store
+            .find_instance(fixture.instance.id)?
+            .attempt,
         fixture.instance.attempt
     );
     Ok(())
@@ -376,11 +395,20 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         },
         1000,
     )?;
-    fixture.core.store.reserve_egress_bytes(id, &handle, 7, 1000)?;
-    fixture.core.store.confirm_egress_termination(&scope, 1000)?;
+    fixture
+        .core
+        .store
+        .reserve_egress_bytes(id, &handle, 7, 1000)?;
+    fixture
+        .core
+        .store
+        .confirm_egress_termination(&scope, 1000)?;
     let charged = fixture.core.store.find_egress_grant(grant.id)?;
-    let Definition::Policy(mut replacement) =
-        fixture.core.store.find_egress_revision(grant.policy)?.definition
+    let Definition::Policy(mut replacement) = fixture
+        .core
+        .store
+        .find_egress_revision(grant.policy)?
+        .definition
     else {
         return Err("missing policy".into());
     };

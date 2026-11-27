@@ -199,7 +199,8 @@ fn test_special_file_is_rejected_without_waiting_for_a_writer() -> testing::Resu
 }
 
 #[test]
-fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_paths() -> testing::Result {
+fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_paths()
+-> testing::Result {
     let root = tempfile::tempdir()?;
     let first = root.path().join("first.key");
     let second = root.path().join("second.key");
@@ -222,7 +223,8 @@ fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_path
 }
 
 #[test]
-fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections() -> testing::Result {
+fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections() -> testing::Result
+{
     let reference = SecretReference {
         id: Uuid::from_u128(4),
         revision: NonZeroU64::MIN,
@@ -350,7 +352,8 @@ fn test_malformed_or_extra_handoff_data_fails_without_echoing_values() -> testin
 }
 
 #[test]
-fn test_remote_secret_envelope_is_bounded_and_matches_exact_launch_identity_and_environment() -> testing::Result {
+fn test_remote_secret_envelope_is_bounded_and_matches_exact_launch_identity_and_environment()
+-> testing::Result {
     let (spec, environment) = handoff_fixture()?;
     let instance = InstanceId::new();
     let attempt = AttemptId::new();

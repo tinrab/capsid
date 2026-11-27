@@ -183,9 +183,21 @@ pub(crate) struct Local {
 impl Request for Local {
     type Reply = Response;
 
-    fn run(self, Context { worker, store, wall, .. }: Context<'_>) -> Result<Response> {
+    fn run(
+        self,
+        Context {
+            worker,
+            store,
+            wall,
+            ..
+        }: Context<'_>,
+    ) -> Result<Response> {
         local_owner(worker, store, &self.request.handle)?;
-        Ok(store.egress_request(&self.request.handle, self.request.action, milliseconds(wall)?)?)
+        Ok(store.egress_request(
+            &self.request.handle,
+            self.request.action,
+            milliseconds(wall)?,
+        )?)
     }
 }
 
@@ -203,9 +215,11 @@ impl Request for Revoke {
     }
 
     fn run(self, context: Context<'_>) -> Result<Grant> {
-        Ok(context
-            .store
-            .revoke_egress_grant(self.request.request_id, self.id, milliseconds(context.wall)?)?)
+        Ok(context.store.revoke_egress_grant(
+            self.request.request_id,
+            self.id,
+            milliseconds(context.wall)?,
+        )?)
     }
 }
 
@@ -232,7 +246,15 @@ impl Request for Credential {
         }
 
         local_owner(worker, store, &request.handle)?;
-        let key = secret_key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
-        Ok(store.egress_credential(&request.handle, request.operation, key, milliseconds(wall)?)?)
+        let key =
+            secret_key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
+        Ok(
+            store.egress_credential(
+                &request.handle,
+                request.operation,
+                key,
+                milliseconds(wall)?,
+            )?,
+        )
     }
 }

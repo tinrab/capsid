@@ -135,7 +135,10 @@ pub(crate) fn execute(
             } => owner.launch(instance, attempt, command),
             Action::Account { request } => owner.account(request),
             Action::Credential { request } => owner.credential(request, key),
-            Action::Terminated { owner: scope, proof } => owner.terminated(scope, proof),
+            Action::Terminated {
+                owner: scope,
+                proof,
+            } => owner.terminated(scope, proof),
         }
     })
 }
@@ -191,9 +194,9 @@ impl Owner<'_> {
         }
 
         let key = key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
-        let value = self
-            .store
-            .egress_credential(&request.handle, request.operation, key, self.now)?;
+        let value =
+            self.store
+                .egress_credential(&request.handle, request.operation, key, self.now)?;
         // This endpoint returns only bounded raw bytes, never JSON values.
         Ok(Reply::Bytes(value.expose().to_vec()))
     }

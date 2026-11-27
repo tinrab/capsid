@@ -2,7 +2,9 @@ pub(crate) mod controller;
 
 use std::num::NonZeroU16;
 
-use cell_model::{AttemptId, InstanceId, JobGroupId, Name, NodeId, RequestId, WorkloadId, job::Run};
+use cell_model::{
+    AttemptId, InstanceId, JobGroupId, Name, NodeId, RequestId, WorkloadId, job::Run,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};

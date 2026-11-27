@@ -1,9 +1,8 @@
 use std::num::NonZeroU64;
 
 use cell_model::{
-    AttemptId, ChildBudget, InstanceSpec, Isolation, NamedCreation, OperationKind, Runtime, Source,
-    ledger::Binding,
-    Name,
+    AttemptId, ChildBudget, InstanceSpec, Isolation, Name, NamedCreation, OperationKind, Runtime,
+    Source, ledger::Binding,
 };
 use serde_json::json;
 

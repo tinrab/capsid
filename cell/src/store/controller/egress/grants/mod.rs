@@ -68,9 +68,7 @@ fn load(connection: &Connection, id: EgressGrantId) -> Result<Grant, StoreError>
         id,
     )?;
     if grant.id != id {
-        return Err(StoreError::conflict(
-            "network grant identity mismatch",
-        ));
+        return Err(StoreError::conflict("network grant identity mismatch"));
     }
     Ok(grant)
 }
@@ -173,9 +171,7 @@ fn policy(connection: &Connection, grant: &Grant) -> Result<Policy, StoreError> 
 
 fn scope(grant: &Grant, handle: &Handle) -> Result<(), StoreError> {
     if grant.id != handle.grant || grant.scope != handle.scope {
-        return Err(StoreError::conflict(
-            "network grant scope is not current",
-        ));
+        return Err(StoreError::conflict("network grant scope is not current"));
     }
     Ok(())
 }
@@ -198,12 +194,8 @@ fn current(
 ) -> Result<(), StoreError> {
     scope(grant, handle)?;
     clock(grant, now_ms)?;
-    if grant.state != State::Active
-        || (expiry == Expiry::Enforced && now_ms >= grant.deadline_ms)
-    {
-        return Err(StoreError::conflict(
-            "network grant is revoked or expired",
-        ));
+    if grant.state != State::Active || (expiry == Expiry::Enforced && now_ms >= grant.deadline_ms) {
+        return Err(StoreError::conflict("network grant is revoked or expired"));
     }
 
     if execution(connection, &grant.scope)?.spec.egress.policy() != Some(grant.policy) {
@@ -216,9 +208,7 @@ fn current(
 
 fn deadline(connection: &Connection, now_ms: i64, policy: &Policy) -> Result<i64, StoreError> {
     if now_ms < 0 {
-        return Err(StoreError::conflict(
-            "invalid network authority time",
-        ));
+        return Err(StoreError::conflict("invalid network authority time"));
     }
 
     let mut lifetime = policy.limits.lifetime_seconds;
@@ -382,10 +372,7 @@ impl ControllerStore {
                 Reply::Grant(self.renew_egress_grant(request_id, handle, now_ms)?)
             }
         };
-        Ok(Response {
-            now_ms,
-            reply,
-        })
+        Ok(Response { now_ms, reply })
     }
 }
 

@@ -164,9 +164,7 @@ pub(crate) async fn prune_status(
         .map(Json)
 }
 
-pub(crate) async fn image_list(
-    State(state): State<ApiState>,
-) -> Result<Json<Vec<CatalogEntry>>> {
+pub(crate) async fn image_list(State(state): State<ApiState>) -> Result<Json<Vec<CatalogEntry>>> {
     state.call(control::List).await.map(Json)
 }
 

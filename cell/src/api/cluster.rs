@@ -14,14 +14,15 @@ use serde::Serialize;
 
 use super::{ApiState, control::cluster as control, peer};
 use crate::{
-    host::StateLayout,
     cluster::{
-        ControlTransport, Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, TokenRequest,
+        ControlTransport, Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest,
+        TokenRequest,
         peers::{Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
     drain::{DrainRequest, Inspection as Drain, Mode},
     error::{Error, Result},
+    host::StateLayout,
     node::{self, NodeAddress},
     store::ControllerStatus,
 };
@@ -61,18 +62,21 @@ pub(crate) struct Networking {
 pub(crate) enum PeerRuntime {
     Inspected(Box<cell_p2p::Inspection>),
 
-    Unavailable { available: bool, reason: &'static str },
+    Unavailable {
+        available: bool,
+        reason: &'static str,
+    },
 }
 
-pub(crate) async fn cluster_networking(
-    State(state): State<ApiState>,
-) -> Result<Json<Networking>> {
+pub(crate) async fn cluster_networking(State(state): State<ApiState>) -> Result<Json<Networking>> {
     let info = state.cluster.info().await?;
     let bindings = state.cluster.peer_bindings().await?;
     let query = async {
-        let mut socket =
-            cell_p2p::connect_control(&state.root.peer_directory(), &cell_p2p::LocalRequest::Inspect)
-                .await?;
+        let mut socket = cell_p2p::connect_control(
+            &state.root.peer_directory(),
+            &cell_p2p::LocalRequest::Inspect,
+        )
+        .await?;
         cell_p2p::receive_local::<cell_p2p::LocalReply>(&mut socket).await
     };
     let runtime = if info.libp2p.is_some() {
@@ -85,7 +89,7 @@ pub(crate) async fn cluster_networking(
                         .as_ref()
                         .is_some_and(|management| management.domain == info.id.to_string()) =>
             {
-                Some(PeerRuntime::Inspected(Box::new(inspection)))
+                Some(PeerRuntime::Inspected(inspection))
             }
             _ => Some(PeerRuntime::Unavailable {
                 available: false,
@@ -108,12 +112,8 @@ pub(crate) async fn cluster_networking(
     }))
 }
 
-pub(crate) async fn cluster_peers(
-    State(state): State<ApiState>,
-) -> Result<Json<Vec<Binding>>> {
-    Ok(Json(
-        state.cluster.peer_bindings().await?,
-    ))
+pub(crate) async fn cluster_peers(State(state): State<ApiState>) -> Result<Json<Vec<Binding>>> {
+    Ok(Json(state.cluster.peer_bindings().await?))
 }
 
 pub(crate) async fn cluster_replace_peer(
@@ -128,9 +128,7 @@ pub(crate) async fn cluster_replace_peer(
     ))
 }
 
-pub(crate) async fn node_inspect(
-    State(state): State<ApiState>,
-) -> Result<Json<node::Report>> {
+pub(crate) async fn node_inspect(State(state): State<ApiState>) -> Result<Json<node::Report>> {
     state.call(control::Get).await.map(Json)
 }
 
@@ -204,19 +202,12 @@ pub(crate) async fn cluster_initialize(
 ) -> Result<Json<Info>> {
     let node = state.call(control::Get).await?;
     if let Some(config) = request.libp2p {
-        state
-            .cluster
-            .configure_peer(config)
-            .await?;
+        state.cluster.configure_peer(config).await?;
     }
     Ok(Json(
         state
             .cluster
-            .initialize(
-                node.id,
-                request.endpoint,
-                request.control_transport,
-            )
+            .initialize(node.id, request.endpoint, request.control_transport)
             .await?,
     ))
 }
@@ -237,12 +228,7 @@ pub(crate) async fn cluster_proxy_ownership(
     State(state): State<ApiState>,
     Path(node): Path<NodeId>,
 ) -> Result<Json<Ownership>> {
-    Ok(Json(
-        state
-            .cluster
-            .proxy_ownership(node)
-            .await?,
-    ))
+    Ok(Json(state.cluster.proxy_ownership(node).await?))
 }
 
 pub(crate) async fn cluster_fence_proxy(
@@ -250,12 +236,7 @@ pub(crate) async fn cluster_fence_proxy(
     Path(node): Path<NodeId>,
     Json(request): Json<FenceRequest>,
 ) -> Result<Json<FenceReceipt>> {
-    Ok(Json(
-        state
-            .cluster
-            .fence_proxy(node, request)
-            .await?,
-    ))
+    Ok(Json(state.cluster.fence_proxy(node, request).await?))
 }
 
 pub(crate) async fn cluster_relays(
@@ -276,12 +257,7 @@ pub(crate) async fn cluster_recover(
     State(state): State<ApiState>,
     Json(request): Json<RecoveryRequest>,
 ) -> Result<Json<RecoveryCertificate>> {
-    Ok(Json(
-        state
-            .cluster
-            .recover_credentials(request)
-            .await?,
-    ))
+    Ok(Json(state.cluster.recover_credentials(request).await?))
 }
 
 pub(crate) fn routes() -> Router<ApiState> {
@@ -311,8 +287,5 @@ pub(crate) fn routes() -> Router<ApiState> {
             route::CLUSTER_NODE_PROXY_OWNERSHIP,
             get(cluster_proxy_ownership),
         )
-        .route(
-            route::CLUSTER_NODE_FENCE_PROXY,
-            post(cluster_fence_proxy),
-        )
+        .route(route::CLUSTER_NODE_FENCE_PROXY, post(cluster_fence_proxy))
 }

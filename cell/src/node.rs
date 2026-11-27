@@ -1,7 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    net::SocketAddr,
-};
+use std::{collections::BTreeSet, net::SocketAddr};
 
 use cell_model::{
     Isolation, NodeId, Runtime,

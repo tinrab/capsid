@@ -298,7 +298,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_eof_is_independent_of_physical_pipe_closure_and_preserves_large_reverse_data() -> testing::Result {
+    async fn test_eof_is_independent_of_physical_pipe_closure_and_preserves_large_reverse_data()
+    -> testing::Result {
         let (left, right) = tokio::io::duplex(37);
         let (reader, writer) = tokio::io::split(left);
         let mut left = Framed::new(reader, writer);

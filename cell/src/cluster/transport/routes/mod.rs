@@ -8,6 +8,7 @@ use std::sync::Arc;
 #[cfg(feature = "fault-injection")]
 use cell_model::AttemptId;
 use cell_model::Category;
+use cell_protocol::ErrorReport;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -21,6 +22,8 @@ use super::{
     CREDENTIAL_VERSION, Context, LEADER_HEADER, Route,
     route::{Audience, Traffic},
 };
+#[cfg(feature = "fault-injection")]
+use crate::fault;
 use crate::{
     cluster::{
         Enrollment, PeerDigest, Renewal,
@@ -36,8 +39,6 @@ use crate::{
     guest::{attach, decide_waiting},
     host, versions,
 };
-#[cfg(feature = "fault-injection")]
-use crate::fault;
 
 struct SecretBytes {
     bytes: Zeroizing<Vec<u8>>,
@@ -240,7 +241,10 @@ async fn owner<R: controller::Request>(context: &Context, request: R) -> Result<
         .get()
         .cloned()
         .ok_or_else(|| Error::busy("controller execution owner is unavailable"))?;
-    context.operations.run(move || owner.call_blocking(request)).await
+    context
+        .operations
+        .run(move || owner.call_blocking(request))
+        .await
 }
 
 async fn enroll(request: Request<Incoming>, context: &Context) -> Result<Vec<u8>> {
@@ -294,8 +298,7 @@ async fn registry(
                     json(&registry.renew(&peer, &request, current, role)?)
                 }
                 Route::PeerBinding(role) => {
-                    let request: peers::BindRequest =
-                        parse(&body, "invalid peer binding request")?;
+                    let request: peers::BindRequest = parse(&body, "invalid peer binding request")?;
                     if transport_peer.is_some_and(|transport| transport.id != request.peer) {
                         return Err(Error::denied("binding proof differs from Noise peer"));
                     }

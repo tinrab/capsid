@@ -21,6 +21,7 @@ use super::{
     receipts::{self, RequestKind},
     records::{self, Named},
 };
+use crate::workspace;
 
 const REFERENCES_ATTEMPT: &str = "
     SELECT EXISTS(
@@ -231,7 +232,10 @@ fn insert_attachment(connection: &Connection, value: &Attachment) -> Result<(), 
 }
 
 impl ControllerStore {
-    pub(crate) fn list_volume_workspaces(&self, volume: VolumeId) -> Result<Vec<WorkspaceId>, StoreError> {
+    pub(crate) fn list_volume_workspaces(
+        &self,
+        volume: VolumeId,
+    ) -> Result<Vec<WorkspaceId>, StoreError> {
         let ids: Vec<String> = records::values(&self.connection, VOLUME_WORKSPACES, [volume])?;
         ids.into_iter()
             .map(|id| {
@@ -295,13 +299,19 @@ impl ControllerStore {
         request: RequestId,
     ) -> Result<Workspace, StoreError> {
         let tx = self.connection.write()?;
-        let replayed = receipts::replay(&tx, RequestKind::Workspace, request, |old: Receipt| match old {
-            Receipt::Remove {
-                target: previous,
-                workspace,
-            } if previous == target => Some(workspace),
-            _ => None,
-        })?;
+        let replayed =
+            receipts::replay(
+                &tx,
+                RequestKind::Workspace,
+                request,
+                |old: Receipt| match old {
+                    Receipt::Remove {
+                        target: previous,
+                        workspace,
+                    } if previous == target => Some(workspace),
+                    _ => None,
+                },
+            )?;
         if let Some(workspace) = replayed {
             return find(&tx, workspace);
         }

@@ -264,7 +264,11 @@ mod tests {
         }
     }
 
-    fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -> io::Result<()> {
+    fn desired_route(
+        root: &Path,
+        id: WorkloadId,
+        targets: Vec<PublicationTarget>,
+    ) -> io::Result<()> {
         let old = publication::read_route(root, id).ok().flatten();
         if old.as_ref().is_some_and(|old| old.targets == targets) {
             return Ok(());
@@ -278,7 +282,8 @@ mod tests {
     }
 
     #[test]
-    fn test_acknowledgement_requires_current_generation_complete_membership_and_no_error() -> Result {
+    fn test_acknowledgement_requires_current_generation_complete_membership_and_no_error() -> Result
+    {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         host::private_directory(&root.path().publisher(id))?;

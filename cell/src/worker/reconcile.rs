@@ -5,8 +5,7 @@ use std::{
 
 use cell_model::{
     AttemptId, Category, DesiredState, Instance, ObservedState, PendingReason, Runtime,
-    RuntimeMode, StartupStage,
-    time::UnixMillis,
+    RuntimeMode, StartupStage, time::UnixMillis,
 };
 use cell_protocol::ErrorReport;
 
@@ -467,7 +466,10 @@ impl Worker {
 
         if instance.worker.is_some() {
             let manifest = self.root.image(&instance.spec.image).manifest();
-            if fs::symlink_metadata(&manifest).ignore_not_found()?.is_none() {
+            if fs::symlink_metadata(&manifest)
+                .ignore_not_found()?
+                .is_none()
+            {
                 return Ok(());
             }
         }

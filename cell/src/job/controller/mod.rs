@@ -1,7 +1,6 @@
-use std::collections::BTreeMap;
-
 use cell_model::{
     AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage,
+    cluster::Labels,
     failure::{Retirement, Uncertainty},
     job::{Outcome, RetryPlan, Run, Settings, State},
     time::BootTime,
@@ -134,10 +133,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-fn poll_workload(
-    context: &mut Context<'_>,
-    workload: &Workload,
-) -> Result<()> {
+fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
     let Some(id) = workload.job else {
         return Ok(());
     };
@@ -473,7 +469,7 @@ fn retry(
     }
 
     let candidates = if instance.worker.is_some() {
-        match cluster::placement_candidates(context.root, &BTreeMap::new()) {
+        match cluster::placement_candidates(context.root, &Labels::default()) {
             Ok(candidates) => candidates,
             Err(error) => return step.block(context.store, plan, &reason::of(&error)),
         }
@@ -490,9 +486,7 @@ fn retry(
             Ok(())
         }
         Ok(_) => Ok(()),
-        Err(error @ StoreError::Busy(_)) => {
-            step.block(context.store, plan, &reason::of(&error))
-        }
+        Err(error @ StoreError::Busy(_)) => step.block(context.store, plan, &reason::of(&error)),
         Err(error) => Err(error.into()),
     }
 }

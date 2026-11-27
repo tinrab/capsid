@@ -1,5 +1,6 @@
 use std::error::Error as StdError;
 
+use cell_model::api;
 use http_body_util::{BodyExt as _, Limited};
 use hyper::{
     Method, Request, Response, StatusCode,
@@ -8,7 +9,6 @@ use hyper::{
     header::{CONNECTION, HOST, UPGRADE},
     http::request::Builder,
 };
-use cell_model::api;
 use hyper_util::rt::TokioIo;
 use tokio::task::AbortHandle;
 

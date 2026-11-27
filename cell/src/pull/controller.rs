@@ -14,7 +14,7 @@ use cell_registry::{Credentials, RegistryClient, RegistryOptions};
 
 use super::{
     ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED, PullOperation,
-    PullRequest, State, Selection, acquire::acquire, get, registry_login,
+    PullRequest, Selection, State, acquire::acquire, get, registry_login,
 };
 use crate::{
     controller::Context,
@@ -133,7 +133,11 @@ impl Controller {
         Ok(self.journal.put(operation.request.request_id, operation)?)
     }
 
-    pub fn start(&mut self, request: PullRequest, images: &preparation::Controller) -> Result<PullOperation> {
+    pub fn start(
+        &mut self,
+        request: PullRequest,
+        images: &preparation::Controller,
+    ) -> Result<PullOperation> {
         match self.get(request.request_id) {
             Ok(old) if old.request == request => return Ok(old),
             Ok(_) => {
@@ -173,11 +177,7 @@ impl Controller {
         Ok(operation)
     }
 
-    fn poll(
-        &mut self,
-        images: &mut preparation::Controller,
-        mut launch: Launch<'_>,
-    ) -> Result<()> {
+    fn poll(&mut self, images: &mut preparation::Controller, mut launch: Launch<'_>) -> Result<()> {
         for job in self.journal.pending::<PullOperation>()? {
             if !job.pending() {
                 continue;
@@ -314,7 +314,11 @@ impl Controller {
         }
     }
 
-    fn receive(&mut self, images: &mut preparation::Controller, mut job: PullOperation) -> Result<()> {
+    fn receive(
+        &mut self,
+        images: &mut preparation::Controller,
+        mut job: PullOperation,
+    ) -> Result<()> {
         let id = job.request.request_id;
         let Some(event) = self.next_event(id) else {
             return Ok(());

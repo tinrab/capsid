@@ -144,7 +144,11 @@ pub(crate) fn get(journal: &PullJournal, id: RequestId) -> Result<PullOperation>
         .ok_or_else(|| Error::not_found("registry pull not found"))
 }
 
-pub(crate) fn cache_roots(root: &Path, images: &preparation::Controller, roots: &mut Roots) -> Result<()> {
+pub(crate) fn cache_roots(
+    root: &Path,
+    images: &preparation::Controller,
+    roots: &mut Roots,
+) -> Result<()> {
     let Some(journal) = PullJournal::open_existing(root)? else {
         return Ok(());
     };
@@ -155,12 +159,9 @@ pub(crate) fn cache_roots(root: &Path, images: &preparation::Controller, roots: 
     {
         if let Some(selection) = job.selection {
             roots.objects.insert(selection.plan.digest);
-            roots.objects.extend(
-                selection
-                    .objects
-                    .into_iter()
-                    .map(|object| object.digest),
-            );
+            roots
+                .objects
+                .extend(selection.objects.into_iter().map(|object| object.digest));
         }
 
         if let Some(archive) = job.archive {

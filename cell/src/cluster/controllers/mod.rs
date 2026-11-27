@@ -12,12 +12,16 @@ pub(crate) use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
 use x509_parser::extensions::GeneralName;
 
-use super::{ControlTransport, Identity, now, present, private_read, registry::Registry, transport};
+use super::{
+    ControlTransport, Identity, now, present, private_read, registry::Registry, transport,
+};
 use crate::{
     cluster::transport::Route,
     error::{Error, Result},
     host::{self, StateLayout},
-    store::{ControllerStore, ReplicatedConnection, WorkerJournal, has_local_instances, prepare_join},
+    store::{
+        ControllerStore, ReplicatedConnection, WorkerJournal, has_local_instances, prepare_join,
+    },
 };
 
 pub(crate) const BODY_LIMIT: usize = 64 * 1024 * 1024;

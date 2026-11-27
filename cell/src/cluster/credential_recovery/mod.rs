@@ -36,8 +36,8 @@ impl RecoveryRequest {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryCertificate {
-    request: RecoveryRequest,
-    certificate: Certificate,
+    pub(crate) request: RecoveryRequest,
+    pub(crate) certificate: Certificate,
 }
 
 impl RecoveryCertificate {

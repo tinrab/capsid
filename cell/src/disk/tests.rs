@@ -1,5 +1,5 @@
-use cell_model::{Category, ObservedState, StartupStage};
 use cell_model::volume::Ownership;
+use cell_model::{Category, ObservedState, StartupStage};
 
 use super::*;
 use crate::{supervisor, testing::Result, versions};
@@ -210,7 +210,8 @@ fn test_one_process_receipt_fences_every_disk_after_group_handles_are_lost() -> 
 }
 
 #[test]
-fn test_a_failed_partial_group_claim_leaves_no_reservation_and_duplicate_disks_are_rejected() -> Result {
+fn test_a_failed_partial_group_claim_leaves_no_reservation_and_duplicate_disks_are_rejected()
+-> Result {
     let root = tempfile::tempdir()?;
     let private = Disk::Instance(InstanceId::new());
     let volume = Disk::Volume(VolumeId::new());

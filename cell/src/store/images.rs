@@ -148,8 +148,9 @@ impl ImageTransaction<'_> {
         let Some(owner) = owner else {
             return Ok(None);
         };
-        let record = records::get(&self.0, PREPARATION, [owner])?
-            .ok_or(StoreError::corrupt("image name refers to a missing preparation"))?;
+        let record = records::get(&self.0, PREPARATION, [owner])?.ok_or(StoreError::corrupt(
+            "image name refers to a missing preparation",
+        ))?;
         Ok(Some((owner, record)))
     }
 
@@ -223,8 +224,10 @@ fn put_name(
     runtime: Runtime,
     preparation: PreparationId,
 ) -> Result<(), StoreError> {
-    connection
-        .prepare_cached(PUT_NAME)?
-        .execute(params![name, runtime.to_string(), preparation])?;
+    connection.prepare_cached(PUT_NAME)?.execute(params![
+        name,
+        runtime.to_string(),
+        preparation
+    ])?;
     Ok(())
 }

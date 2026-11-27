@@ -400,7 +400,10 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
 
 #[test]
 fn test_template_jobs_and_services_wait_for_capacity_without_allocating_attempts() -> Result {
-    for kind in [cell_model::workload::Kind::Job, cell_model::workload::Kind::Service] {
+    for kind in [
+        cell_model::workload::Kind::Job,
+        cell_model::workload::Kind::Service,
+    ] {
         capacity_wait(kind)?;
     }
     Ok(())

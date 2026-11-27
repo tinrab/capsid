@@ -233,10 +233,14 @@ impl ControllerStore {
                 channel.accepted = Some(receipt);
                 channel.pending = None;
             } else if received != channel.accepted.as_ref() {
-                return Err(StoreError::conflict("worker execution receipt differs from accepted controller history; reconcile before dispatch"));
+                return Err(StoreError::conflict(
+                    "worker execution receipt differs from accepted controller history; reconcile before dispatch",
+                ));
             }
         } else if received != channel.accepted.as_ref() {
-            return Err(StoreError::conflict("worker execution receipt differs from accepted controller history; reconcile before dispatch"));
+            return Err(StoreError::conflict(
+                "worker execution receipt differs from accepted controller history; reconcile before dispatch",
+            ));
         }
 
         if channel.pending.is_none() {
@@ -280,9 +284,8 @@ impl ControllerStore {
             ));
         }
 
-        let mut assigned = assignment(&self.connection, id)?.ok_or_else(|| {
-            StoreError::conflict("worker observation has no accepted assignment")
-        })?;
+        let mut assigned = assignment(&self.connection, id)?
+            .ok_or_else(|| StoreError::conflict("worker observation has no accepted assignment"))?;
         let digest = ContentDigest::of(&serde_json::to_vec(observation)?)
             .hex()
             .to_owned();
@@ -542,9 +545,7 @@ fn replayed(
 
     if observation.sequence == previous.sequence {
         if previous.digest != digest {
-            return Err(StoreError::conflict(
-                "conflicting worker observation retry",
-            ));
+            return Err(StoreError::conflict("conflicting worker observation retry"));
         }
         return Ok(true);
     }
@@ -586,9 +587,7 @@ fn collected_attempts(
             || current.previous_attempt == Some(proof.attempt)
             || !seen.insert(proof.attempt)
         {
-            return Err(StoreError::conflict(
-                "invalid historical cleanup receipt",
-            ));
+            return Err(StoreError::conflict("invalid historical cleanup receipt"));
         }
 
         let granted = assigned.collection.as_ref().is_some_and(|grant| {
@@ -613,9 +612,7 @@ fn collected_attempts(
                 || current.attempt == proof.attempt
                 || current.previous_attempt == Some(proof.attempt)
             {
-                return Err(StoreError::conflict(
-                    "historical cleanup was not granted",
-                ));
+                return Err(StoreError::conflict("historical cleanup was not granted"));
             }
 
             continue;

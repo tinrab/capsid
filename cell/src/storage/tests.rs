@@ -104,7 +104,8 @@ fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> Result
 }
 
 #[test]
-fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live_builders() -> Result {
+fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live_builders() -> Result
+{
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
         host::private_directory(&root.path().join(name))?;
@@ -161,7 +162,8 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
 }
 
 #[test]
-fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing_inodes() -> Result {
+fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing_inodes() -> Result
+{
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
         host::private_directory(&root.path().join(name))?;

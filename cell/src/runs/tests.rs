@@ -78,7 +78,8 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         rusqlite::params![serde_json::to_string(&preparation)?, id.to_string()],
     )?;
     poll(&mut core.context()?)?;
-    let retained = core.store
+    let retained = core
+        .store
         .get_run_intent(request)?
         .ok_or("missing waiting image run")?;
     assert_eq!(
@@ -123,7 +124,8 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
             core.store.get_creation(request)?.is_none(),
             "offline target fell back to local execution"
         );
-        let retained = core.store
+        let retained = core
+            .store
             .get_run_intent(request)?
             .ok_or("lost selected worker")?;
         assert_eq!(retained.worker, target);
@@ -134,7 +136,8 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         assert!(core.store.list_instances()?.is_empty());
         return Ok(());
     }
-    let created = core.store
+    let created = core
+        .store
         .get_creation(request)?
         .ok_or("capacity release did not create original run")?;
     assert_eq!(created.instance.spec.image, image);
@@ -177,7 +180,6 @@ fn test_queued_image_run_for_an_offline_target_stays_pending() -> Result {
     image_run_waits_before_creation(false, Some(NodeId::new()))
 }
 
-
 #[test]
 fn test_template_capacity_wait_survives_restart_without_allocating_attempts() -> Result {
     let temporary = tempfile::tempdir()?;
@@ -188,10 +190,12 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     prepared_metadata(&root, &spec.image)?;
-    let source = core.store
+    let source = core
+        .store
         .create_instance(NewInstance::new(RequestId::new(), spec.clone()))?
         .instance;
-    core.store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
+    core.store
+        .request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
     core.store.observe_instance(
         source.id,
         source.attempt,
@@ -244,7 +248,8 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
     poll(&mut core.context()?)?;
     testing::reopen_store(&mut core)?;
     poll(&mut core.context()?)?;
-    let intent = core.store
+    let intent = core
+        .store
         .get_run_intent(request)?
         .ok_or("missing pending clone")?;
     assert!(matches!(

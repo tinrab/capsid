@@ -4,8 +4,8 @@ use cell_model::{
 };
 
 use crate::{
-    controller::{Context, Request},
     checkpoint::{quota, verify_manifest},
+    controller::{Context, Request},
     error::{Error, Result},
     host::{self, StateLayout},
     store::PoolAccess,

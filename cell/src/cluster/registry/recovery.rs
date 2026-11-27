@@ -76,10 +76,7 @@ impl Registry {
             params![request.request_id, request.node, csr_hash, record],
         )?;
         // Preserve sessions and their generation fence, but retire every previous credential.
-        tx.execute(
-            "DELETE FROM certificates WHERE node=?1",
-            [request.node],
-        )?;
+        tx.execute("DELETE FROM certificates WHERE node=?1", [request.node])?;
         tx.execute(
             "INSERT INTO certificates VALUES(?1,?2,?3,?4,?5,?6)",
             params![

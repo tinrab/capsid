@@ -4,9 +4,9 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use cell_model::cluster::Role;
 use cell_model::{AgentId, AgentTag, AttemptId, Category, InstanceId};
 use rcgen::KeyPair;
-use cell_model::cluster::Role;
 
 use super::*;
 use crate::{
@@ -30,7 +30,10 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
     let broker = Arc::new(Broker::default());
     let delegation = fixture.delegate(&broker, Box::new(()))?;
     let server = pki::server(&fixture.cluster.identity, cluster::now()?)?;
-    let client = pki::client(&fixture.cluster.identity.info, Some(delegation.credentials()))?;
+    let client = pki::client(
+        &fixture.cluster.identity.info,
+        Some(delegation.credentials()),
+    )?;
     let (client_socket, server_socket) = tokio::io::duplex(32 * 1024);
     let serving = async {
         let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(server))

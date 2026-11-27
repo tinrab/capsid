@@ -1,10 +1,9 @@
+use cell_model::cluster::WorkerSession;
 use cell_model::{AgentId, RequestId, time::BootId};
 use rcgen::KeyPair;
-use cell_model::cluster::WorkerSession;
 
 use super::*;
 use crate::{
-    host::StateLayout,
     cluster::{
         self, Enrollment, PeerDigest, pki,
         pki::Credentials,
@@ -13,6 +12,7 @@ use crate::{
         transport::Route,
     },
     error::Error,
+    host::StateLayout,
     node::{Capability, Capacity, Ingress, NodeAddress},
     testing::{Result, free_address},
     versions,
@@ -295,13 +295,9 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
     let endpoint = free_address()?.try_into()?;
     let service = cluster::Service::new(root.path().to_owned());
     let info = service
-        .initialize(NodeId::new(),
-            endpoint,
-            cluster::ControlTransport::Tcp,
-        )
+        .initialize(NodeId::new(), endpoint, cluster::ControlTransport::Tcp)
         .await?;
-    let identity: cluster::Identity =
-        cluster::private_read(&root.path().cluster_identity())?;
+    let identity: cluster::Identity = cluster::private_read(&root.path().cluster_identity())?;
     let mut registry = Registry::open(root.path(), identity.clone())?;
     let token = registry.token(Role::Proxy, 900, now()?)?;
     let node = NodeId::new();

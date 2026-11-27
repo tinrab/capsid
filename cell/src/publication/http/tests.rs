@@ -292,7 +292,8 @@ fn test_http_response_admission_survives_withdrawal_until_the_stream_ends() -> R
 }
 
 #[test]
-fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_is_ready() -> Result {
+fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_is_ready() -> Result
+{
     let binding = binding()?;
     let first = Endpoint {
         upstream: Upstream::Local(Channel::Vsock {

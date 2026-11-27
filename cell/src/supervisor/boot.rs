@@ -11,7 +11,9 @@ use std::{
     thread::JoinHandle,
 };
 
-use cell_model::{AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage};
+use cell_model::{
+    AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
+};
 use cell_protocol::ErrorReport;
 use serde::{Deserialize, Serialize};
 
@@ -407,12 +409,8 @@ impl Attempt<'_> {
             },
             RuntimeConfig::Docker(settings) => {
                 let image = image::container_image(self.state, &self.config.spec.image)?;
-                self.engine()?.prepare(
-                    self.state,
-                    &self.config.launch(),
-                    settings,
-                    &image,
-                )
+                self.engine()?
+                    .prepare(self.state, &self.config.launch(), settings, &image)
             }
         }
     }

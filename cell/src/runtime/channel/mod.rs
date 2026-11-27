@@ -189,8 +189,7 @@ impl Channel {
             "guest forwarding handshake",
             async {
                 let mut guest = self.connect_async(ports::FORWARDING).await?;
-                net::write_frame(&mut guest, &forwarding::Request::new(attempt, port))
-                    .await?;
+                net::write_frame(&mut guest, &forwarding::Request::new(attempt, port)).await?;
                 let response: forwarding::Response = net::read_frame(&mut guest).await?;
                 response.verify(attempt)?;
                 Ok(guest)

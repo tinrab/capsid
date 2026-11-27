@@ -97,9 +97,10 @@ impl Body for ResponseBody {
                 if body.deadline.as_mut().poll(cx).is_ready() {
                     body.ended = true;
                     body._admission.shared.failure(Failure::ResponseTimeout);
-                    return Poll::Ready(Some(Err(
-                        Error::timed_out("HTTP response deadline expired").into()
-                    )));
+                    return Poll::Ready(Some(Err(Error::timed_out(
+                        "HTTP response deadline expired",
+                    )
+                    .into())));
                 }
 
                 // Drive the socket and Incoming together, without a detached upstream task.

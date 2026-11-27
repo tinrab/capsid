@@ -56,7 +56,11 @@ impl PullJournal {
         records::list(&self.connection, PENDING, [])
     }
 
-    pub(crate) fn put<T: Serialize>(&self, request: RequestId, record: &T) -> Result<(), StoreError> {
+    pub(crate) fn put<T: Serialize>(
+        &self,
+        request: RequestId,
+        record: &T,
+    ) -> Result<(), StoreError> {
         self.connection
             .prepare_cached(UPDATE)?
             .execute(params![records::encode(record)?, request])?;

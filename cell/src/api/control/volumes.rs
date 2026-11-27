@@ -57,7 +57,8 @@ impl Request for Create {
         }
 
         volume::check_backend(root)?;
-        if volume::controller::reservations(root, store)?.memory_mib / VOLUME_PROVISIONING_MEMORY_MIB
+        if volume::controller::reservations(root, store)?.memory_mib
+            / VOLUME_PROVISIONING_MEMORY_MIB
             >= MAX_PROVISIONING_JOBS as u64
         {
             return Err(Error::busy(

@@ -140,10 +140,12 @@ fn test_pool_reserves_a_ready_member_exclusively_and_replays_the_same_claim() ->
         matches!(&first.state,ClaimState::Reserved { selection } if selection.instance == instance.id && selection.attempt == instance.attempt)
     );
     assert!(matches!(fixture.claim(),Err(error) if error.to_string().contains("no ready member")));
-    let replay =
-        fixture
-            .store
-            .claim_pool("agents", first.request.clone(), &host::boot_time()?, UnixMillis::from_ms(999))?;
+    let replay = fixture.store.claim_pool(
+        "agents",
+        first.request.clone(),
+        &host::boot_time()?,
+        UnixMillis::from_ms(999),
+    )?;
     assert_eq!(replay.id, first.id);
     assert_eq!(replay.state, first.state);
     let mut conflicting = first.request.clone();
@@ -151,7 +153,12 @@ fn test_pool_reserves_a_ready_member_exclusively_and_replays_the_same_claim() ->
     assert!(
         fixture
             .store
-            .claim_pool("agents", conflicting, &host::boot_time()?, UnixMillis::from_ms(0))
+            .claim_pool(
+                "agents",
+                conflicting,
+                &host::boot_time()?,
+                UnixMillis::from_ms(0)
+            )
             .is_err()
     );
     Ok(())
@@ -190,9 +197,12 @@ fn test_pool_release_is_attempt_fenced_and_old_claim_never_allocates_again() -> 
     )?;
     assert_eq!(repeated.state, released.state);
     fixture.ready_member()?;
-    let replay = fixture
-        .store
-        .claim_pool("agents", active.request, &host::boot_time()?, UnixMillis::from_ms(0))?;
+    let replay = fixture.store.claim_pool(
+        "agents",
+        active.request,
+        &host::boot_time()?,
+        UnixMillis::from_ms(0),
+    )?;
     assert_eq!(replay.id, active.id);
     assert!(
         matches!(replay.state,ClaimState::Retiring { selection:ref previous,.. } if previous == &selection)
@@ -333,7 +343,12 @@ fn test_pool_claim_recovery_preserves_captured_attempt_and_deadline() -> Result 
     drop(fixture.store);
     let mut recovered = ControllerStore::open(&path)?;
     recovered.recover_pool_waiters()?;
-    let replay = recovered.claim_pool("agents", accepted.request, &host::boot_time()?, UnixMillis::from_ms(999999))?;
+    let replay = recovered.claim_pool(
+        "agents",
+        accepted.request,
+        &host::boot_time()?,
+        UnixMillis::from_ms(999999),
+    )?;
     assert_eq!(replay.id, accepted.id);
     assert_eq!(replay.state, accepted.state);
     Ok(())

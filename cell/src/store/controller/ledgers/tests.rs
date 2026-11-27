@@ -2,8 +2,7 @@ use std::path::Path;
 
 use cell_model::{
     AttemptId, Category, IdempotentRequest, Instance, InstanceSpec, NodeId, OperationKind,
-    RequestId, Runtime,
-    time::UnixMillis,
+    RequestId, Runtime, time::UnixMillis,
 };
 
 use super::*;
@@ -85,7 +84,12 @@ fn test_appends_are_dense_ordered_and_replay_their_original_index() -> Result {
     );
     assert_eq!(
         store
-            .append_ledger(ledger, Writer::Operator, &append(json!({"task": 2})), UnixMillis::from_ms(11))?
+            .append_ledger(
+                ledger,
+                Writer::Operator,
+                &append(json!({"task": 2})),
+                UnixMillis::from_ms(11)
+            )?
             .index,
         2
     );
@@ -161,10 +165,20 @@ fn test_full_ledgers_reject_appends_without_partial_commits() -> Result {
         )?
         .id;
     for value in 0..2 {
-        store.append_ledger(ledger, Writer::Operator, &append(json!(value)), UnixMillis::from_ms(1))?;
+        store.append_ledger(
+            ledger,
+            Writer::Operator,
+            &append(json!(value)),
+            UnixMillis::from_ms(1),
+        )?;
     }
     assert!(matches!(
-        store.append_ledger(ledger, Writer::Operator, &append(json!(2)), UnixMillis::from_ms(1)),
+        store.append_ledger(
+            ledger,
+            Writer::Operator,
+            &append(json!(2)),
+            UnixMillis::from_ms(1)
+        ),
         Err(StoreError::QuotaExceeded(_))
     ));
     let oversized = append(json!("x".repeat(MAX_ENTRY_BYTES)));
@@ -184,7 +198,12 @@ fn test_reads_are_bounded_and_resume_without_gaps() -> Result {
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(RequestId::new(), spec("bulk"))?.id;
     for value in 0..300 {
-        store.append_ledger(ledger, Writer::Operator, &append(json!(value)), UnixMillis::from_ms(1))?;
+        store.append_ledger(
+            ledger,
+            Writer::Operator,
+            &append(json!(value)),
+            UnixMillis::from_ms(1),
+        )?;
     }
     let mut seen = Vec::new();
     let mut from = 1;
@@ -433,14 +452,25 @@ fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Res
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(RequestId::new(), spec("events"))?.id;
     for value in 1..=5 {
-        store.append_ledger(ledger, Writer::Operator, &append(json!(value)), UnixMillis::from_ms(1))?;
+        store.append_ledger(
+            ledger,
+            Writer::Operator,
+            &append(json!(value)),
+            UnixMillis::from_ms(1),
+        )?;
     }
     assert!(matches!(
-        store.snapshot_ledger(ledger, Writer::Operator, &snapshot_request(6, json!(0)), UnixMillis::from_ms(2)),
+        store.snapshot_ledger(
+            ledger,
+            Writer::Operator,
+            &snapshot_request(6, json!(0)),
+            UnixMillis::from_ms(2)
+        ),
         Err(StoreError::Conflict(_))
     ));
     let request = snapshot_request(3, json!({"sum": 6}));
-    let snapshot = store.snapshot_ledger(ledger, Writer::Operator, &request, UnixMillis::from_ms(2))?;
+    let snapshot =
+        store.snapshot_ledger(ledger, Writer::Operator, &request, UnixMillis::from_ms(2))?;
     assert_eq!(
         store.snapshot_ledger(ledger, Writer::Operator, &request, UnixMillis::from_ms(3))?,
         snapshot
@@ -467,12 +497,22 @@ fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Res
     );
     // Snapshots never move backwards, and indexes are never reused.
     assert!(matches!(
-        store.snapshot_ledger(ledger, Writer::Operator, &snapshot_request(2, json!(0)), UnixMillis::from_ms(4)),
+        store.snapshot_ledger(
+            ledger,
+            Writer::Operator,
+            &snapshot_request(2, json!(0)),
+            UnixMillis::from_ms(4)
+        ),
         Err(StoreError::Conflict(_))
     ));
     assert_eq!(
         store
-            .append_ledger(ledger, Writer::Operator, &append(json!(6)), UnixMillis::from_ms(5))?
+            .append_ledger(
+                ledger,
+                Writer::Operator,
+                &append(json!(6)),
+                UnixMillis::from_ms(5)
+            )?
             .index,
         6
     );
@@ -563,7 +603,12 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
         Err(StoreError::Conflict(_))
     ));
     // After expiry, unleased writes are admitted again.
-    store.append_ledger(ledger, Writer::Operator, &append(json!("free")), UnixMillis::from_ms(2000))?;
+    store.append_ledger(
+        ledger,
+        Writer::Operator,
+        &append(json!("free")),
+        UnixMillis::from_ms(2000),
+    )?;
     Ok(())
 }
 
@@ -575,7 +620,12 @@ fn test_accepted_appends_signal_their_ledger_including_controller_events() -> Re
     let events = store.create_ledger(RequestId::new(), spec("events"))?.id;
     let commits = store.ledger_commits();
     let (mut appended, evented) = (commits.ledger(tasks), commits.ledger(events));
-    store.append_ledger(tasks, Writer::Operator, &append(json!(1)), UnixMillis::from_ms(1))?;
+    store.append_ledger(
+        tasks,
+        Writer::Operator,
+        &append(json!(1)),
+        UnixMillis::from_ms(1),
+    )?;
     assert!(appended.has_changed()?);
     assert!(!evented.has_changed()?);
     appended.mark_unchanged();

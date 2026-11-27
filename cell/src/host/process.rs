@@ -43,7 +43,11 @@ pub(crate) fn inspect_process(pid: u32) -> io::Result<Option<ProcessIdentity>> {
 }
 
 pub(crate) fn process_is_live(identity: &ProcessIdentity) -> io::Result<bool> {
-    Ok(inspect_process(identity.pid).ignore_not_found()?.flatten().as_ref() == Some(identity))
+    Ok(inspect_process(identity.pid)
+        .ignore_not_found()?
+        .flatten()
+        .as_ref()
+        == Some(identity))
 }
 
 pub(crate) fn detach_supervisor_session() -> io::Result<()> {

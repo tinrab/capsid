@@ -36,14 +36,19 @@ fn created(
     spec: &Spec,
     worker: Option<NodeId>,
 ) -> Result<Option<Volume>, StoreError> {
-    receipts::replay(connection, RequestKind::Volume, request, |old: Receipt| match old {
-        Receipt::Create {
-            spec: old,
-            volume,
-            worker: original,
-        } if old == *spec && original == worker => Some(volume),
-        _ => None,
-    })?
+    receipts::replay(
+        connection,
+        RequestKind::Volume,
+        request,
+        |old: Receipt| match old {
+            Receipt::Create {
+                spec: old,
+                volume,
+                worker: original,
+            } if old == *spec && original == worker => Some(volume),
+            _ => None,
+        },
+    )?
     .map(|volume| find_volume(connection, volume))
     .transpose()
 }
@@ -55,7 +60,10 @@ pub struct VolumeReferences {
 }
 
 impl ControllerStore {
-    pub(crate) fn find_volume(&self, target: impl Into<Target<VolumeId>>) -> Result<Volume, StoreError> {
+    pub(crate) fn find_volume(
+        &self,
+        target: impl Into<Target<VolumeId>>,
+    ) -> Result<Volume, StoreError> {
         find_volume(&self.connection, target)
     }
 
@@ -155,7 +163,10 @@ impl ControllerStore {
         resolve_mounts(&self.connection, mounts)
     }
 
-    pub(crate) fn volume_references(&self, volume: VolumeId) -> Result<VolumeReferences, StoreError> {
+    pub(crate) fn volume_references(
+        &self,
+        volume: VolumeId,
+    ) -> Result<VolumeReferences, StoreError> {
         let instances = self
             .list_instances()?
             .into_iter()
@@ -182,13 +193,18 @@ impl ControllerStore {
         target: &str,
         request: RequestId,
     ) -> Result<Option<Volume>, StoreError> {
-        receipts::replay(&self.connection, RequestKind::Volume, request, |old: Receipt| match old {
-            Receipt::Remove {
-                volume,
-                target: original,
-            } if target == original || target == volume.to_string() => Some(volume),
-            _ => None,
-        })?
+        receipts::replay(
+            &self.connection,
+            RequestKind::Volume,
+            request,
+            |old: Receipt| match old {
+                Receipt::Remove {
+                    volume,
+                    target: original,
+                } if target == original || target == volume.to_string() => Some(volume),
+                _ => None,
+            },
+        )?
         .map(|volume| self.find_volume(volume))
         .transpose()
     }
@@ -209,14 +225,15 @@ impl ControllerStore {
 
         if !self.list_volume_workloads(volume.id)?.is_empty() {
             return Err(StoreError::conflict(
-                "volume is referenced by a declarative workload; remove that declaration first"
-                    ,
+                "volume is referenced by a declarative workload; remove that declaration first",
             ));
         }
 
         let references = self.volume_references(volume.id)?;
         if !references.instances.is_empty() || !references.runs.is_empty() {
-            return Err(StoreError::conflict("volume is referenced by a retained instance or pending run; remove those references first"));
+            return Err(StoreError::conflict(
+                "volume is referenced by a retained instance or pending run; remove those references first",
+            ));
         }
 
         if volume.state != State::Removed {
@@ -246,10 +263,8 @@ impl ControllerStore {
         let mut volume = self.find_volume(id)?;
         if !matches!(
             (&volume.state, &state),
-            (
-                State::Creating,
-                State::Ready | State::Failed { .. }
-            ) | (State::Deleting, State::Removed)
+            (State::Creating, State::Ready | State::Failed { .. })
+                | (State::Deleting, State::Removed)
         ) {
             return Ok(false);
         }

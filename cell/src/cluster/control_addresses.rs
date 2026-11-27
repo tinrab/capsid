@@ -29,8 +29,7 @@ pub(crate) fn protected_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
     }
 
     if present(&root.worker_connectivity())?
-        && let Connectivity::Direct(endpoint) =
-            private_read(&root.worker_connectivity())?
+        && let Connectivity::Direct(endpoint) = private_read(&root.worker_connectivity())?
     {
         add(SocketAddr::from(endpoint).ip());
     }

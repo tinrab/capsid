@@ -6,13 +6,13 @@ use std::{
     time::Instant,
 };
 
-use cell_protocol::{
-    CheckpointId, GuestAction, GuestResult,
-    checkpoint::{Action, Phase},
-};
 use cell_model::{
     RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
+};
+use cell_protocol::{
+    CheckpointId, GuestAction, GuestResult,
+    checkpoint::{Action, Phase},
 };
 
 use super::{
@@ -22,7 +22,11 @@ use crate::{
     error::{Error, Result},
     host,
     image::PreparedImage,
-    runtime::{Channel, firecracker::{self, VmState}, label},
+    runtime::{
+        Channel,
+        firecracker::{self, VmState},
+        label,
+    },
     supervisor::SupervisorConfig,
     versions,
 };
@@ -232,8 +236,7 @@ pub(crate) fn guest(
         TIMEOUT,
     )? {
         GuestResult::Checkpoint { status }
-            if status.version == cell_protocol::VERSION
-                && status.attempt == config.attempt =>
+            if status.version == cell_protocol::VERSION && status.attempt == config.attempt =>
         {
             Ok(status)
         }
