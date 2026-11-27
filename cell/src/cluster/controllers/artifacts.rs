@@ -7,6 +7,7 @@ use std::{
 };
 
 use cell_host::{StateLayout, diagnostic};
+use cell_identity::Identity;
 use cell_model::TransferId;
 use cell_protocol::{ContentDigest, ErrorReport};
 use cell_store::{ReplicatedConnection, referenced_images};
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ControllerConnections;
 use crate::{
-    cluster::{Identity, dispatch::CHUNK_BYTES, transport::Route},
+    cluster::{dispatch::CHUNK_BYTES, transport::Route},
     error::{Error, Result},
     image::{file_digest, import_manifest, transfer_objects},
     storage::{ArtifactCache, ManifestSpec, WriterKind},

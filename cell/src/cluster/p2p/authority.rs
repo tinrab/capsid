@@ -1,10 +1,11 @@
 use std::{path::Path, time::Duration};
 
+use cell_identity::{PeerDigest, ScopedGrant};
 use cell_model::time::UnixMillis;
 use cell_p2p::PeerId;
 
 use crate::{
-    cluster::{self, PeerDigest, peers, pki::ScopedGrant},
+    cluster::{self, peers},
     error::{Error, Result},
 };
 

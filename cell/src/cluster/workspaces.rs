@@ -12,7 +12,6 @@ use tokio_rustls::TlsConnector;
 use super::{
     dispatch::Worker,
     membership::load_membership,
-    pki,
     transport::{self, Route},
 };
 use crate::{
@@ -64,7 +63,10 @@ pub(crate) fn connector(root: PathBuf) -> Connector {
 
 async fn connect(root: &Path, session: WorkerSession, source: Source) -> Result<Attachment> {
     let member = load_membership(root, Role::Worker)?;
-    let config = Arc::new(pki::client(&member.cluster, Some(member.credentials()))?);
+    let config = Arc::new(cell_identity::client(
+        &member.cluster,
+        Some(member.credentials()),
+    )?);
     // Only the leader serves workspace data; try each controller in turn.
     let info = &member.cluster;
     transport::any_controller(info, |target| {

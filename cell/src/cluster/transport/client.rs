@@ -1,7 +1,8 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use cell_host::ServiceTask;
-use cell_model::cluster::Endpoint;
+use cell_identity::{ControlTransport, Credentials, Info};
+use cell_model::{NodeId, cluster::Endpoint};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::Bytes,
@@ -12,16 +13,13 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use serde::{Serialize, de::DeserializeOwned};
-use tokio_rustls::TlsConnector;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use super::{CREDENTIAL_VERSION, HttpError, LEADER_HEADER, REQUEST_TIMEOUT, Route, connect};
 use crate::{
     attachment::Claim,
-    cluster::{
-        ControlTransport, Info,
-        attachments::PROTOCOL,
-        pki::{self, Credentials},
-    },
+    cluster::attachments::PROTOCOL,
     error::{self, Error, Result},
 };
 
@@ -64,7 +62,7 @@ async fn attachment_once(
     credentials: Credentials<'_>,
     claim: &Claim,
 ) -> Result<TokioIo<Upgraded>> {
-    let config = Arc::new(pki::client(info, Some(credentials))?);
+    let config = Arc::new(cell_identity::client(info, Some(credentials))?);
     let body = serde_json::to_vec(claim)?;
     cell_host::with_deadline(ATTACHMENT_TIMEOUT, "worker attachment handshake", async {
         let route = Route::Attachment;
@@ -180,7 +178,7 @@ async fn request_once(
     route: Route,
     body: &[u8],
 ) -> Result<Vec<u8>> {
-    let config = Arc::new(pki::client(info, credentials)?);
+    let config = Arc::new(cell_identity::client(info, credentials)?);
     let body = Bytes::copy_from_slice(body);
     let exchange = async {
         let stream = connect(info, target, route.traffic()).await?;
@@ -241,6 +239,30 @@ async fn request_once(
 
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+// Opens TLS to a worker's node identity and requires the worker to select `alpn`.
+pub(crate) async fn connect_worker<S>(
+    info: &Info,
+    credentials: Credentials<'_>,
+    node: NodeId,
+    alpn: &[u8],
+    stream: S,
+) -> Result<TlsStream<S>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut config = cell_identity::client(info, Some(credentials))?;
+    config.alpn_protocols = vec![alpn.to_vec()];
+    let name = ServerName::try_from(cell_identity::worker_name(node))
+        .map_err(cell_identity::Error::from)?;
+    let stream = TlsConnector::from(Arc::new(config))
+        .connect(name, stream)
+        .await?;
+    if stream.get_ref().1.alpn_protocol() != Some(alpn) {
+        return Err(Error::denied("worker selected another protocol"));
+    }
+    Ok(stream)
 }
 
 #[cfg(test)]

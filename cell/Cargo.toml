@@ -21,6 +21,7 @@ cell-egress.workspace = true
 cell-vmm.workspace = true
 cell-files.workspace = true
 cell-host.workspace = true
+cell-identity = { workspace = true, features = ["sql"] }
 cell-image.workspace = true
 cell-model = { workspace = true, features = ["sql"] }
 cell-registry.workspace = true
@@ -60,12 +61,9 @@ socket2 = { workspace = true, features = ["all"] }
 nix = { workspace = true, features = ["sched", "net"] }
 ipnet.workspace = true
 hickory-resolver.workspace = true
-rcgen = { workspace = true, features = ["aws_lc_rs", "pem", "x509-parser"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 rustls-native-certs.workspace = true
-time.workspace = true
-x509-parser.workspace = true
 
 [dev-dependencies]
 cell-relay.workspace = true

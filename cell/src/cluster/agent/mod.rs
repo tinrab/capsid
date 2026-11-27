@@ -6,6 +6,7 @@ use std::{
 };
 
 use cell_host::{ServiceTask, StateLayout, diagnostic};
+use cell_identity::{PeerDigest, private_read};
 use cell_model::{
     AgentTag, Category, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
     cluster::{Labels, Role, WorkerSession},
@@ -27,13 +28,12 @@ use super::{
     egress_authority, ingress,
     membership::{self, Membership, Renewer, renew_locked},
     p2p::{Network, PeerIngress, PeerTraffic},
-    private_read, private_services, secret_environment,
+    private_services, secret_environment,
     sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
     transport::{self, Route},
     workspaces,
 };
 use crate::{
-    cluster::PeerDigest,
     daemon::Host,
     error::{Error, Result},
     guest,

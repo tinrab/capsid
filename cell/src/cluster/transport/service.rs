@@ -8,6 +8,7 @@ use cell_host::{
     StateLayout,
     net::{self, ErrorLog},
 };
+use cell_identity::{ControlTransport, Identity, Info, private_read};
 use cell_model::{
     NodeId,
     cluster::{Endpoint, Role},
@@ -27,10 +28,9 @@ use super::{Operations, listener::Listener};
 use crate::{
     attachment::{Broker, Operation, Target},
     cluster::{
-        ConfigurePeer, ControlTransport, Grant, Identity, Info, Node, RecoveryCertificate,
-        RecoveryRequest,
+        ConfigurePeer, Grant, Node, RecoveryCertificate, RecoveryRequest,
         attachments::direct::Delegation,
-        initialize, p2p, peers, present, private_read,
+        initialize, p2p, peers, present,
         proxy::{self, FenceReceipt, FenceRequest, Ownership, relay},
         registry::Registry,
     },

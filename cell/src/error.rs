@@ -45,6 +45,13 @@ pub(crate) fn retained_category(error: &(dyn StdError + 'static)) -> Option<Cate
             };
         }
 
+        if let Some(identity) = error.downcast_ref::<cell_identity::Error>() {
+            return match identity {
+                cell_identity::Error::Io(_) => None,
+                identity => Some(identity.category()),
+            };
+        }
+
         if let Some(egress) = error.downcast_ref::<cell_egress::Error>() {
             return match egress {
                 cell_egress::Error::Io(_) => None,
@@ -78,6 +85,10 @@ fn next<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + '
     }
 
     if let Some(cell_host::Error::Io(io)) = error.downcast_ref::<cell_host::Error>() {
+        return Some(io);
+    }
+
+    if let Some(cell_identity::Error::Io(io)) = error.downcast_ref::<cell_identity::Error>() {
         return Some(io);
     }
 
@@ -195,6 +206,18 @@ pub enum Error {
 
     #[error(transparent)]
     Vmm(cell_vmm::Error),
+
+    #[error(transparent)]
+    Identity(cell_identity::Error),
+}
+
+impl From<cell_identity::Error> for Error {
+    fn from(error: cell_identity::Error) -> Self {
+        match error {
+            cell_identity::Error::Io(error) => error.into(),
+            error => Self::Identity(error),
+        }
+    }
 }
 
 impl From<cell_vmm::Error> for Error {
@@ -357,6 +380,7 @@ impl Error {
             Self::Host(error) => error.category(),
             Self::Egress(error) => error.category(),
             Self::Vmm(error) => error.category(),
+            Self::Identity(error) => error.category(),
         }
     }
 
@@ -379,6 +403,7 @@ impl Error {
             Self::Host(error) => Some(error),
             Self::Egress(error) => Some(error),
             Self::Vmm(error) => error.inner(),
+            Self::Identity(error) => Some(error),
         }
     }
 
@@ -546,6 +571,18 @@ mod tests {
         let moved = Error::from(cell_host::Error::timed_out("drain timed out"));
         assert_eq!(moved.category(), Category::TimedOut);
         let io = Error::from(cell_host::Error::from(io::Error::from(
+            io::ErrorKind::NotFound,
+        )));
+        assert!(matches!(io, Error::Io(_)));
+    }
+
+    #[test]
+    fn test_a_wrapped_identity_error_keeps_its_category() {
+        let wrapped = io::Error::other(cell_identity::Error::Noncanonical("ingress"));
+        assert_eq!(io_category(&wrapped), Category::PermissionDenied);
+        let moved = Error::from(cell_identity::Error::Request);
+        assert_eq!(moved.category(), Category::InvalidInput);
+        let io = Error::from(cell_identity::Error::from(io::Error::from(
             io::ErrorKind::NotFound,
         )));
         assert!(matches!(io, Error::Io(_)));

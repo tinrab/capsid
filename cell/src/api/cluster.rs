@@ -6,6 +6,7 @@ use axum::{
     routing::{get, post},
 };
 use cell_host::StateLayout;
+use cell_identity::{ControlTransport, Info};
 use cell_model::{
     ClusterId, IdempotentRequest, NodeId,
     api::{Revocation, route},
@@ -21,8 +22,7 @@ use serde::Serialize;
 use super::{ApiState, control::cluster as control, peer};
 use crate::{
     cluster::{
-        ControlTransport, Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest,
-        TokenRequest,
+        self, Grant, InitRequest, Node, RecoveryCertificate, RecoveryRequest, TokenRequest,
         peers::{Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
@@ -101,7 +101,7 @@ pub(crate) async fn cluster_networking(State(state): State<ApiState>) -> Result<
     } else {
         None
     };
-    let control_destination = info.control_destination(info.primary()?)?;
+    let control_destination = cluster::control_destination(&info, info.primary()?)?;
     Ok(Json(Networking {
         role: Role::Controller,
         cluster: info.id,

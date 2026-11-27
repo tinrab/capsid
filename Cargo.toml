@@ -11,6 +11,7 @@ members = [
     "cell-files",
     "cell-guest",
     "cell-host",
+    "cell-identity",
     "cell-image",
     "cell-model",
     "cell-oci-spec",
@@ -35,6 +36,7 @@ default-members = [
     "cell-files",
     "cell-guest",
     "cell-host",
+    "cell-identity",
     "cell-image",
     "cell-model",
     "cell-oci-spec",
@@ -62,6 +64,7 @@ cell-egress = { path = "cell-egress" }
 cell-files = { path = "cell-files" }
 cell-guest = { path = "cell-guest" }
 cell-host = { path = "cell-host" }
+cell-identity = { path = "cell-identity" }
 cell-image = { path = "cell-image" }
 cell-model = { path = "cell-model" }
 cell-oci-spec = { path = "cell-oci-spec", default-features = false }

@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use cell_identity::{Identity, SigningRequest};
 use cell_model::{cluster::Role, time::UnixMillis};
 use cell_raft::{BasicNode, NodeId as MemberId, Request as RaftRequest, Response as RaftResponse};
 use http_body_util::{BodyExt, Full, Limited};
@@ -15,17 +16,13 @@ use hyper::{
     http::{Request, StatusCode},
 };
 use hyper_util::rt::TokioIo;
-use rcgen::KeyPair;
 use rustls::pki_types::ServerName;
 use serde::Serialize;
 use tokio_rustls::TlsConnector;
 
 use super::{BODY_LIMIT, controller_address, peer_info};
 use crate::{
-    cluster::{
-        Identity, pki,
-        transport::{self, HttpError, Route, Traffic},
-    },
+    cluster::transport::{self, HttpError, Route, Traffic},
     error::{Error, Result},
 };
 
@@ -38,7 +35,7 @@ const CREDENTIAL_REFRESH: Duration = Duration::from_secs(60);
 #[derive(Clone)]
 struct Cached {
     expires_at: UnixMillis,
-    issued: pki::Issued,
+    issued: cell_identity::Issued,
 }
 
 #[derive(Clone)]
@@ -128,7 +125,7 @@ impl ControllerConnections {
     async fn open(&self, identity: &Identity, address: SocketAddr) -> Result<Sender> {
         let info = peer_info(identity, address)?;
         let issued = self.credentials(identity)?;
-        let config = Arc::new(pki::client(&info, Some(issued.credentials()))?);
+        let config = Arc::new(cell_identity::client(&info, Some(issued.credentials()))?);
         let stream = transport::connect(&info, info.primary()?, Traffic::Control).await?;
         let name = ServerName::IpAddress(address.ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
@@ -140,7 +137,7 @@ impl ControllerConnections {
         Ok(sender)
     }
 
-    fn credentials(&self, identity: &Identity) -> Result<pki::Issued> {
+    fn credentials(&self, identity: &Identity) -> Result<cell_identity::Issued> {
         let current = UnixMillis::now();
         let mut cached = cell_host::lock(&self.credentials);
         if let Some(cached) = cached.as_ref()
@@ -149,17 +146,12 @@ impl ControllerConnections {
             return Ok(cached.issued.clone());
         }
 
-        let key = KeyPair::generate().map_err(pki::Error::from)?;
-        let certificate = pki::sign(
-            identity,
-            identity.node,
-            Role::Controller,
-            &pki::csr(&key)?,
-            current,
-        )?;
-        let issued = pki::Issued {
+        let key = SigningRequest::generate()?;
+        let certificate =
+            cell_identity::sign(identity, identity.node, Role::Controller, &key.csr, current)?;
+        let issued = cell_identity::Issued {
             certificate: certificate.certificate,
-            key: key.serialize_pem(),
+            key: key.key,
         };
         *cached = Some(Cached {
             expires_at: certificate.member.expires_at,

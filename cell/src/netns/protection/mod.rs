@@ -40,7 +40,7 @@ struct Snapshot {
 }
 
 pub(crate) fn read(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {
-    let snapshot: Snapshot = cluster::private_read(&root.join(SNAPSHOT))?;
+    let snapshot: Snapshot = cell_identity::private_read(&root.join(SNAPSHOT))?;
     if snapshot.version != versions::STATE_RECORD || snapshot.addresses.len() > MAX_ADDRESSES {
         return Err(Error::internal("invalid node protection snapshot"));
     }

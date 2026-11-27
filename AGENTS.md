@@ -51,6 +51,8 @@ Run Python through `uv`; the justfile does this for every script.
   The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `cell::cluster::Delegator` implements.
 - `cell-host`: the host primitives below `cell`: durable and atomic files, the state layout, process identity and boot time, systemd units, deadlines, service tasks, diagnostics, secret values, and the stream relays, accept loops, and hop-by-hop header rules in `net`.
   Its `Error` carries a `Category`, which `cell::error` keeps when it converts or classifies one.
+- `cell-identity`: cluster identity: the certificate authority that signs member certificates, the TLS client and server configurations built on them, scoped grant certificates and their SPIFFE URIs, certificate inspection, and the identity and membership records with the private credential files they live in.
+  `cell` uses it for every certificate and does not depend on `rcgen` or `x509-parser` itself; its `Error` carries a `Category`, which `cell::error` keeps when it converts one.
 - `cell-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
   The gateway reaches its accounting authority through the `Authority` trait, which `cell` implements; `cell-store` keeps the grants, and `cell` converts `cell_egress::Error` with its category.
 - `cell-vmm`: the instance runtimes: Firecracker commands, configuration, and snapshots, the Docker `Engine` and its probes, the guest `Channel`, the `Drivers` a host discovers, and the boot `Artifact` records with their integrity checks.

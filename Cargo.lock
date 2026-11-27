@@ -646,6 +646,7 @@ dependencies = [
  "cell-egress",
  "cell-files",
  "cell-host",
+ "cell-identity",
  "cell-image",
  "cell-model",
  "cell-p2p",
@@ -664,7 +665,6 @@ dependencies = [
  "ipnet",
  "kvm-ioctls",
  "nix 0.31.3",
- "rcgen 0.14.10",
  "rusqlite",
  "rustix",
  "rustls",
@@ -675,14 +675,12 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.21",
- "time",
  "tokio",
  "tokio-rustls",
  "tokio-util",
  "toml",
  "url",
  "uuid",
- "x509-parser",
  "yamux",
  "zeroize",
 ]
@@ -725,6 +723,7 @@ dependencies = [
  "cell-client",
  "cell-egress",
  "cell-host",
+ "cell-identity",
  "cell-model",
  "cell-p2p",
  "cell-protocol",
@@ -840,6 +839,25 @@ dependencies = [
  "toml",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "cell-identity"
+version = "0.1.0"
+dependencies = [
+ "cell-host",
+ "cell-model",
+ "cell-p2p",
+ "cell-protocol",
+ "rcgen 0.14.10",
+ "rusqlite",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "x509-parser",
 ]
 
 [[package]]

@@ -1,9 +1,10 @@
+use cell_identity::Certificate;
 use cell_model::{NodeId, cluster::Role, time::UnixMillis};
 use rusqlite::{OptionalExtension, params};
 
 use super::{Registry, certificates::Receipt, ensure_capacity};
 use crate::{
-    cluster::{Certificate, RecoveryCertificate, RecoveryRequest, digest, pki},
+    cluster::{RecoveryCertificate, RecoveryRequest, digest},
     error::{Error, Result},
 };
 
@@ -69,7 +70,8 @@ impl Registry {
             MAX_RECOVERIES,
             "credential recovery history capacity is full",
         )?;
-        let certificate = pki::sign(&self.identity, request.node, role, &request.csr, current)?;
+        let certificate =
+            cell_identity::sign(&self.identity, request.node, role, &request.csr, current)?;
         let record = serde_json::to_string(&certificate)?;
         tx.execute(
             "INSERT INTO credential_recoveries VALUES(?1,?2,?3,?4)",

@@ -1,12 +1,13 @@
 use std::time::Duration;
 
 use cell_host::StateLayout;
+use cell_identity::SigningRequest;
 use cell_model::{RequestId, cluster::Role, time::UnixMillis};
 
 use super::{BindRequest, PeerIdentity};
 use crate::{
     cluster::{
-        Renewal, pki,
+        Renewal,
         registry::Registry,
         testing::{authority, enroll},
     },
@@ -91,12 +92,12 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
         &request,
         current,
     )?;
-    let new_key = rcgen::KeyPair::generate()?;
+    let new_key = SigningRequest::generate()?;
     let renewed = registry.renew(
         &member.member.certificate_sha256,
         &Renewal {
             request_id: RequestId::new(),
-            csr: pki::csr(&new_key)?,
+            csr: new_key.csr,
         },
         current + Duration::from_secs(1),
         Role::Worker,

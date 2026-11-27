@@ -4,6 +4,7 @@ use std::{
 };
 
 use cell_host::StateLayout;
+use cell_identity::{Certificate, Credentials, SigningRequest};
 use cell_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -16,7 +17,6 @@ use crate::{
     cluster::{
         self,
         peers::BindRequest,
-        pki::{self, Credentials},
         registry::Registry,
         testing::{authority, enrollment},
         transport::{Context, Operations},
@@ -25,7 +25,7 @@ use crate::{
     testing::Result,
 };
 
-fn fixture() -> Result<(tempfile::TempDir, Context, cluster::Certificate, String)> {
+fn fixture() -> Result<(tempfile::TempDir, Context, Certificate, String)> {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("controller");
     cell_host::private_directory(&directory)?;
@@ -34,9 +34,9 @@ fn fixture() -> Result<(tempfile::TempDir, Context, cluster::Certificate, String
     let mut registry = Registry::open(&directory, identity.clone())?;
     let current = UnixMillis::now();
     let grant = registry.token(Role::Worker, 900, current)?;
-    let key = rcgen::KeyPair::generate()?;
+    let key = SigningRequest::generate()?;
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
-    request.csr = pki::csr(&key)?;
+    request.csr = key.csr;
     let certificate = registry.enroll(&request, current)?;
     let peer_identity = cell_p2p::Identity::create(&directory.peer_directory())?;
     let proof = BindRequest::sign(&peer_identity, &certificate.member, RequestId::new())?;
@@ -61,14 +61,17 @@ fn fixture() -> Result<(tempfile::TempDir, Context, cluster::Certificate, String
         leader: None,
         transport_protocol: Some(cluster::peers::CONTROL_PROTOCOL),
     };
-    Ok((root, context, certificate, key.serialize_pem()))
+    Ok((root, context, certificate, key.key))
 }
 
 #[tokio::test]
 async fn test_partial_management_request_closes_after_node_revocation() -> Result {
     let (_root, context, certificate, key) = fixture()?;
-    let acceptor = TlsAcceptor::from(Arc::new(pki::server(&context.identity, UnixMillis::now())?));
-    let config = pki::client(
+    let acceptor = TlsAcceptor::from(Arc::new(cell_identity::server(
+        &context.identity,
+        UnixMillis::now(),
+    )?));
+    let config = cell_identity::client(
         &context.identity.info,
         Some(Credentials {
             certificate: &certificate.certificate,

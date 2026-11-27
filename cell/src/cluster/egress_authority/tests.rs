@@ -2,6 +2,7 @@ use std::mem;
 
 use cell_egress::access;
 use cell_host::StateLayout;
+use cell_identity::PeerDigest;
 use cell_model::{
     AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState,
     OperationKind, RequestId, Valid,
@@ -18,7 +19,7 @@ use cell_store::{
 use super::*;
 use crate::{
     cluster::{
-        self, PeerDigest,
+        self,
         dispatch::Worker,
         sessions,
         testing::{Cluster, reporting},

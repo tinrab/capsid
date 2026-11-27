@@ -1,4 +1,5 @@
 use cell_host::StateLayout;
+use cell_identity::{ControlTransport, Credentials, Identity, PeerDigest, SigningRequest};
 use cell_model::{
     AgentId, RequestId,
     cluster::WorkerSession,
@@ -6,13 +7,11 @@ use cell_model::{
     versions,
 };
 use cell_store::node::{Capability, Capacity, Ingress, NodeAddress};
-use rcgen::KeyPair;
 
 use super::*;
 use crate::{
     cluster::{
-        self, Enrollment, PeerDigest, peers,
-        pki::{self, Credentials},
+        self, Enrollment, peers,
         sessions::Heartbeat,
         testing::{Cluster, reporting},
         transport::Route,
@@ -298,20 +297,20 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
     let endpoint = free_address()?.try_into()?;
     let service = cluster::Service::new(root.path().to_owned());
     let info = service
-        .initialize(NodeId::new(), endpoint, cluster::ControlTransport::Tcp)
+        .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;
-    let identity: cluster::Identity = cluster::private_read(&root.path().cluster_identity())?;
+    let identity: Identity = cell_identity::private_read(&root.path().cluster_identity())?;
     let mut registry = Registry::open(root.path(), identity.clone())?;
     let token = registry.token(Role::Proxy, 900, UnixMillis::now())?;
     let node = NodeId::new();
-    let key = KeyPair::generate()?;
+    let key = SigningRequest::generate()?;
     let cert = registry.enroll(
         &Enrollment {
             cluster: info.id,
             node,
             role: Role::Proxy,
             token: token.token,
-            csr: pki::csr(&key)?,
+            csr: key.csr,
         },
         UnixMillis::now(),
     )?;
@@ -329,7 +328,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         &info,
         Some(Credentials {
             certificate: &cert.certificate,
-            key: &key.serialize_pem(),
+            key: &key.key,
         }),
         Route::ProxyRelay,
         &request,

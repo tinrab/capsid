@@ -11,6 +11,7 @@ use cell_host::{
     StateLayout,
     secret::{self, HostKey},
 };
+use cell_identity::{Identity, PeerDigest};
 use cell_model::{
     AttemptId, ClusterId, DesiredState, InstanceId, NodeId,
     cluster::{Labels, Role, WorkerSession},
@@ -29,7 +30,6 @@ use cell_store::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Identity,
     attachments::direct,
     egress_authority, guest_calls, private_services,
     proxy::routes as proxy_routes,
@@ -38,7 +38,6 @@ use super::{
 };
 use crate::{
     attachment::{self, Access, Broker, Target},
-    cluster::PeerDigest,
     controller::{Context, Request},
     error::{Error, Result},
     guest::{self, GuestReply},

@@ -1,13 +1,14 @@
 use std::{fs, path::PathBuf, time::Duration};
 
 use cell_host::StateLayout;
+use cell_identity::{CERT_TTL, ControlTransport, Identity, SigningRequest, SubjectName};
 use cell_model::time::UnixMillis;
 use cell_store::WorkerJournal;
 
 use super::*;
 use crate::{
     cluster::{
-        self, CERT_TTL, Enrollment, Identity, Service, digest,
+        self, Enrollment, Service, digest,
         membership::{Membership, load_membership, verify},
         registry::Registry,
     },
@@ -40,9 +41,9 @@ async fn fixture_transport(
             NodeId::new(),
             endpoint,
             if peer {
-                cluster::ControlTransport::Libp2p
+                ControlTransport::Libp2p
             } else {
-                cluster::ControlTransport::Tcp
+                ControlTransport::Tcp
             },
         )
         .await?;
@@ -51,7 +52,7 @@ async fn fixture_transport(
     journal.join_cluster(info.id, &digest(info.ca_certificate.as_bytes()), role)?;
     let node = journal.node_id()?;
     drop(journal);
-    let key = KeyPair::generate()?;
+    let key = SigningRequest::generate()?;
     let past = UnixMillis::now() - age;
     let mut registry = Registry::open(root.path(), identity.clone())?;
     let token = registry.token(role, 900, past)?;
@@ -61,7 +62,7 @@ async fn fixture_transport(
             node,
             role,
             token: token.token,
-            csr: pki::csr(&key)?,
+            csr: key.csr,
         },
         past,
     )?;
@@ -75,7 +76,7 @@ async fn fixture_transport(
         &worker.membership(),
         &Membership {
             cluster: info,
-            key: key.serialize_pem(),
+            key: key.key,
             certificate,
         },
     )?;
@@ -245,7 +246,7 @@ async fn test_superseded_recovery_receipts_never_reactivate_old_credentials_and_
     let first = service.recover_credentials(request.clone()).await?;
     assert!(verify(&old, Role::Worker).await.is_err());
     let mut changed = request.clone();
-    changed.csr = pki::csr(&KeyPair::generate()?)?;
+    changed.csr = SigningRequest::generate()?.csr;
     assert!(service.recover_credentials(changed).await.is_err());
     let next = recovery_request(&worker, PendingRequest::Replace, Role::Worker)?;
     assert!(next != request);
@@ -394,22 +395,17 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
         recovered.certificate_sha256
     );
     let member = load_membership(&proxy, Role::Proxy)?;
-    let der = pki::certificates(&member.certificate.certificate)?;
-    let (_, leaf) =
-        x509_parser::parse_x509_certificate(der[0].as_ref()).map_err(|_| "bad certificate")?;
-    let usage = leaf.extended_key_usage()?.ok_or("missing usage")?;
-    assert!(usage.value.client_auth && usage.value.server_auth);
-    let names = leaf
-        .subject_alternative_name()?
-        .ok_or("missing relay name")?;
+    let der = cell_identity::certificates(&member.certificate.certificate)?;
+    let leaf = cell_identity::inspect(der[0].as_ref())?;
+    assert!(leaf.client_auth && leaf.server_auth);
     assert_eq!(
-        names.value.general_names,
+        leaf.names,
         [
-            x509_parser::extensions::GeneralName::URI(&format!(
+            SubjectName::Uri(format!(
                 "spiffe://cell/{}/proxy/{}",
                 member.cluster.id, recovered.node
             )),
-            x509_parser::extensions::GeneralName::DNSName(&pki::proxy_name(recovered.node)),
+            SubjectName::Dns(cell_identity::proxy_name(recovered.node)),
         ]
     );
     service.shutdown().await;

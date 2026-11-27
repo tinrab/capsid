@@ -9,6 +9,7 @@ use cell_host::{
     ServiceTask, StateLayout,
     net::{self, read_frame, write_frame},
 };
+use cell_identity::PeerDigest;
 use cell_model::{
     AttemptId, InstanceId, NodeId, ServiceId,
     cluster::{Role, WorkerSession},
@@ -26,12 +27,12 @@ use super::{
     backend::Backend,
     dispatch::{Reply, Worker},
     membership::load_membership,
-    p2p, pki,
+    p2p,
     registry::Registry,
     transport,
 };
 use crate::{
-    cluster::{PeerDigest, transport::Route},
+    cluster::transport::Route,
     error::{Error, Result},
     private_network,
 };
@@ -319,7 +320,7 @@ async fn outgoing(
         "private worker connection",
         async {
             let socket = p2p::connect_data(root, dial.ingress).await?;
-            let mut remote = pki::connect_worker(
+            let mut remote = transport::connect_worker(
                 &member.cluster,
                 member.credentials(),
                 dial.destination_session.node,

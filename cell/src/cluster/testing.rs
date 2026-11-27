@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU64, path::Path};
 
+use cell_identity::{Certificate, ControlTransport, Identity, PeerDigest, SigningRequest};
 use cell_model::{
     AgentId, AgentTag, NodeId, Runtime,
     cluster::{Endpoint, Role, WorkerSession},
@@ -7,10 +8,9 @@ use cell_model::{
     versions,
 };
 use cell_store::node::{Capability, Capacity, Report};
-use rcgen::KeyPair;
 
 use super::{
-    Certificate, ControlTransport, Enrollment, Grant, Identity, PeerDigest, initialize, pki,
+    Enrollment, Grant, initialize,
     registry::Registry,
     sessions::{Connect, Heartbeat},
 };
@@ -21,7 +21,7 @@ const LOOPBACK: &str = "127.0.0.1:19000";
 const CONTROLLER: &str = "127.0.0.1:39999";
 
 pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> Result<Identity> {
-    Ok(pki::bootstrap(node, endpoint, UnixMillis::now())?)
+    Ok(cell_identity::bootstrap(node, endpoint, UnixMillis::now())?)
 }
 
 pub(crate) fn authority() -> Result<Identity> {
@@ -37,7 +37,7 @@ pub(crate) fn enrollment(grant: &Grant, node: NodeId, role: Role) -> Result<Enro
         node,
         role,
         token: grant.token.clone(),
-        csr: pki::csr(&KeyPair::generate()?)?,
+        csr: SigningRequest::generate()?.csr,
     })
 }
 

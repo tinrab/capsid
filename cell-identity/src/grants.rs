@@ -1,0 +1,78 @@
+use std::{fmt::Display, str::FromStr};
+
+use cell_model::{ClusterId, time::UnixMillis};
+
+use crate::{
+    error::{Error, Result},
+    inspection::{SubjectName, inspect},
+    names::{SPIFFE_PREFIX, grant_uri},
+};
+
+// A short-lived client certificate whose single SAN URI names a cluster, a
+// scope, and the fields that scope binds; the URI must round-trip exactly.
+pub trait ScopedGrant: Sized {
+    const SCOPE: &'static str;
+
+    fn cluster(&self) -> ClusterId;
+
+    fn fields(&self) -> Vec<&dyn Display>;
+
+    fn from_fields(cluster: ClusterId, fields: &[&str]) -> Result<Self>;
+
+    fn uri(&self) -> String {
+        grant_uri(self.cluster(), Self::SCOPE, &self.fields())
+    }
+
+    fn read(der: &[u8]) -> Result<(Self, UnixMillis)> {
+        let certificate = CertificateGrant::read(der)?;
+        let (cluster, fields) = certificate.fields(Self::SCOPE)?;
+        let grant = Self::from_fields(cluster, &fields)?;
+        if grant.uri() != certificate.uri {
+            return Err(Error::Noncanonical(Self::SCOPE));
+        }
+        Ok((grant, certificate.expires_at))
+    }
+}
+
+pub struct CertificateGrant {
+    pub uri: String,
+    pub expires_at: UnixMillis,
+}
+
+impl CertificateGrant {
+    pub fn read(der: &[u8]) -> Result<Self> {
+        let inspection = inspect(der)?;
+        if inspection.names.is_empty() {
+            return Err(Error::Invalid("grant certificate has no grant"));
+        }
+
+        let [SubjectName::Uri(uri)] = inspection.names.as_slice() else {
+            return Err(Error::Invalid(
+                "grant certificate needs exactly one scoped URI",
+            ));
+        };
+        Ok(Self {
+            uri: uri.clone(),
+            expires_at: inspection.expires_at,
+        })
+    }
+
+    pub fn fields(&self, scope: &str) -> Result<(ClusterId, Vec<&str>)> {
+        let mut fields = self
+            .uri
+            .strip_prefix(SPIFFE_PREFIX)
+            .ok_or(Error::Invalid("grant URI is not a cell identity"))?
+            .split('/');
+        let cluster = fields.next().map(field).transpose()?;
+        match (cluster, fields.next()) {
+            (Some(cluster), Some(actual)) if actual == scope => Ok((cluster, fields.collect())),
+            _ => Err(Error::Invalid("certificate does not carry this grant")),
+        }
+    }
+}
+
+pub fn field<T: FromStr>(value: &str) -> Result<T> {
+    value
+        .parse()
+        .map_err(|_| Error::Invalid("grant field is malformed"))
+}

@@ -4,6 +4,7 @@ use cell_host::{
     diagnostic,
     net::{self, hop, read_frame},
 };
+use cell_identity::PeerDigest;
 use cell_model::cluster::WorkerSession;
 use cell_protocol::ErrorReport;
 use http_body_util::{BodyExt, Full, Limited};
@@ -19,7 +20,6 @@ use super::parse;
 use crate::{
     attachment::{Access, Claim, Claimed, PREPARE_TTL, Target},
     cluster::{
-        PeerDigest,
         attachments::{AttachmentPoll, PROTOCOL, direct::Handshake},
         dispatch::AttachmentCheck,
         registry::Registry,

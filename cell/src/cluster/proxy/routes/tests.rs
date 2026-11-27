@@ -1,10 +1,11 @@
 use cell_host::StateLayout;
+use cell_identity::{PeerDigest, private_read};
 use cell_model::{AgentId, Category, RequestId, Valid, time::UnixMillis, versions};
 use cell_store::node::NodeAddress;
 
 use super::*;
 use crate::{
-    cluster::{self, PeerDigest, dispatch::Worker, private_read, testing::Cluster},
+    cluster::{self, dispatch::Worker, testing::Cluster},
     error,
     testing::{Result, free_address},
 };

@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, fs, future, io, time::Duration};
 
 use cell_host::{StateLayout, net};
+use cell_identity::{ControlTransport, MemberInfo};
 use cell_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis, versions};
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 use cell_store::node::{Ingress, NodeAddress};
@@ -53,10 +54,7 @@ fn profile(listen: Multiaddr, peers: Vec<Peer>) -> Config {
 #[tokio::test]
 async fn test_independent_control_selection_preserves_peer_data_renewal_and_revocation_without_fallback()
 -> Result {
-    for control in [
-        cluster::ControlTransport::Libp2p,
-        cluster::ControlTransport::Tcp,
-    ] {
+    for control in [ControlTransport::Libp2p, ControlTransport::Tcp] {
         let temporary = tempfile::tempdir()?;
         let controller = temporary.path().join("controller");
         let worker = temporary.path().join("worker");
@@ -91,36 +89,39 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             .await?;
         assert_eq!(info.libp2p, Some(controller_peer));
         assert_eq!(info.control_transport, control);
-        let destination = info.control_destination(info.primary()?)?;
+        let destination = cluster::control_destination(&info, info.primary()?)?;
         assert_eq!(
             destination,
             match control {
-                cluster::ControlTransport::Tcp => NodeAddress::Tcp { endpoint },
-                cluster::ControlTransport::Libp2p => NodeAddress::Libp2p {
+                ControlTransport::Tcp => NodeAddress::Tcp { endpoint },
+                ControlTransport::Libp2p => NodeAddress::Libp2p {
                     peer: controller_peer
                 },
             }
         );
         let mut invalid = info.clone();
-        invalid.control_transport = cluster::ControlTransport::Libp2p;
+        invalid.control_transport = ControlTransport::Libp2p;
         invalid.libp2p = None;
-        assert!(invalid.control_destination(info.primary()?).is_err());
-        assert_eq!(info.control_destination(info.primary()?)?, destination);
+        assert!(cluster::control_destination(&invalid, info.primary()?).is_err());
+        assert_eq!(
+            cluster::control_destination(&info, info.primary()?)?,
+            destination
+        );
         assert_eq!(
             tokio::net::TcpStream::connect(endpoint).await.is_ok(),
-            control == cluster::ControlTransport::Tcp
+            control == ControlTransport::Tcp
         );
         let retained = controller.cluster_identity();
         let bytes = fs::read(&retained)?;
         let other = match control {
-            cluster::ControlTransport::Tcp => cluster::ControlTransport::Libp2p,
-            cluster::ControlTransport::Libp2p => cluster::ControlTransport::Tcp,
+            ControlTransport::Tcp => ControlTransport::Libp2p,
+            ControlTransport::Libp2p => ControlTransport::Tcp,
         };
         assert!(
             service
                 .initialize(
-                    cluster::Identity::load(&controller)?.node,
-                    cluster::Identity::load(&controller)?.endpoint,
+                    cell_identity::Identity::load(&controller)?.node,
+                    cell_identity::Identity::load(&controller)?.endpoint,
                     other,
                 )
                 .await
@@ -160,7 +161,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let mut network = super::Network::start(&worker, &member.cluster, PeerTraffic::Control)?
             .ok_or("missing worker peer runtime")?;
         network.require_data()?;
-        if control == cluster::ControlTransport::Tcp {
+        if control == ControlTransport::Tcp {
             let mut unavailable = member.cluster.clone();
             unavailable.controllers = vec![free_address()?.try_into()?];
             // The live peer path must not rescue an unavailable selected TCP endpoint.
@@ -171,16 +172,16 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             );
         }
         let alpn = b"cell-peer-data-test-v1";
-        let server = cluster::pki::node_server(
+        let server = cell_identity::node_server(
             &member.cluster,
             &member.certificate.certificate,
             &member.key,
             vec![alpn.to_vec()],
         )?;
-        let mut client = cluster::pki::client(&member.cluster, Some(member.credentials()))?;
+        let mut client = cell_identity::client(&member.cluster, Some(member.credentials()))?;
         client.alpn_protocols = vec![alpn.to_vec()];
         let name =
-            rustls::pki_types::ServerName::try_from(cluster::pki::worker_name(enrolled.node))?;
+            rustls::pki_types::ServerName::try_from(cell_identity::worker_name(enrolled.node))?;
         let payload = [0, 255, 128, 1, 0, 13, 10, 42];
         let route = Ingress::Libp2p {
             version: versions::CLUSTER_PROTOCOL,
@@ -316,7 +317,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
         &profile(address()?, vec![permission(controller, vec![])]),
     )?;
     let path = worker.peer_config();
-    let mut config: Config = super::private_read(&path)?;
+    let mut config: Config = cell_identity::private_read(&path)?;
     config
         .management
         .as_mut()
@@ -384,7 +385,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
             .is_err()
     );
     let expected = super::normalize_peer_profile(&corrected)?;
-    let actual: Config = super::private_read(&node.peer_config())?;
+    let actual: Config = cell_identity::private_read(&node.peer_config())?;
     assert_eq!(serde_json::to_vec(&actual)?, serde_json::to_vec(&expected)?);
     assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
     assert_eq!(fs::read(node.enrollment_pending())?, pending);
@@ -458,7 +459,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let service = Service::new(controller.clone());
         let endpoint = free_address()?.try_into()?;
         let info = service
-            .initialize(NodeId::new(), endpoint, cluster::ControlTransport::Libp2p)
+            .initialize(NodeId::new(), endpoint, ControlTransport::Libp2p)
             .await?;
         let grant = service.token(role, 900).await?;
         let file = temporary.path().join("grant.json");
@@ -533,15 +534,16 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert_eq!(fs::read(node.peer_config())?, profile);
         assert!(!node.join("peer/peer.sock").exists());
         service.shutdown().await;
-        let mut controller_profile: Config = super::private_read(&controller.peer_config())?;
+        let mut controller_profile: Config =
+            cell_identity::private_read(&controller.peer_config())?;
         controller_profile.limits.connections += 1;
         peers::configure_profile(&controller, &controller_profile)?;
         let restarted = Service::new(controller.clone());
         let retained = restarted
             .initialize(
-                cluster::Identity::load(&controller)?.node,
-                cluster::Identity::load(&controller)?.endpoint,
-                cluster::ControlTransport::Libp2p,
+                cell_identity::Identity::load(&controller)?.node,
+                cell_identity::Identity::load(&controller)?.endpoint,
+                ControlTransport::Libp2p,
             )
             .await?;
         assert_eq!(retained.id, info.id);
@@ -625,7 +627,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     let service = Service::new(controller.clone());
     let endpoint = free_address()?.try_into()?;
     service
-        .initialize(NodeId::new(), endpoint, cluster::ControlTransport::Libp2p)
+        .initialize(NodeId::new(), endpoint, ControlTransport::Libp2p)
         .await?;
     for root in [&source, &destination] {
         let grant = service.token(Role::Worker, 900).await?;
@@ -652,9 +654,9 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     // Both certificates are current enrolled worker credentials. Only the source
     // certificate belongs to the authenticated peer opening this data stream.
     for (member, substituted) in [(&destination_member, true), (&source_member, false)] {
-        let mut client = cluster::pki::client(&member.cluster, Some(member.credentials()))?;
+        let mut client = cell_identity::client(&member.cluster, Some(member.credentials()))?;
         client.alpn_protocols = vec![cluster::private_services::ALPN.to_vec()];
-        let name = rustls::pki_types::ServerName::try_from(cluster::pki::worker_name(
+        let name = rustls::pki_types::ServerName::try_from(cell_identity::worker_name(
             destination_member.certificate.member.node,
         ))?;
         let serving = async {
@@ -750,7 +752,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let endpoint = free_address()?.try_into()?;
     let service = Service::new(controller.clone());
     service
-        .initialize(NodeId::new(), endpoint, cluster::ControlTransport::Tcp)
+        .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;
     let grant = service.token(Role::Worker, 900).await?;
     let file = temporary.path().join("grant.json");
@@ -761,7 +763,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let member = cluster::membership::load_membership(&node, Role::Worker)?;
     // Peer replacement retires peer authority. The independently selected TCP
     // control certificate still authenticates this same enrolled node.
-    let authenticated: cluster::MemberInfo = cluster::transport::request(
+    let authenticated: MemberInfo = cluster::transport::request(
         &member.cluster,
         Some(member.credentials()),
         Route::Identity(Role::Worker),

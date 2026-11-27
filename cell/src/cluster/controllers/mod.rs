@@ -4,6 +4,7 @@ mod connections;
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
 use cell_host::StateLayout;
+use cell_identity::{ControlTransport, Identity, Info, private_read};
 use cell_model::{
     NodeId,
     cluster::{Endpoint, Role},
@@ -15,9 +16,8 @@ use cell_store::{
 };
 pub(crate) use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
-use x509_parser::extensions::GeneralName;
 
-use super::{ControlTransport, Identity, present, private_read, registry::Registry, transport};
+use super::{present, registry::Registry, transport};
 use crate::{
     cluster::transport::Route,
     error::{Error, Result},
@@ -47,7 +47,7 @@ fn controller_address(address: &str) -> Result<SocketAddr> {
         .map_err(|_| Error::busy("controller address is unset"))
 }
 
-fn peer_info(identity: &Identity, address: SocketAddr) -> Result<super::Info> {
+fn peer_info(identity: &Identity, address: SocketAddr) -> Result<Info> {
     let mut info = identity.info.clone();
     info.controllers = vec![Endpoint::try_from(address)?];
     info.control_transport = ControlTransport::Tcp;
@@ -55,23 +55,8 @@ fn peer_info(identity: &Identity, address: SocketAddr) -> Result<super::Info> {
 }
 
 pub(crate) fn authorize(identity: &Identity, der: &[u8]) -> Result<NodeId> {
-    let denied = || Error::denied("not a controller of this cluster");
-    let (_, certificate) = x509_parser::parse_x509_certificate(der).map_err(|_| denied())?;
-    let names = certificate
-        .subject_alternative_name()
-        .map_err(|_| denied())?
-        .ok_or_else(denied)?;
-    let prefix = format!("spiffe://cell/{}/controller/", identity.info.id);
-    names
-        .value
-        .general_names
-        .iter()
-        .find_map(|name| match name {
-            GeneralName::URI(uri) => uri.strip_prefix(&prefix),
-            _ => None,
-        })
-        .and_then(|node| node.parse::<NodeId>().ok())
-        .ok_or_else(denied)
+    cell_identity::member_node(identity.info.id, Role::Controller, der)
+        .map_err(|_| Error::denied("not a controller of this cluster"))
 }
 
 pub(crate) fn check_removed(root: &Path, identity: &Arc<Identity>, node: NodeId) -> Result<()> {

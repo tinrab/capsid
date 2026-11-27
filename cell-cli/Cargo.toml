@@ -19,6 +19,7 @@ cell.workspace = true
 cell-client.workspace = true
 cell-egress.workspace = true
 cell-host.workspace = true
+cell-identity.workspace = true
 cell-model.workspace = true
 cell-vmm.workspace = true
 cell-p2p.workspace = true

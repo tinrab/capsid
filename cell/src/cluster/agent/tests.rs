@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, net::SocketAddr};
 
 use cell_host::StateLayout;
+use cell_identity::{Certificate, ControlTransport, Identity, SigningRequest};
 use cell_model::{
     Category, Runtime as InstanceRuntime,
     cluster::{Endpoint, Role},
@@ -11,9 +12,8 @@ use cell_store::node::Capacity;
 use super::*;
 use crate::{
     cluster::{
-        Availability, Certificate, Enrollment, Identity, Renewal, Service, digest,
+        Availability, Enrollment, Renewal, Service, digest,
         membership::{Membership, RENEW_BEFORE, load_membership},
-        pki,
         registry::Registry,
         require_worker,
         transport::Route,
@@ -26,11 +26,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
     let endpoint = free_address()?.try_into()?;
     let service = Service::new(root.path().to_owned());
     let info = service
-        .initialize(
-            NodeId::new(),
-            endpoint,
-            crate::cluster::ControlTransport::Tcp,
-        )
+        .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;
     let identity = Identity::load(root.path())?;
     let worker = root.path().join("worker");
@@ -43,7 +39,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
     )?;
     let node = journal.node_id()?;
     drop(journal);
-    let key = rcgen::KeyPair::generate()?;
+    let key = SigningRequest::generate()?;
     let past = UnixMillis::now() - age;
     let mut registry = Registry::open(root.path(), identity.clone())?;
     let grant = registry.token(Role::Worker, 900, past)?;
@@ -53,7 +49,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
             node,
             role: Role::Worker,
             token: grant.token,
-            csr: pki::csr(&key)?,
+            csr: key.csr,
         },
         past,
     )?;
@@ -61,7 +57,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
         &worker.membership(),
         &Membership {
             cluster: info,
-            key: key.serialize_pem(),
+            key: key.key,
             certificate,
         },
     )?;
@@ -190,14 +186,14 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
 {
     let (root, service, worker, report) = fixture(Duration::ZERO).await?;
     let before = load_membership(&worker, Role::Worker)?;
-    let key = rcgen::KeyPair::generate()?;
+    let key = SigningRequest::generate()?;
     let request = Renewal {
         request_id: cell_model::RequestId::new(),
-        csr: pki::csr(&key)?,
+        csr: key.csr,
     };
     cell_host::atomic_json(
         &worker.renewal_pending(),
-        &serde_json::json!({"request":request,"key":key.serialize_pem()}),
+        &serde_json::json!({"request":request,"key":key.key}),
     )?;
     let accepted: Certificate = transport::request(
         &before.cluster,

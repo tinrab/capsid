@@ -8,14 +8,14 @@ use std::{
 
 use cell::{
     cluster::{
-        Availability, ControlTransport, Grant, Info, InitRequest, Node, RecoveryCertificate,
-        RecoveryRequest, TokenRequest,
+        Availability, Grant, InitRequest, Node, RecoveryCertificate, RecoveryRequest, TokenRequest,
         peers::{BindRequest, Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
     error::{Error, Result},
 };
 use cell_client::Client;
+use cell_identity::{ControlTransport, Info};
 use cell_model::{
     IdempotentRequest, NodeId, RequestId,
     api::{Revocation, route},

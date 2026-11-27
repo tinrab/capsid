@@ -7,6 +7,7 @@ use std::{
 
 use cell_client::Stream;
 use cell_host::{ServiceTask, net};
+use cell_identity::{PeerDigest, ScopedGrant};
 use cell_model::{
     cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
@@ -22,12 +23,7 @@ use super::{
 };
 use crate::{
     cluster::{
-        PeerDigest,
-        attachments::direct,
-        backend::Backend,
-        membership::load_membership,
-        p2p::Origin,
-        pki::{self, ScopedGrant},
+        attachments::direct, backend::Backend, membership::load_membership, p2p::Origin,
         private_services,
     },
     error::{Error, Result},
@@ -37,7 +33,7 @@ const MAX_CONNECTIONS: usize = 16;
 
 pub(crate) fn server_capable(root: &Path) -> Result<bool> {
     let membership = load_membership(root, Role::Worker)?;
-    Ok(pki::serves_worker_name(
+    Ok(cell_identity::serves_worker_name(
         &membership.certificate.certificate,
         membership.certificate.member.node,
     )?)
@@ -82,7 +78,7 @@ where
     T: Stream + AsFd + 'static,
 {
     let membership = load_membership(&root, Role::Worker)?;
-    let mut config = pki::node_server(
+    let mut config = cell_identity::node_server(
         &membership.cluster,
         &membership.certificate.certificate,
         &membership.key,

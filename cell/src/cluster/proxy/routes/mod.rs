@@ -3,6 +3,7 @@ pub(crate) mod fencing;
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 
 use cell_host::{IgnoreNotFound, StateLayout};
+use cell_identity::{Certificate, Identity, PeerDigest};
 use cell_model::{
     AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId,
     cluster::{Endpoint, Role},
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{
-        Certificate, Identity, PeerDigest, digest,
+        digest,
         dispatch::Worker,
         ingress::{self, Configuration},
         registry::{self, Registry, controllers},

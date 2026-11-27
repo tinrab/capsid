@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use cell_host::net;
+use cell_identity::PeerDigest;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -11,7 +12,6 @@ use hyper_util::rt::TokioIo;
 use super::{owner, parse};
 use crate::{
     cluster::{
-        PeerDigest,
         dispatch::{Call, Caller, Reply, WorkerRequest, WorkspaceDataCheck},
         transport::{Context, HttpError},
         workspaces,

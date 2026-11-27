@@ -13,6 +13,7 @@ use std::{
 
 use cell_client::Stream;
 use cell_host::{ServiceTask, StateLayout, diagnostic};
+use cell_identity::{ControlTransport, Identity, PeerDigest};
 use cell_model::time::UnixMillis;
 use cell_p2p::Incoming;
 use cell_protocol::reason;
@@ -31,10 +32,9 @@ use super::{Context, HttpError, Operations, control, routes::handle};
 use crate::{
     attachment::Broker,
     cluster::{
-        ControlTransport, Identity, PeerDigest,
         controllers::{self, artifacts},
         p2p::{self, Network, PeerTraffic},
-        peers, pki,
+        peers,
         registry::Registry,
     },
     controller::ExecutionHandle,
@@ -88,7 +88,10 @@ impl Listener {
             .await?;
         protection::publish(&root, [], None)?;
         let network = Network::start(&root, &identity.info, PeerTraffic::Control)?;
-        let acceptor = TlsAcceptor::from(Arc::new(pki::server(&identity, UnixMillis::now())?));
+        let acceptor = TlsAcceptor::from(Arc::new(cell_identity::server(
+            &identity,
+            UnixMillis::now(),
+        )?));
         let tcp = if identity.info.control_transport == ControlTransport::Libp2p {
             None
         } else {

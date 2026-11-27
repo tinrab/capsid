@@ -8,6 +8,7 @@ use std::{
 };
 
 use cell_host::{IgnoreNotFound, StateLayout};
+use cell_identity::{Identity, Info, ScopedGrant, private_read};
 use cell_model::{
     AttemptId, Category, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
     publication::PublicationTarget, time::UnixMillis, versions,
@@ -15,14 +16,7 @@ use cell_model::{
 use cell_store::node::Ingress;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    cluster::{
-        Identity, Info,
-        pki::{self, ScopedGrant},
-        private_read,
-    },
-    error::{Error, Result},
-};
+use crate::error::{Error, Result};
 
 pub(crate) const GRANT_TTL: Duration = Duration::from_secs(300);
 
@@ -61,20 +55,20 @@ impl ScopedGrant for IngressGrant {
         ]
     }
 
-    fn from_fields(cluster: ClusterId, fields: &[&str]) -> pki::Result<Self> {
+    fn from_fields(cluster: ClusterId, fields: &[&str]) -> cell_identity::Result<Self> {
         let [node, workload, revision, instance, attempt, port] = fields else {
-            return Err(pki::Error::Invalid(
+            return Err(cell_identity::Error::Invalid(
                 "certificate does not authorize service ingress",
             ));
         };
         Ok(Self {
             cluster,
-            node: pki::field(node)?,
-            workload: pki::field(workload)?,
-            revision: pki::field(revision)?,
-            instance: pki::field(instance)?,
-            attempt: pki::field(attempt)?,
-            port: pki::field(port)?,
+            node: cell_identity::field(node)?,
+            workload: cell_identity::field(workload)?,
+            revision: cell_identity::field(revision)?,
+            instance: cell_identity::field(instance)?,
+            attempt: cell_identity::field(attempt)?,
+            port: cell_identity::field(port)?,
         })
     }
 }
@@ -88,7 +82,7 @@ pub(crate) struct Configuration {
     pub(crate) workload: WorkloadId,
     pub(crate) target: PublicationTarget,
     pub(crate) expires: UnixMillis,
-    pub(crate) ports: BTreeMap<NonZeroU16, pki::Issued>,
+    pub(crate) ports: BTreeMap<NonZeroU16, cell_identity::Issued>,
 }
 
 impl Configuration {
@@ -117,7 +111,7 @@ impl Configuration {
         }
 
         for (port, credential) in &self.ports {
-            let der = pki::certificates(&credential.certificate)?;
+            let der = cell_identity::certificates(&credential.certificate)?;
             let leaf = der
                 .first()
                 .ok_or_else(|| Error::internal("ingress route has no certificate"))?;
@@ -233,7 +227,7 @@ pub(crate) fn prepare(
     let current = UnixMillis::now();
     let path = path(root, workload, target.attempt);
     let wanted: BTreeSet<_> = ports.iter().map(|p| p.guest_port).collect();
-    match private_read::<Configuration>(&path) {
+    match private_read::<Configuration>(&path).map_err(Error::from) {
         Ok(old)
             if old.cluster.id == identity.info.id
                 && old.node == node
@@ -250,7 +244,7 @@ pub(crate) fn prepare(
         Err(error) => return Err(error),
     }
 
-    let expires = pki::whole_seconds(current + GRANT_TTL);
+    let expires = cell_identity::whole_seconds(current + GRANT_TTL);
     let mut credentials = BTreeMap::new();
     for port in wanted {
         let grant = IngressGrant {
@@ -264,7 +258,7 @@ pub(crate) fn prepare(
         };
         credentials.insert(
             port,
-            pki::issue_grant(&identity, grant.uri(), current - CLOCK_SKEW, expires)?,
+            cell_identity::issue_grant(&identity, grant.uri(), current - CLOCK_SKEW, expires)?,
         );
     }
 

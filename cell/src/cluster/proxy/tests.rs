@@ -1,6 +1,10 @@
 use std::fs;
 
 use cell_host::StateLayout;
+use cell_identity::{
+    Certificate, ControlTransport, Credentials, Identity, MemberInfo, SigningRequest, SubjectName,
+    private_read,
+};
 use cell_model::{
     Category, NodeId, RequestId,
     cluster::{Endpoint, Role},
@@ -8,14 +12,10 @@ use cell_model::{
 };
 use cell_protocol::encoding;
 use cell_store::WorkerJournal;
-use rcgen::KeyPair;
 
 use crate::{
     cluster::{
-        self, Certificate, ControlTransport, Enrollment, Identity, MemberInfo, Renewal, Service,
-        digest, membership,
-        pki::{self, Credentials},
-        private_read,
+        self, Enrollment, Renewal, Service, digest, membership,
         registry::Registry,
         transport::{self, Route},
     },
@@ -56,24 +56,14 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
     assert!(cluster::probe(&state, Role::Worker).await.is_err());
     assert!(cluster::renew(&state, Role::Worker).await.is_err());
     let before = membership::load_membership(&state, Role::Proxy)?;
-    let der = pki::certificates(&before.certificate.certificate)?;
-    let (_, parsed) =
-        x509_parser::parse_x509_certificate(der[0].as_ref()).map_err(|_| "bad certificate")?;
-    let usage = parsed
-        .extended_key_usage()?
-        .ok_or("missing extended usage")?;
-    assert!(usage.value.client_auth && usage.value.server_auth);
-    let names = parsed
-        .subject_alternative_name()?
-        .ok_or("missing relay name")?;
+    let der = cell_identity::certificates(&before.certificate.certificate)?;
+    let parsed = cell_identity::inspect(der[0].as_ref())?;
+    assert!(parsed.client_auth && parsed.server_auth);
     assert_eq!(
-        names.value.general_names,
+        parsed.names,
         [
-            x509_parser::extensions::GeneralName::URI(&format!(
-                "spiffe://cell/{}/proxy/{}",
-                info.id, first.node
-            )),
-            x509_parser::extensions::GeneralName::DNSName(&pki::proxy_name(first.node)),
+            SubjectName::Uri(format!("spiffe://cell/{}/proxy/{}", info.id, first.node)),
+            SubjectName::Dns(cell_identity::proxy_name(first.node)),
         ]
     );
     let denied = transport::request::<MemberInfo>(
@@ -125,14 +115,14 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         Role::Proxy,
     )?;
     drop(journal);
-    let key = KeyPair::generate()?;
-    let csr = pki::csr(&key)?;
+    let key = SigningRequest::generate()?;
+    let csr = key.csr;
     cell_host::atomic_json(
         &state.enrollment_pending(),
         &serde_json::json!({
             "grant": grant,
             "node": node,
-            "key": key.serialize_pem(),
+            "key": key.key,
             "csr": encoding::serialize(&csr, serde_json::value::Serializer)?,
         }),
     )?;
@@ -151,20 +141,20 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
             .certificate_sha256,
         accepted.member.certificate_sha256
     );
-    let new_key = KeyPair::generate()?;
+    let new_key = SigningRequest::generate()?;
     let renewal = Renewal {
         request_id: RequestId::new(),
-        csr: pki::csr(&new_key)?,
+        csr: new_key.csr,
     };
     cell_host::atomic_json(
         &state.renewal_pending(),
-        &serde_json::json!({"request":renewal,"key":new_key.serialize_pem()}),
+        &serde_json::json!({"request":renewal,"key":new_key.key}),
     )?;
     let accepted: Certificate = transport::request(
         &info,
         Some(Credentials {
             certificate: &accepted.certificate,
-            key: &key.serialize_pem(),
+            key: &key.key,
         }),
         Route::Renew(Role::Proxy),
         &renewal,
@@ -177,7 +167,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         accepted.member.certificate_sha256
     );
     let retained = membership::load_membership(&state, Role::Proxy)?;
-    assert_eq!(retained.key, new_key.serialize_pem());
+    assert_eq!(retained.key, new_key.key);
     assert!(!state.enrollment_pending().exists());
     assert!(!state.renewal_pending().exists());
     service.shutdown().await;

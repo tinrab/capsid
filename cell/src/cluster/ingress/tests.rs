@@ -1,6 +1,7 @@
 use std::{fs, net::TcpListener, slice, time::Duration};
 
 use cell_host::StateLayout;
+use cell_identity::{ControlTransport, Identity, ScopedGrant, SigningRequest, private_read};
 use cell_model::{
     AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId,
     cluster::{Endpoint, Role},
@@ -9,20 +10,12 @@ use cell_model::{
     versions,
 };
 use cell_store::node::Ingress;
-use rcgen::KeyPair;
 
 use super::{
     credentials::{IngressGrant, path},
     *,
 };
-use crate::{
-    cluster::{
-        ControlTransport, Identity, initialize,
-        pki::{self, ScopedGrant},
-        private_read,
-    },
-    testing::Result,
-};
+use crate::{cluster::initialize, testing::Result};
 
 #[test]
 fn test_withdrawn_targets_release_private_credentials_while_current_routes_remain_usable() -> Result
@@ -140,26 +133,25 @@ fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped
 -> Result {
     let (root, config) = fixture()?;
     let identity: Identity = private_read(&root.path().cluster_identity())?;
-    let key = KeyPair::generate()?;
-    let ordinary = pki::sign(
+    let key = SigningRequest::generate()?;
+    let ordinary = cell_identity::sign(
         &identity,
         config.node,
         Role::Worker,
-        &pki::csr(&key)?,
+        &key.csr,
         UnixMillis::now(),
     )?;
-    let der = pki::certificates(&ordinary.certificate)?;
+    let der = cell_identity::certificates(&ordinary.certificate)?;
     assert!(IngressGrant::read(der[0].as_ref()).is_err());
     let credential = config
         .ports
         .values()
         .next()
         .ok_or("missing scoped credential")?;
-    let der = pki::certificates(&credential.certificate)?;
-    let (_, parsed) = x509_parser::parse_x509_certificate(der[0].as_ref())?;
-    let usage = parsed.extended_key_usage()?.ok_or("missing usage")?;
-    assert!(usage.value.client_auth && !usage.value.server_auth);
-    assert!(!parsed.is_ca());
+    let der = cell_identity::certificates(&credential.certificate)?;
+    let parsed = cell_identity::inspect(der[0].as_ref())?;
+    assert!(parsed.client_auth && !parsed.server_auth);
+    assert!(!parsed.is_ca);
     let (grant, expires) = IngressGrant::read(der[0].as_ref())?;
     assert_eq!(expires, config.expires);
     assert_eq!(grant.node, config.node);

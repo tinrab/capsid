@@ -1,9 +1,10 @@
+use cell_identity::{Certificate, MemberInfo, PeerDigest};
 use cell_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
 use rusqlite::{Connection, OptionalExtension, ToSql, params, types::ToSqlOutput};
 
 use super::{Registry, ensure_capacity};
 use crate::{
-    cluster::{Certificate, MemberInfo, PeerDigest, Renewal, digest, pki},
+    cluster::{Renewal, digest},
     error::{Error, Result},
 };
 
@@ -105,7 +106,7 @@ impl Registry {
             MAX_CERTIFICATES_PER_NODE,
             "node certificate renewal capacity is full until old certificates expire",
         )?;
-        let certificate = pki::sign(
+        let certificate = cell_identity::sign(
             &self.identity,
             member.node,
             member.role,

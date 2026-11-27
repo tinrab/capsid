@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc, time::Duration};
 
 use cell_host::{IgnoreNotFound, StateLayout};
+use cell_identity::private_read;
 use cell_model::{
     AgentTag, AttemptId, Category, NodeId, ProcessIdentity, PublishedPort, WorkloadId,
     cluster::Role, time::BootId, versions,
@@ -15,7 +16,6 @@ use crate::{
         ingress::{self, Remote},
         membership::{self, Renewer},
         p2p::{Network, PeerTraffic},
-        private_read,
         transport::{self, Route},
     },
     error::{Error, Result},

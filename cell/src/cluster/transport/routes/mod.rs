@@ -5,6 +5,7 @@ mod workspaces;
 use std::path::Path;
 use std::sync::Arc;
 
+use cell_identity::PeerDigest;
 #[cfg(feature = "fault-injection")]
 use cell_model::AttemptId;
 use cell_model::{Category, api::NOT_LEADER, time::UnixMillis};
@@ -28,7 +29,7 @@ use cell_model::versions;
 
 use crate::{
     cluster::{
-        Enrollment, PeerDigest, Renewal,
+        Enrollment, Renewal,
         controllers::{self, artifacts},
         dispatch::{Call, Caller, Reply, WorkerRequest},
         egress_authority, guest_calls, peers,

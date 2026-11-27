@@ -6,6 +6,7 @@ use std::{
 
 use cell_client::Stream;
 use cell_host::net::{self, read_frame};
+use cell_identity::{PeerDigest, ScopedGrant};
 use cell_model::{
     cluster::{Role, WorkerSession},
     time::UnixMillis,
@@ -16,9 +17,8 @@ use super::{Action, CLOCK_SKEW, DirectGrant, DirectRequest, GRANT_TTL, Reply};
 use crate::{
     attachment::{Operation, Ticket},
     cluster::{
-        self, PeerDigest,
+        self,
         membership::load_membership,
-        pki::ScopedGrant,
         transport::{self, Route},
     },
     error::{Error, Result},

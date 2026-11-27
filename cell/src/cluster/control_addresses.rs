@@ -5,8 +5,9 @@ use std::{
 };
 
 use cell_host::StateLayout;
+use cell_identity::{Identity, private_read};
 
-use super::{Identity, connectivity::Connectivity, membership::Membership, present, private_read};
+use super::{connectivity::Connectivity, membership::Membership, present};
 use crate::error::Result;
 
 pub(crate) fn protected_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {

@@ -8,13 +8,14 @@ use std::{iter, net::SocketAddr, num::NonZeroU64, path::Path, sync::Arc};
 
 pub(crate) use bindings::authorize_peer;
 use cell_host::StateLayout;
+use cell_identity::Identity;
 use cell_model::{NodeId, cluster::Endpoint};
 use cell_store::{FIRST_MEMBER, ReplicatedConnection, registry_path};
 pub(crate) use certificates::authorize;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 pub(crate) use sessions::check_epoch;
 
-use super::{Identity, digest, present};
+use super::{digest, present};
 use crate::error::{Error, Result};
 
 pub(crate) struct Registry {

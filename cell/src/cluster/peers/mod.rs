@@ -5,6 +5,7 @@ use std::{path::Path, time::Duration};
 pub(crate) use activation::check_start as check_activation;
 pub use activation::{Activation, activate, configure_profile};
 use cell_host::{IgnoreNotFound, StateLayout};
+use cell_identity::{ControlTransport, MemberInfo, PeerDigest, private_read};
 use cell_model::{
     ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},
@@ -17,15 +18,14 @@ use cell_store::node::NodeAddress;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ControlTransport, MemberInfo,
     connectivity::Connectivity,
     membership,
     p2p::{self, Network},
-    present, private_read,
+    present,
     proxy::relay,
 };
 use crate::{
-    cluster::{PeerDigest, transport::Route},
+    cluster::transport::{self, Route},
     error::{Error, Result},
 };
 
@@ -187,9 +187,10 @@ pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
         role,
         cluster: member.cluster.id,
         control_transport: member.cluster.control_transport,
-        control_destination: member
-            .cluster
-            .control_destination(member.cluster.primary()?)?,
+        control_destination: transport::control_destination(
+            &member.cluster,
+            member.cluster.primary()?,
+        )?,
         controllers: member.cluster.controllers.clone(),
         controller_peer: member.cluster.libp2p,
         local_peer,
@@ -274,7 +275,7 @@ pub(crate) async fn bind_membership(
             request
         }
     };
-    let binding: Binding = super::transport::request(
+    let binding: Binding = transport::request(
         &member.cluster,
         Some(member.credentials()),
         Route::PeerBinding(membership::node_role(role)?),
@@ -429,7 +430,7 @@ pub(crate) async fn current_binding(
     member: &membership::Membership,
     peer: PeerId,
 ) -> Result<Binding> {
-    let binding: Binding = super::transport::request(
+    let binding: Binding = transport::request(
         &member.cluster,
         Some(member.credentials()),
         Route::PeerAuthority(membership::node_role(member.certificate.member.role)?),

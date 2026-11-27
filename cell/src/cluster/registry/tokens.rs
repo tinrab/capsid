@@ -1,11 +1,12 @@
 use std::{net::SocketAddr, time::Duration};
 
+use cell_identity::{CERT_TTL, Certificate, Identity};
 use cell_model::{NodeId, cluster::Role, time::UnixMillis};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{Registry, certificates::Receipt, ensure_capacity};
 use crate::{
-    cluster::{CERT_TTL, Certificate, Enrollment, Grant, Identity, digest, pki},
+    cluster::{Enrollment, Grant, digest},
     error::{Error, Result},
 };
 
@@ -219,7 +220,8 @@ impl Registry {
             MAX_NODES,
             "cluster node identity capacity is full",
         )?;
-        let certificate = pki::sign(identity, request.node, request.role, &request.csr, current)?;
+        let certificate =
+            cell_identity::sign(identity, request.node, request.role, &request.csr, current)?;
         tx.execute(
             "INSERT INTO nodes(id,role) VALUES(?1,?2)",
             params![request.node, request.role],

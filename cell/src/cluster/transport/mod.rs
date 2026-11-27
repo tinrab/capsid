@@ -14,13 +14,17 @@ use std::{
 };
 
 use cell_client::Attachment;
+use cell_identity::{ControlTransport, Identity, Info};
 use cell_model::{Category, cluster::Endpoint};
-pub(crate) use client::{any_controller, attachment_connect, request, request_bytes};
+use cell_store::node::NodeAddress;
+pub(crate) use client::{
+    any_controller, attachment_connect, connect_worker, request, request_bytes,
+};
 pub(crate) use route::{Route, Traffic};
 pub use service::Service;
 use tokio::sync::Semaphore;
 
-use super::{Identity, Info, p2p, peers};
+use super::{p2p, peers};
 use crate::{
     attachment::Broker,
     controller::ExecutionHandle,
@@ -62,10 +66,24 @@ pub(crate) async fn connect(info: &Info, target: Endpoint, traffic: Traffic) -> 
     };
     p2p::connect_destination(
         info.peer_directory.as_deref(),
-        info.control_destination(target)?,
+        control_destination(info, target)?,
         protocol,
     )
     .await
+}
+
+pub(crate) fn control_destination(info: &Info, target: Endpoint) -> Result<NodeAddress> {
+    info.validate()?;
+    match info.control_transport {
+        ControlTransport::Tcp => Ok(NodeAddress::Tcp {
+            endpoint: target.into(),
+        }),
+        ControlTransport::Libp2p => Ok(NodeAddress::Libp2p {
+            peer: info
+                .libp2p
+                .ok_or_else(|| Error::internal("controller PeerId is missing"))?,
+        }),
+    }
 }
 
 #[derive(Clone)]

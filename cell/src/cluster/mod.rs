@@ -12,9 +12,7 @@ pub(crate) mod guest_calls;
 pub(crate) mod ingress;
 mod membership;
 mod p2p;
-mod peer_digest;
 pub mod peers;
-mod pki;
 mod polling;
 pub(crate) mod private_services;
 pub mod proxy;
@@ -26,22 +24,18 @@ pub(crate) mod workspaces;
 
 use std::{
     fs::{self, File},
-    os::unix::fs::{MetadataExt, PermissionsExt},
-    path::{Path, PathBuf},
-    str::FromStr,
-    time::Duration,
+    path::Path,
 };
 
 pub use attachments::direct::delegated::Delegator;
 use cell_host::{IgnoreNotFound, StateLayout};
+use cell_identity::{ControlTransport, Identity, Info, private_read};
 use cell_model::{
     ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
-    versions,
 };
-use cell_protocol::{ContentDigest, read_bounded};
-use cell_store::node::NodeAddress;
+use cell_protocol::ContentDigest;
 pub(crate) use control_addresses::protected_addresses;
 pub use controllers::join_controller;
 pub use credential_recovery::{
@@ -54,104 +48,14 @@ pub use membership::{join, probe, renew};
 pub(crate) use p2p::{
     connect_destination, install_peer_profile, normalize_peer_profile, peer_memory_reservation,
 };
-pub use peer_digest::PeerDigest;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 pub use sessions::{Availability, Node};
 pub use transport::Service;
+pub(crate) use transport::control_destination;
 
 use crate::error::{Error, Result};
 
 const BODY_LIMIT: usize = 32 * 1024;
-const CERT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
-const MAX_CREDENTIAL_FILE_BYTES: u64 = 64 * 1024;
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ControlTransport {
-    #[default]
-    Tcp,
-
-    Libp2p,
-}
-
-impl FromStr for ControlTransport {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Error> {
-        match value {
-            "tcp" => Ok(Self::Tcp),
-            "libp2p" => Ok(Self::Libp2p),
-            _ => Err(Error::invalid("control transport must be tcp or libp2p")),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Info {
-    pub(crate) version: u32,
-
-    pub(crate) id: ClusterId,
-
-    pub(crate) ca_certificate: String,
-
-    pub(crate) control_transport: ControlTransport,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) libp2p: Option<cell_p2p::PeerId>,
-
-    pub(crate) controllers: Vec<Endpoint>,
-    #[serde(skip)]
-    pub(crate) peer_directory: Option<PathBuf>,
-}
-
-impl Info {
-    pub(crate) fn control_destination(&self, target: Endpoint) -> Result<NodeAddress> {
-        self.validate()?;
-        match self.control_transport {
-            ControlTransport::Tcp => Ok(NodeAddress::Tcp {
-                endpoint: target.into(),
-            }),
-            ControlTransport::Libp2p => Ok(NodeAddress::Libp2p {
-                peer: self
-                    .libp2p
-                    .ok_or_else(|| Error::internal("controller PeerId is missing"))?,
-            }),
-        }
-    }
-
-    pub(crate) fn primary(&self) -> Result<Endpoint> {
-        self.controllers
-            .first()
-            .copied()
-            .ok_or_else(|| Error::invalid("no controller is known"))
-    }
-
-    fn validate(&self) -> Result<()> {
-        if self.version != versions::STATE_RECORD
-            || self.controllers.is_empty()
-            || self.control_transport == ControlTransport::Libp2p && self.libp2p.is_none()
-        {
-            return Err(Error::invalid(
-                "unsupported cluster trust record or missing controller PeerId",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn with_local_peer(mut self, root: &Path) -> Result<Self> {
-        self.validate()?;
-        self.peer_directory = self.libp2p.map(|_| p2p::local_directory(root));
-        Ok(self)
-    }
-
-    fn same_authority(&self, other: &Self) -> bool {
-        self.version == other.version
-            && self.id == other.id
-            && self.ca_certificate == other.ca_certificate
-            && self.control_transport == other.control_transport
-    }
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -185,44 +89,6 @@ pub struct TokenRequest {
     pub ttl_seconds: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemberInfo {
-    pub(crate) cluster: ClusterId,
-
-    pub(crate) node: NodeId,
-
-    pub(crate) role: Role,
-
-    pub(crate) expires_at: UnixMillis,
-
-    pub(crate) certificate_sha256: PeerDigest,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Identity {
-    info: Info,
-    ca_key: String,
-
-    node: NodeId,
-
-    endpoint: Endpoint,
-}
-
-impl Identity {
-    pub(crate) fn load(root: &Path) -> Result<Self> {
-        let identity: Self = private_read(&root.cluster_identity())?;
-        identity.info.validate()?;
-        Ok(identity)
-    }
-
-    pub(crate) fn load_if_present(root: &Path) -> Result<Option<Self>> {
-        if !present(&root.cluster_identity())? {
-            return Ok(None);
-        }
-        Self::load(root).map(Some)
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Enrollment {
@@ -242,37 +108,8 @@ pub(crate) struct Renewal {
     csr: Vec<u8>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Certificate {
-    member: MemberInfo,
-    certificate: String,
-}
-
 fn digest(bytes: &[u8]) -> String {
     ContentDigest::of(bytes).hex().to_owned()
-}
-
-pub(crate) fn private_read<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let fd = rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK,
-        rustix::fs::Mode::empty(),
-    )?;
-    let file = File::from(fd);
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.permissions().mode() & 0o077 != 0
-        || metadata.len() > MAX_CREDENTIAL_FILE_BYTES
-    {
-        return Err(Error::denied(
-            "credential must be an owned private bounded regular file",
-        ));
-    }
-
-    let bytes = read_bounded(file, MAX_CREDENTIAL_FILE_BYTES)?;
-    serde_json::from_slice(&bytes)
-        .map_err(|error| Error::invalid("invalid credential file").with_source(error))
 }
 
 fn present(path: &Path) -> Result<bool> {
@@ -339,7 +176,7 @@ fn initialize(
             ));
         }
 
-        let mut identity = pki::bootstrap(node, endpoint, UnixMillis::now())?;
+        let mut identity = cell_identity::bootstrap(node, endpoint, UnixMillis::now())?;
         identity.info.control_transport = control_transport;
         if p2p::configured(root)? {
             identity.info.libp2p =

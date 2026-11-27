@@ -11,6 +11,7 @@ use std::{
 pub(crate) use authority::{Origin, with_authority};
 use cell_client::Attachment;
 use cell_host::{StateLayout, diagnostic};
+use cell_identity::{Info, private_read};
 use cell_model::{ClusterId, versions};
 use cell_p2p::{Config, Identity, Incoming, LocalServer, Management, PeerId, Runtime};
 use cell_store::{
@@ -22,9 +23,8 @@ use tokio_util::sync::CancellationToken;
 pub(crate) use worker::PeerIngress;
 
 use super::{
-    Info,
     peers::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL},
-    present, private_read,
+    present,
 };
 use crate::{
     error::{Error, Result},
@@ -212,7 +212,11 @@ pub(crate) fn install_peer_profile(root: &Path, config: &Config) -> Result<()> {
     let trust = [root.cluster_identity(), root.cluster_bootstrap()]
         .into_iter()
         .find_map(|path| match present(&path) {
-            Ok(true) => Some(private_read::<super::Identity>(&path).map(|v| v.info)),
+            Ok(true) => Some(
+                private_read::<cell_identity::Identity>(&path)
+                    .map(|v| v.info)
+                    .map_err(Error::from),
+            ),
             Ok(false) => None,
             Err(error) => Some(Err(error)),
         })

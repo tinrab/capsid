@@ -1,12 +1,13 @@
 use std::path::Path;
 
 use cell_host::StateLayout;
+use cell_identity::private_read;
 use cell_model::{ClusterId, NodeId, cluster::Role, versions};
 use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cluster::{self, connectivity::Connectivity, membership, p2p::PeerTraffic, private_read},
+    cluster::{self, connectivity::Connectivity, membership, p2p::PeerTraffic},
     error::{Error, Result},
 };
 
@@ -24,7 +25,7 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<cell_p2p::Memo
         })
         .transpose()?;
     let (cluster, traffic) = if let Some(path) = identity {
-        let identity: cluster::Identity = private_read(&path)?;
+        let identity: cell_identity::Identity = private_read(&path)?;
         (identity.info, PeerTraffic::Control)
     } else if let Some((cluster, role)) = membership::pending_authority(root)? {
         (cluster, peer_traffic(root, role)?)

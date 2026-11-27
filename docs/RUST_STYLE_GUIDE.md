@@ -121,28 +121,29 @@ Keep lint exceptions narrow and explain the reason. Prefer `#[expect(..., reason
 
 Keep responsibilities in the existing workspace packages:
 
-| Package          | Responsibility                                                                                                                  |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `cell-cli`       | CLI parsing, output, executable entry points, and startup wiring.                                                               |
-| `cell-client`    | The daemon API client over the Unix socket or SSH; the CLI talks to the daemon only through it.                                 |
-| `cell-host`      | Host primitives below `cell`: durable files, the state layout, processes, deadlines, diagnostics, and stream relays.            |
-| `cell-egress`    | Egress access policies, grants, the egress gateway, and its DNS resolver; `cell-store` keeps the records.                       |
-| `cell-vmm`       | Instance runtimes: Firecracker commands and snapshots, the Docker engine, guest channels, drivers, and boot artifacts.          |
-| `cell-store`     | The controller store, worker journal, receipts, placement, and the image, pull, prune, and recovery databases.                  |
-| `cell`           | Host control API, reconciliation, workers, supervision, storage, networking, and cluster coordination.                          |
-| `cell-model`     | Instance specs, lifecycle types, API types and routes, time types, error categories, and their validation.                      |
-| `cell-protocol`  | Bounded, versioned messages shared by the host and guests, typed IDs, content digests, and base64 byte fields.                  |
-| `cell-relay`     | Thread-based relays for forwarded TCP streams in the guest agent; the host uses them only in tests.                             |
-| `cell-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                            |
-| `cell-guest`     | Support shared by the guest programs: boot configuration, host channels, accept loops, atomic files, and errors.                |
-| `cell-builder`   | Guest-side OCI materialization.                                                                                                 |
-| `cell-image`     | OCI image selection and validation shared by the host and builder.                                                              |
-| `cell-registry`  | Bounded registry acquisition, without layer extraction.                                                                         |
-| `cell-files`     | Bounded file snapshots and descriptor-rooted file publication.                                                                  |
-| `cell-oci-spec`  | Cell-owned OCI image and distribution data models.                                                                              |
-| `cell-raft`      | The replicated, durable command log behind the controllers.                                                                     |
-| `cell-p2p`       | Peer networking between hosts, independent of the workload runtime.                                                             |
-| `cell-workspace` | Guest-side shared-workspace storage and confined SFTP sessions.                                                                 |
+| Package          | Responsibility                                                                                                          |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `cell-cli`       | CLI parsing, output, executable entry points, and startup wiring.                                                       |
+| `cell-client`    | The daemon API client over the Unix socket or SSH; the CLI talks to the daemon only through it.                         |
+| `cell-host`      | Host primitives below `cell`: durable files, the state layout, processes, deadlines, diagnostics, and stream relays.    |
+| `cell-identity`  | The cluster certificate authority, member and grant certificates, TLS configurations, and the cluster identity records. |
+| `cell-egress`    | Egress access policies, grants, the egress gateway, and its DNS resolver; `cell-store` keeps the records.               |
+| `cell-vmm`       | Instance runtimes: Firecracker commands and snapshots, the Docker engine, guest channels, drivers, and boot artifacts.  |
+| `cell-store`     | The controller store, worker journal, receipts, placement, and the image, pull, prune, and recovery databases.          |
+| `cell`           | Host control API, reconciliation, workers, supervision, storage, networking, and cluster coordination.                  |
+| `cell-model`     | Instance specs, lifecycle types, API types and routes, time types, error categories, and their validation.              |
+| `cell-protocol`  | Bounded, versioned messages shared by the host and guests, typed IDs, content digests, and base64 byte fields.          |
+| `cell-relay`     | Thread-based relays for forwarded TCP streams in the guest agent; the host uses them only in tests.                     |
+| `cell-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                    |
+| `cell-guest`     | Support shared by the guest programs: boot configuration, host channels, accept loops, atomic files, and errors.        |
+| `cell-builder`   | Guest-side OCI materialization.                                                                                         |
+| `cell-image`     | OCI image selection and validation shared by the host and builder.                                                      |
+| `cell-registry`  | Bounded registry acquisition, without layer extraction.                                                                 |
+| `cell-files`     | Bounded file snapshots and descriptor-rooted file publication.                                                          |
+| `cell-oci-spec`  | Cell-owned OCI image and distribution data models.                                                                      |
+| `cell-raft`      | The replicated, durable command log behind the controllers.                                                             |
+| `cell-p2p`       | Peer networking between hosts, independent of the workload runtime.                                                     |
+| `cell-workspace` | Guest-side shared-workspace storage and confined SFTP sessions.                                                         |
 
 Keep substantive behavior out of CLI argument handling. Put shared host and guest contracts in `cell-protocol` instead of duplicating their definitions. Preserve existing Linux conditional-compilation boundaries.
 

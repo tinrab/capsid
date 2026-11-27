@@ -18,6 +18,7 @@ use cell_host::{
     StateLayout,
     net::{self, ErrorLog, SESSION_LIFETIME},
 };
+use cell_identity::private_read;
 use cell_model::{
     AgentTag, Category, NodeId, ProcessIdentity, cluster::Role, time::BootId, versions,
 };
@@ -43,7 +44,7 @@ use crate::{
         membership::{self, Renewer},
         p2p::{self, Network, PeerTraffic},
         peers::DATA_PROTOCOL,
-        pki, private_read, private_services,
+        private_services,
         transport::{self, Route},
     },
     error::{Error, Result},
@@ -235,7 +236,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
         }
         routes
             .iter()
-            .find_map(|(node, path)| (name == pki::worker_name(*node)).then_some(*path))
+            .find_map(|(node, path)| (name == cell_identity::worker_name(*node)).then_some(*path))
             .ok_or_else(|| Error::denied("SNI does not identify an authorized worker"))?
     };
     let mut upstream = p2p::connect_data(&context.root, path).await?;

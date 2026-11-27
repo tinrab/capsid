@@ -24,7 +24,6 @@ use super::{
     uplink,
 };
 use crate::{
-    cluster,
     error::{Error, Result},
     private_network,
 };
@@ -125,7 +124,7 @@ pub(crate) struct LeaseRecord {
 
 impl LeaseRecord {
     pub(crate) fn read(directory: &AttemptDir) -> Result<Option<Self>> {
-        cluster::private_read(&directory.network()).ignore_not_found()
+        Ok(cell_identity::private_read(&directory.network()).ignore_not_found()?)
     }
 
     pub(crate) fn write(&self, directory: &AttemptDir) -> Result<()> {

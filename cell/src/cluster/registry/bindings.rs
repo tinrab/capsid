@@ -1,3 +1,4 @@
+use cell_identity::{MemberInfo, PeerDigest};
 use cell_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis, versions};
 use cell_p2p::PeerId;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -5,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use super::{Registry, authorize, ensure_capacity};
 use crate::{
     cluster::{
-        MemberInfo, PeerDigest, digest,
+        digest,
         membership::node_role,
         peers::{BindRequest, Binding},
     },

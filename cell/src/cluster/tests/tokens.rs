@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use cell_identity::SigningRequest;
 use cell_model::time::UnixMillis;
 
 use super::*;
@@ -119,7 +120,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
     let first = registry.enroll(&request, current)?;
     let mut renewal = Renewal {
         request_id: RequestId::new(),
-        csr: pki::csr(&KeyPair::generate()?)?,
+        csr: SigningRequest::generate()?.csr,
     };
     let second = registry.renew(
         &first.member.certificate_sha256,
@@ -142,7 +143,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
             .certificate,
         second.certificate
     );
-    renewal.csr = pki::csr(&KeyPair::generate()?)?;
+    renewal.csr = SigningRequest::generate()?.csr;
     assert!(
         registry
             .renew(

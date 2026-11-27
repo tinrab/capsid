@@ -6,20 +6,17 @@ use std::{
 };
 
 use cell_host::net::{read_frame, write_frame};
+use cell_identity::{PeerDigest, SigningRequest};
 use cell_model::{
     AgentId, AgentTag, AttemptId, Category, InstanceId, cluster::Role, logs::LogStream,
     time::UnixMillis, versions,
 };
 use cell_store::node::{Capability, NodeAddress};
-use rcgen::KeyPair;
 
 use super::*;
 use crate::{
     attachment::MAX_STREAMS_PER_NODE,
-    cluster::{
-        PeerDigest,
-        testing::{Cluster, reporting},
-    },
+    cluster::testing::{Cluster, reporting},
     error,
     testing::Result,
 };
@@ -30,8 +27,8 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
     let fixture = Fixture::create()?;
     let broker = Arc::new(Broker::default());
     let delegation = fixture.delegate(&broker, Box::new(()))?;
-    let server = pki::server(&fixture.cluster.identity, UnixMillis::now())?;
-    let client = pki::client(
+    let server = cell_identity::server(&fixture.cluster.identity, UnixMillis::now())?;
+    let client = cell_identity::client(
         &fixture.cluster.identity.info,
         Some(delegation.credentials()),
     )?;
@@ -138,7 +135,7 @@ impl Fixture {
     }
 
     fn request(&self, value: &Delegation) -> Result<DirectRequest> {
-        let leaf = pki::certificates(&value.certificate)?.remove(0);
+        let leaf = cell_identity::certificates(&value.certificate)?.remove(0);
         Ok(DirectRequest {
             session: WorkerSession {
                 cluster: self.cluster.identity.info.id,
@@ -197,18 +194,19 @@ async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticke
         }
         assert!(changed.validate().is_err(), "changed {field} accepted");
     }
-    let der = pki::certificates(&value.certificate)?.remove(0);
-    let (_, cert) = x509_parser::parse_x509_certificate(der.as_ref())?;
-    let usage = cert.extended_key_usage()?.ok_or("missing EKU")?;
-    assert!(usage.value.client_auth && !usage.value.server_auth);
-    let ordinary = pki::sign(
+    let der = cell_identity::certificates(&value.certificate)?.remove(0);
+    let cert = cell_identity::inspect(der.as_ref())?;
+    assert!(cert.client_auth && !cert.server_auth);
+    let ordinary = cell_identity::sign(
         &fixture.cluster.identity,
         NodeId::new(),
         Role::Worker,
-        &pki::csr(&KeyPair::generate()?)?,
+        &SigningRequest::generate()?.csr,
         UnixMillis::now(),
     )?;
-    assert!(DirectGrant::read(pki::certificates(&ordinary.certificate)?[0].as_ref()).is_err());
+    assert!(
+        DirectGrant::read(cell_identity::certificates(&ordinary.certificate)?[0].as_ref()).is_err()
+    );
     broker.shutdown().await;
     Ok(())
 }

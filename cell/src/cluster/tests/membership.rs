@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use cell_identity::{Certificate, MemberInfo, SigningRequest};
 use cell_model::time::UnixMillis;
 
 use super::*;
@@ -24,14 +25,14 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
         Role::Worker,
     )?;
     drop(journal);
-    let key = KeyPair::generate()?;
-    let csr = pki::csr(&key)?;
+    let key = SigningRequest::generate()?;
+    let csr = key.csr;
     cell_host::atomic_json(
         &state.enrollment_pending(),
         &serde_json::json!({
             "grant": grant,
             "node": node,
-            "key": key.serialize_pem(),
+            "key": key.key,
             "csr": encoding::serialize(&csr, serde_json::value::Serializer)?,
         }),
     )?;
@@ -49,20 +50,20 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
         recovered.certificate_sha256,
         accepted.member.certificate_sha256
     );
-    let new_key = KeyPair::generate()?;
+    let new_key = SigningRequest::generate()?;
     let request = Renewal {
         request_id: RequestId::new(),
-        csr: pki::csr(&new_key)?,
+        csr: new_key.csr,
     };
     cell_host::atomic_json(
         &state.renewal_pending(),
-        &serde_json::json!({"request":request,"key":new_key.serialize_pem()}),
+        &serde_json::json!({"request":request,"key":new_key.key}),
     )?;
     let accepted: Certificate = transport::request(
         &info,
         Some(Credentials {
             certificate: &accepted.certificate,
-            key: &key.serialize_pem(),
+            key: &key.key,
         }),
         Route::Renew(Role::Worker),
         &request,

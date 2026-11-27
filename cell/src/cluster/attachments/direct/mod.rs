@@ -9,6 +9,7 @@ use std::{
 
 use cell_client::Attachment;
 use cell_host::net::{SESSION_LIFETIME, read_frame, write_frame};
+use cell_identity::{Credentials, Identity, Info, PeerDigest, ScopedGrant};
 use cell_model::{
     AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession, time::UnixMillis, versions,
 };
@@ -20,10 +21,9 @@ use uuid::Uuid;
 use crate::{
     attachment::{self, Access, Broker, ClaimState, Delegated, Entry, Operation, Target, Ticket},
     cluster::{
-        self, Info, PeerDigest,
-        pki::{self, Credentials, ScopedGrant},
+        self,
         proxy::relay::Plan,
-        transport::REQUEST_TIMEOUT,
+        transport::{self, REQUEST_TIMEOUT},
     },
     error::{Error, Result},
 };
@@ -98,9 +98,9 @@ impl ScopedGrant for DirectGrant {
         ]
     }
 
-    fn from_fields(cluster: ClusterId, fields: &[&str]) -> pki::Result<Self> {
+    fn from_fields(cluster: ClusterId, fields: &[&str]) -> cell_identity::Result<Self> {
         let [node, instance, attempt, ticket, operation, proxy] = fields else {
-            return Err(pki::Error::Invalid(
+            return Err(cell_identity::Error::Invalid(
                 "certificate does not authorize an attachment",
             ));
         };
@@ -109,16 +109,18 @@ impl ScopedGrant for DirectGrant {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
-            return Err(pki::Error::Invalid("noncanonical attachment grant"));
+            return Err(cell_identity::Error::Invalid(
+                "noncanonical attachment grant",
+            ));
         }
         Ok(Self {
             cluster,
-            node: pki::field(node)?,
-            instance: pki::field(instance)?,
-            attempt: pki::field(attempt)?,
-            ticket: pki::field(ticket)?,
+            node: cell_identity::field(node)?,
+            instance: cell_identity::field(instance)?,
+            attempt: cell_identity::field(attempt)?,
+            ticket: cell_identity::field(ticket)?,
             operation: (*operation).to_owned(),
-            proxy: pki::field(proxy)?,
+            proxy: cell_identity::field(proxy)?,
         })
     }
 }
@@ -132,7 +134,7 @@ impl Delegation {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
-        let certificates = pki::certificates(&self.certificate)?;
+        let certificates = cell_identity::certificates(&self.certificate)?;
         let leaf = certificates
             .first()
             .ok_or_else(|| Error::internal("attachment certificate is empty"))?;
@@ -218,7 +220,7 @@ fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Gran
 impl Broker {
     pub(crate) fn delegate(
         self: &Arc<Self>,
-        identity: &cluster::Identity,
+        identity: &Identity,
         plan: Plan,
         target: Target,
         operation: Operation,
@@ -237,7 +239,7 @@ impl Broker {
             operation,
         };
         let current = UnixMillis::now();
-        let issued = pki::issue_grant(
+        let issued = cell_identity::issue_grant(
             identity,
             DirectGrant::create(identity.info.id, &ticket, plan.proxy)?.uri(),
             current - CLOCK_SKEW,
@@ -410,7 +412,7 @@ pub(crate) async fn connect(
     let mut stream = cell_host::with_deadline(
         HANDSHAKE_TIMEOUT,
         "worker attachment TLS handshake",
-        pki::connect_worker(
+        transport::connect_worker(
             &delegation.cluster,
             delegation.credentials(),
             delegation.ticket.target.node,

@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use cell_host::StateLayout;
-use cell_model::{Category, cluster::Endpoint};
+use cell_host::{IgnoreNotFound, StateLayout};
+use cell_model::cluster::Endpoint;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
@@ -24,10 +24,9 @@ pub enum Connectivity {
 
 impl Connectivity {
     pub fn load(root: &Path) -> Result<Self> {
-        match super::private_read(&root.worker_connectivity()) {
-            Err(error) if error.category() == Category::NotFound => Ok(Self::ControlOnly),
-            result => result,
-        }
+        Ok(cell_identity::private_read(&root.worker_connectivity())
+            .ignore_not_found()?
+            .unwrap_or(Self::ControlOnly))
     }
 
     pub(crate) fn ingress(self) -> bool {

@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 
+use cell_identity::{Identity, MemberInfo, PeerDigest};
 use cell_model::{
     AgentTag, Category, NodeId,
     cluster::{Role, WorkerSession},
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::{Registry, authorize, authorize_peer, controller_epoch, controllers};
 use crate::{
     cluster::{
-        Identity, MemberInfo, PeerDigest, digest,
+        digest,
         proxy::relay,
         sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node},
     },

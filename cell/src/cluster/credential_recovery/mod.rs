@@ -1,14 +1,13 @@
 use std::path::Path;
 
 use cell_host::StateLayout;
+use cell_identity::{Certificate, MemberInfo, SigningRequest, private_read};
 use cell_model::{ClusterId, NodeId, RequestId, cluster::Role};
-use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Certificate, MemberInfo,
     membership::{load_membership, lock, remove_synced, verify},
-    pki, present, private_read,
+    present,
 };
 use crate::error::{Error, Result};
 
@@ -27,7 +26,7 @@ pub struct RecoveryRequest {
 
 impl RecoveryRequest {
     pub fn read(path: &Path) -> Result<Self> {
-        private_read(path)
+        Ok(private_read(path)?)
     }
 }
 
@@ -40,7 +39,7 @@ pub struct RecoveryCertificate {
 
 impl RecoveryCertificate {
     pub fn read(path: &Path) -> Result<Self> {
-        private_read(path)
+        Ok(private_read(path)?)
     }
 }
 
@@ -67,15 +66,15 @@ pub fn recovery_request(
     let pending: Pending = if present(&path)? && replace == PendingRequest::Resume {
         private_read(&path)?
     } else {
-        let key = KeyPair::generate()?;
+        let key = SigningRequest::generate()?;
         let pending = Pending {
             request: RecoveryRequest {
                 cluster: membership.cluster.id,
                 node: membership.certificate.member.node,
                 request_id: RequestId::new(),
-                csr: pki::csr(&key)?,
+                csr: key.csr,
             },
-            key: key.serialize_pem(),
+            key: key.key,
         };
         cell_host::atomic_json(&path, &pending)?;
         pending

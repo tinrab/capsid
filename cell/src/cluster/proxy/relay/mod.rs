@@ -2,6 +2,7 @@ mod runtime;
 
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+use cell_identity::{MemberInfo, PeerDigest};
 use cell_model::{AgentTag, NodeId, cluster::Role, time::UnixMillis, versions};
 use cell_store::node::{Capability, Ingress, NodeAddress};
 pub use runtime::{RelayConnectivity, RelayStatus, serve, status};
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{
-        MemberInfo, PeerDigest, digest,
+        digest,
         registry::{self, Registry, authorize, authorize_peer},
     },
     error::{Error, Result},

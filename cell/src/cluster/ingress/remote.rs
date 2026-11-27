@@ -5,6 +5,7 @@ use std::{
 };
 
 use cell_client::Attachment;
+use cell_identity::private_read;
 use cell_model::{NodeId, WorkloadId, publication::PublicationTarget, time::UnixMillis};
 use cell_protocol::forwarding;
 
@@ -13,7 +14,7 @@ use super::{
     credentials::{Configuration, path},
 };
 use crate::{
-    cluster::{p2p, pki, private_read},
+    cluster::{p2p, transport},
     error::{Error, Result},
     publication::routing::{Connecting, RemoteConnector, RemoteUpstream},
 };
@@ -88,7 +89,7 @@ impl Remote {
             "worker ingress connection",
             async {
                 let transport = p2p::connect_data(&self.root, config.ingress).await?;
-                let stream = pki::connect_worker(
+                let stream = transport::connect_worker(
                     &config.cluster,
                     credential.credentials(),
                     config.node,

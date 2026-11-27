@@ -5,6 +5,7 @@ use std::{
 };
 
 use cell_host::{IgnoreNotFound, StateLayout, diagnostic};
+use cell_identity::{Certificate, Credentials, Info, MemberInfo, SigningRequest, private_read};
 use cell_model::{
     Category, NodeId, RequestId,
     cluster::{Endpoint, Role},
@@ -13,16 +14,15 @@ use cell_model::{
 use cell_p2p::{Config, Identity, PeerId};
 use cell_protocol::{ErrorReport, reason};
 use cell_store::WorkerJournal;
-use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Certificate, Enrollment, Grant, Info, MemberInfo, Renewal, digest,
-    p2p::{Network, PeerTraffic},
-    pki, present, private_read, transport,
+    Enrollment, Grant, Renewal, digest,
+    p2p::{self, Network, PeerTraffic},
+    present, transport,
 };
 use crate::{
-    cluster::{pki::Credentials, transport::Route},
+    cluster::transport::Route,
     error::{Error, Result},
 };
 
@@ -167,7 +167,7 @@ pub(crate) fn load_membership(root: &Path, role: Role) -> Result<Membership> {
         member.cluster.controllers = controllers;
     }
 
-    member.cluster = member.cluster.with_local_peer(root)?;
+    member.cluster = with_local_peer(member.cluster, root)?;
     if member.certificate.member.role != role {
         return Err(Error::invalid("node credentials have a different role"));
     }
@@ -292,7 +292,7 @@ pub async fn join(
     let root = fs::canonicalize(root)?;
     prepare_enrollment(&root, &grant, profile, role)?;
     let mut grant = grant;
-    grant.cluster = grant.cluster.with_local_peer(&root)?;
+    grant.cluster = with_local_peer(grant.cluster, &root)?;
     let network = Network::client(&root, &grant.cluster).await?;
     let result = join_locked(root, grant, role).await;
     Network::finish(network, result).await
@@ -340,14 +340,14 @@ fn check_enrolled(root: &Path, grant: &Grant, supplied: Option<&Config>, role: R
         Some(_) => {
             let identity = Identity::load(&root.peer_directory())?;
             let retained: Config = private_read(&root.peer_config())?;
-            let retained = super::p2p::prepare_profile(
+            let retained = p2p::prepare_profile(
                 &retained,
                 &grant.cluster,
                 identity.peer_id(),
                 PeerTraffic::Control,
             )?;
             if let Some(supplied) = supplied
-                && serde_json::to_vec(&super::p2p::normalize_peer_profile(supplied)?)?
+                && serde_json::to_vec(&p2p::normalize_peer_profile(supplied)?)?
                     != serde_json::to_vec(&retained.config)?
             {
                 return Err(Error::invalid(
@@ -431,16 +431,17 @@ fn install_enrolled_profile(
 
     let profile = match supplied {
         Some(profile) => profile.clone(),
-        None => private_read(&directory.join("config.json"))
-            .map_err(|error| error.context("libp2p enrollment requires --peer-config"))?,
+        None => private_read(&directory.join("config.json")).map_err(|error| {
+            Error::from(error).context("libp2p enrollment requires --peer-config")
+        })?,
     };
-    let prepared = super::p2p::prepare_profile(
+    let prepared = p2p::prepare_profile(
         &profile,
         &grant.cluster,
         identity.peer_id(),
         PeerTraffic::Control,
     )?;
-    super::p2p::install_prepared(root, &identity, &prepared)
+    p2p::install_prepared(root, &identity, &prepared)
 }
 
 async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberInfo> {
@@ -463,7 +464,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
     )?;
     drop(journal);
     let mut pending = pending_enrollment(&root, grant, node)?;
-    pending.grant.cluster = pending.grant.cluster.with_local_peer(&root)?;
+    pending.grant.cluster = with_local_peer(pending.grant.cluster, &root)?;
     let request = Enrollment {
         cluster: pending.grant.cluster.id,
         node,
@@ -527,15 +528,21 @@ fn pending_enrollment(root: &Path, grant: Grant, node: NodeId) -> Result<Pending
         return Ok(pending);
     }
 
-    let key = KeyPair::generate()?;
+    let key = SigningRequest::generate()?;
     let pending = Pending {
         grant,
         node,
-        csr: pki::csr(&key)?,
-        key: key.serialize_pem(),
+        csr: key.csr,
+        key: key.key,
     };
     cell_host::atomic_json(&path, &pending)?;
     Ok(pending)
+}
+
+fn with_local_peer(mut info: Info, root: &Path) -> Result<Info> {
+    info.validate()?;
+    info.peer_directory = info.libp2p.map(|_| p2p::local_directory(root));
+    Ok(info)
 }
 
 // A libp2p node binds its peer key with the new credentials before the
@@ -582,13 +589,13 @@ pub(crate) async fn renew_locked(root: &Path, role: Role) -> Result<MemberInfo> 
     let pending = if present(&path)? {
         private_read::<PendingRenewal>(&path)?
     } else {
-        let key = KeyPair::generate()?;
+        let key = SigningRequest::generate()?;
         let pending = PendingRenewal {
             request: Renewal {
                 request_id: RequestId::new(),
-                csr: pki::csr(&key)?,
+                csr: key.csr,
             },
-            key: key.serialize_pem(),
+            key: key.key,
         };
         cell_host::atomic_json(&path, &pending)?;
         pending
