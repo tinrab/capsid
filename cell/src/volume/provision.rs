@@ -8,12 +8,12 @@ use std::{
     time::Duration,
 };
 
-use cell_host::reason;
 use cell_model::{
     AttemptId, ProcessIdentity, RuntimeMode, Validate, VolumeId,
     time::BootId,
     volume::{Spec, Volume},
 };
+use cell_protocol::reason;
 use serde::{Deserialize, Serialize};
 
 use super::{check_backend, directory};

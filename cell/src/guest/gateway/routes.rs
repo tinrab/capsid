@@ -9,7 +9,12 @@ use axum::{
 };
 use cell_model::{
     AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources,
-    ledger::{Access, Binding},
+    ledger::{
+        Access, AppendRequest, Binding, Lease, LeaseRequest, LeaseToken, LedgerOperation,
+        LedgerReply, MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_SNAPSHOT_BYTES, Page,
+        Query as LedgerQuery, SnapshotRequest,
+    },
+    logs::LogStream,
     workload::Spec,
 };
 use cell_protocol::{
@@ -26,12 +31,7 @@ use super::{
 use crate::{
     error::{Error, Result},
     guest::{Broker, Child, ChildCommand, ChildLogs},
-    ledger::{
-        AppendRequest, Lease, LeaseRequest, LeaseToken, LedgerOperation, LedgerReply,
-        MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_READ_WAIT, MAX_SNAPSHOT_BYTES, Page,
-        Query as LedgerQuery, SnapshotRequest,
-    },
-    logs::LogStream,
+    ledger::MAX_READ_WAIT,
 };
 
 const DEFAULT_LEASE_TTL_MS: u64 = 30_000;

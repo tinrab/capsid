@@ -7,6 +7,7 @@ use std::{
 };
 
 use cell_host::{IgnoreNotFound, StateLayout};
+use cell_model::versions;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -21,7 +22,6 @@ use crate::{
     cluster,
     error::{Error, Result},
     supervisor::{ProcessState, Snapshot as Status},
-    versions,
 };
 
 const MAX_ADDRESSES: usize = 1024;

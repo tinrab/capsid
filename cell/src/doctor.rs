@@ -12,12 +12,13 @@ use std::{
     time::Duration,
 };
 
+use cell_model::versions;
 use cell_protocol::ErrorReport;
 use cell_vmm::docker::Engine;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::{image::FIRECRACKER_VERSION, versions};
+use crate::image::FIRECRACKER_VERSION;
 
 #[derive(Debug)]
 pub struct DoctorOptions {

@@ -8,14 +8,13 @@ use cell_model::{
     api::route,
     autoscale::{self, queue},
     job::{RetryRequest, Run},
-    workload::{DeployRequest, RollbackRequest, ScaleRequest, Workload},
+    workload::{
+        DeployRequest, Inspection, RevisionInspection, RollbackRequest, ScaleRequest, Workload,
+    },
 };
 
 use super::{ApiState, control::workloads as control};
-use crate::{
-    error::Result,
-    workload::{Inspection, RevisionInspection},
-};
+use crate::error::Result;
 
 pub(crate) async fn deploy(
     State(state): State<ApiState>,

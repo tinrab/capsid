@@ -120,10 +120,10 @@ fn settled(needed: u64, policy: &Policy) -> Progress {
 #[cfg(test)]
 mod tests {
     use cell_host::StateLayout;
-    use cell_model::{RequestId, Valid, workload::Spec};
+    use cell_model::{RequestId, Valid, versions, workload::Spec};
 
     use super::*;
-    use crate::{testing::Result, versions, workload::autoscale::Controller};
+    use crate::{testing::Result, workload::autoscale::Controller};
 
     #[test]
     fn test_http_activation_requires_current_fresh_policy_samples_and_reuses_pending_launch()

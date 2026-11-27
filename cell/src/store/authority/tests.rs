@@ -218,7 +218,7 @@ fn probe(path: &Path) -> std::result::Result<ReplicatedConnection, StoreError> {
     raw.execute_batch(
         "CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
     )?;
-    raw.pragma_update(None, "user_version", crate::versions::STORE_SCHEMA)?;
+    raw.pragma_update(None, "user_version", cell_model::versions::STORE_SCHEMA)?;
     drop(raw);
     ReplicatedConnection::open(path)
 }

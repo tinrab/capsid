@@ -1,6 +1,5 @@
 pub(crate) mod controller;
 mod provision;
-pub(crate) mod remote;
 
 use std::path::{Path, PathBuf};
 

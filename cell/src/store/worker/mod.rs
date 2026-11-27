@@ -6,12 +6,11 @@ pub(crate) mod volumes;
 
 use std::path::Path;
 
-use cell_model::AttemptId;
+use cell_model::{AttemptId, worker::WorkerRecord};
 pub(crate) use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{AuthorityEpoch, Database, StoreError, Transactions, records, schema};
-use crate::worker::WorkerRecord;
 
 const FORGET_REMOVED: &str = "
     DELETE FROM attempts

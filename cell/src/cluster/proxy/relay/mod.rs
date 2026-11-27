@@ -2,7 +2,7 @@ mod runtime;
 
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use cell_model::{AgentTag, NodeId, cluster::Role, time::UnixMillis};
+use cell_model::{AgentTag, NodeId, cluster::Role, time::UnixMillis, versions};
 pub use runtime::{RelayConnectivity, RelayStatus, serve, status};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,6 @@ use crate::{
     },
     error::{Error, Result},
     node::{Capability, Ingress, NodeAddress},
-    versions,
 };
 
 const LEASE_MS: u64 = 4000;

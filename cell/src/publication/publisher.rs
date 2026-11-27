@@ -6,11 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_host::{PublisherDir, StateLayout, reason};
+use cell_host::{PublisherDir, StateLayout};
 use cell_model::{
     AttemptId, Instance, PublishedPort, WorkloadId,
-    publication::{HttpInspection, PublicationTarget},
+    publication::{HttpInspection, PublicationTarget, Route},
+    versions,
 };
+use cell_protocol::reason;
 use cell_vmm::{Channel, Purpose};
 use rusqlite::OptionalExtension;
 
@@ -19,13 +21,12 @@ use super::{
     routing::{Backends, Endpoint, RemoteConnector, Routing, Upstream},
     state::Config,
     tcp::TcpPorts,
-    wire::{ConnectionMetrics, Route, Snapshot},
+    wire::{self, ConnectionMetrics, Snapshot},
 };
 use crate::{
     error::{Error, Result},
     fault,
     supervisor::SupervisorConfig,
-    versions,
 };
 
 const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
@@ -153,7 +154,7 @@ impl Publisher<'_> {
     fn tick(&mut self) -> Result<()> {
         let previous = self.snapshot.clone();
         self.bind();
-        match Route::read(&self.dir.route()) {
+        match wire::load_route(&self.dir.route()) {
             Ok(desired) if desired.follows(self.route.as_ref()) => self.follow(desired),
             _ => self.reject("publisher route is invalid or moved backwards".into()),
         }

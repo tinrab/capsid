@@ -9,9 +9,7 @@ use crate::{
 
 #[test]
 fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Result {
-    use cell_model::workload::{Spec, State, UpdatePhase};
-
-    use crate::workload::AcquisitionState;
+    use cell_model::workload::{AcquisitionState, Spec, State, UpdatePhase};
     let mut store = testing::store()?;
     let network = store.create_private_network(RequestId::new(), Valid::create(spec()?)?)?;
     let definition: Spec = serde_json::from_value(serde_json::json!({

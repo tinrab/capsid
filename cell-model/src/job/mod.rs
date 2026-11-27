@@ -1,7 +1,11 @@
+pub mod group;
+
+use cell_protocol::reason;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Category, JobRunId, ObservedState, OperationId, RequestId, RevisionId, WorkloadId,
+    AttemptId, Category, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId,
+    WorkloadId,
     error::{Error, Result},
     failure::Uncertainty,
     time::{Backoff, BootTime},
@@ -198,6 +202,27 @@ pub struct RetryRequest {
 
     #[serde(default)]
     pub allow_unknown: bool,
+}
+
+pub fn known(instance: &Instance) -> Option<Outcome> {
+    match &instance.observed {
+        ObservedState::Stopped {
+            outcome: Some(outcome),
+        } => Some(Outcome::Exited {
+            attempt: instance.attempt,
+            outcome: *outcome,
+        }),
+        ObservedState::Failed {
+            reason,
+            stage,
+            code,
+        } => Some(Outcome::Failed {
+            code: *code,
+            attempt: Some(instance.attempt),
+            reason: reason::truncate(&format!("{stage:?}: {reason}")),
+        }),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

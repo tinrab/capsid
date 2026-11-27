@@ -17,7 +17,9 @@ import scratch
 CONTROLLER_SCHEMA_VERSION = int(
     re.search(
         r"pub const STATE_RECORD: u32 = (\d+);",
-        (Path(__file__).resolve().parent.parent / "cell/src/versions.rs").read_text(),
+        (
+            Path(__file__).resolve().parent.parent / "cell-model/src/versions.rs"
+        ).read_text(),
     )[1]
 )
 PROTOCOL_VERSION = int(

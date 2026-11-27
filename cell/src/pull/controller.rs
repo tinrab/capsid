@@ -5,7 +5,7 @@ use std::{
     thread,
 };
 
-use cell_host::diagnostic;
+use cell_host::{diagnostic, secret::HostKey};
 use cell_model::{Category, Instance, PendingReason, PreparationId, RequestId};
 use cell_protocol::{
     ErrorReport,
@@ -22,7 +22,6 @@ use crate::{
     error::{self, Error, Result},
     fault,
     preparation::{self, Availability, ImportRequest},
-    secrets::HostKey,
     storage::{ArtifactCache, CacheLock, ObjectSpec, Writer},
     store::{ControllerStore, PullJournal},
     worker::{Worker, admission::Reservations},

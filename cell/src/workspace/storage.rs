@@ -23,7 +23,7 @@ pub(crate) fn check_instance(instance: &Instance) -> Result<()> {
             .spec
             .mounts
             .iter()
-            .any(|mount| mount.target == super::STORAGE_TARGET && !mount.read_only)
+            .any(|mount| mount.target == cell_model::workspace::STORAGE_TARGET && !mount.read_only)
     {
         return Err(Error::denied(
             "workspace storage requires a running execution with its writable /storage volume",

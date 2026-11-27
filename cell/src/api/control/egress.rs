@@ -6,14 +6,13 @@ use cell_egress::{
     },
 };
 use cell_model::{
-    EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, time::UnixMillis,
+    EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, time::UnixMillis, versions,
 };
 
 use crate::{
     controller::{Context, Request},
     error::{Error, Result},
     store::ControllerStore,
-    versions,
     worker::Worker,
 };
 

@@ -3,15 +3,17 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, JobRunId, Launch, Name, NodeId, ReplicaId, RequestId, RevisionId, RunSpec, Source,
-    Validate, VolumeMount, WorkloadId, WorkspaceMount, autoscale,
+    Instance, InstanceId, InstanceSpec, JobRunId, Launch, Name, NodeId, ReplicaId, RequestId,
+    RevisionId, RunSpec, Source, TemplateId, Validate, VolumeMount, WorkloadId, WorkspaceMount,
+    autoscale,
     cluster::Labels,
     error::{Error, Result},
     failure::Retirement,
     is_default,
-    job::Settings,
+    job::{Run, Settings},
     one,
-    publication::Http,
+    publication::{Http, Publication},
+    run::{RunSource, RunStage},
     time::BootTime,
 };
 
@@ -538,6 +540,98 @@ pub struct Revision {
     pub spec: Template,
 
     pub mounts: Vec<VolumeMount>,
+}
+
+pub const MAX_OWNED_REPLICAS: usize = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevisionInspection {
+    #[serde(flatten)]
+    pub revision: Revision,
+
+    pub source: Acquisition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Acquisition {
+    pub revision: RevisionId,
+
+    pub request_id: RequestId,
+
+    pub state: AcquisitionState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AcquisitionState {
+    Deferred,
+
+    Queued,
+
+    Acquiring {
+        source: RunSource,
+
+        stage: RunStage,
+    },
+
+    Ready {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        template: Option<TemplateId>,
+
+        manifest: cell_protocol::ContentDigest,
+
+        resolved: Box<InstanceSpec>,
+    },
+
+    Failed {
+        reason: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Inspection {
+    #[serde(default)]
+    pub autoscale: Option<autoscale::Inspection>,
+
+    pub source: Acquisition,
+
+    pub replicas: Vec<ReplicaInspection>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<Run>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_submission: Option<Run>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission: Option<DesiredSelection>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<Instance>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<Publication>,
+
+    pub workload: Workload,
+
+    pub revision: Revision,
+
+    pub acquisition: Option<Acquisition>,
+
+    pub instance: Option<Instance>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ReplicaInspection {
+    pub replica: Replica,
+
+    pub source: Acquisition,
+
+    pub instance: Option<Instance>,
+
+    pub candidate: Option<Instance>,
+
+    pub acquisition: Option<Acquisition>,
 }
 
 #[cfg(test)]

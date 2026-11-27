@@ -11,7 +11,7 @@ use std::{
 pub(crate) use authority::{Origin, with_authority};
 use cell_client::Attachment;
 use cell_host::{StateLayout, diagnostic};
-use cell_model::ClusterId;
+use cell_model::{ClusterId, versions};
 use cell_p2p::{Config, Identity, Incoming, LocalServer, Management, PeerId, Runtime};
 use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
@@ -26,7 +26,6 @@ use crate::{
     error::{Error, Result},
     netns::protection,
     node::{Ingress, NodeAddress},
-    versions,
     worker::admission::{self, Reservations},
 };
 

@@ -1,14 +1,13 @@
 use cell_host::StateLayout;
 use cell_model::{
     Instance, InstanceSpec, Name, OperationKind, RunSpec, Valid, checkpoint::Artifact,
-    template::Manifest,
+    template::Manifest, versions,
 };
 
 use super::*;
 use crate::{
     store::NewInstance,
     testing::{Result, image_id, valid_name},
-    versions,
 };
 
 fn stopped(store: &mut ControllerStore) -> Result<Instance> {
@@ -357,7 +356,7 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
     let record = ready(&mut store, &record)?;
     let group = store.create_job_group(
         RequestId::new(),
-        Valid::create(crate::job::group::Spec {
+        Valid::create(cell_model::job::group::Spec {
             name: valid_name("batch"),
             concurrency: 1.try_into()?,
         })?,

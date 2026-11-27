@@ -1,12 +1,11 @@
 use std::{fmt::Display, path::Path};
 
 use cell_host::{FileKind, file_kind};
-use cell_model::{Attempt, Instance, volume::Volume};
+use cell_model::{Attempt, Instance, versions, volume::Volume, worker::WorkerRecord};
 use rusqlite::{Connection, OpenFlags};
 use serde::de::DeserializeOwned;
 
 use super::{ManagementLease, StoreError, records, schema};
-use crate::{versions, worker::WorkerRecord};
 
 const ATTEMPT_HISTORY: &str = "SELECT id,record FROM attempt_history";
 

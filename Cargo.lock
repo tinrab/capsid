@@ -824,6 +824,7 @@ dependencies = [
 name = "cell-host"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "cell-model",
  "cell-protocol",
  "hyper",
@@ -831,6 +832,7 @@ dependencies = [
  "serde",
  "serde_json",
  "socket2",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -858,6 +860,7 @@ dependencies = [
 name = "cell-model"
 version = "0.1.0"
 dependencies = [
+ "cell-oci-spec",
  "cell-protocol",
  "rusqlite",
  "serde",
@@ -936,6 +939,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "cell-image",
+ "cell-model",
  "cell-oci-spec",
  "cell-protocol",
  "clap",

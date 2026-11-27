@@ -6,11 +6,10 @@ use std::{
     },
 };
 
+use cell_model::ledger::{Page, Query};
+
 use super::*;
-use crate::{
-    ledger::{Commits, Page, Query},
-    testing::Result,
-};
+use crate::{ledger::Commits, testing::Result};
 
 fn page(entries: usize) -> GuestReply {
     let entry = serde_json::json!({

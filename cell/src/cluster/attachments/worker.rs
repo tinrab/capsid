@@ -10,14 +10,15 @@ use std::{
 use cell_host::{
     StateLayout, diagnostic,
     net::{self, write_frame},
-    reason,
 };
 use cell_model::{
     AttemptId, Category, DesiredState, Instance, ObservedState, RequestId,
     cluster::{Role, WorkerSession},
+    logs::RetainedLog,
+    management::{self as remote, Desired},
     time::UnixMillis,
 };
-use cell_protocol::{ErrorReport, copy, forwarding};
+use cell_protocol::{ErrorReport, copy, forwarding, reason};
 use cell_vmm::{Channel, DeadlineStream};
 use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
@@ -33,8 +34,6 @@ use crate::{
         transport::{self, Route},
     },
     error::{Error, Result},
-    logs::RetainedLog,
-    management::remote::{self, Desired},
     store::WorkerJournal,
     supervisor::{Snapshot, SupervisorConfig},
     worker::ManagementHandle,

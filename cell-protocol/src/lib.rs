@@ -16,6 +16,7 @@ pub mod path;
 pub mod ports;
 mod process;
 pub mod readiness;
+pub mod reason;
 mod report;
 pub mod session;
 #[cfg(test)]

@@ -37,7 +37,10 @@ use cell_egress::{
     grants::{Handle, Scope},
 };
 use cell_host::{ServiceTask, net};
-use cell_model::{AttemptId, Instance, InstanceId, PendingReason};
+use cell_model::{
+    AttemptId, Instance, InstanceId, PendingReason, versions,
+    worker::{CleanupState, WorkerRecord},
+};
 
 use crate::{
     cluster::{
@@ -45,8 +48,6 @@ use crate::{
         transport::{self, Route},
     },
     error::{Error, Result},
-    versions,
-    worker::{CleanupState, WorkerRecord},
 };
 
 const SOCKET: &str = "egress.sock";

@@ -1,4 +1,4 @@
-use cell_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis};
+use cell_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis, versions};
 use cell_p2p::PeerId;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -10,7 +10,6 @@ use crate::{
         peers::{BindRequest, Binding},
     },
     error::{Error, Result},
-    versions,
 };
 
 const MAX_RECEIPTS_PER_NODE: u32 = 32;

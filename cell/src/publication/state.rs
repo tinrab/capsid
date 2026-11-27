@@ -8,18 +8,16 @@ use std::{
 use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     PublishedPort, WorkloadId,
-    publication::{Http, Publication},
+    publication::{Http, Publication, Route},
+    versions,
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
     http,
-    wire::{Route, Snapshot},
+    wire::{self, Snapshot},
 };
-use crate::{
-    error::{Error, Result},
-    versions,
-};
+use crate::error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,10 +99,10 @@ pub(crate) fn stopped(root: &Path, id: WorkloadId) -> Result<bool> {
 
 pub(crate) fn mirror(root: &Path, id: WorkloadId, route: &Route) -> Result<()> {
     let path = root.publisher(id).route();
-    match Route::read(&path) {
+    match wire::load_route(&path) {
         Ok(old) if old == *route => Ok(()),
-        Ok(_) => Ok(route.write(&path)?),
-        Err(error) if error.is_not_found() => Ok(route.write(&path)?),
+        Ok(_) => Ok(wire::save_route(&path, route)?),
+        Err(error) if error.is_not_found() => Ok(wire::save_route(&path, route)?),
         Err(error) => Err(error),
     }
 }
@@ -160,7 +158,7 @@ pub(crate) fn write_http_policy(
 }
 
 pub(crate) fn read_route(root: &Path, id: WorkloadId) -> Result<Option<Route>> {
-    Route::read(&root.publisher(id).route()).ignore_not_found()
+    wire::load_route(&root.publisher(id).route()).ignore_not_found()
 }
 
 pub(crate) fn running(root: &Path, id: WorkloadId) -> Result<bool> {

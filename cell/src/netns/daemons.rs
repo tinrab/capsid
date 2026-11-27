@@ -10,7 +10,7 @@ use std::{
 };
 
 use cell_host::{AttemptDir, StateLayout};
-use cell_model::{AttemptId, ProcessIdentity};
+use cell_model::{AttemptId, ProcessIdentity, logs::RetainedLog};
 use cell_protocol::network;
 use rustix::process::{Resource, Rlimit};
 
@@ -18,7 +18,6 @@ use super::lease::LeaseRecord;
 use crate::{
     error::{Error, Result},
     internal::{Invocation, Task},
-    logs::RetainedLog,
     supervisor,
 };
 

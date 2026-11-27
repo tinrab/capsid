@@ -34,23 +34,3 @@ impl fmt::Debug for Value {
         f.write_str("SecretValue([redacted])")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing;
-
-    #[test]
-    fn test_input_preserves_binary_bytes_and_rejects_excess_data() -> testing::Result {
-        let input = b"password\0\xff\n";
-        assert_eq!(Value::read_from(input.as_slice())?.expose(), input);
-        assert_eq!(
-            Value::read_from(vec![0xff; MAX_SECRET_BYTES].as_slice())?
-                .expose()
-                .len(),
-            MAX_SECRET_BYTES
-        );
-        assert!(Value::read_from(vec![0xff; MAX_SECRET_BYTES + 1].as_slice()).is_err());
-        Ok(())
-    }
-}

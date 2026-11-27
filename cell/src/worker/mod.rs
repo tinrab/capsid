@@ -3,7 +3,6 @@ mod enrolled;
 mod intent;
 mod launch;
 mod reconcile;
-mod record;
 mod retention;
 
 use std::{
@@ -18,7 +17,10 @@ use std::{
 };
 
 use admission::{Admission, SUPERVISOR_MEMORY_MIB};
-use cell_host::{StateLayout, diagnostic};
+use cell_host::{
+    StateLayout, diagnostic,
+    secret::{HostKey, LaunchEnvironment},
+};
 use cell_model::{
     AttemptId, Category, Instance, InstanceId, NetworkId, PendingReason, RuntimeMode,
     private_network::Network, time::BootId,
@@ -27,7 +29,6 @@ use cell_protocol::ErrorReport;
 use cell_vmm::{DockerDriver, Drivers};
 pub(crate) use enrolled::{Authority, Enrolled, ManagementHandle};
 pub use intent::IntentStore;
-pub use record::{CleanupState, WorkerRecord};
 pub(crate) use retention::{COLLECTION_BATCH, HISTORY_CAPACITY, admit_metadata};
 
 use crate::{
@@ -37,7 +38,6 @@ use crate::{
     netns::{self, Budget, NetworkOptions, protection},
     node::{Capability, Capacity, Report, Scheduling},
     private_network::GatewayKind,
-    secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
     workspace,
 };

@@ -6,7 +6,7 @@ mod tokens;
 use std::sync::Arc;
 
 use cell_host::StateLayout;
-use cell_model::Category;
+use cell_model::{Category, versions};
 use cell_protocol::encoding;
 use rcgen::KeyPair;
 
@@ -20,7 +20,6 @@ use crate::{
     },
     store::{ControllerStore, WorkerJournal},
     testing::{Result, free_address},
-    versions,
 };
 
 fn endpoint() -> Result<Endpoint> {

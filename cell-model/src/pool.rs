@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, EgressPolicy, InstanceId, InstanceSpec, Launch, LeaseId, Name, PoolId, PullPolicy,
-    RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, Validate,
+    AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, Name, PoolId,
+    PullPolicy, RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, Validate,
     error::{Error, Result},
     one,
+    run::RunIntent,
     time::BootTime,
 };
 
@@ -324,6 +325,28 @@ pub struct Counts {
     pub capacity_waits: u32,
 
     pub waiters: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemberInspection {
+    pub member: Member,
+
+    pub instance: Option<Instance>,
+
+    pub run: Option<RunIntent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Inspection {
+    pub pool: Pool,
+
+    pub members: Vec<MemberInspection>,
+
+    pub claims: Vec<Claim>,
+
+    pub counts: Counts,
+
+    pub over_limit: bool,
 }
 
 #[cfg(test)]

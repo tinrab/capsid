@@ -5,14 +5,11 @@ use std::{
     time::Duration,
 };
 
-use cell_model::{AttemptId, InstanceId, InstanceSpec, private_network::Attachment};
+use cell_model::{AttemptId, InstanceId, InstanceSpec, private_network::Attachment, versions};
 use cell_protocol::network;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{
-    error::{Error, Result},
-    versions,
-};
+use crate::error::{Error, Result};
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -21,13 +18,13 @@ pub struct LaunchEnvironment {
 }
 
 impl LaunchEnvironment {
-    pub(crate) fn new(ordinary: &BTreeMap<String, String>) -> Self {
+    pub fn new(ordinary: &BTreeMap<String, String>) -> Self {
         Self {
             values: ordinary.clone(),
         }
     }
 
-    pub(crate) fn insert_secret(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
+    pub fn insert_secret(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
         if bytes.len() > 4096 || bytes.contains(&0) {
             return Err(Error::invalid(
                 "secret environment value exceeds 4096 bytes or contains NUL",
@@ -44,7 +41,7 @@ impl LaunchEnvironment {
         &self.values
     }
 
-    pub(crate) fn configure_proxy(&mut self, endpoint: &str, private: Option<&Attachment>) {
+    pub fn configure_proxy(&mut self, endpoint: &str, private: Option<&Attachment>) {
         for key in [
             "HTTP_PROXY",
             "HTTPS_PROXY",
@@ -78,7 +75,7 @@ impl LaunchEnvironment {
         self.configure_broker(endpoint);
     }
 
-    pub(crate) fn configure_broker(&mut self, endpoint: &str) {
+    pub fn configure_broker(&mut self, endpoint: &str) {
         if let Some(mut old) = self.values.remove("CELL_BROKER_URL") {
             old.zeroize();
         }
@@ -89,7 +86,7 @@ impl LaunchEnvironment {
         );
     }
 
-    pub(crate) fn validate_launch(
+    pub fn validate_launch(
         &self,
         argv: &[String],
         settings: &cell_protocol::ProcessSettings,
@@ -164,7 +161,7 @@ impl Drop for Incoming {
     }
 }
 
-pub(crate) fn send_launch_environment(
+pub fn send_launch_environment(
     writer: &mut UnixStream,
     instance: InstanceId,
     attempt: AttemptId,
@@ -183,7 +180,7 @@ pub(crate) fn send_launch_environment(
     .map_err(|_| Error::internal("private secret handoff could not be sent"))
 }
 
-pub(crate) fn receive_launch_environment(
+pub fn receive_launch_environment(
     reader: &mut UnixStream,
     instance: InstanceId,
     attempt: AttemptId,
@@ -204,7 +201,7 @@ pub(crate) fn receive_launch_environment(
     launch_environment(incoming, instance, attempt, spec)
 }
 
-pub(crate) fn encode_launch_environment(
+pub fn encode_launch_environment(
     instance: InstanceId,
     attempt: AttemptId,
     environment: &LaunchEnvironment,
@@ -222,7 +219,7 @@ pub(crate) fn encode_launch_environment(
     Ok(bytes)
 }
 
-pub(crate) fn decode_launch_environment(
+pub fn decode_launch_environment(
     bytes: &[u8],
     instance: InstanceId,
     attempt: AttemptId,

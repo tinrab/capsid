@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -6,7 +6,11 @@ use crate::{
     AttemptId, InstanceId, ProcessIdentity, RevisionId,
     error::{Error, Result},
     time::BootTime,
+    versions,
+    workload::MAX_REPLICAS,
 };
+
+pub const MAX_ROUTED_ATTEMPTS: usize = MAX_REPLICAS as usize;
 
 // How old a publisher's connection sample may be before observers ignore it.
 pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
@@ -132,4 +136,31 @@ pub struct Publication {
     pub connections: BTreeMap<AttemptId, u32>,
 
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    pub version: u32,
+    pub generation: u64,
+    pub targets: Vec<PublicationTarget>,
+}
+
+impl Route {
+    pub fn valid(&self) -> bool {
+        if self.version != versions::STATE_RECORD || self.targets.len() > MAX_ROUTED_ATTEMPTS {
+            return false;
+        }
+
+        let mut attempts = BTreeSet::new();
+        let mut instances = BTreeSet::new();
+        self.targets
+            .iter()
+            .all(|target| attempts.insert(target.attempt) && instances.insert(target.instance))
+    }
+
+    pub fn follows(&self, previous: Option<&Self>) -> bool {
+        self.version == versions::STATE_RECORD
+            && previous.is_none_or(|old| self.generation > old.generation || self == old)
+    }
 }

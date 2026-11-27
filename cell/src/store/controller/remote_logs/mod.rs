@@ -1,11 +1,11 @@
-use cell_model::{AttemptId, InstanceId};
-use rusqlite::params;
-
-use super::{ControllerStore, StoreError, records};
-use crate::{
+use cell_model::{
+    AttemptId, InstanceId,
     execution::Completion,
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
 };
+use rusqlite::params;
+
+use super::{ControllerStore, StoreError, records};
 
 const PUT_LOGS: &str = "
     INSERT INTO remote_attempt_logs (attempt, instance, application, serial)

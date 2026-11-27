@@ -7,9 +7,9 @@ use std::{
     thread,
 };
 
-use cell_host::{IgnoreNotFound, StateLayout, reason};
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{AttemptId, PreparationId, RequestId, api::CacheUsage, template};
-use cell_protocol::{ContentDigest, read_bounded};
+use cell_protocol::{ContentDigest, read_bounded, reason};
 use cell_vmm::docker;
 use serde::{Deserialize, Serialize};
 

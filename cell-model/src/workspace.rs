@@ -2,9 +2,30 @@ pub use cell_protocol::workspace::{Access, Quota};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, Name, RequestId, VolumeId, WorkloadId, WorkspaceAttachmentId,
-    WorkspaceGrantId, WorkspaceId,
+    AttemptId, Instance, InstanceId, Name, ObservedState, RequestId, StartupStage, VolumeId,
+    WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
+
+pub fn client_ready(instance: &Instance) -> bool {
+    matches!(
+        instance.observed,
+        ObservedState::Running { .. }
+            | ObservedState::Pending {
+                stage: StartupStage::Workspaces,
+                ..
+            }
+    )
+}
+
+pub const STORAGE_TARGET: &str = "/storage";
+
+pub const MAX_WORKSPACES: usize = 512;
+
+pub const MAX_NEW_REQUESTS: usize = 4096;
+
+pub const MAX_REQUESTS: usize = 3 * MAX_NEW_REQUESTS;
+
+pub const METADATA_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,21 +1,21 @@
-use cell_host::reason;
-use cell_model::{ClusterId, NodeId, volume::Volume};
-use cell_protocol::ContentDigest;
+use cell_protocol::{ContentDigest, reason};
 use serde::{Deserialize, Serialize};
 
+use super::Volume;
 use crate::{
+    ClusterId, NodeId,
     error::{Error, Result},
     versions,
 };
 
 // Tombstones remain in the catalogue. Refuse new allocations at the bound;
 // never silently forget an identity merely to reclaim a slot.
-pub(crate) const CAPACITY: usize = 256;
-pub(crate) const MAX_BYTES: usize = 512 * 1024;
+pub const CAPACITY: usize = 256;
+pub const MAX_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Snapshot {
+pub struct Snapshot {
     pub protocol: u32,
     pub cluster: ClusterId,
     pub node: NodeId,
@@ -24,13 +24,13 @@ pub(crate) struct Snapshot {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Report {
+pub struct Report {
     pub protocol: u32,
     pub digest: Option<String>,
     pub volumes: Vec<Volume>,
 }
 
-pub(crate) fn digest(snapshot: &Snapshot) -> Result<String> {
+pub fn digest(snapshot: &Snapshot) -> Result<String> {
     let bytes = serde_json::to_vec(snapshot)?;
     if snapshot.protocol != versions::CLUSTER_PROTOCOL
         || snapshot.volumes.len() > CAPACITY
@@ -41,7 +41,7 @@ pub(crate) fn digest(snapshot: &Snapshot) -> Result<String> {
     Ok(ContentDigest::of(&bytes).hex().to_owned())
 }
 
-pub(crate) fn same_allocation(left: &Volume, right: &Volume) -> bool {
+pub fn same_allocation(left: &Volume, right: &Volume) -> bool {
     left.id == right.id
         && left.attempt == right.attempt
         && left.request_id == right.request_id
@@ -49,9 +49,9 @@ pub(crate) fn same_allocation(left: &Volume, right: &Volume) -> bool {
         && left.worker == right.worker
 }
 
-pub(crate) fn bounded_state(volume: &Volume) -> bool {
+pub fn bounded_state(volume: &Volume) -> bool {
     match &volume.state {
-        cell_model::volume::State::Failed { reason } => reason.chars().count() <= reason::MAX_CHARS,
+        super::State::Failed { reason } => reason.chars().count() <= reason::MAX_CHARS,
         _ => true,
     }
 }

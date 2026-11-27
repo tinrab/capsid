@@ -6,9 +6,10 @@ use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId,
     cluster::{Endpoint, Role},
-    publication::Publication,
+    publication::{Publication, Route},
     time::UnixMillis,
-    workload::{Kind, Lifecycle, Placement, Workload},
+    versions,
+    workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Placement, Workload},
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -18,14 +19,10 @@ use crate::{
         Certificate, Identity, PeerDigest, digest,
         dispatch::Worker,
         ingress::{self, Configuration},
-        registry,
-        registry::{Registry, controllers},
+        registry::{self, Registry, controllers},
     },
     error::{Error, Result},
-    publication::wire::Route,
     store::ControllerStore,
-    versions,
-    workload::MAX_OWNED_REPLICAS,
 };
 
 const MAX_SERVICE_BYTES: usize = 128;
@@ -138,7 +135,7 @@ pub(crate) fn merge(
 
     let epoch = registry::controller_epoch(&registry.connection)?;
     let path = root.publisher(workload).route();
-    let route = Route::read(&path).ignore_not_found()?;
+    let route = crate::publication::wire::load_route(&path).ignore_not_found()?;
     for row in rows.into_iter().filter(|r| !r.closed) {
         let matches = match (&row.observation, &route) {
             (
@@ -378,7 +375,7 @@ fn current_route(root: &Path, workload: WorkloadId, stop: bool) -> Result<Route>
             targets: Vec::new(),
         }
     } else {
-        Route::read(&root.publisher(workload).route())?
+        crate::publication::wire::load_route(&root.publisher(workload).route())?
     };
     if !route.valid() {
         return Err(Error::internal(

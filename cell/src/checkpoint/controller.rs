@@ -1,18 +1,18 @@
 use std::{fs, path::Path};
 
-use cell_host::{AttemptDir, IgnoreNotFound, StateLayout, reason};
+use cell_host::{AttemptDir, IgnoreNotFound, StateLayout};
 use cell_model::{
     ObservedState,
     checkpoint::{Checkpoint, Manifest, State},
+    versions,
 };
-use cell_protocol::ErrorReport;
+use cell_protocol::{ErrorReport, reason};
 
 use super::{CaptureFailure, CaptureIntent, directory, verify_manifest};
 use crate::{
     controller::Context,
     error::{Error, Result},
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
-    versions,
 };
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {

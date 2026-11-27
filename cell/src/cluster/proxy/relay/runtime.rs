@@ -17,10 +17,12 @@ use cell_client::Stream;
 use cell_host::{
     StateLayout,
     net::{self, ErrorLog, SESSION_LIFETIME},
-    reason,
 };
-use cell_model::{AgentTag, Category, NodeId, ProcessIdentity, cluster::Role, time::BootId};
+use cell_model::{
+    AgentTag, Category, NodeId, ProcessIdentity, cluster::Role, time::BootId, versions,
+};
 use cell_p2p::Incoming;
+use cell_protocol::reason;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
@@ -43,7 +45,6 @@ use crate::{
     error::{Error, Result},
     node::{Ingress, NodeAddress},
     store::WorkerJournal,
-    versions,
 };
 
 const STATUS: &str = "relay-status.json";

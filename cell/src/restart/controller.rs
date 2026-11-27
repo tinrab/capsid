@@ -1,14 +1,13 @@
 use std::path::Path;
 
-use cell_host::reason;
 use cell_model::{
     Category, DesiredState, Instance, ObservedState, RequestId,
     cluster::Labels,
-    restart::{Control, Phase, Plan, Waiting},
+    restart::{Control, Decision, Phase, Plan, RESET_AFTER_MS, Waiting, decision, delay_ms},
     time::BootTime,
 };
+use cell_protocol::reason;
 
-use super::{Decision, RESET_AFTER_MS, decision, delay_ms};
 use crate::{
     cluster::{placement_candidates, require_worker},
     controller::Context,

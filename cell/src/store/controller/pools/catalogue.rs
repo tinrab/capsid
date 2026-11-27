@@ -1,16 +1,13 @@
 use cell_model::{
     InstanceSpec, ObservedState, PoolId, RequestId, TemplateId, Valid, Validate,
-    pool::{self, Change, ClaimState, MemberState, Pool, State},
+    pool::{self, Change, ClaimState, Inspection, MemberInspection, MemberState, Pool, State},
+    run::{RunSource, RunStage},
 };
 use rusqlite::params;
 
 use super::{
     ControllerStore, INSTANCE_BY_CREATION, Receipt, RequestKind, StoreError, Target, budget,
     claims, find_intent, find_pool, members, previous, receipts, records, save, templates,
-};
-use crate::{
-    pool::{Inspection, MemberInspection},
-    runs::{self, RunSource, RunStage},
 };
 
 impl ControllerStore {
@@ -195,7 +192,7 @@ impl ControllerStore {
             counts.capacity_waits += u32::from(entry.run.as_ref().is_some_and(|run| {
                 matches!(
                     run.state,
-                    runs::State::Pending {
+                    cell_model::run::State::Pending {
                         stage: RunStage::Capacity
                     }
                 )

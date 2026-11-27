@@ -10,6 +10,7 @@ use cell_model::{
     ClusterId, IdempotentRequest, NodeId,
     api::{Revocation, route},
     cluster::{Endpoint, Role},
+    drain::{DrainRequest, Inspection as Drain, Mode},
 };
 use serde::Serialize;
 
@@ -21,7 +22,6 @@ use crate::{
         peers::{Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
-    drain::{DrainRequest, Inspection as Drain, Mode},
     error::{Error, Result},
     node::{self, NodeAddress},
     store::ControllerStatus,

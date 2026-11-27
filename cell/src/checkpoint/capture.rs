@@ -9,6 +9,7 @@ use std::{
 use cell_model::{
     RuntimeMode,
     checkpoint::{Artifact, Compatibility, Manifest},
+    versions,
 };
 use cell_protocol::{
     CheckpointId, GuestAction, GuestResult,
@@ -27,7 +28,6 @@ use crate::{
     error::{Error, Result},
     image::PreparedImage,
     supervisor::SupervisorConfig,
-    versions,
 };
 
 const RESERVE_SLACK_BYTES: u64 = 2 * 1024 * 1024;

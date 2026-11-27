@@ -1,6 +1,9 @@
 use cell_model::{
     DesiredState, Instance, JobRunId, ObservedState,
-    job::{Run, State as JobState},
+    job::{
+        Run, State as JobState,
+        group::{self, Group, State},
+    },
     time::BootTime,
     workload::{Lifecycle, State as ReplicaState},
 };
@@ -10,10 +13,7 @@ use super::{
     ControllerStore, Membership, StoreError, members, membership, next_order, ordinal, records,
     save, workloads,
 };
-use crate::{
-    job::group::{self, Group, State},
-    store::{authority::Transaction, controller::jobs},
-};
+use crate::store::{authority::Transaction, controller::jobs};
 
 pub(crate) struct Observation {
     pub member: Membership,

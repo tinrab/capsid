@@ -1,9 +1,9 @@
 use cell_model::{
     Instance, ObservedState,
+    job::group::State,
     workload::{Lifecycle, Workload},
 };
 
-use super::State;
 use crate::{
     controller::Context,
     error::{Error, Result},

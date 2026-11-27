@@ -7,15 +7,13 @@ mod terminal;
 
 use std::{io::Write, process::ExitCode, time::Duration};
 
-use cell::{
-    error::{Error, Result},
-    runs::{self, RunIntent, RunResponse},
-};
+use cell::error::{Error, Result};
 use cell_client::Client;
 use cell_model::{
     Attempt, AttemptId, Category, Instance, Isolation, ObservedState, Operation, OperationKind,
     OperationState, RequestId, StartupStage,
     api::{InstanceRequest, route},
+    run::{RunIntent, RunResponse},
 };
 use clap::Subcommand;
 
@@ -135,7 +133,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
 async fn cancel(client: &Client, request: RequestId, json: bool) -> Result<()> {
     let path = route::run_cancel(request);
     let intent: RunIntent = client.post(&path, &()).await?;
-    if intent.state != runs::State::Cancelled {
+    if intent.state != cell_model::run::State::Cancelled {
         return Err(Error::conflict("run request was not cancelled"));
     }
 

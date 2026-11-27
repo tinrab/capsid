@@ -244,6 +244,7 @@ impl From<cell_host::Error> for Error {
     fn from(error: cell_host::Error) -> Self {
         match error {
             cell_host::Error::Io(error) => error.into(),
+            cell_host::Error::Model(error) => Self::Model(error),
             error => Self::Host(error),
         }
     }

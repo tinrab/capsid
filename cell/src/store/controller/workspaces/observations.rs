@@ -1,8 +1,8 @@
-use cell_host::reason;
 use cell_model::{
     AttemptId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
     workspace::{Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
 };
+use cell_protocol::reason;
 use rusqlite::{Connection, params};
 
 use super::{

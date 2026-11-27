@@ -4,10 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cell::{
-    error::{Error, Result},
-    workload::Inspection,
-};
+use cell::error::{Error, Result};
 use cell_client::Client;
 use cell_model::{
     api::route,
@@ -15,6 +12,7 @@ use cell_model::{
         Action, Mutation,
         queue::{Mutation as QueueMutation, Report, State},
     },
+    workload::Inspection,
 };
 use cell_protocol::read_bounded;
 use clap::{Args, Subcommand};

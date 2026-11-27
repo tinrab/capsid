@@ -11,7 +11,9 @@ use axum::{
 };
 use cell_client::Stream;
 use cell_host::{StateLayout, net::hop};
-use cell_model::{AttemptId, Instance, NodeId, ObservedState, api::DELEGATION_HEADER};
+use cell_model::{
+    AttemptId, Instance, NodeId, ObservedState, api::DELEGATION_HEADER, logs::LogStream,
+};
 use cell_vmm::Channel;
 pub(crate) use copy::open_copy;
 use hyper::upgrade::OnUpgrade;
@@ -23,7 +25,6 @@ use crate::{
     attachment::{self, Access, Operation, Target},
     cluster::{self, attachments::direct, proxy::relay::Plan},
     error::{Error, Result},
-    logs::LogStream,
     node::Capability,
     store::{ControllerStore, PoolAccess},
     supervisor::SupervisorConfig,

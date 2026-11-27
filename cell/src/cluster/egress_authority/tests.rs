@@ -4,7 +4,10 @@ use cell_egress::access;
 use cell_host::StateLayout;
 use cell_model::{
     AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState,
-    OperationKind, RequestId, Valid, time::UnixMillis,
+    OperationKind, RequestId, Valid,
+    execution::{self, Command},
+    time::UnixMillis,
+    versions,
 };
 
 use super::*;
@@ -16,11 +19,9 @@ use crate::{
         testing::{Cluster, reporting},
     },
     error,
-    execution::{self, Command},
     node::{Capability, Capacity},
     store::NewInstance,
     testing::{self, Result, spec, valid_name},
-    versions,
 };
 
 struct Fixture {

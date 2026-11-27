@@ -5,15 +5,15 @@ use cell_model::{
     DesiredState, Instance, ObservedState,
     pool::{Claim, ClaimState, Deadline, End, Member, MemberState, Pool, Selection, State},
     time::Backoff,
+    versions,
 };
 
 use crate::{
     controller::Context,
     error::{Error, Result},
-    fault, runs,
+    fault,
     store::ControllerStore,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
-    versions,
     workload::updates,
 };
 
@@ -162,7 +162,7 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, member: &mut Member) ->
     let store = &mut *context.store;
     let Some(creation) = store.get_creation(member.run_request)? else {
         if let Some(intent) = store.get_run_intent(member.run_request)? {
-            if !matches!(intent.state, runs::State::Pending { .. }) {
+            if !matches!(intent.state, cell_model::run::State::Pending { .. }) {
                 fail_member(context, record, member)?;
             }
         } else if record.state == State::Active {

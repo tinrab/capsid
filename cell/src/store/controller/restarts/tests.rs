@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 
 use cell_host::StateLayout;
-use cell_model::{Instance, InstanceSpec, ObservedState, RequestId, Runtime, restart::Policy};
+use cell_model::{
+    Instance, InstanceSpec, ObservedState, RequestId, Runtime,
+    restart::{Policy, delay_ms},
+};
 
 use super::*;
 use crate::{
-    restart::delay_ms,
     store::NewInstance,
     testing::{self, Result, image_id, spec},
 };
@@ -193,9 +195,8 @@ fn worker(node: cell_model::NodeId) -> Candidate {
 fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_termination() -> Result {
     use std::num::NonZeroU64;
 
-    use cell_model::NodeId;
-
-    use crate::{
+    use cell_model::{
+        NodeId,
         execution::{Observation, command_receipt},
         worker::{CleanupState, WorkerRecord},
     };

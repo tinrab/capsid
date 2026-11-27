@@ -4,14 +4,13 @@ use cell_host::StateLayout;
 use cell_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, Valid,
     time::UnixMillis,
-    workload::{FailoverPolicy, Spec, State, Workload},
+    workload::{FailoverPolicy, MAX_OWNED_REPLICAS, Spec, State, Workload},
 };
 
 use super::*;
 use crate::{
     store::NewInstance,
     testing::{Result, valid_name},
-    workload::MAX_OWNED_REPLICAS,
 };
 
 fn worker(node: NodeId, online: bool) -> WorkerPresence {

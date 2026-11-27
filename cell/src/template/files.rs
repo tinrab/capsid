@@ -11,6 +11,7 @@ use cell_model::{
     InstanceSpec, RunSpec, TemplateId,
     checkpoint::Artifact,
     template::{Manifest, State, Template},
+    versions,
 };
 use cell_protocol::{ContentDigest, Hasher};
 
@@ -23,7 +24,6 @@ use crate::{
     image::PreparedImage,
     storage::ArtifactCache,
     store::ControllerStore,
-    versions,
     worker::admission::Reservations,
 };
 

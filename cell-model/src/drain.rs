@@ -2,7 +2,7 @@ use std::fmt::{Display, Formatter, Result};
 
 use serde::{Deserialize, Serialize};
 
-use cell_model::{InstanceId, NodeId, RequestId, VolumeId, WorkloadId};
+use crate::{InstanceId, NodeId, RequestId, VolumeId, WorkloadId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,7 +66,7 @@ pub enum Blocker {
 }
 
 impl Blocker {
-    pub(crate) fn requires_operator(&self) -> bool {
+    pub fn requires_operator(&self) -> bool {
         matches!(
             self,
             Self::DirectInstance { .. }

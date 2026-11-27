@@ -571,7 +571,7 @@ fn test_denied_targets_clock_regression_and_expiry_do_not_admit_or_spend() -> Re
 fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner() -> Result {
     use cell_egress::access::BrokerRoute;
 
-    use crate::secrets::HostKey;
+    use cell_host::secret::HostKey;
 
     let root = tempfile::tempdir()?;
     let Fixture {
@@ -704,12 +704,10 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
 #[test]
 fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> Result {
     use cell_egress::access::BrokerRoute;
+    use cell_host::secret::HostKey;
     use cell_model::time::UnixMillis;
 
-    use crate::{
-        guest::{GuestCall, GuestOperation, GuestReply, execute},
-        secrets::HostKey,
-    };
+    use crate::guest::{GuestCall, GuestOperation, GuestReply, execute};
 
     let root = tempfile::tempdir()?;
     let Fixture {

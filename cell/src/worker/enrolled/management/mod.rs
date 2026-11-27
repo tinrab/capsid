@@ -6,19 +6,20 @@ use std::{
     time::Duration,
 };
 
-use cell_host::{IgnoreNotFound, StateLayout, diagnostic, reason};
-use cell_model::{AttemptId, time::UnixMillis};
-use cell_protocol::{ContentDigest, ErrorReport};
+use cell_host::{IgnoreNotFound, StateLayout, diagnostic};
+use cell_model::{
+    AttemptId,
+    management::{self as protocol, Desired, Intent, Observation, State},
+    time::UnixMillis,
+};
+use cell_protocol::{ContentDigest, ErrorReport, reason};
 use cell_vmm::{Channel, ManagementRuntime};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     error::{Error, Result},
     image,
-    management::{
-        self, Controller,
-        remote::{self as protocol, Desired, Intent, Observation, State},
-    },
+    management::{self, Controller},
     store::WorkerJournal,
     worker::Worker,
 };

@@ -7,12 +7,18 @@ use std::{
 };
 
 use cell_egress::grants::{self, Handle};
-use cell_host::StateLayout;
+use cell_host::{
+    StateLayout,
+    secret::{self, HostKey},
+};
 use cell_model::{
     AttemptId, ClusterId, DesiredState, InstanceId, NodeId,
     cluster::{Labels, Role, WorkerSession},
+    execution::{Delivery, Observation, Receipt},
+    management::Desired,
     private_network::Network,
     time::UnixMillis,
+    volume::remote::{self, Snapshot},
 };
 use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
@@ -30,15 +36,11 @@ use crate::{
     cluster::PeerDigest,
     controller::{Context, Request},
     error::{Error, Result},
-    execution::{Delivery, Observation, Receipt},
     guest::{self, GuestReply},
     image,
-    management::remote::Desired,
     node::{Capability, Report},
     placement::{self, Candidate},
-    secrets::{self, HostKey},
     store::{ControllerStore, ManagementLease, StoreError},
-    volume::remote::{self, Snapshot},
     workspace::data::{self, Source},
 };
 
@@ -398,7 +400,8 @@ impl Worker<'_> {
                 &instance.spec.argv,
                 &instance.spec.process,
             )?;
-            secrets::encode_launch_environment(instance.id, instance.attempt, &environment)
+            secret::encode_launch_environment(instance.id, instance.attempt, &environment)
+                .map_err(Into::into)
         })
     }
 

@@ -10,8 +10,14 @@ use std::{
 };
 
 use cell_egress::grants::{Handle, Scope};
-use cell_host::{StateLayout, diagnostic};
-use cell_model::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState};
+use cell_host::{
+    StateLayout, diagnostic,
+    secret::{HostKey, LaunchEnvironment},
+};
+use cell_model::{
+    Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, logs::RetainedLog,
+    worker::WorkerRecord,
+};
 use cell_protocol::ErrorReport;
 pub(crate) use management::Handle as ManagementHandle;
 
@@ -19,12 +25,10 @@ use super::{IntentStore, Worker};
 use crate::{
     cluster::{egress_authority, secret_environment},
     error::{Error, Result},
-    logs::RetainedLog,
     node::{Capability, Report},
-    secrets::{HostKey, LaunchEnvironment},
     store::WorkerJournal,
     volume::{self, Controller as Volumes},
-    worker::{WorkerRecord, admission::Reservations},
+    worker::admission::Reservations,
 };
 
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(100);

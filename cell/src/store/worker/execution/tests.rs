@@ -2,15 +2,13 @@ use std::fs;
 
 use cell_model::{
     ClusterId, DesiredState, NodeId, OperationId, RequestId, StartupStage, WorkspaceAttachmentId,
+    execution::Command, versions, worker::WorkerRecord,
 };
 
 use super::*;
 use crate::{
-    execution::Command,
     store::{ControllerStore, NewInstance, check_controller_binding},
     testing::{Result, enrolled_journal, small_spec},
-    versions,
-    worker::WorkerRecord,
 };
 
 #[test]

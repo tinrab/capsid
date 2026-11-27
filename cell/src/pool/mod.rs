@@ -3,15 +3,11 @@ mod pending;
 
 use std::path::Path;
 
-use cell_model::{
-    Instance, Validate,
-    pool::{Claim, Counts, Member, Pool, Spec},
-};
-use serde::{Deserialize, Serialize};
+use cell_model::{Validate, pool::Spec};
 
 pub(crate) use pending::Pending;
 
-use crate::{error::Result, runs::RunIntent};
+use crate::error::Result;
 
 const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 
@@ -19,28 +15,6 @@ pub fn read_definition(path: &Path) -> Result<Spec> {
     let spec: Spec = cell_host::read_toml(path, MAX_DEFINITION_BYTES)?;
     spec.validate()?;
     Ok(spec)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemberInspection {
-    pub member: Member,
-
-    pub instance: Option<Instance>,
-
-    pub run: Option<RunIntent>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Inspection {
-    pub pool: Pool,
-
-    pub members: Vec<MemberInspection>,
-
-    pub claims: Vec<Claim>,
-
-    pub counts: Counts,
-
-    pub over_limit: bool,
 }
 
 #[cfg(test)]

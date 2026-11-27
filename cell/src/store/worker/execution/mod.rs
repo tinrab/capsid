@@ -1,16 +1,17 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
-use cell_model::{Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState};
+use cell_model::{
+    Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState,
+    execution::{self, Completion, Delivery, Observation, Receipt},
+    logs::RetainedLog,
+    versions,
+    worker::{CleanupState, WorkerRecord},
+};
 use cell_protocol::ContentDigest;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{StoreError, Transactions, WorkerJournal, agent, records};
-use crate::{
-    execution::{self, Completion, Delivery, Observation, Receipt},
-    logs::RetainedLog,
-    versions,
-    worker::{COLLECTION_BATCH, CleanupState, HISTORY_CAPACITY, WorkerRecord},
-};
+use crate::worker::{COLLECTION_BATCH, HISTORY_CAPACITY};
 
 const PROJECTION_TABLES: &str = "
     SELECT COUNT(*) FROM sqlite_schema

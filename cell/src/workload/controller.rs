@@ -1,13 +1,16 @@
 use std::path::Path;
 
-use cell_host::reason;
 use cell_model::{
     Category, DesiredState, Instance, ObservedState, RequestId, WorkloadId,
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, queue},
-    workload::{Lifecycle, Replica, RetirementPhase, Revision, State, Workload},
+    workload::{
+        Inspection, Lifecycle, Replica, ReplicaInspection, RetirementPhase, Revision, State,
+        Workload,
+    },
 };
+use cell_protocol::reason;
 
-use super::{Inspection, ReplicaInspection, infrastructure, publishers};
+use super::{infrastructure, publishers};
 use crate::{
     cluster,
     controller::Context,
@@ -96,7 +99,7 @@ fn inspect_replica(
         || instance.is_none()
     {
         let source = store.find_revision_source(selected_revision)?;
-        (source.state != super::AcquisitionState::Deferred).then_some(source)
+        (source.state != cell_model::workload::AcquisitionState::Deferred).then_some(source)
     } else {
         None
     };

@@ -1,9 +1,9 @@
 use std::io;
 
-use cell_model::{Category, ObservedState, StartupStage, volume::Ownership};
+use cell_model::{Category, ObservedState, StartupStage, versions, volume::Ownership};
 
 use super::*;
-use crate::{supervisor, testing::Result, versions};
+use crate::{supervisor, testing::Result};
 
 fn departed_owner() -> io::Result<Owner> {
     Ok(Owner {

@@ -94,7 +94,9 @@ fn test_saved_resolutions_round_trip_and_reject_tampering() -> Result<()> {
     let mut entries = Vec::new();
     let manifest = candidate(&mut entries, json!({}))?;
     let wire = ResolutionWire {
-        reference: "localhost/example:latest".parse()?,
+        reference: "localhost/example:latest"
+            .parse()
+            .map_err(|_| Error::Invalid("test registry reference"))?,
         root: manifest.clone(),
         manifest: manifest.clone(),
         metadata: entries,

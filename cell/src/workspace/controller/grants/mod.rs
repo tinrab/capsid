@@ -5,12 +5,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_host::reason;
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId,
-    workspace::{Attachment, DetachMode, Grant, Intent, MountState},
+    workspace::{Attachment, DetachMode, Grant, Intent, MountState, client_ready},
 };
-use cell_protocol::workspace::{GrantSpec, StorageAction, StorageGrantState, StorageResult};
+use cell_protocol::{
+    reason,
+    workspace::{GrantSpec, StorageAction, StorageGrantState, StorageResult},
+};
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 use super::{Broker, CAPACITY, RESPONSE_TIMEOUT, RETRY_DELAY, Route, exchange, select_route};
@@ -19,7 +21,6 @@ use crate::{
     error::{Error, Result},
     fault,
     store::{ControllerStore, GrantReport},
-    workspace::client_ready,
 };
 
 const OBSERVE_INTERVAL: Duration = Duration::from_secs(2);

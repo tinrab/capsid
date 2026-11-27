@@ -8,7 +8,9 @@ use serde::Deserialize;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use crate::{Error, RegistryReference, Result};
+use cell_model::RegistryReference;
+
+use crate::{Error, Result};
 
 const MAX_TOKEN_RESPONSE_BYTES: u64 = 64 * 1024;
 

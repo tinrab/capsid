@@ -1,9 +1,9 @@
 use std::{path::Path, time::Duration};
 
+use cell_model::versions;
 use rusqlite::Connection;
 
 use super::{StoreError, Transactions};
-use crate::versions;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 

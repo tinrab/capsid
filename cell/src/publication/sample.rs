@@ -5,16 +5,14 @@ use cell_model::{
     AttemptId, ProcessIdentity, WorkloadId,
     publication::{HttpInspection, PublicationTarget, SAMPLE_MAX_AGE_MS},
     time::BootTime,
+    versions,
 };
 
 use super::{
     state::{alive, read_snapshot},
-    wire::Route,
+    wire,
 };
-use crate::{
-    error::{Error, Result},
-    versions,
-};
+use crate::error::{Error, Result};
 
 pub(crate) struct ConnectionSample {
     pub http: Option<HttpInspection>,
@@ -52,7 +50,7 @@ pub(crate) fn connection_sample(
         ));
     }
 
-    let route = Route::read(&root.publisher(id).route())?;
+    let route = wire::load_route(&root.publisher(id).route())?;
     if !route.valid()
         || route.generation != snapshot.generation
         || route.targets != snapshot.targets

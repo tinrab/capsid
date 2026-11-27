@@ -3,14 +3,14 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use cell_model::{IdempotentRequest, Valid, api::route};
+use cell_model::{
+    IdempotentRequest, Valid,
+    api::route,
+    job::group::{CreateRequest, Group, Inspection, SubmitRequest},
+};
 
 use super::{ApiState, control::groups as control};
-use crate::{
-    error::Result,
-    job::group::{CreateRequest, Group, Inspection, SubmitRequest},
-    workload,
-};
+use crate::error::Result;
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
@@ -40,7 +40,7 @@ pub(crate) async fn submit(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<SubmitRequest>,
-) -> Result<Json<workload::Inspection>> {
+) -> Result<Json<cell_model::workload::Inspection>> {
     state
         .call(control::Submit {
             target,

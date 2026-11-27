@@ -4,16 +4,16 @@ use cell_model::{
     Valid,
     checkpoint::Artifact,
     pool::{Change, Claim, ClaimRequest, ClaimState, End, Member, MemberState},
+    run::RunSource,
     template::{CreateRequest, Manifest, State},
     time::UnixMillis,
+    versions,
 };
 
 use super::*;
 use crate::{
-    runs::RunSource,
     store::{ControllerStore, NewInstance},
     testing::{Result, image_id},
-    versions,
 };
 
 struct Fixture {

@@ -9,7 +9,7 @@ use std::{
 };
 
 use cell_host::{IgnoreNotFound, StateLayout};
-use cell_model::{AttemptId, ProcessIdentity, RuntimeMode, time::BootId};
+use cell_model::{AttemptId, ProcessIdentity, RuntimeMode, time::BootId, versions};
 use cell_protocol::image::{FailureCategory, ImageFailure};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,6 @@ use crate::{
     internal::{Invocation, Task},
     recovery,
     supervisor::ProcessState,
-    versions,
 };
 
 const PIPELINE_SECONDS: u64 = 300;

@@ -14,7 +14,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{diagnostic, reason};
+use cell_protocol::reason;
+
+use crate::diagnostic;
 
 const MAX_LOGGED_ERRORS: usize = 16;
 

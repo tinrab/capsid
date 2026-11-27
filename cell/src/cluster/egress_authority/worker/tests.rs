@@ -1,9 +1,14 @@
 use std::io;
 
-use cell_model::{AgentId, AgentTag, Category, NodeId, ObservedState, PendingReason};
+use cell_model::{
+    AgentId, AgentTag, Category, NodeId, ObservedState, PendingReason, worker::CleanupState,
+};
 
 use super::*;
-use crate::{error, error::retained_category, testing::Result, worker::CleanupState};
+use crate::{
+    error::{self, retained_category},
+    testing::Result,
+};
 
 fn pending_reason(error: &Error) -> Option<PendingReason> {
     error::find::<PendingReason>(error).copied()

@@ -8,7 +8,11 @@ use std::{
 };
 
 use cell_egress::gateway::{self, Proxied};
-use cell_host::{StateLayout, systemd};
+use cell_host::{
+    StateLayout,
+    secret::{self, LaunchEnvironment},
+    systemd,
+};
 use cell_model::{
     AttemptId, Category, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
     Runtime, RuntimeMode, private_network::Network,
@@ -22,7 +26,6 @@ use crate::{
     internal::{Invocation, Task},
     netns,
     private_network::{self, GatewayKind},
-    secrets::{self, LaunchEnvironment},
     supervisor::{self, SupervisorConfig},
     volume,
     worker::IntentStore,
@@ -352,7 +355,7 @@ impl Worker {
         }
 
         if let (Some(mut handoff), Some((instance, environment))) = (handoff, environment) {
-            secrets::send_launch_environment(&mut handoff, instance, attempt, environment)?;
+            secret::send_launch_environment(&mut handoff, instance, attempt, environment)?;
             handoff.shutdown(Shutdown::Write)?;
         }
         Ok(())

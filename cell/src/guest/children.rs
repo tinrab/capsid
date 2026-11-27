@@ -1,6 +1,11 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
-use cell_model::{AttemptId, Instance, RequestId, job::State, workload::Workload};
+use cell_model::{
+    AttemptId, Instance, RequestId,
+    job::State,
+    logs::LogStream,
+    workload::{Inspection, Workload},
+};
 use cell_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
 use serde::{Deserialize, Serialize};
 
@@ -9,9 +14,9 @@ use crate::{
     api::{Purpose, Selection, select},
     attachment::{Broker, Operation, Target, result},
     error::{Error, Result},
-    logs::{LogStream, local},
+    logs::local,
     store::ControllerStore,
-    workload::{Inspection, controller::inspect},
+    workload::controller::inspect,
 };
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);

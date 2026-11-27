@@ -1,14 +1,15 @@
 use std::path::Path;
 
 use cell_host::StateLayout;
-use cell_model::{AttemptId, DesiredState, InstanceId, NodeId, VolumeId, volume::State};
+use cell_model::{
+    AttemptId, DesiredState, InstanceId, NodeId, VolumeId, volume::State, worker::CleanupState,
+};
 use serde::Serialize;
 
 use super::Blocker;
 use crate::{
     error::{Error, Result},
     store::{self, OfflineDatabase},
-    worker::CleanupState,
 };
 
 #[derive(Debug, Serialize)]

@@ -7,10 +7,8 @@ use cell_egress::{
     grants::{Action, CredentialRequest, Handle, MAX_CREDENTIAL_BYTES, Reply, Request, Response},
 };
 use cell_host::secret::Value;
-use cell_model::{RequestId, api::route};
+use cell_model::{RequestId, api::route, versions};
 use tokio::time::Instant;
-
-use crate::versions;
 
 // The gateway's accounting authority, reached through the worker API socket.
 pub(crate) struct LocalAuthority {

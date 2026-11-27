@@ -9,7 +9,10 @@ use cell_egress::{
     grants::{Allowance, Usage},
 };
 use cell_model::{
-    AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId, time::UnixMillis,
+    AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId,
+    ledger::{LedgerOperation, LedgerReply},
+    logs::LogStream,
+    time::UnixMillis,
     workload::Spec,
 };
 use children::{Child, ChildCommand, ChildLogs};
@@ -19,8 +22,7 @@ use tokio::time::Instant;
 use crate::{
     attachment,
     error::{Error, Result},
-    ledger::{Commits, LedgerOperation, LedgerReply},
-    logs::LogStream,
+    ledger::Commits,
     store::ControllerStore,
 };
 

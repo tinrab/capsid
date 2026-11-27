@@ -1,14 +1,14 @@
 use cell_model::{
     IdempotentRequest, RequestId, Valid,
+    job::group::{self, Inspection},
     workload::{Placement, Spec},
 };
 
 use crate::{
     controller::{Context, Request},
     error::Result,
-    job::group::{self, Inspection},
     netns,
-    workload::{self, controller, sources},
+    workload::{controller, sources},
 };
 
 pub(crate) struct Create {
@@ -60,7 +60,7 @@ pub(crate) struct Submit {
 }
 
 impl Request for Submit {
-    type Reply = workload::Inspection;
+    type Reply = cell_model::workload::Inspection;
 
     const ADMITS_RESOURCES: bool = true;
 
@@ -68,7 +68,7 @@ impl Request for Submit {
         Some(self.request_id)
     }
 
-    fn run(self, context: Context<'_>) -> Result<workload::Inspection> {
+    fn run(self, context: Context<'_>) -> Result<cell_model::workload::Inspection> {
         let Context {
             root,
             worker,

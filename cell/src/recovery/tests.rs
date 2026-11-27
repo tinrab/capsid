@@ -1,11 +1,11 @@
 use cell_host::StateLayout;
+use cell_model::worker::WorkerRecord;
 use rusqlite::Connection;
 
 use super::*;
 use crate::{
     store::{self, NewInstance},
     testing::Result,
-    worker::WorkerRecord,
 };
 
 #[test]

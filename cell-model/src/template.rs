@@ -2,8 +2,9 @@ use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, PoolId, RequestId, RevisionId, TemplateId, WorkloadId,
+    AttemptId, InstanceId, InstanceSpec, PoolId, RequestId, RevisionId, TemplateId, WorkloadId,
     checkpoint::Artifact,
+    error::{Error, Result},
 };
 
 pub const STORAGE_BUDGET: u64 = 8 * 1024 * 1024 * 1024;
@@ -117,4 +118,19 @@ pub struct RevisionConsumer {
     pub revision: RevisionId,
 
     pub instances: Vec<InstanceId>,
+}
+
+pub fn validate_source(spec: &InstanceSpec) -> Result<()> {
+    if !spec.mounts.is_empty()
+        || !spec.workspaces.is_empty()
+        || spec.private_network.is_some()
+        || !spec.secret_environment.is_empty()
+        || !spec.restart.is_never()
+        || spec.auto_remove
+    {
+        return Err(Error::invalid(
+            "template capture requires a local standalone sandbox without managed secrets, external storage, private-network membership, automatic restart, or automatic removal",
+        ));
+    }
+    Ok(())
 }

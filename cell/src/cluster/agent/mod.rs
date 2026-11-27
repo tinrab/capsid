@@ -5,13 +5,14 @@ use std::{
     time::Duration,
 };
 
-use cell_host::{ServiceTask, StateLayout, diagnostic, reason};
+use cell_host::{ServiceTask, StateLayout, diagnostic};
 use cell_model::{
     AgentTag, Category, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
     cluster::{Labels, Role, WorkerSession},
     time::{BootId, UnixMillis},
+    versions,
 };
-use cell_protocol::ErrorReport;
+use cell_protocol::{ErrorReport, reason};
 use cell_vmm::Drivers;
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +38,6 @@ use crate::{
     private_network::GatewayKind,
     recovery,
     store::WorkerJournal,
-    versions,
     worker::{Authority, Enrolled, PrivateGateway, Worker, WorkerConfig},
     workspace,
 };

@@ -3,11 +3,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_host::reason;
 use cell_model::{
     Category,
     template::{Manifest, State, Template},
 };
+use cell_protocol::reason;
 
 use super::files;
 use crate::{

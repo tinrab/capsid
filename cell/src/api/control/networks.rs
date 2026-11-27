@@ -1,14 +1,14 @@
 use cell_host::StateLayout;
 use cell_model::{
     RequestId, Valid,
-    private_network::{Inspection, Network, NetworkSpec},
+    private_network::{ConnectRequest, Inspection, Network, NetworkSpec},
 };
 use cell_vmm::Channel;
 
 use crate::{
     controller::{Context, Request},
     error::{Error, Result},
-    private_network::{ConnectRequest, Route, verify_source},
+    private_network::{Route, verify_source},
     store::Backend,
     supervisor::SupervisorConfig,
 };

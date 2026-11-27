@@ -8,19 +8,17 @@ use std::{
 use cell_host::StateLayout;
 use cell_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
-    RunSpec, Runtime, SecretReference, Valid, VolumeId, cluster::Labels, job::Outcome,
-    private_network::Attachment, time::UnixMillis, workload::Placement,
+    RunSpec, Runtime, SecretReference, Valid, VolumeId, cluster::Labels, drain::DrainRequest,
+    job::Outcome, private_network::Attachment, run::RunSource, time::UnixMillis, versions,
+    workload::Placement,
 };
 
 use super::*;
 use crate::{
-    drain::DrainRequest,
     node::{Capability, Capacity, Ingress, Report, Scheduling},
     placement::labels_match,
-    runs::RunSource,
     store::{ControllerStore, NewInstance, Resource},
     testing::{self, Result, valid_name},
-    versions,
     worker::admission::Reservations,
 };
 
@@ -157,7 +155,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     let mut store = ControllerStore::open(&path)?;
     let group = store.create_job_group(
         RequestId::new(),
-        Valid::create(crate::job::group::Spec {
+        Valid::create(cell_model::job::group::Spec {
             name: valid_name("batch"),
             concurrency: 1.try_into()?,
         })?,

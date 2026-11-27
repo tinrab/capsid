@@ -1,14 +1,13 @@
 use std::path::Path;
 
 use cell_host::StateLayout;
-use cell_model::{ClusterId, NodeId, cluster::Role};
+use cell_model::{ClusterId, NodeId, cluster::Role, versions};
 use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     cluster::{self, connectivity::Connectivity, membership, p2p::PeerTraffic, private_read},
     error::{Error, Result},
-    versions,
 };
 
 pub fn configure_profile(root: &Path, profile: &Config) -> Result<cell_p2p::MemoryReservation> {

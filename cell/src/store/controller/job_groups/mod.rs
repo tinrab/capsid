@@ -4,6 +4,7 @@ mod submit;
 
 use cell_model::{
     Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId,
+    job::group::{self, Group, State},
     workload::{Spec, Workload},
 };
 pub(crate) use dispatch::Observation;
@@ -18,7 +19,6 @@ use super::{
     records::{self, Named},
     workloads,
 };
-use crate::job::group::{self, Group, State};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Membership {

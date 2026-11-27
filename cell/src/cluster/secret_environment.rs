@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_host::StateLayout;
+use cell_host::{StateLayout, secret::LaunchEnvironment};
 use cell_model::{
     AttemptId, Instance, InstanceId,
     cluster::{Role, WorkerSession},
@@ -17,7 +17,6 @@ use zeroize::Zeroizing;
 use crate::{
     cluster::transport::Route,
     error::{Error, Result},
-    secrets::LaunchEnvironment,
     store::WorkerJournal,
 };
 
@@ -207,7 +206,7 @@ impl Source {
             )
             .await?,
         );
-        let environment = crate::secrets::decode_launch_environment(
+        let environment = cell_host::secret::decode_launch_environment(
             &bytes,
             instance.id,
             instance.attempt,

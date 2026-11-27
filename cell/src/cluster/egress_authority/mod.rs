@@ -1,9 +1,10 @@
 use std::{num::NonZeroU64, path::Path};
 
 use cell_egress::grants::{self, Handle, Scope};
+use cell_host::secret::HostKey;
 use cell_model::{
     AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, ProcessIdentity,
-    cluster::WorkerSession, time::BootId,
+    cluster::WorkerSession, time::BootId, versions, worker::CleanupState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -11,10 +12,7 @@ use super::dispatch::{Reply, Worker};
 use crate::{
     error::{Error, Result},
     node::Capability,
-    secrets::HostKey,
     store::ControllerStore,
-    versions,
-    worker::CleanupState,
 };
 
 pub(crate) const BODY_LIMIT: usize = 8192;

@@ -1,7 +1,7 @@
 use std::{io::Write, process::ExitCode};
 
-use cell::{error::Result, versions};
-use cell_model::api;
+use cell::error::Result;
+use cell_model::{api, versions};
 use serde::Serialize;
 
 use crate::output;

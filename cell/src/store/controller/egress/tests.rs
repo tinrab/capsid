@@ -2,13 +2,15 @@ use std::fs;
 
 use cell_egress::access::{Destination, Limits, Operation, Permission, Policy};
 use cell_host::StateLayout;
-use cell_model::{NamedCreation, PreparationId, SecretReference, workload::Spec};
+use cell_model::{
+    NamedCreation, PreparationId, SecretReference,
+    workload::{AcquisitionState, Spec},
+};
 
 use super::*;
 use crate::{
     store::NewInstance,
     testing::{self, Result},
-    workload::AcquisitionState,
 };
 
 fn policy(host: &str) -> std::io::Result<Definition> {
@@ -163,7 +165,7 @@ fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
 fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Result {
     use cell_egress::access::BrokerRoute;
 
-    use crate::secrets::HostKey;
+    use cell_host::secret::HostKey;
 
     let root = tempfile::tempdir()?;
     let key_path = root.path().join("host.key");
@@ -243,9 +245,7 @@ fn test_catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
 
 #[test]
 fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_changes() -> Result {
-    use cell_model::{EgressPolicy, InstanceSpec, RunSpec};
-
-    use crate::runs::RunSource;
+    use cell_model::{EgressPolicy, InstanceSpec, RunSpec, run::RunSource};
 
     let mut store = testing::store()?;
     let first = store.put_egress(
@@ -344,9 +344,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
 
 #[test]
 fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -> Result {
-    use cell_model::{EgressPolicy, PolicyReference, RunSpec};
-
-    use crate::runs::RunSource;
+    use cell_model::{EgressPolicy, PolicyReference, RunSpec, run::RunSource};
 
     let mut store = testing::store()?;
     let selected = PolicyReference {

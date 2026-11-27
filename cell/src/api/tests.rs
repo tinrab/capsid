@@ -11,6 +11,7 @@ use cell_model::{
     Category, EgressPolicy, InstanceSpec, Launch, NamedCreation, NodeId, ObservedState,
     OperationKind, RequestId, RunSpec, Source, Valid,
     api::{CreateRequest, Creation, RunRequest},
+    run::RunResponse,
 };
 use serde_json::json;
 
@@ -21,7 +22,6 @@ use crate::{
         instances::{Create, Run},
     },
     controller::{Core, Request, execute},
-    runs::RunResponse,
     store::{NewInstance, WorkerJournal},
     testing,
 };

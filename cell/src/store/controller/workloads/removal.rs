@@ -7,12 +7,9 @@ use super::{
     ControllerStore, Request, StoreError, cleanup_request, created, find, find_by_id, receipts,
     save,
 };
-use crate::{
-    runs,
-    store::{
-        controller::{autoscale, find_intent, job_groups, jobs, save_intent},
-        receipts::RequestKind,
-    },
+use crate::store::{
+    controller::{autoscale, find_intent, job_groups, jobs, save_intent},
+    receipts::RequestKind,
 };
 
 impl ControllerStore {
@@ -69,9 +66,9 @@ impl ControllerStore {
                     cleanup_request(&tx, instance.id, stop, OperationKind::Stop)?;
                 }
                 if let Some(mut intent) = find_intent(&tx, request)?
-                    && matches!(intent.state, runs::State::Pending { .. })
+                    && matches!(intent.state, cell_model::run::State::Pending { .. })
                 {
-                    intent.state = runs::State::Cancelled;
+                    intent.state = cell_model::run::State::Cancelled;
                     save_intent(&tx, &intent)?;
                 }
             }

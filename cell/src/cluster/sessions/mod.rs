@@ -5,13 +5,13 @@ use cell_model::{
     cluster::{Endpoint, Role, WorkerSession},
     failure::Loss,
     time::BootId,
+    versions,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     node::{Capability, Report},
     store::controller::failure::WorkerPresence,
-    versions,
 };
 
 pub(crate) const LIVE_MS: u64 = 10_000;

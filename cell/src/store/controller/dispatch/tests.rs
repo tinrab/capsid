@@ -1,15 +1,17 @@
 use std::fs;
 
 use cell_host::StateLayout;
-use cell_model::{AttemptId, DesiredState, OperationKind, RequestId, SecretReference};
+use cell_model::{
+    AttemptId, DesiredState, OperationKind, RequestId, SecretReference,
+    execution::{ACTIVE_CAPACITY, Completion},
+    logs::{LogStream, RetainedLog},
+    worker::WorkerRecord,
+};
 
 use super::*;
 use crate::{
-    execution::{ACTIVE_CAPACITY, Completion},
-    logs::{LogStream, RetainedLog},
     store::{Database, NewInstance, schema},
     testing::{self, Result, small_spec, valid_name},
-    worker::WorkerRecord,
 };
 
 #[test]

@@ -247,13 +247,12 @@ mod tests {
     use std::{collections::BTreeMap, fs::OpenOptions, io};
 
     use cell_host::StateLayout;
-    use cell_model::{AttemptId, RevisionId};
+    use cell_model::{AttemptId, RevisionId, publication::Route, versions};
 
     use super::*;
     use crate::{
-        publication::wire::{Route, Snapshot},
+        publication::wire::{Snapshot, load_route},
         testing::Result,
-        versions,
     };
 
     fn target() -> PublicationTarget {
@@ -288,7 +287,7 @@ mod tests {
         let id = WorkloadId::new();
         cell_host::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, vec![target(), target()])?;
-        let route = Route::read(&root.path().publisher(id).route())?;
+        let route = load_route(&root.path().publisher(id).route())?;
         let snapshot = Snapshot {
             http: None,
             metrics: None,
@@ -339,7 +338,7 @@ mod tests {
         let removed = target();
         cell_host::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, Vec::new())?;
-        let route = Route::read(&root.path().publisher(id).route())?;
+        let route = load_route(&root.path().publisher(id).route())?;
         let path = root.path().publisher(id).status();
         let snapshot = Snapshot {
             http: None,

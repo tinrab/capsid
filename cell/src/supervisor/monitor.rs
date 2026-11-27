@@ -8,9 +8,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_host::reason;
-use cell_model::{ObservedState, StartupStage, pool::Deadline, time::UnixMillis};
-use cell_protocol::{GuestAction, GuestResult, GuestState};
+use cell_host::secret::LaunchEnvironment;
+use cell_model::{
+    ObservedState, StartupStage,
+    logs::{LogStream, RetainedLog},
+    pool::Deadline,
+    time::UnixMillis,
+    versions,
+};
+use cell_protocol::{GuestAction, GuestResult, GuestState, reason};
 use cell_vmm::{Channel, Exit, Process, RuntimeConfig, label};
 
 use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, boot::Attempt, startup};
@@ -18,12 +24,9 @@ use crate::{
     checkpoint::{self, CaptureFailure, CaptureIntent},
     error::{Error, Result},
     fault,
-    logs::{LogStream, RetainedLog},
     netns::NetworkLease,
     pool::controller::DEADLINE_FILE,
     publication::TcpPorts,
-    secrets::LaunchEnvironment,
-    versions,
 };
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);

@@ -5,14 +5,15 @@ use std::{
     time::Duration,
 };
 
-use cell_host::{StateLayout, diagnostic, reason};
+use cell_host::{StateLayout, diagnostic};
 use cell_model::{
     AttemptId, DesiredState, InstanceId, TransferId,
     cluster::{Role, WorkerSession},
+    management::Desired,
     private_network::Network,
     time::UnixMillis,
 };
-use cell_protocol::{ContentDigest, ErrorReport};
+use cell_protocol::{ContentDigest, ErrorReport, reason};
 use tokio::task::JoinSet;
 
 use super::{
@@ -23,7 +24,6 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    management::remote::Desired,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::WorkerJournal,
 };

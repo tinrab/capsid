@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 
 use cell_model::{
     Instance, InstanceId, InstanceSpec, Isolation, NodeId, Runtime, WorkloadId, cluster::Labels,
+    execution::ACTIVE_CAPACITY,
 };
 
 use crate::{
-    execution::ACTIVE_CAPACITY,
     node::{Capability, Ingress, Report, Scheduling},
     worker::admission::{Footprint, Reservations},
 };

@@ -1,18 +1,18 @@
 use std::io;
 
-use cell_host::{StateLayout, reason};
+use cell_host::StateLayout;
 use cell_model::{
     Category, DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
+    logs::{LogStream, RetainedLog},
     workload::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
 };
+use cell_protocol::reason;
 
 use super::{infrastructure, publishers};
 use crate::{
     controller::Context,
     error::{Error, Result},
     fault,
-    logs::{LogStream, RetainedLog},
-    runs,
     worker::admission::Footprint,
 };
 
@@ -40,7 +40,7 @@ pub(crate) fn remove_launch(
     }
 
     if let Some(intent) = context.store.get_run_intent(request)?
-        && matches!(intent.state, runs::State::Pending { .. })
+        && matches!(intent.state, cell_model::run::State::Pending { .. })
     {
         context.store.cancel_run(request)?;
     }

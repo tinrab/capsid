@@ -7,10 +7,9 @@ use std::{
 use cell::{
     api::Health,
     error::{Error, Result},
-    secrets::HostKey,
 };
 use cell_client::Client;
-use cell_host::secret::Value;
+use cell_host::secret::{HostKey, Value};
 use cell_model::{
     SECRET_NAME, SecretBindings, SecretReference,
     api::{SecretMetadata, route},

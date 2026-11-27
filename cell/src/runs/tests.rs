@@ -1,15 +1,15 @@
 use cell_host::StateLayout;
 use cell_model::{
-    InstanceSpec, ObservedState, OperationKind,
+    InstanceSpec, ObservedState, OperationKind, PreparationId,
     checkpoint::Artifact,
     template::{self, CreateRequest, Manifest},
+    versions,
 };
 use cell_protocol::ContentDigest;
 
 use super::*;
 use crate::{
     testing::{self, Result, valid_name},
-    versions,
     worker::admission::{self, Reservations},
 };
 

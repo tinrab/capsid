@@ -1,9 +1,8 @@
 use cell_host::StateLayout;
-use cell_model::{InstanceSpec, ObservedState, OperationKind, RequestId};
+use cell_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restart::Origin};
 
 use super::*;
 use crate::{
-    restart::Origin,
     store::{NewInstance, controller::request_in_transaction},
     testing::{self, Result},
 };

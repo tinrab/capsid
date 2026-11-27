@@ -369,3 +369,17 @@ fn test_remote_secret_envelope_is_bounded_and_matches_exact_launch_identity_and_
     assert!(!error.to_string().contains("private-value"));
     Ok(())
 }
+
+#[test]
+fn test_input_preserves_binary_bytes_and_rejects_excess_data() -> testing::Result {
+    let input = b"password\0\xff\n";
+    assert_eq!(Value::read_from(input.as_slice())?.expose(), input);
+    assert_eq!(
+        Value::read_from(vec![0xff; MAX_SECRET_BYTES].as_slice())?
+            .expose()
+            .len(),
+        MAX_SECRET_BYTES
+    );
+    assert!(Value::read_from(vec![0xff; MAX_SECRET_BYTES + 1].as_slice()).is_err());
+    Ok(())
+}

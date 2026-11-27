@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_model::publication::MAX_ROUTED_ATTEMPTS;
 use cell_protocol::{
     forwarding::{Request, Response},
     write_frame,
@@ -19,10 +20,7 @@ use cell_relay::StopFlag;
 use cell_vmm::Channel;
 
 use super::*;
-use crate::{
-    publication::routing::MAX_ROUTED_ATTEMPTS,
-    testing::{self, Result},
-};
+use crate::testing::{self, Result};
 
 fn endpoint(attempt: AttemptId, ports: Vec<PublishedPort>) -> Endpoint {
     Endpoint {

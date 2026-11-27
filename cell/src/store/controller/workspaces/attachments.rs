@@ -1,5 +1,5 @@
 use cell_model::{
-    Instance, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    Instance, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId, workspace,
     workspace::{
         Access, AttachRequest, Attachment, DetachMode, DetachRequest, Execution, Grant, Intent,
         MountState, State, Workspace,
@@ -11,7 +11,6 @@ use super::{
     ControllerStore, Receipt, RequestKind, StoreError, accepts_attachment, attachment, attachments,
     find, insert_attachment, insert_receipt, receipts, records, save_attachment,
 };
-use crate::workspace;
 
 impl ControllerStore {
     pub(crate) fn attach_workspace(

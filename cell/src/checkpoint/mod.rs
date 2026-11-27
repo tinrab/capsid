@@ -15,6 +15,7 @@ pub(crate) use capture::{cancel_capture, capture};
 use cell_model::{
     AttemptId, InstanceId,
     checkpoint::{Artifact, Compatibility, Manifest},
+    versions,
 };
 use cell_protocol::{ContentDigest, Hasher};
 use cell_vmm::Purpose;
@@ -25,7 +26,6 @@ use crate::{
     error::{Error, Result},
     image::PreparedImage,
     supervisor::SupervisorConfig,
-    versions,
 };
 
 pub const STORAGE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;

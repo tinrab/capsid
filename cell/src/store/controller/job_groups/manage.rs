@@ -1,6 +1,10 @@
 use cell_model::{
     JobGroupId, OperationKind, RequestId,
-    job::{Outcome, Run, State as JobState},
+    job::{
+        Outcome, Run, State as JobState,
+        group::{Group, Inspection, Member, Progress, State},
+    },
+    restart::Origin,
     workload::{Lifecycle, Replica, State as ReplicaState},
 };
 use rusqlite::Connection;
@@ -9,15 +13,10 @@ use super::{
     ControllerStore, Membership, Request, StoreError, find, find_by_id, insert_receipt, members,
     save, workloads,
 };
-use crate::{
-    job::group::{Group, Inspection, Member, Progress, State},
-    restart::Origin,
-    runs,
-    store::{
-        Target,
-        controller::{find_intent, jobs, request_in_transaction, save_intent},
-        receipts::{self, RequestKind},
-    },
+use crate::store::{
+    Target,
+    controller::{find_intent, jobs, request_in_transaction, save_intent},
+    receipts::{self, RequestKind},
 };
 
 fn matches_target(target: &str, accepted: &str, group: JobGroupId) -> bool {
@@ -221,9 +220,9 @@ impl ControllerStore {
                 )?;
             } else {
                 if let Some(mut intent) = find_intent(&tx, replica.run_request)?
-                    && matches!(intent.state, runs::State::Pending { .. })
+                    && matches!(intent.state, cell_model::run::State::Pending { .. })
                 {
-                    intent.state = runs::State::Cancelled;
+                    intent.state = cell_model::run::State::Cancelled;
                     save_intent(&tx, &intent)?;
                 }
 

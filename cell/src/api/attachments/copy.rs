@@ -5,12 +5,12 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use cell_host::{diagnostic, reason};
+use cell_host::diagnostic;
 use cell_model::{
     AttemptId,
     api::{CopyRequest, FILES_PROTOCOL},
 };
-use cell_protocol::{ErrorReport, copy};
+use cell_protocol::{ErrorReport, copy, reason};
 use cell_vmm::CopyOpening;
 use hyper::upgrade::Upgraded;
 use tokio::{

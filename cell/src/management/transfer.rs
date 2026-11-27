@@ -9,11 +9,10 @@ use std::{
 };
 
 use cell_files::Snapshot;
-use cell_host::reason;
 use cell_protocol::{
     ErrorReport,
     copy::{self, Ack, Action as CopyAction, Receipt, Response},
-    read_frame, write_frame,
+    read_frame, reason, write_frame,
 };
 use cell_vmm::{Channel, DeadlineStream};
 use tokio::{

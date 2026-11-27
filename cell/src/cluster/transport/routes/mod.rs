@@ -24,6 +24,8 @@ use super::{
 };
 #[cfg(feature = "fault-injection")]
 use crate::fault;
+use cell_model::versions;
+
 use crate::{
     cluster::{
         Enrollment, PeerDigest, Renewal,
@@ -37,7 +39,6 @@ use crate::{
     controller,
     error::{self, Error, Result},
     guest::{attach, decide_waiting},
-    versions,
 };
 
 struct SecretBytes {

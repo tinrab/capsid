@@ -11,6 +11,7 @@ use std::{
 use cell_model::time::{BootTime, UnixMillis};
 
 pub(crate) use actor::Actor;
+use cell_host::secret::HostKey;
 pub(crate) use channel::{Channel, ExecutionHandle};
 #[cfg(test)]
 pub(crate) use request::execute;
@@ -19,7 +20,6 @@ pub(crate) use request::{InstanceUse, Job, Reply, Request};
 use crate::{
     error::Result,
     management, pool, preparation, pruning, pull,
-    secrets::HostKey,
     store::ControllerStore,
     template::files,
     volume,

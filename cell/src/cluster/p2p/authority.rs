@@ -112,10 +112,10 @@ impl Origin {
 
 #[cfg(test)]
 mod tests {
-    use cell_model::{Category, ClusterId, NodeId};
+    use cell_model::{Category, ClusterId, NodeId, versions};
 
     use super::*;
-    use crate::{testing, versions};
+    use crate::testing;
 
     fn member(role: cluster::Role) -> Origin {
         Origin(Some(peers::Binding {

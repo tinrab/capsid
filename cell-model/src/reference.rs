@@ -4,7 +4,7 @@ use cell_oci_spec::distribution::{Reference, Selector};
 use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
+use crate::error::{Error, Result};
 
 const MAX_REFERENCE_BYTES: usize = 512;
 
@@ -32,14 +32,14 @@ impl RegistryReference {
         self.0.digest().map(|digest| digest.as_str())
     }
 
-    pub(crate) fn host(&self) -> &str {
+    pub fn host(&self) -> &str {
         match self.registry() {
             DOCKER_HUB => "index.docker.io",
             registry => registry,
         }
     }
 
-    pub(crate) fn selector(&self) -> &str {
+    pub fn selector(&self) -> &str {
         self.digest()
             .or_else(|| self.0.tag().map(|tag| tag.as_str()))
             .unwrap_or(DEFAULT_TAG)
@@ -74,7 +74,7 @@ impl FromStr for RegistryReference {
                 .bytes()
                 .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
         {
-            return Err(Error::Invalid("invalid registry reference"));
+            return Err(Error::invalid("invalid registry reference"));
         }
 
         let reference = value.parse::<Reference>()?;
@@ -108,7 +108,7 @@ impl FromStr for RegistryReference {
             Reference::from_parts(Some(registry.parse()?), repository.parse()?, selector);
         let normalized = Self(normalized);
         if normalized.to_string().len() > MAX_REFERENCE_BYTES {
-            return Err(Error::Invalid(
+            return Err(Error::invalid(
                 "normalized registry reference exceeds 512 bytes",
             ));
         }
@@ -133,9 +133,10 @@ impl From<RegistryReference> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing;
 
     #[test]
-    fn test_normalized_reference_limit_preserves_persisted_round_trips() -> Result<()> {
+    fn test_normalized_reference_limit_preserves_persisted_round_trips() -> testing::Result {
         let labels: [String; 4] = std::array::from_fn(|_| "a".repeat(63));
         let registry = labels.join(".");
         let maximum = format!("{registry}/{}", "b".repeat(249)).parse::<RegistryReference>()?;
@@ -154,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn test_normalization_preserves_explicit_registry_and_digest_selection() -> Result<()> {
+    fn test_normalization_preserves_explicit_registry_and_digest_selection() -> testing::Result {
         assert_eq!(
             "alpine".parse::<RegistryReference>()?.to_string(),
             "docker.io/library/alpine:latest"

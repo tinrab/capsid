@@ -1,62 +1,29 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::{collections::BTreeMap, path::Path};
 
 use cell_model::{
     AttemptId, ProcessIdentity, WorkloadId,
-    publication::{HttpInspection, PublicationTarget},
+    publication::{HttpInspection, PublicationTarget, Route},
     time::{BootId, BootTime},
+    versions,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    error::{Error, Result},
-    publication::routing::MAX_ROUTED_ATTEMPTS,
-    versions,
-};
+use crate::error::{Error, Result};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Route {
-    pub version: u32,
-    pub generation: u64,
-    pub targets: Vec<PublicationTarget>,
+pub(crate) fn load_route(path: &Path) -> Result<Route> {
+    let route: Route = cell_host::read_json(path)?;
+    if route.version != versions::STATE_RECORD {
+        return Err(Error::internal("unsupported publisher route version"));
+    }
+    // Shape and membership are checked before this route can acknowledge traffic.
+    Ok(route)
 }
 
-impl Route {
-    pub(crate) fn valid(&self) -> bool {
-        if self.version != versions::STATE_RECORD || self.targets.len() > MAX_ROUTED_ATTEMPTS {
-            return false;
-        }
-
-        let mut attempts = BTreeSet::new();
-        let mut instances = BTreeSet::new();
-        self.targets
-            .iter()
-            .all(|target| attempts.insert(target.attempt) && instances.insert(target.instance))
+pub(crate) fn save_route(path: &Path, route: &Route) -> Result<()> {
+    if !route.valid() {
+        return Err(Error::internal("invalid publisher route set"));
     }
-
-    pub(crate) fn follows(&self, previous: Option<&Self>) -> bool {
-        self.version == versions::STATE_RECORD
-            && previous.is_none_or(|old| self.generation > old.generation || self == old)
-    }
-
-    pub(crate) fn read(path: &Path) -> Result<Self> {
-        let route: Self = cell_host::read_json(path)?;
-        if route.version != versions::STATE_RECORD {
-            return Err(Error::internal("unsupported publisher route version"));
-        }
-        // Shape and membership are checked before this route can acknowledge traffic.
-        Ok(route)
-    }
-
-    pub(crate) fn write(&self, path: &Path) -> Result<()> {
-        if !self.valid() {
-            return Err(Error::internal("invalid publisher route set"));
-        }
-        Ok(cell_host::atomic_json(path, self)?)
-    }
+    Ok(cell_host::atomic_json(path, route)?)
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

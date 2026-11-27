@@ -123,11 +123,23 @@ pub enum Error {
     #[error("{0}")]
     Unsupported(Cow<'static, str>),
 
+    #[error("{0}")]
+    Internal(Cow<'static, str>),
+
+    #[error("state record encoding")]
+    Encoding(#[from] serde_json::Error),
+
     #[error("invalid egress policy reference")]
     PolicyReference(#[source] Box<Error>),
 
     #[error(transparent)]
     Protocol(#[from] cell_protocol::Error),
+
+    #[error(transparent)]
+    Digest(#[from] cell_protocol::DigestError),
+
+    #[error("invalid OCI value")]
+    Oci(#[from] cell_oci_spec::ValidationError),
 }
 
 impl Error {
@@ -139,12 +151,17 @@ impl Error {
         Self::Unsupported(message.into())
     }
 
+    pub fn internal(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Internal(message.into())
+    }
+
     pub fn category(&self) -> Category {
         match self {
             Self::Invalid(_) | Self::PolicyReference(_) => Category::InvalidInput,
             Self::Unsupported(_) => Category::Unsupported,
+            Self::Internal(_) | Self::Encoding(_) => Category::Internal,
             Self::Protocol(cell_protocol::Error::Rejected) => Category::Internal,
-            Self::Protocol(_) => Category::InvalidInput,
+            Self::Protocol(_) | Self::Digest(_) | Self::Oci(_) => Category::InvalidInput,
         }
     }
 }

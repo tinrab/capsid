@@ -1,10 +1,11 @@
-use cell_host::reason;
 use cell_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, WorkloadId,
+    drain::{self, Blocker, Mode, Phase, Policy},
     job::State,
     time::UnixMillis,
     workload::{Lifecycle, Migration, Placement, UpdatePhase, Workload},
 };
+use cell_protocol::reason;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
@@ -12,7 +13,6 @@ use super::{
     receipts::{self, RequestKind},
     records,
 };
-use crate::drain::{self, Blocker, Mode, Phase, Policy};
 
 struct Drain {
     node: NodeId,

@@ -12,7 +12,10 @@ use cell_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
     RuntimeMode,
     cluster::{Role, WorkerSession},
+    execution::Delivery,
     time::UnixMillis,
+    versions,
+    worker::CleanupState,
 };
 use cell_protocol::ContentDigest;
 use cell_vmm::{Channel, Drivers, Firecracker};
@@ -23,14 +26,12 @@ use super::{
 };
 use crate::{
     error::{self, Error},
-    execution::Delivery,
     image::PreparedImage,
     node::Capability,
     store::{ControllerStore, NewInstance, StoreError},
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     testing::Result,
-    versions,
-    worker::{CleanupState, Enrolled, WorkerConfig},
+    worker::{Enrolled, WorkerConfig},
 };
 
 struct Owned {
@@ -224,7 +225,7 @@ fn begin(
         request: RequestId::new(),
         action,
         runtime_image: Some(image.clone()),
-        temporary_bytes: cell_files::MAX_BYTES + 160 * 1024 * 1024,
+        temporary_bytes: cell_protocol::copy::MAX_BYTES + 160 * 1024 * 1024,
         now: UnixMillis::now(),
     };
     let lease = source.begin_management(&request, &report)?;

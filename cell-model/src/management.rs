@@ -1,16 +1,18 @@
-use cell_host::reason;
-use cell_model::{AttemptId, InstanceId, RequestId, time::UnixMillis};
-use cell_protocol::ContentDigest;
+use cell_protocol::{ContentDigest, reason};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::{
+    AttemptId, InstanceId, RequestId,
+    error::{Error, Result},
+    time::UnixMillis,
+};
 
-pub(crate) const MAX_JOBS: usize = cell_protocol::copy::MAX_ACTIVE;
+pub const MAX_JOBS: usize = cell_protocol::copy::MAX_ACTIVE;
 
-pub(crate) const MEMORY_MIB: u32 = 256;
+pub const MEMORY_MIB: u32 = 256;
 
 #[derive(Debug, Clone)]
-pub(crate) struct Request {
+pub struct Request {
     pub instance: InstanceId,
 
     pub expected_attempt: AttemptId,
@@ -135,7 +137,7 @@ pub struct Observation {
     pub state: State,
 }
 
-pub(crate) fn action_digest(action: &cell_protocol::copy::Action) -> Result<String> {
+pub fn action_digest(action: &cell_protocol::copy::Action) -> Result<String> {
     Ok(ContentDigest::of(&serde_json::to_vec(action)?)
         .hex()
         .to_owned())
@@ -151,7 +153,7 @@ impl Intent {
         };
         if self.id == self.source_attempt
             || self.request.is_internal()
-            || self.temporary_bytes < cell_files::MAX_BYTES
+            || self.temporary_bytes < cell_protocol::copy::MAX_BYTES
             || !digest(&self.action_digest)
             || self
                 .expires_ms
@@ -190,8 +192,8 @@ impl Observation {
                     .is_some_and(|s| s.chars().count() > reason::MAX_CHARS)
                     || receipt.as_ref().is_some_and(|r| {
                         r.request_id != intent.request
-                            || r.entries > cell_files::MAX_ENTRIES
-                            || r.bytes > cell_files::MAX_BYTES
+                            || r.entries > cell_protocol::copy::MAX_ENTRIES
+                            || r.bytes > cell_protocol::copy::MAX_BYTES
                     })
             })
         {

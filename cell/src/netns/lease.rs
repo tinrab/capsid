@@ -10,7 +10,7 @@ use std::{
 
 use cell_egress::gateway;
 use cell_host::{AttemptDir, IgnoreNotFound, StateLayout};
-use cell_model::{AttemptId, ProcessIdentity, time::BootId};
+use cell_model::{AttemptId, ProcessIdentity, time::BootId, versions};
 use cell_protocol::network;
 use nix::sched::{CloneFlags, setns, unshare};
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ use super::{
 use crate::{
     cluster,
     error::{Error, Result},
-    private_network, versions,
+    private_network,
 };
 
 pub(crate) const PROXY_STOP: &str = "proxy-stop.json";

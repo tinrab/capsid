@@ -4,8 +4,8 @@ use cell_model::{
     DesiredState, ObservedState, OperationKind, ReplicaId, RequestId,
     restart::Phase,
     workload::{
-        DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_REPLICAS, Placement, Replica,
-        RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
+        DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_OWNED_REPLICAS, MAX_REPLICAS,
+        Placement, Replica, RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
     },
 };
 use rusqlite::Connection;
@@ -14,13 +14,9 @@ use super::{
     StoreError, created, manual_stop, revision,
     rollout::{begin_rollout, insert_launch},
 };
-use crate::{
-    runs,
-    store::{
-        authority::Transaction,
-        controller::{failure, find_instance, find_intent, put_instance, save_intent},
-    },
-    workload::MAX_OWNED_REPLICAS,
+use crate::store::{
+    authority::Transaction,
+    controller::{failure, find_instance, find_intent, put_instance, save_intent},
 };
 
 pub(crate) fn desired(workload: &Workload) -> DesiredSelection {
@@ -220,9 +216,9 @@ pub(crate) fn retire(
             }
         }
         if let Some(mut intent) = find_intent(tx, request)?
-            && matches!(intent.state, runs::State::Pending { .. })
+            && matches!(intent.state, cell_model::run::State::Pending { .. })
         {
-            intent.state = runs::State::Cancelled;
+            intent.state = cell_model::run::State::Cancelled;
             save_intent(tx, &intent)?;
         }
     }

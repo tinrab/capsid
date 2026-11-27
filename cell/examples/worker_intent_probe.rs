@@ -3,12 +3,12 @@ use std::{
     path::PathBuf,
 };
 
-use cell::{
-    execution::Delivery,
-    store::{ControllerStore, NewInstance, WorkerJournal},
-};
+use cell::store::{ControllerStore, NewInstance, WorkerJournal};
 use cell_host::StateLayout;
-use cell_model::{AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId};
+use cell_model::{
+    AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId,
+    execution::Delivery,
+};
 use cell_vmm::Channel;
 use serde::Deserialize;
 
@@ -52,11 +52,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(root);
     let mut input = Vec::new();
     io::stdin()
-        .take((cell::execution::MAX_COMMAND_BYTES + 4096) as u64)
+        .take((cell_model::execution::MAX_COMMAND_BYTES + 4096) as u64)
         .read_to_end(&mut input)?;
     let response = match action.as_str() {
         "version" => {
-            serde_json::json!({"cluster_protocol_version":cell::versions::CLUSTER_PROTOCOL})
+            serde_json::json!({"cluster_protocol_version":cell_model::versions::CLUSTER_PROTOCOL})
         }
         "source" | "step" => {
             std::fs::create_dir_all(&root)?;

@@ -20,7 +20,7 @@ pub(crate) use authority::{
 };
 pub use authority::{ControllerRole, ControllerStatus};
 use cell_host::{FileKind, StateLayout, file_kind};
-use cell_model::{Category, api::NOT_LEADER};
+use cell_model::{Category, api::NOT_LEADER, versions};
 pub(crate) use clock::Clock;
 pub(crate) use controller::{
     Backend, Backends, GrantReport, Placement, PoolAccess, has_local_instances, recovery_ownership,
@@ -38,10 +38,7 @@ pub(crate) use target::Target;
 pub use worker::WorkerJournal;
 pub(crate) use worker::{check_enrollment_state, check_worker_cluster, cluster_worker};
 
-use crate::{
-    error::{Error, io_category},
-    versions,
-};
+use crate::error::{Error, io_category};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -81,6 +78,9 @@ pub enum StoreError {
     #[error(transparent)]
     Model(#[from] cell_model::Error),
 
+    #[error(transparent)]
+    Host(cell_host::Error),
+
     #[error("corrupt state record: {0}")]
     Corrupt(Cow<'static, str>),
 
@@ -103,6 +103,16 @@ impl From<Error> for StoreError {
 impl From<cell_egress::Error> for StoreError {
     fn from(error: cell_egress::Error) -> Self {
         Error::from(error).into()
+    }
+}
+
+impl From<cell_host::Error> for StoreError {
+    fn from(error: cell_host::Error) -> Self {
+        match error {
+            cell_host::Error::Io(error) => Self::Io(error),
+            cell_host::Error::Model(error) => Self::Model(error),
+            error => Self::Host(error),
+        }
     }
 }
 
@@ -171,6 +181,7 @@ impl StoreError {
             Self::Raft(cell_raft::Error::NotLeader { .. }) => Category::Busy,
             Self::Invalid(_) => Category::InvalidInput,
             Self::Model(error) => error.category(),
+            Self::Host(error) => error.category(),
             Self::Rejected(error) => error.category(),
             Self::Authority(_)
             | Self::Corrupt(_)

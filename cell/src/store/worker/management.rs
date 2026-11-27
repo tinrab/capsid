@@ -1,16 +1,16 @@
 use std::collections::HashSet;
 
-use cell_model::{AttemptId, DesiredState, Instance, InstanceId, ObservedState};
+use cell_model::{
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState,
+    execution::Command,
+    management::{self as protocol, Intent, Observation, State},
+    worker::{CleanupState, WorkerRecord},
+};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::{StoreError, Transactions, WorkerJournal};
-use crate::{
-    execution::Command,
-    management::remote::{self as protocol, Intent, Observation, State},
-    store::{Resource, records},
-    worker::{CleanupState, WorkerRecord},
-};
+use crate::store::{Resource, records};
 
 const WORKER_TABLES: &str = "
     SELECT EXISTS(

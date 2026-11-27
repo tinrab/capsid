@@ -3,15 +3,16 @@ use std::{collections::BTreeMap, fs::OpenOptions, io, path::Path};
 use cell_host::StateLayout;
 use cell_model::{
     AttemptId, InstanceId, RevisionId, WorkloadId,
-    publication::{PublicationTarget, SAMPLE_MAX_AGE_MS},
+    publication::{PublicationTarget, Route, SAMPLE_MAX_AGE_MS},
     time::BootTime,
+    versions,
 };
 
 use super::{
     connection_sample, mirror, stopped,
-    wire::{ConnectionMetrics, Route, Snapshot},
+    wire::{self, ConnectionMetrics, Snapshot},
 };
-use crate::{testing::Result, versions};
+use crate::testing::Result;
 
 fn target() -> PublicationTarget {
     PublicationTarget {
@@ -62,7 +63,7 @@ fn test_route_generations_reject_backwards_and_same_generation_target_changes() 
 }
 
 fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -> io::Result<()> {
-    let old = Route::read(&root.publisher(id).route()).ok();
+    let old = wire::load_route(&root.publisher(id).route()).ok();
     if old.as_ref().is_some_and(|old| old.targets == targets) {
         return Ok(());
     }
@@ -80,7 +81,7 @@ fn test_connection_samples_require_fresh_complete_current_route_accounting() -> 
     let id = WorkloadId::new();
     cell_host::private_directory(&root.path().publisher(id))?;
     desired_route(root.path(), id, vec![target()])?;
-    let route = Route::read(&root.path().publisher(id).route())?;
+    let route = wire::load_route(&root.path().publisher(id).route())?;
     let now = BootTime {
         boot_id: cell_host::boot_id()?,
         ms: 1_000,

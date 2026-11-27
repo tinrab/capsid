@@ -7,7 +7,8 @@ pub use broker::AttachmentUsage;
 pub(crate) use broker::{Broker, ClaimState, Claimed, Delegated, Entry, at_capacity};
 use cell_model::{
     AttemptId, DesiredState, InstanceId, NodeId, ObservedState, RequestId, WorkspaceAttachmentId,
-    WorkspaceGrantId, cluster::WorkerSession, time::UnixMillis,
+    WorkspaceGrantId, cluster::WorkerSession, logs::LogStream, management::Desired,
+    time::UnixMillis,
 };
 pub(crate) use channel::{Channel, Registration, read, result};
 use serde::{Deserialize, Serialize};
@@ -15,8 +16,6 @@ use uuid::Uuid;
 
 use crate::{
     error::{Error, Result},
-    logs::LogStream,
-    management::remote::Desired,
     node::Capability,
     store::ControllerStore,
     workspace,
@@ -212,7 +211,8 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
             && (instance.attempt != target.attempt
                 || instance.desired != DesiredState::Running
                 || !(matches!(instance.observed, ObservedState::Running { .. })
-                    || (access == Access::WorkspaceClient && workspace::client_ready(&instance)))))
+                    || (access == Access::WorkspaceClient
+                        && cell_model::workspace::client_ready(&instance)))))
         || !store
             .list_execution_attempts(instance.id)?
             .iter()

@@ -1,9 +1,12 @@
-use cell_model::{IdempotentRequest, NodeId, failure::Loss};
+use cell_model::{
+    IdempotentRequest, NodeId,
+    drain::{DrainRequest, Inspection as Drain, Policy},
+    failure::Loss,
+};
 
 use crate::{
     cluster::controllers,
     controller::{Context, Request},
-    drain::{DrainRequest, Inspection as Drain, Policy},
     error::Result,
     node::Report,
     store::ControllerStatus,

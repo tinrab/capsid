@@ -7,10 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cell_host::secret::HostKey;
 use cell_image::MAX_SOURCE_BYTES;
-use cell_model::{PendingReason, PreparationId, RequestId, Runtime};
+use cell_model::{PendingReason, PreparationId, RegistryReference, RequestId, Runtime};
 use cell_protocol::{ContentDigest, image::FailureCategory, read_bounded};
-use cell_registry::{Credentials, RegistryOptions, RegistryReference};
+use cell_registry::{Credentials, RegistryOptions};
 pub(crate) use controller::{Controller, poll};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -18,7 +19,6 @@ use zeroize::Zeroizing;
 use crate::{
     error::{Error, Result},
     preparation,
-    secrets::HostKey,
     storage::{ObjectSpec, Roots},
     store::{ControllerStore, PullJournal},
     worker::admission::Reservations,

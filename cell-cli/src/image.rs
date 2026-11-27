@@ -8,10 +8,9 @@ use cell::{
 };
 use cell_client::Client;
 use cell_model::{
-    Category, IMAGE_ALIAS, RequestId, Runtime,
+    Category, IMAGE_ALIAS, RegistryReference, RequestId, Runtime,
     api::{CacheUsage, route},
 };
-use cell_registry::RegistryReference;
 use clap::{Args, Subcommand};
 
 use crate::{cli::RequestArgs, output, wait};

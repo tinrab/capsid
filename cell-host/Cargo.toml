@@ -8,6 +8,7 @@ repository.workspace = true
 license-file.workspace = true
 
 [dependencies]
+aws-lc-rs.workspace = true
 cell-model.workspace = true
 cell-protocol.workspace = true
 hyper.workspace = true
@@ -31,6 +32,7 @@ uuid = { workspace = true, features = ["v4"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [lints]

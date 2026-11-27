@@ -4,7 +4,7 @@ use cell_host::{
     ServiceTask,
     net::{self, ErrorLog},
 };
-use cell_model::cluster::WorkerSession;
+use cell_model::{cluster::WorkerSession, versions};
 use cell_p2p::{Incoming, PeerId};
 use tokio::{
     sync::watch,
@@ -17,7 +17,6 @@ use crate::{
     cluster::{self, attachments::direct, peers},
     error::{Error, Result},
     node::Ingress,
-    versions,
 };
 
 static STREAM_ERRORS: ErrorLog = ErrorLog::new("worker peer stream");

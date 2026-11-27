@@ -6,6 +6,7 @@ use cell_model::{
     cluster::{Endpoint, Role},
     publication::PublicationTarget,
     time::UnixMillis,
+    versions,
 };
 use rcgen::KeyPair;
 
@@ -21,7 +22,6 @@ use crate::{
     },
     node::Ingress,
     testing::Result,
-    versions,
 };
 
 #[test]

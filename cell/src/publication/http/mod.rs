@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     listener::{self, ServerThread},
-    routing::{Endpoint, MAX_ROUTED_ATTEMPTS, Routing},
+    routing::{Endpoint, Routing},
 };
 use crate::error::{Error, Result};
 
@@ -190,7 +190,7 @@ impl Admission {
         }
 
         let mut selected = None;
-        for _ in 0..MAX_ROUTED_ATTEMPTS {
+        for _ in 0..cell_model::publication::MAX_ROUTED_ATTEMPTS {
             let Some((endpoint, port)) = routing.select(binding, cursor) else {
                 break;
             };

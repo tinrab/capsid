@@ -2,7 +2,7 @@ use std::{io, net::Ipv4Addr, num::NonZeroU16, path::Path, sync::Arc, time::Durat
 
 use cell_client::Client;
 use cell_host::net;
-use cell_model::{AttemptId, api::route};
+use cell_model::{AttemptId, api::route, private_network::ConnectRequest};
 use cell_protocol::{forwarding, network};
 use nix::sys::socket::{getsockopt, sockopt::OriginalDst};
 use tokio::net::{TcpListener, TcpStream, UnixStream};
@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::{Error, Result},
     netns,
-    private_network::{ConnectRequest, Context, GatewayKind, Route},
+    private_network::{Context, GatewayKind, Route},
 };
 
 const AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(2);

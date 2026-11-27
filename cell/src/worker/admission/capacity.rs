@@ -4,6 +4,7 @@ use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     Category, Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
     StartupStage,
+    worker::{CleanupState, WorkerRecord},
 };
 use rustix::fs::MetadataExt;
 
@@ -13,9 +14,8 @@ use crate::{
     fault,
     netns::protection,
     pull::ACQUISITION_RESERVATION,
-    restart,
     worker::{
-        self, CleanupState, Worker, WorkerRecord,
+        self, Worker,
         admission::{
             self, Admission, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations,
             UploadAllocation, reserved_memory_mib,
@@ -382,7 +382,7 @@ impl Worker {
 
         if instance.spec.runtime == Runtime::Docker {
             if !self.drivers.engine()?.exists(instance.id)?
-                && !restart::unallocated_admission(instance)
+                && !cell_model::restart::unallocated_admission(instance)
             {
                 return Err(Error::conflict(
                     "retained instance container is missing; refusing to create an empty replacement",
@@ -407,7 +407,7 @@ impl Worker {
             }
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
-                    && restart::unallocated_admission(instance) => {}
+                    && cell_model::restart::unallocated_admission(instance) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(Error::conflict(
                     "retained instance writable disk is missing; refusing to create an empty replacement",
@@ -427,7 +427,7 @@ impl Worker {
         self.admit_resources(
             &instance.spec,
             self.reservations(all, Some(instance.id))?,
-            if restart::unallocated_admission(instance) {
+            if cell_model::restart::unallocated_admission(instance) {
                 u64::from(instance.spec.resources.writable_mib)
             } else {
                 0

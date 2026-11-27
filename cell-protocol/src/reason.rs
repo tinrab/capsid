@@ -1,6 +1,6 @@
 use std::error::Error as StdError;
 
-use cell_protocol::ErrorReport;
+use crate::ErrorReport;
 
 pub const MAX_CHARS: usize = 1024;
 
@@ -11,7 +11,7 @@ pub fn of(error: &(impl StdError + ?Sized)) -> String {
 }
 
 pub fn truncate(text: &str) -> String {
-    cell_protocol::truncate(text, MAX_CHARS)
+    crate::truncate(text, MAX_CHARS)
 }
 
 pub fn for_log(error: &(impl StdError + ?Sized)) -> String {

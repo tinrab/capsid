@@ -4,14 +4,13 @@ use cell_host::StateLayout;
 use cell_model::{
     ClusterId, RequestId, Valid,
     cluster::WorkerSession,
-    volume::{Spec, State},
+    volume::{Spec, State, remote as protocol, remote::Snapshot},
 };
 
 use super::*;
 use crate::{
     store::WorkerJournal,
     testing::{Result, enrolled_journal, valid_name},
-    volume::{remote as protocol, remote::Snapshot},
 };
 
 struct Fixture {

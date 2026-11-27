@@ -8,8 +8,11 @@ use cell_host::StateLayout;
 use cell_model::{
     Category, DesiredState, EgressPolicy, InstanceId, InstanceSpec, JobGroupId, NetworkId,
     ObservedState, OperationKind, OperationState, ProcessIdentity, RequestId, Resources,
-    Runtime as InstanceRuntime, SecretReference, StartupStage, job::Outcome,
+    Runtime as InstanceRuntime, SecretReference, StartupStage,
+    job::Outcome,
     private_network::Attachment,
+    versions,
+    worker::{CleanupState, WorkerRecord},
 };
 
 use super::{
@@ -17,13 +20,10 @@ use super::{
     *,
 };
 use crate::{
-    cluster, image, job, recovery,
+    cluster, image, recovery,
     store::NewInstance,
-    supervisor,
-    supervisor::{ProcessState, Snapshot},
+    supervisor::{self, ProcessState, Snapshot},
     testing::{Result, valid_name},
-    versions,
-    worker::{CleanupState, WorkerRecord},
 };
 
 struct TestProcess(Child);

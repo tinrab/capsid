@@ -17,7 +17,9 @@ use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
-use crate::{Error, RegistryReference, RegistrySession, Result, transport::check_length};
+use cell_model::RegistryReference;
+
+use crate::{Error, RegistrySession, Result, transport::check_length};
 
 const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
 

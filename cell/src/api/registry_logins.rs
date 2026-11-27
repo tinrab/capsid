@@ -3,8 +3,10 @@ use axum::{
     extract::State,
     routing::{get, post},
 };
-use cell_model::api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route};
-use cell_registry::RegistryReference;
+use cell_model::{
+    RegistryReference,
+    api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route},
+};
 
 use super::{ApiState, control::registry_logins as control};
 use crate::error::{Error, Result};

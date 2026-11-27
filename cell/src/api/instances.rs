@@ -13,6 +13,9 @@ use cell_model::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
         FILES_PROTOCOL, InstanceRequest, RunRequest, VERSION, route,
     },
+    logs::LogStream,
+    publication::MAX_ROUTED_ATTEMPTS,
+    run::{RunIntent, RunResponse},
 };
 use cell_vmm::label;
 use serde::Deserialize;
@@ -26,9 +29,7 @@ use crate::{
     api::attachments::{Client, Purpose, Selection},
     attachment::{self, Operation as AttachmentOperation},
     error::{Error, Result},
-    logs::{self, LogStream},
-    publication::routing::MAX_ROUTED_ATTEMPTS,
-    runs::{RunIntent, RunResponse},
+    logs,
     worker::HISTORY_CAPACITY,
 };
 

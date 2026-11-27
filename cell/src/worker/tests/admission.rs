@@ -169,7 +169,7 @@ fn test_startup_rejection_category_survives_operation_completion_and_controller_
     assert!(matches!(store.find_operation(creation.operation.id)?.state,
         OperationState::Failed { code: Some(retained), .. } if retained == code));
     let retained = store.find_instance(instance.id)?;
-    assert!(matches!(job::known(&retained),
+    assert!(matches!(cell_model::job::known(&retained),
         Some(Outcome::Failed { code: Some(retained), .. }) if retained == code));
     assert!(matches!(store.attempts(instance.id)?[0].observed,
         ObservedState::Failed { code: Some(retained), .. } if retained == code));

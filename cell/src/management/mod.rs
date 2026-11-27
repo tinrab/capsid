@@ -1,4 +1,3 @@
-pub(crate) mod remote;
 pub(crate) mod staging;
 pub(crate) mod transfer;
 
@@ -13,7 +12,10 @@ use std::{
 use cell_host::{IgnoreNotFound, StateLayout, systemd};
 use cell_model::{
     AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId, Runtime,
-    RuntimeMode, time::UnixMillis,
+    RuntimeMode,
+    management::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
+    time::UnixMillis,
+    versions,
 };
 use cell_vmm::{Channel, Drivers, ManagementRuntime, Purpose};
 use serde::{Deserialize, Serialize};
@@ -22,11 +24,8 @@ use crate::{
     controller::Context,
     disk::{Disk, DiskLease},
     error::{Error, Result},
-    fault,
-    management::remote::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
-    recovery,
+    fault, recovery,
     supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
-    versions,
     worker::{
         Worker,
         admission::{Reservations, reserved_memory_mib},
@@ -38,7 +37,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
 }
 
 fn staging_bytes(runtime: Option<&ManagementRuntime>) -> u64 {
-    cell_files::MAX_BYTES
+    cell_protocol::copy::MAX_BYTES
         + runtime.map_or(0, |runtime| {
             runtime.kernel.size_bytes + runtime.runtime.size_bytes
         })

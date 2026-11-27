@@ -7,7 +7,8 @@ use std::{
 
 use cell_host::net::{read_frame, write_frame};
 use cell_model::{
-    AgentId, AgentTag, AttemptId, Category, InstanceId, cluster::Role, time::UnixMillis,
+    AgentId, AgentTag, AttemptId, Category, InstanceId, cluster::Role, logs::LogStream,
+    time::UnixMillis, versions,
 };
 use rcgen::KeyPair;
 
@@ -19,10 +20,8 @@ use crate::{
         testing::{Cluster, reporting},
     },
     error,
-    logs::LogStream,
     node::{Capability, NodeAddress},
     testing::Result,
-    versions,
 };
 
 #[tokio::test]

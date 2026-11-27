@@ -6,14 +6,11 @@ use axum::{
 use cell_model::{
     IdempotentRequest, Valid,
     api::route,
-    private_network::{CreateRequest, Inspection, Network},
+    private_network::{ConnectRequest, CreateRequest, Inspection, Network},
 };
 
 use super::{ApiState, control::networks as control};
-use crate::{
-    error::Result,
-    private_network::{ConnectRequest, Route},
-};
+use crate::{error::Result, private_network::Route};
 
 pub(crate) async fn create(
     State(state): State<ApiState>,

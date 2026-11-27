@@ -10,7 +10,7 @@ use std::{
 use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     AttemptId, Category, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
-    publication::PublicationTarget, time::UnixMillis,
+    publication::PublicationTarget, time::UnixMillis, versions,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +22,6 @@ use crate::{
     },
     error::{Error, Result},
     node::Ingress,
-    versions,
 };
 
 pub(crate) const GRANT_TTL: Duration = Duration::from_secs(300);

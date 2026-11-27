@@ -4,6 +4,7 @@ use cell_model::{
     AgentTag, Category, NodeId,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
+    versions,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,6 @@ use crate::{
     },
     error::{Error, Result},
     node::{Capability, Ingress, Report},
-    versions,
 };
 
 #[derive(Serialize, Deserialize)]

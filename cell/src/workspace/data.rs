@@ -93,7 +93,7 @@ pub(crate) fn authorize(
             attachment.execution.mount,
             MountState::Detached | MountState::Failed
         )
-        || (opening && !super::client_ready(&client))
+        || (opening && !workspace::client_ready(&client))
     {
         return Err(denied());
     }

@@ -1,13 +1,14 @@
 use std::{collections::BTreeMap, path::Path};
 
-use cell_host::reason;
 use cell_model::{
     Category, Name, NamedCreation, RequestId, RevisionId, Source, Valid, VolumeMountRequest,
     api::Creation,
-    workload::{Lifecycle, Placement, Revision, Spec},
+    run::{RunSource, RunStage},
+    workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision, Spec},
 };
+use cell_protocol::reason;
 
-use super::{Acquisition, AcquisitionState, infrastructure};
+use super::infrastructure;
 use crate::{
     acquisition::{self, Progress, Selection},
     cluster,
@@ -16,7 +17,6 @@ use crate::{
     fault, image,
     preparation::{self, PreparedRecord},
     pull,
-    runs::{RunSource, RunStage},
     storage::{ArtifactCache, Roots},
     store::{ControllerStore, NewInstance, PullJournal},
     template::files,

@@ -12,14 +12,14 @@ use std::{
 pub(crate) use backing::{Ext4, allocate, mib, reserve};
 use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
-    AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId, volume::Ownership,
+    AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId, versions, volume::Ownership,
 };
 pub(crate) use formatter::{preparation_terminated, recover_formatter, run as run_formatter};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
-    fault, recovery, versions,
+    fault, recovery,
 };
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);

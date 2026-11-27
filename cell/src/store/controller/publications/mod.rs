@@ -1,8 +1,11 @@
-use cell_model::{WorkloadId, publication::PublicationTarget};
+use cell_model::{
+    WorkloadId,
+    publication::{PublicationTarget, Route},
+    versions,
+};
 use rusqlite::params;
 
 use super::{ControllerStore, StoreError, records};
-use crate::{publication::wire::Route, versions};
 
 const PUT_ROUTE: &str = "
     INSERT INTO publication_routes (workload, record) VALUES (?1, ?2)

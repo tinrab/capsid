@@ -2,13 +2,15 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use cell::{
     error::{Error, Result},
-    pool::{Inspection, read_definition},
+    pool::read_definition,
 };
 use cell_client::Client;
 use cell_model::{
     AttemptId, RequestId,
     api::{ClaimRelease, route},
-    pool::{Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Pool},
+    pool::{
+        Change, ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, Inspection, Pool,
+    },
 };
 use clap::Subcommand;
 

@@ -1,15 +1,17 @@
-use cell_model::{RequestId, Valid};
+use cell_model::{
+    RequestId, Valid,
+    ledger::{AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
+};
 
 use crate::{
     controller::{Context, Request},
     error::Result,
     guest::{self, GuestCall, GuestReply},
-    ledger::{self, AppendRequest, Appended, Ledger, Page, Query, SnapshotRequest, Writer},
 };
 
 pub(crate) struct Create {
     pub(crate) request_id: RequestId,
-    pub(crate) spec: Valid<ledger::Spec>,
+    pub(crate) spec: Valid<cell_model::ledger::Spec>,
 }
 
 impl Request for Create {
@@ -105,13 +107,13 @@ pub(crate) struct Snapshot {
 }
 
 impl Request for Snapshot {
-    type Reply = ledger::Snapshot;
+    type Reply = cell_model::ledger::Snapshot;
 
     fn request_id(&self) -> Option<RequestId> {
         Some(self.request.request_id)
     }
 
-    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<ledger::Snapshot> {
+    fn run(self, Context { store, wall, .. }: Context<'_>) -> Result<cell_model::ledger::Snapshot> {
         let ledger = store.find_ledger(&self.target)?.id;
         Ok(store.snapshot_ledger(ledger, Writer::Operator, &self.request, wall)?)
     }

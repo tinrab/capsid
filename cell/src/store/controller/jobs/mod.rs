@@ -2,6 +2,7 @@ use cell_model::{
     DesiredState, Instance, InstanceId, JobRunId, ObservedState, Operation, OperationId,
     OperationKind, RequestId,
     job::{Outcome, RetryPlan, RetryRequest, Run, State},
+    restart::Origin,
     time::BootTime,
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
@@ -12,7 +13,7 @@ use super::{
     receipts::{self, RequestKind},
     records, workloads,
 };
-use crate::{job, placement::Candidate, restart::Origin, store::authority::Transaction};
+use crate::{placement::Candidate, store::authority::Transaction};
 
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run, StoreError> {
     records::find(
@@ -125,7 +126,7 @@ pub(crate) fn deleting(
                 started,
             };
         } else if !matches!(run.state, State::Stopping { .. } | State::Retrying { .. })
-            && let Some(result) = job::known(&instance)
+            && let Some(result) = cell_model::job::known(&instance)
         {
             run.attempts = run.attempts.max(1);
             run.state = State::Finished { result };

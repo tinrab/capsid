@@ -4,6 +4,7 @@ use cell_model::{
     AgentId, AgentTag, NodeId, Runtime,
     cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
+    versions,
 };
 use rcgen::KeyPair;
 
@@ -15,7 +16,6 @@ use super::{
 use crate::{
     error::{Error, Result},
     node::{Capability, Capacity, Report},
-    versions,
 };
 
 const LOOPBACK: &str = "127.0.0.1:19000";

@@ -1,5 +1,4 @@
 use std::{
-    net::Ipv4Addr,
     num::NonZeroU16,
     path::{Path, PathBuf},
 };
@@ -13,19 +12,6 @@ use cell_vmm::{Channel, Purpose};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-
-pub(crate) fn active(instance: &Instance) -> bool {
-    use cell_model::{DesiredState, ObservedState, StartupStage};
-    instance.desired == DesiredState::Running
-        && matches!(
-            instance.observed,
-            ObservedState::Running { .. }
-                | ObservedState::Pending {
-                    stage: StartupStage::Application,
-                    ..
-                }
-        )
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,7 +41,7 @@ pub enum GatewayKind {
 pub(crate) fn verify_source(
     root: &Path,
     instance: &Instance,
-    request: &ConnectRequest,
+    request: &cell_model::private_network::ConnectRequest,
 ) -> Result<()> {
     use cell_model::{DesiredState, ObservedState, StartupStage};
 
@@ -92,18 +78,6 @@ pub(crate) fn verify_source(
         ));
     }
     Ok(())
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConnectRequest {
-    pub instance: InstanceId,
-
-    pub attempt: AttemptId,
-
-    pub address: Ipv4Addr,
-
-    pub port: NonZeroU16,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

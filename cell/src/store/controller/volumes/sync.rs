@@ -1,16 +1,15 @@
 use std::collections::HashSet;
 
-use cell_model::{ClusterId, NodeId, ObservedState};
+use cell_model::{
+    ClusterId, NodeId, ObservedState, versions,
+    volume::remote::{self as protocol, Snapshot},
+};
 
 use super::{ControllerStore, StoreError, management_reservations, records, reservations};
 use crate::{
     node::Report,
     store::worker::volumes::compatible,
-    versions,
-    volume::{
-        MAX_PROVISIONING_JOBS,
-        remote::{self as protocol, Snapshot},
-    },
+    volume::MAX_PROVISIONING_JOBS,
     worker::admission::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},
 };
 

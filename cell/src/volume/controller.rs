@@ -7,11 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_host::{IgnoreNotFound, reason};
+use cell_host::IgnoreNotFound;
 use cell_model::{
     Category, ObservedState, Runtime, RuntimeMode, VolumeId,
     volume::{State, Volume},
 };
+use cell_protocol::reason;
 use cell_vmm::Drivers;
 
 use super::{

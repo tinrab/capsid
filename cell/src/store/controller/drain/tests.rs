@@ -4,6 +4,7 @@ use cell_host::{StateLayout, boot_time};
 use cell_model::{
     DesiredState, Instance, NamedCreation, OperationKind, RunSpec, Valid,
     job::{Outcome, RetryRequest},
+    run::RunSource,
     time::UnixMillis,
     volume,
     workload::{Spec, State, UpdatePhase, Workload},
@@ -11,7 +12,6 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    runs::RunSource,
     store::NewInstance,
     testing::{Result, small_spec, valid_name},
 };

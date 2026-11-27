@@ -3,7 +3,9 @@ use cell_model::{
     ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId, RunSpec,
     StartupStage, VolumeId, VolumeMount, VolumeMountRequest,
     api::Creation,
-    restart::{Phase, Policy},
+    logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
+    restart::{Origin, Phase, Policy},
+    run::RunIntent,
     volume::{self, Volume},
     workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
@@ -13,13 +15,7 @@ use super::{
     ControllerStore, PoolAccess, Resource, StoreError, Target, checkpoints, drain, failure, jobs,
     management, pools, records, retention, templates, workloads, workspaces,
 };
-use crate::{
-    logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
-    restart::{self, Origin},
-    runs::{self, RunIntent},
-    store::authority::Transaction,
-    worker::HISTORY_CAPACITY,
-};
+use crate::{store::authority::Transaction, worker::HISTORY_CAPACITY};
 
 pub(crate) fn find_volume(
     connection: &Connection,
@@ -294,7 +290,8 @@ pub(crate) fn find_instance(
 }
 
 pub(crate) fn save_intent(connection: &Connection, intent: &RunIntent) -> Result<(), StoreError> {
-    let name = matches!(intent.state, runs::State::Pending { .. }).then_some(&intent.run.name);
+    let name =
+        matches!(intent.state, cell_model::run::State::Pending { .. }).then_some(&intent.run.name);
     connection.execute(
         "UPDATE run_intents SET name = ?1, record = ?2 WHERE request = ?3",
         params![name, records::encode(intent)?, intent.request_id],
@@ -856,7 +853,7 @@ fn begin_attempt(
         "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
         params![previous.id, id, records::encode(&previous)?],
     )?;
-    if !restart::unallocated_admission(instance) {
+    if !cell_model::restart::unallocated_admission(instance) {
         instance.previous_attempt = Some(instance.attempt);
     }
 

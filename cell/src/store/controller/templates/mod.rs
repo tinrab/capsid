@@ -1,10 +1,12 @@
 use cell_model::{
     DesiredState, Instance, InstanceId, ObservedState, RequestId, RevisionId, TemplateId,
     WorkloadId,
+    run::RunSource,
     template::{
         CreateRequest, Defaults, Inspection, MAX_REQUESTS, MAX_TEMPLATES, RevisionConsumer,
-        STORAGE_BUDGET, State, Template,
+        STORAGE_BUDGET, State, Template, validate_source,
     },
+    workload::AcquisitionState,
 };
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
@@ -15,7 +17,6 @@ use super::{
     records::{self, Named},
     workloads,
 };
-use crate::{runs::RunSource, template::validate_source, workload::AcquisitionState};
 
 const OPERATION_BUSY: &str = "
     SELECT EXISTS(

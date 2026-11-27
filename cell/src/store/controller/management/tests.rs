@@ -1,16 +1,19 @@
 use std::{collections::BTreeSet, fs, slice};
 
 use cell_host::StateLayout;
-use cell_model::{InstanceSpec, OperationKind, RequestId, Runtime, time::UnixMillis};
+use cell_model::{
+    InstanceSpec, OperationKind, RequestId, Runtime,
+    execution::{Command, Delivery},
+    time::UnixMillis,
+    worker::{CleanupState, WorkerRecord},
+};
 
 use super::*;
 use crate::{
-    execution::{Command, Delivery},
     node::{Capability, Capacity, Scheduling},
     placement::Candidate,
     store::{NewInstance, WorkerJournal, controller::placement, worker::execution},
     testing::{Result, enrolled_journal, small_spec},
-    worker::{CleanupState, WorkerRecord},
 };
 
 struct Fixture {
@@ -112,7 +115,7 @@ impl Fixture {
                 identity: cell_protocol::ContentDigest::of(b"b"),
             },
             runtime_image: Some(crate::testing::image_id('d')),
-            temporary_bytes: cell_files::MAX_BYTES,
+            temporary_bytes: cell_protocol::copy::MAX_BYTES,
             now: UnixMillis::from_ms(1000),
         }
     }
@@ -589,7 +592,7 @@ fn test_empty_management_fields_preserve_existing_wire_bytes_and_command_fingerp
             .worker_command(f.report.id, f.worker.get_execution_receipt()?.as_ref())?
             .is_none()
     );
-    let observation = crate::execution::Observation {
+    let observation = cell_model::execution::Observation {
         management: Vec::new(),
         collected: Vec::new(),
         sequence: NonZeroU64::MIN,

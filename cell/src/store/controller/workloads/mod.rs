@@ -9,7 +9,8 @@ use cell_model::{
     WorkloadId,
     autoscale::Action,
     publication::Http,
-    workload::{DesiredSelection, Lifecycle, Revision, Spec, State, Workload},
+    restart::Origin,
+    workload::{AcquisitionState, DesiredSelection, Lifecycle, Revision, Spec, State, Workload},
 };
 pub(crate) use deploy::deploy_with_source;
 pub(crate) use rollout::{retire_selected, scale_in_transaction};
@@ -22,7 +23,7 @@ use super::{
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::{restart::Origin, worker::admission::PUBLISHER_MEMORY_MIB, workload::AcquisitionState};
+use crate::worker::admission::PUBLISHER_MEMORY_MIB;
 
 const OWNER: &str = "
     SELECT w.record FROM workloads w

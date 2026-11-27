@@ -9,7 +9,6 @@ use std::{
 use cell::{
     error::{Error, Result},
     image::PreparedImage,
-    runs::{self, RunResponse, RunStage},
 };
 use cell_client::Client;
 use cell_model::{
@@ -20,6 +19,7 @@ use cell_model::{
     ledger::Binding,
     private_network::{Attachment, ServicePort},
     restart::Policy,
+    run::{RunResponse, RunStage},
     validate_secret_bindings, volume, workspace,
 };
 use cell_protocol::{ReadinessProbe, StopSignal};
@@ -472,7 +472,7 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
                 RunResponse::Pending(intent) => intent,
             };
             match intent.state {
-                runs::State::Pending { stage } if previous != Some(stage) => {
+                cell_model::run::State::Pending { stage } if previous != Some(stage) => {
                     match (stage, intent.worker) {
                         (RunStage::Capacity, Some(worker)) => eprintln!(
                             "run request {request}: waiting for capacity on worker {worker}"
@@ -483,12 +483,12 @@ async fn wait_run(client: &Client, request: RequestId, response: RunResponse) ->
                     previous = Some(stage);
                     Ok(None)
                 }
-                runs::State::Pending { .. } => Ok(None),
-                runs::State::Failed { reason } => Err(Error::internal(reason)),
-                runs::State::Cancelled => Err(Error::conflict(
+                cell_model::run::State::Pending { .. } => Ok(None),
+                cell_model::run::State::Failed { reason } => Err(Error::internal(reason)),
+                cell_model::run::State::Cancelled => Err(Error::conflict(
                     "run request was cancelled; use a new request ID for a new launch",
                 )),
-                runs::State::Created { .. } => Err(Error::internal(
+                cell_model::run::State::Created { .. } => Err(Error::internal(
                     "run request committed without its creation result",
                 )),
             }

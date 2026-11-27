@@ -1,4 +1,3 @@
-use cell_host::reason;
 use cell_model::{
     AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage,
     cluster::Labels,
@@ -7,6 +6,7 @@ use cell_model::{
     time::BootTime,
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
+use cell_protocol::reason;
 
 use crate::{
     cluster,
@@ -256,7 +256,7 @@ fn observe_execution(
     started: &BootTime,
 ) -> Result<bool> {
     let (run, instance) = (step.run, step.instance);
-    if let Some(result) = super::known(instance) {
+    if let Some(result) = cell_model::job::known(instance) {
         if terminated(context, instance)? {
             step.finish(context, result)?;
         }

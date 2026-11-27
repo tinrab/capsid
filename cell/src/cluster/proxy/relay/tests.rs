@@ -3,14 +3,15 @@ use cell_model::{
     AgentId, RequestId,
     cluster::WorkerSession,
     time::{BootId, UnixMillis},
+    versions,
 };
 use rcgen::KeyPair;
 
 use super::*;
 use crate::{
     cluster::{
-        self, Enrollment, PeerDigest, peers, pki,
-        pki::Credentials,
+        self, Enrollment, PeerDigest, peers,
+        pki::{self, Credentials},
         sessions::Heartbeat,
         testing::{Cluster, reporting},
         transport::Route,
@@ -18,7 +19,6 @@ use crate::{
     error::Error,
     node::{Capability, Capacity, Ingress, NodeAddress},
     testing::{Result, free_address},
-    versions,
 };
 
 struct Fixture {

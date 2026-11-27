@@ -1,14 +1,11 @@
 use cell_model::{
     AttemptId, DesiredState, InstanceId, OperationKind,
-    restart::{Control, Phase, Plan},
+    restart::{Control, Decision, Origin, Phase, Plan, decision},
     time::BootTime,
 };
 
 use super::{ControllerStore, StoreError, placement, put_instance, request_in_transaction};
-use crate::{
-    placement::Candidate,
-    restart::{Decision, Origin, decision},
-};
+use crate::placement::Candidate;
 
 impl ControllerStore {
     pub(crate) fn observe_restart(

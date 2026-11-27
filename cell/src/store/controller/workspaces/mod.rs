@@ -6,7 +6,7 @@ mod observations;
 use attachments::{apply_detach, attach};
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, VolumeId,
-    WorkspaceAttachmentId, WorkspaceId,
+    WorkspaceAttachmentId, WorkspaceId, workspace,
     workspace::{
         AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection, Intent,
         State, Workspace,
@@ -21,7 +21,6 @@ use super::{
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::workspace;
 
 const REFERENCES_ATTEMPT: &str = "
     SELECT EXISTS(

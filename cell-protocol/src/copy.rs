@@ -12,6 +12,10 @@ pub const MAX_HISTORY: usize = 256;
 
 pub const MAX_PATH: usize = crate::path::MAX_BYTES;
 
+pub const MAX_ENTRIES: usize = 4096;
+
+pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {

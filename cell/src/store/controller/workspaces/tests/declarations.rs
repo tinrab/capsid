@@ -1,9 +1,9 @@
 use std::num::NonZeroU16;
 
-use cell_model::{Resources, Valid, workload::State, workspace::CreateRequest};
+use cell_model::{Resources, Valid, job::group::Spec, workload::State, workspace::CreateRequest};
 
 use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec};
-use crate::{job::group::Spec, store::NewInstance, testing::valid_name};
+use crate::{store::NewInstance, testing::valid_name};
 
 fn requested(access: Access) -> cell_model::WorkspaceMountRequest {
     cell_model::WorkspaceMountRequest {
@@ -65,9 +65,7 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
 
 #[test]
 fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reuse() -> Result {
-    use cell_model::{PreparationId, RunSpec};
-
-    use crate::runs::{self, RunSource};
+    use cell_model::{PreparationId, RunSpec, run::RunSource};
 
     let mut f = Fixture::create()?;
     let run: RunSpec = serde_json::from_value(serde_json::json!({
@@ -101,7 +99,7 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
     })?;
     assert_ne!(next.id, f.workspace.id);
     let replay = f.store.begin_run(id, run, source)?;
-    assert_eq!(replay.state, runs::State::Cancelled);
+    assert_eq!(replay.state, cell_model::run::State::Cancelled);
     assert_eq!(replay.workspaces, accepted.workspaces);
     Ok(())
 }

@@ -1,10 +1,11 @@
 use std::{collections::BTreeMap, num::NonZeroU64, path::Path, sync::Arc, time::Duration};
 
-use cell_host::{IgnoreNotFound, StateLayout, reason};
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     AgentTag, AttemptId, Category, NodeId, ProcessIdentity, PublishedPort, WorkloadId,
-    cluster::Role, time::BootId,
+    cluster::Role, time::BootId, versions,
 };
+use cell_protocol::reason;
 use serde::{Deserialize, Serialize};
 
 use super::routes::{Close, Observation, Released, RoutePoll, Snapshot};
@@ -22,7 +23,6 @@ use crate::{
         routing::{Backends, Endpoint, Routing, Upstream},
     },
     store::WorkerJournal,
-    versions,
 };
 
 const STATUS: &str = "proxy-status.json";

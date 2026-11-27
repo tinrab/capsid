@@ -5,6 +5,8 @@ use cell_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation,
     OperationId, OperationKind, PublishedPort, RequestId, TransferId,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
+    management::{self as remote, Desired},
+    run::{RunIntent, RunResponse},
 };
 use cell_protocol::copy;
 use cell_vmm::Channel;
@@ -15,13 +17,9 @@ use crate::{
     cluster::{self, private_services},
     controller::{Context, InstanceUse, Request},
     error::{Error, Result},
-    management::{
-        self, Disposal,
-        remote::{self, Desired},
-        staging,
-    },
+    management::{self, Disposal, staging},
     node::Capability,
-    runs::{self, RunIntent, RunResponse},
+    runs,
     storage::ArtifactCache,
     store::{NewInstance, Placement},
     supervisor::SupervisorConfig,

@@ -38,6 +38,7 @@ use cell_model::{
     ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
+    versions,
 };
 use cell_protocol::{ContentDigest, read_bounded};
 pub(crate) use control_addresses::protected_addresses;
@@ -60,7 +61,7 @@ pub use transport::Service;
 use crate::{
     error::{Error, Result},
     node::NodeAddress,
-    store, versions,
+    store,
 };
 
 const BODY_LIMIT: usize = 32 * 1024;

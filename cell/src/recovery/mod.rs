@@ -17,7 +17,9 @@ use cell_host::{FileKind, IgnoreNotFound, StateLayout, file_kind};
 use cell_model::{
     AttemptId, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId, WorkloadId,
     time::BootId,
+    versions,
     volume::{Ownership, State},
+    worker::CleanupState,
 };
 use cell_protocol::{ErrorReport, read_bounded};
 pub use remote::{RemoteInstance, RemoteVolume};
@@ -29,8 +31,7 @@ use crate::{
     management,
     preparation::{self, Preparation},
     store::OfflineDatabase,
-    versions, volume,
-    worker::CleanupState,
+    volume,
     workload::publishers,
 };
 

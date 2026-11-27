@@ -5,16 +5,17 @@ use std::{fs, num::NonZeroU64, path::Path, thread, time::Instant};
 use cell_host::StateLayout;
 use cell_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, RuntimeMode,
+    execution::Delivery,
     time::UnixMillis,
+    worker::{CleanupState, WorkerRecord},
 };
 use cell_vmm::Drivers;
 
 use super::*;
 use crate::{
-    execution::Delivery,
     store::NewInstance,
     testing::{self, Result},
-    worker::{CleanupState, Enrolled, WorkerConfig, WorkerRecord},
+    worker::{Enrolled, WorkerConfig},
 };
 
 fn drivers() -> Drivers {
@@ -73,7 +74,7 @@ fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent>
         created_ms: now.as_ms(),
         expires_ms: now.after(300000).as_ms(),
         runtime_image: None,
-        temporary_bytes: cell_files::MAX_BYTES,
+        temporary_bytes: cell_protocol::copy::MAX_BYTES,
         desired: Desired::Open,
     };
     delivery.command.sequence =

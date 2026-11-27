@@ -170,10 +170,7 @@ fn reconcile_controllers(
     templates: &mut template::Controller,
 ) {
     report("run acquisition", runs::poll(context));
-    report(
-        "job-group reconciliation",
-        job::group::controller::poll(context),
-    );
+    report("job-group reconciliation", job::group::poll(context));
     report("revision acquisition", workload::sources::poll(context));
     report(
         "workload reconciliation",

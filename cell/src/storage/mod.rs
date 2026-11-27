@@ -14,6 +14,7 @@ use cell_model::{
     AttemptId, Category, PreparationId, ProcessIdentity, TransferId,
     api::CacheUsage,
     time::{BootId, UnixMillis},
+    versions,
 };
 use cell_protocol::{ContentDigest, builder::MAX_OUTPUT_BYTES};
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,6 @@ use uuid::Uuid;
 use crate::{
     error::{Error, Result},
     image::{self, MAX_MANIFEST_BYTES},
-    versions,
 };
 
 const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;

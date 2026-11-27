@@ -2,10 +2,10 @@ use std::{collections::BTreeMap, net::Ipv4Addr};
 
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, RequestId,
-    ServiceId, Valid,
+    ServiceId, Valid, private_network,
     private_network::{
-        Attachment, ConnectionStatus, Denial, Inspection, Member, Network, NetworkSpec, Service,
-        ServicePort,
+        Attachment, ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network,
+        NetworkSpec, Service, ServicePort,
     },
     workload::{Lifecycle, State, Workload},
 };
@@ -16,7 +16,6 @@ use super::{
     receipts::{self, RequestKind},
     records::{self, Named},
 };
-use crate::private_network::{self, ConnectRequest};
 
 const WORKLOAD_OWNER: &str = "
     SELECT w.record, i.creation_request FROM instances i

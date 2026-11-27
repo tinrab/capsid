@@ -1,0 +1,83 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    InstanceId, InstanceSpec, NodeId, PreparationId, RegistryReference, RequestId, RunSpec,
+    TemplateId, VolumeMount, WorkspaceMount, api::Creation,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RunSource {
+    Template {
+        template: TemplateId,
+
+        manifest: cell_protocol::ContentDigest,
+
+        spec: Box<InstanceSpec>,
+    },
+
+    Registry {
+        reference: RegistryReference,
+
+        pull_request: RequestId,
+    },
+
+    Preparation {
+        preparation: PreparationId,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStage {
+    Capacity,
+
+    Queued,
+
+    Resolving,
+
+    Transferring,
+
+    Preparing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum State {
+    Pending { stage: RunStage },
+
+    Created { instance: InstanceId },
+
+    Failed { reason: String },
+
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunIntent {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<WorkspaceMount>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<NodeId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<VolumeMount>,
+
+    pub request_id: RequestId,
+
+    pub run: RunSpec,
+
+    pub source: RunSource,
+
+    pub state: State,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RunResponse {
+    Created(Box<Creation>),
+
+    Pending(Box<RunIntent>),
+}

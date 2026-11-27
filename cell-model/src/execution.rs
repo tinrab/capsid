@@ -1,13 +1,14 @@
 use std::num::NonZeroU64;
 
-use cell_model::{Attempt, AttemptId, Instance, cluster::WorkerSession};
 use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    Attempt, AttemptId, Instance,
+    cluster::WorkerSession,
     error::Result,
     logs::RetainedLog,
-    management::remote::{self, Intent},
+    management::{self, Intent},
     worker::WorkerRecord,
 };
 
@@ -70,7 +71,7 @@ pub struct Completion {
 #[serde(deny_unknown_fields)]
 pub struct Observation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub management: Vec<remote::Observation>,
+    pub management: Vec<management::Observation>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collected: Vec<WorkerRecord>,

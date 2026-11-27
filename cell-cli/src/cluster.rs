@@ -13,7 +13,6 @@ use cell::{
         peers::{BindRequest, Binding, ReplaceRequest},
         proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
-    drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     error::{Error, Result},
     store::ControllerStatus,
 };
@@ -22,6 +21,7 @@ use cell_model::{
     IdempotentRequest, NodeId, RequestId,
     api::{Revocation, route},
     cluster::{Endpoint, Role},
+    drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
 };
 use clap::Subcommand;
 

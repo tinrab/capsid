@@ -2,18 +2,17 @@ use cell_host::StateLayout;
 use cell_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
     OperationKind, PreparationId, ReplicaId, Source, Valid,
+    ledger::{Limits, Query, Writer},
+    run::{RunSource, RunStage},
     time::{BootTime, UnixMillis},
-    workload::{MAX_WORKLOADS, Placement, Selection, UpdatePhase},
+    workload::{AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase},
 };
 use serde_json::{Value, json};
 
 use super::{rollout::insert_launch, scaling::desired, *};
 use crate::{
-    ledger::{Limits, Query, Writer},
-    runs::{self, RunSource, RunStage},
     store::{NewInstance, controller::ledgers::record_event},
     testing::{self, Result, valid_name},
-    workload::AcquisitionState,
 };
 
 #[test]
@@ -126,7 +125,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
                 .get_run_intent(replica.run_request)?
                 .ok_or("missing intent")?
                 .state,
-            runs::State::Cancelled
+            cell_model::run::State::Cancelled
         ));
         store.observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
     }
@@ -480,7 +479,7 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
             .get_run_intent(selection.run_request)?
             .ok_or("intent missing")?
             .state,
-        runs::State::Cancelled
+        cell_model::run::State::Cancelled
     );
     assert!(store.list_pending_runs()?.is_empty());
     assert_eq!(store.find_instance(old.id)?.desired, DesiredState::Stopped);
@@ -656,7 +655,7 @@ fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconcilia
     let intent = store
         .get_run_intent(launch(&store, revision.id)?)?
         .ok_or("pending child disappeared")?;
-    assert_eq!(intent.state, runs::State::Cancelled);
+    assert_eq!(intent.state, cell_model::run::State::Cancelled);
     assert!(store.list_pending_runs()?.is_empty());
     Ok(())
 }
@@ -713,7 +712,7 @@ fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Re
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(
         RequestId::new(),
-        Valid::create(crate::ledger::Spec {
+        Valid::create(cell_model::ledger::Spec {
             name: valid_name("small"),
             limits: Limits {
                 entries: 10,

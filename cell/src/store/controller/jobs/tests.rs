@@ -41,23 +41,26 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         let (_, workload, instance) = setup_on(&mut store, true, Some(node))?;
         let now = cell_host::boot_time()?;
         let command = store.worker_command(node, None)?.ok_or("missing command")?;
-        store.worker_command(node, Some(&crate::execution::command_receipt(&command)?))?;
+        store.worker_command(
+            node,
+            Some(&cell_model::execution::command_receipt(&command)?),
+        )?;
         store.worker_observation(
             node,
-            &crate::execution::Observation {
+            &cell_model::execution::Observation {
                 management: Vec::new(),
                 collected: Vec::new(),
                 sequence: std::num::NonZeroU64::MIN,
                 command_sequence: command.sequence,
                 instance: command.instance.clone(),
                 completion: None,
-                ownership: Some(crate::worker::WorkerRecord {
+                ownership: Some(cell_model::worker::WorkerRecord {
                     instance: instance.id,
                     attempt: instance.attempt,
                     host_boot_id: "boot".into(),
                     supervisor: None,
                     observed: command.instance.observed.clone(),
-                    cleanup: crate::worker::CleanupState::TerminationConfirmed,
+                    cleanup: cell_model::worker::CleanupState::TerminationConfirmed,
                 }),
             },
         )?;
@@ -172,7 +175,7 @@ fn setup_on(
     let workload = if grouped {
         store.create_job_group(
             RequestId::new(),
-            Valid::create(job::group::Spec {
+            Valid::create(cell_model::job::group::Spec {
                 name: valid_name("group"),
                 concurrency: 1.try_into()?,
             })?,
@@ -351,7 +354,7 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
     };
     store.drain_node(
         node,
-        crate::drain::DrainRequest {
+        cell_model::drain::DrainRequest {
             request_id: RequestId::new(),
             timeout_seconds: 60,
         },
@@ -377,7 +380,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     let now = cell_host::boot_time()?;
     let mut selected = initial;
     let mut last_request = deploy;
-    for _ in 1..job::group::MAX_RETAINED_RUNS {
+    for _ in 1..cell_model::job::group::MAX_RETAINED_RUNS {
         last_request = RequestId::new();
         selected = store.retry_job("batch", &retry(last_request), &now)?;
         let run = store.find_job_run("batch", selected.job.ok_or("missing run")?)?;
@@ -398,7 +401,7 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
     assert_eq!(store.find_workload("batch")?, selected);
     assert_eq!(
         store.list_job_runs("batch")?.len(),
-        job::group::MAX_RETAINED_RUNS
+        cell_model::job::group::MAX_RETAINED_RUNS
     );
     assert!(
         receipts::get::<workloads::Request>(&store.connection, RequestKind::Workload, rejected)?

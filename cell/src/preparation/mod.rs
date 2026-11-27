@@ -19,7 +19,8 @@ pub use cache::ConversionKey;
 use cell_host::{PreparationDir, StateLayout, systemd};
 use cell_image::MAX_SOURCE_BYTES;
 use cell_model::{
-    AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime, RuntimeMode, time::BootId,
+    AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime, RuntimeMode, time::BootId, versions,
+    worker::CleanupState,
 };
 use cell_protocol::{
     ContentDigest,
@@ -41,11 +42,7 @@ use crate::{
     storage::Roots,
     store::{ImageCatalog, ImageTransaction},
     supervisor::{self, ProcessState},
-    versions,
-    worker::{
-        CleanupState,
-        admission::{self, HostMemory, Reservations},
-    },
+    worker::admission::{self, HostMemory, Reservations},
 };
 
 const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -242,7 +239,7 @@ impl Controller {
     }
 
     pub(crate) fn import_registry(&mut self, request: ImportRequest) -> Result<Preparation> {
-        let reference = request.name.parse::<cell_registry::RegistryReference>()?;
+        let reference = request.name.parse::<cell_model::RegistryReference>()?;
         if reference.to_string() != request.name {
             return Err(Error::internal(
                 "registry preparation requires a normalized reference",
@@ -378,7 +375,7 @@ impl Controller {
         match self.inspect(name, runtime) {
             Ok(entry) => Ok(entry),
             Err(error) if error.is_not_found() => {
-                let reference = name.parse::<cell_registry::RegistryReference>()?;
+                let reference = name.parse::<cell_model::RegistryReference>()?;
                 self.inspect(&reference.to_string(), runtime)
             }
             Err(error) => Err(error),

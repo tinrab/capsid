@@ -12,9 +12,10 @@ use std::{
 };
 
 use cell_client::Stream;
-use cell_host::{ServiceTask, StateLayout, diagnostic, reason};
+use cell_host::{ServiceTask, StateLayout, diagnostic};
 use cell_model::time::UnixMillis;
 use cell_p2p::Incoming;
+use cell_protocol::reason;
 use hyper::{http::StatusCode, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{

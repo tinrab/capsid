@@ -9,6 +9,7 @@ license-file.workspace = true
 
 [dependencies]
 cell-image.workspace = true
+cell-model.workspace = true
 cell-protocol.workspace = true
 base64.workspace = true
 cell-oci-spec = { workspace = true, default-features = false, features = ["image", "distribution"] }

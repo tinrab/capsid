@@ -1,6 +1,7 @@
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 
-use cell_registry::{RegistryClient, RegistryOptions, RegistryReference, ResolvedImage};
+use cell_model::RegistryReference;
+use cell_registry::{RegistryClient, RegistryOptions, ResolvedImage};
 use clap::Parser;
 
 const MAX_PLAN_BYTES: u64 = 40 * 1024 * 1024;

@@ -1,7 +1,10 @@
 use std::{fs, io, path::Path};
 
 use cell_host::{StateLayout, diagnostic};
-use cell_model::Attempt;
+use cell_model::{
+    Attempt, versions,
+    worker::{CleanupState, WorkerRecord},
+};
 use cell_protocol::ErrorReport;
 
 use super::Worker;
@@ -11,8 +14,6 @@ use crate::{
     fault,
     store::{ControllerStore, WorkerJournal},
     supervisor::{ProcessState, Snapshot},
-    versions,
-    worker::{CleanupState, WorkerRecord},
 };
 
 pub(crate) const HISTORY_CAPACITY: usize = 16;

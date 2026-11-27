@@ -4,24 +4,25 @@ use std::{
 };
 
 use cell_egress::grants::Scope;
-use cell_host::{AttemptDir, IgnoreNotFound, StateLayout, diagnostic, reason, systemd};
+use cell_host::{AttemptDir, IgnoreNotFound, StateLayout, diagnostic, systemd};
 use cell_model::{
     AttemptId, Category, DesiredState, Instance, ObservedState, PendingReason, Runtime,
-    RuntimeMode, StartupStage, time::UnixMillis,
+    RuntimeMode, StartupStage,
+    logs::{LogStream, RetainedLog},
+    time::UnixMillis,
+    versions,
+    worker::{CleanupState, WorkerRecord},
 };
-use cell_protocol::ErrorReport;
+use cell_protocol::{ErrorReport, reason};
 
 use super::Worker;
 use crate::{
     checkpoint::restore,
     disk::{self, Disk, DiskLease},
     error::{Error, Result, find, retained_category},
-    fault,
-    logs::{LogStream, RetainedLog},
-    netns,
+    fault, netns,
     supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
-    versions,
-    worker::{CleanupState, IntentStore, WorkerRecord},
+    worker::IntentStore,
 };
 
 const CONTAINER_COLLECTION: Duration = Duration::from_secs(60);

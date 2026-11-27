@@ -4,19 +4,20 @@ use std::{
     num::NonZeroU64,
 };
 
-use cell_model::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState};
+use cell_model::{
+    Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
+    execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
+    logs::LogStream,
+    management::Intent,
+    versions,
+    worker::{CleanupState, WorkerRecord},
+};
 use cell_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, StoreError, authority::Transaction, find_instance, records};
-use crate::{
-    execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
-    logs::LogStream,
-    management::remote::Intent,
-    versions,
-    worker::{COLLECTION_BATCH, CleanupState, WorkerRecord},
-};
+use crate::worker::COLLECTION_BATCH;
 
 const REFERENCED_IMAGES: &str = "
     SELECT json_extract(record, '$.spec.image') FROM instances

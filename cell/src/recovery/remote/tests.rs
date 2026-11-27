@@ -3,17 +3,17 @@ use std::{fs, num::NonZeroU64};
 use cell_host::StateLayout;
 use cell_model::{
     ObservedState, OperationKind, RequestId, Valid,
+    execution::{Observation, command_receipt},
     volume::{Filesystem, Spec, State},
+    worker::{CleanupState, WorkerRecord},
 };
 
 use super::*;
 use crate::{
     disk::{Disk, DiskClaims},
-    execution::{Observation, command_receipt},
     recovery::{self, Blocker, tests},
     store::{ControllerStore, NewInstance},
     testing::{Result, small_spec, valid_name},
-    worker::{CleanupState, WorkerRecord},
 };
 
 #[test]

@@ -5,7 +5,6 @@ mod files;
 mod layout;
 pub mod net;
 mod process;
-pub mod reason;
 pub mod secret;
 mod shutdown;
 pub mod systemd;

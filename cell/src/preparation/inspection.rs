@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 
-use cell_host::{StateLayout, reason};
-use cell_protocol::ContentDigest;
+use cell_host::StateLayout;
+use cell_protocol::{ContentDigest, reason};
 use serde::{Deserialize, Serialize};
 
 use super::{CatalogEntry, State};
@@ -99,7 +99,7 @@ pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
     let job = &entry.preparation;
     let source_reference = [&entry.name, &job.request.name]
         .into_iter()
-        .filter_map(|name| name.parse::<cell_registry::RegistryReference>().ok())
+        .filter_map(|name| name.parse::<cell_model::RegistryReference>().ok())
         .find(|reference| {
             reference.to_string() == entry.name || reference.to_string() == job.request.name
         })

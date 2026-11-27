@@ -4,13 +4,15 @@ use std::{path::Path, time::Duration};
 
 pub(crate) use activation::check_start as check_activation;
 pub use activation::{Activation, activate, configure_profile};
-use cell_host::{IgnoreNotFound, StateLayout, reason};
+use cell_host::{IgnoreNotFound, StateLayout};
 use cell_model::{
     ClusterId, NodeId, RequestId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
+    versions,
 };
 use cell_p2p::{Identity as PeerIdentity, PeerId};
+use cell_protocol::reason;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -25,7 +27,6 @@ use crate::{
     cluster::{PeerDigest, transport::Route},
     error::{Error, Result},
     node::NodeAddress,
-    versions,
 };
 
 pub(crate) const CONTROL_PROTOCOL: &str = "cell-control-v1";

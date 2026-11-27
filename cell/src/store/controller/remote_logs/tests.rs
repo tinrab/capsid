@@ -1,15 +1,17 @@
 use std::{fs, num::NonZeroU64};
 
 use cell_host::StateLayout;
-use cell_model::{NodeId, ObservedState, OperationKind, RequestId};
+use cell_model::{
+    NodeId, ObservedState, OperationKind, RequestId,
+    execution::{Observation, command_receipt},
+    logs::{COMPLETION_RETENTION, LogStream},
+    worker::{CleanupState, WorkerRecord},
+};
 
 use super::*;
 use crate::{
-    execution::{Observation, command_receipt},
-    logs::{COMPLETION_RETENTION, LogStream},
     store::NewInstance,
     testing::{self, Result, small_spec},
-    worker::{CleanupState, WorkerRecord},
 };
 
 fn completion(text: &str) -> std::io::Result<Completion> {

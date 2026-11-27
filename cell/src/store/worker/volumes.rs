@@ -3,16 +3,16 @@ use std::collections::HashSet;
 use cell_model::{
     DesiredState, Instance, NodeId, Validate, VolumeId,
     cluster::WorkerSession,
-    volume::{State, Volume},
+    versions,
+    volume::{
+        State, Volume,
+        remote::{self as protocol, Report, Snapshot},
+    },
 };
 use rusqlite::{Connection, params};
 
 use super::{StoreError, Transactions, WorkerJournal, agent, node};
-use crate::{
-    store::records,
-    versions,
-    volume::remote::{self as protocol, Report, Snapshot},
-};
+use crate::store::records;
 
 const UPSERT_WORKER_VOLUME: &str = "
     INSERT INTO worker_volumes (id, record) VALUES (?1, ?2)

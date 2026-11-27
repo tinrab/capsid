@@ -29,6 +29,9 @@ pub enum Error {
 
     #[error(transparent)]
     Protocol(#[from] cell_protocol::Error),
+
+    #[error(transparent)]
+    Model(#[from] cell_model::Error),
 }
 
 impl Error {
@@ -81,6 +84,7 @@ impl Error {
             Self::Io(error) => Category::from_io_kind(error.kind()),
             Self::Protocol(cell_protocol::Error::Rejected) => Category::Internal,
             Self::Protocol(_) => Category::InvalidInput,
+            Self::Model(error) => error.category(),
         }
     }
 }
@@ -107,6 +111,12 @@ impl From<io::Error> for Error {
 impl From<TryFromIntError> for Error {
     fn from(error: TryFromIntError) -> Self {
         Self::internal("integer is out of range").with_source(error)
+    }
+}
+
+impl From<rustix::io::Errno> for Error {
+    fn from(error: rustix::io::Errno) -> Self {
+        Self::Io(error.into())
     }
 }
 

@@ -1,12 +1,9 @@
 use std::path::Path;
 
-use cell_model::{AttemptId, time::BootTime};
+use cell_model::{AttemptId, time::BootTime, versions};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    error::{Error, Result},
-    versions,
-};
+use crate::error::{Error, Result};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

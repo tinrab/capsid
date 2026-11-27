@@ -1,7 +1,11 @@
 use cell_model::{
     AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId,
     ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
-    RequestId, RunSpec, StartupStage, api::Creation, restart::Control,
+    RequestId, RunSpec, StartupStage,
+    api::Creation,
+    execution::ACTIVE_CAPACITY,
+    restart::Control,
+    run::{RunIntent, RunSource, RunStage},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -11,11 +15,7 @@ use super::{
     insert_operation, job_groups, ledgers, placement, pools, private_network, put_instance,
     records, resolve_mounts, save_intent, templates, validate_placed_mounts, workloads, workspaces,
 };
-use crate::{
-    execution::ACTIVE_CAPACITY,
-    placement::Candidate,
-    runs::{self, RunIntent, RunSource, RunStage},
-};
+use crate::placement::Candidate;
 
 const MAX_PENDING_RUNS: u64 = 128;
 
@@ -202,7 +202,7 @@ impl ControllerStore {
             request_id: request,
             run,
             source,
-            state: runs::State::Pending {
+            state: cell_model::run::State::Pending {
                 stage: RunStage::Queued,
             },
         };
@@ -225,12 +225,12 @@ impl ControllerStore {
     pub(crate) fn advance_run(
         &mut self,
         request: RequestId,
-        state: runs::State,
+        state: cell_model::run::State,
     ) -> Result<RunIntent, StoreError> {
         let tx = self.connection.write()?;
         let mut intent = find_intent(&tx, request)?
             .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
-        if !matches!(intent.state, runs::State::Pending { .. }) {
+        if !matches!(intent.state, cell_model::run::State::Pending { .. }) {
             return Ok(intent);
         }
 
@@ -248,12 +248,16 @@ impl ControllerStore {
             .get_run_intent(request)?
             .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
         match intent.state {
-            runs::State::Pending { .. } => self.advance_run(request, runs::State::Cancelled),
-            runs::State::Cancelled => Ok(intent),
-            runs::State::Created { instance } => Err(StoreError::conflict(format!(
+            cell_model::run::State::Pending { .. } => {
+                self.advance_run(request, cell_model::run::State::Cancelled)
+            }
+            cell_model::run::State::Cancelled => Ok(intent),
+            cell_model::run::State::Created { instance } => Err(StoreError::conflict(format!(
                 "run request already created instance {instance}; use stop on that instance"
             ))),
-            runs::State::Failed { .. } => Err(StoreError::conflict("run request already failed")),
+            cell_model::run::State::Failed { .. } => {
+                Err(StoreError::conflict("run request already failed"))
+            }
         }
     }
 
@@ -346,7 +350,7 @@ impl ControllerStore {
         workspaces::declarations::create(&tx, &mut instance)?;
         put_instance(&tx, &instance)?;
         if let Some(mut intent) = intent {
-            intent.state = runs::State::Created {
+            intent.state = cell_model::run::State::Created {
                 instance: instance.id,
             };
             save_intent(&tx, &intent)?;
@@ -440,7 +444,7 @@ fn admit_creation(
 
     if intent
         .as_ref()
-        .is_some_and(|intent| !matches!(intent.state, runs::State::Pending { .. }))
+        .is_some_and(|intent| !matches!(intent.state, cell_model::run::State::Pending { .. }))
     {
         return Err(StoreError::conflict("run request is already terminal"));
     }

@@ -5,11 +5,11 @@ use axum::{
 };
 use cell_model::{
     api::{ClaimRelease, route},
-    pool::{ChangeRequest, Claim, ClaimRequest, CreateRequest, Pool},
+    pool::{ChangeRequest, Claim, ClaimRequest, CreateRequest, Inspection, Pool},
 };
 
 use super::{ApiState, control::pools as control};
-use crate::{error::Result, pool::Inspection};
+use crate::error::Result;
 
 pub(crate) async fn create(
     State(state): State<ApiState>,

@@ -1,6 +1,7 @@
 use cell_model::{
     DesiredState, Instance, WorkspaceId,
     volume::{self, Filesystem, Volume},
+    workspace,
     workspace::{CreateRequest, Quota, State, Workspace},
 };
 use cell_protocol::workspace::{MIN_STORAGE_UID, is_storage_uid};
@@ -10,7 +11,6 @@ use super::{
     ControllerStore, INSERT_WORKSPACE, Receipt, RequestKind, StoreError, VOLUME_RESERVATIONS,
     VOLUME_RETAINED, find, find_volume, insert_receipt, receipts, records,
 };
-use crate::workspace;
 
 const RESERVE_UIDS: &str = "
     INSERT OR IGNORE INTO workspace_storage_uids (volume, storage, next_uid)

@@ -4,13 +4,13 @@ use cell_model::{
     Isolation, NodeId, Runtime,
     cluster::{Endpoint, Labels},
     time::BootId,
+    versions,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
     image::ARCHITECTURE,
-    versions,
     worker::admission::EGRESS_AUTHORITY_MEMORY_MIB,
 };
 

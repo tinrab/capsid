@@ -12,11 +12,15 @@ use std::{
 };
 
 use cell_egress::gateway::{self, Proxied};
-use cell_host::{AttemptDir, StateLayout, reason};
+use cell_host::{
+    AttemptDir, StateLayout,
+    secret::{self, LaunchEnvironment},
+};
 use cell_model::{
     AttemptId, DiskStagingId, EgressPolicy, ObservedState, RuntimeMode, StartupStage,
+    logs::LogStream, versions,
 };
-use cell_protocol::ErrorReport;
+use cell_protocol::{ErrorReport, reason};
 use cell_vmm::{
     BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
     docker::Engine,
@@ -36,12 +40,10 @@ use crate::{
     fault,
     image::{self, PreparedImage},
     internal::{Invocation, Task},
-    logs::LogStream,
     netns::{NetworkLease, NetworkPlan, Uplink},
     publication::TcpPorts,
-    secrets::{self, LaunchEnvironment},
     template::files,
-    versions, volume,
+    volume,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -636,8 +638,9 @@ fn secret_environment(config: &SupervisorConfig) -> Result<Option<LaunchEnvironm
 
     let input = io::stdin().as_fd().try_clone_to_owned()?;
     let mut reader = UnixStream::from(input);
-    secrets::receive_launch_environment(&mut reader, config.instance, config.attempt, &config.spec)
+    secret::receive_launch_environment(&mut reader, config.instance, config.attempt, &config.spec)
         .map(Some)
+        .map_err(Into::into)
 }
 
 fn proxy_environment(

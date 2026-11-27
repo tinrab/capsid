@@ -8,13 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_host::reason;
 use cell_model::{
     AttemptId, Instance, WorkspaceId,
     workspace::{State, Workspace},
 };
 use cell_protocol::{
-    VERSION,
+    VERSION, reason,
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
 };
 use cell_vmm::Channel;

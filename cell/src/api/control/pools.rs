@@ -1,15 +1,15 @@
 use cell_model::{
     AttemptId, RequestId, Valid,
     pool::{
-        ChangeRequest, Claim as PoolClaim, ClaimRequest, ClaimState, CreateRequest, End, Pool,
-        State,
+        ChangeRequest, Claim as PoolClaim, ClaimRequest, ClaimState, CreateRequest, End,
+        Inspection, Pool, State,
     },
 };
 
 use crate::{
     controller::{Context, Reply, Request},
     error::{Error, Result},
-    pool::{Inspection, controller},
+    pool::controller,
     template::files,
 };
 

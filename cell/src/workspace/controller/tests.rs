@@ -4,7 +4,7 @@ use cell_host::StateLayout;
 use cell_model::{
     Instance, InstanceSpec, RequestId, Runtime, Valid, VolumeMount,
     volume::{self, Filesystem},
-    workspace::{CreateRequest, Quota},
+    workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
 use cell_vmm::Channel;
 
@@ -12,7 +12,6 @@ use super::*;
 use crate::{
     store::NewInstance,
     testing::{Result, valid_name},
-    workspace::STORAGE_TARGET,
 };
 
 pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {

@@ -13,7 +13,7 @@ use cell_client::Client;
 use cell_host::diagnostic;
 use cell_model::{
     AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime, RuntimeMode, api::route,
-    cluster::WorkerSession,
+    cluster::WorkerSession, ledger::MAX_ENTRY_BYTES,
 };
 use cell_protocol::{ErrorReport, ports};
 use hyper::server::conn::http1;
@@ -32,7 +32,6 @@ use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_
 use crate::{
     cluster::guest_calls,
     error::{Error, Result},
-    ledger::MAX_ENTRY_BYTES,
     workspace::storage,
 };
 

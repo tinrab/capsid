@@ -4,14 +4,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_host::{IgnoreNotFound, StateLayout, diagnostic, reason};
+use cell_host::{IgnoreNotFound, StateLayout, diagnostic};
 use cell_model::{
     Category, NodeId, RequestId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
 use cell_p2p::{Config, Identity, PeerId};
-use cell_protocol::ErrorReport;
+use cell_protocol::{ErrorReport, reason};
 use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
 

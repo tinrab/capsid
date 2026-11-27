@@ -8,8 +8,12 @@ use std::{
     },
 };
 
-use cell_files::{Entry, MAX_BYTES, MAX_ENTRIES, Node, Result, Root, Snapshot, Tree};
-use cell_protocol::{ContentDigest, VERSION, read_frame, write_frame};
+use cell_files::{Entry, Node, Result, Root, Snapshot, Tree};
+use cell_protocol::{
+    ContentDigest, VERSION,
+    copy::{MAX_BYTES, MAX_ENTRIES},
+    read_frame, write_frame,
+};
 
 fn round_trip(snapshot: &Snapshot, scratch: &std::path::Path) -> Result<Snapshot> {
     let mut bytes = Vec::new();

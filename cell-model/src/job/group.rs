@@ -1,13 +1,12 @@
-pub(crate) mod controller;
-
 use std::num::NonZeroU16;
 
-use cell_model::{
-    AttemptId, InstanceId, JobGroupId, Name, NodeId, RequestId, Validate, WorkloadId, job::Run,
-};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use super::Run;
+use crate::{
+    AttemptId, InstanceId, JobGroupId, Name, NodeId, RequestId, Validate, WorkloadId,
+    error::{Error, Result},
+};
 
 pub const MAX_GROUPS: usize = 128;
 
@@ -21,7 +20,7 @@ pub const MAX_RETAINED_RUNS: usize = 32;
 
 pub const MAX_MEMBER_REQUESTS: usize = MAX_RETAINED_RUNS + 1;
 
-pub(crate) const DISPATCH_BUDGET: usize = 8;
+pub const DISPATCH_BUDGET: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,7 +54,7 @@ pub struct CreateRequest {
 pub struct SubmitRequest {
     pub request_id: RequestId,
 
-    pub spec: cell_model::workload::Spec,
+    pub spec: crate::workload::Spec,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +79,7 @@ pub struct Group {
 
     pub state: State,
 
-    pub(crate) last_dispatch: u64,
+    pub last_dispatch: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,10 +138,11 @@ pub struct Inspection {
 
 #[cfg(test)]
 mod tests {
-    use cell_model::Category;
-
     use super::*;
-    use crate::testing::{Result, valid_name};
+    use crate::{
+        Category,
+        testing::{Result, valid_name},
+    };
 
     #[test]
     fn test_concurrency_limit_is_reported_as_invalid_input() -> Result {

@@ -2,7 +2,7 @@ use cell_model::{
     AttemptId, CheckpointId, DesiredState, Instance, InstanceId, ObservedState, Operation,
     OperationKind, OperationState, RequestId,
     checkpoint::{Checkpoint, CreateRequest, RestoreSource, State},
-    restart::Phase,
+    restart::{Origin, Phase},
 };
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -15,7 +15,6 @@ use super::{
     records::{self, Named},
     request_in_transaction, workloads, workspaces,
 };
-use crate::restart::Origin;
 
 #[derive(Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

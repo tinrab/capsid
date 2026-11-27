@@ -9,14 +9,12 @@ use std::{
 use cell_client::Attachment;
 use cell_host::lock;
 use cell_model::{
-    AttemptId, NodeId, PublishedPort, WorkloadId, publication::PublicationTarget,
-    workload::MAX_REPLICAS,
+    AttemptId, NodeId, PublishedPort, WorkloadId,
+    publication::{MAX_ROUTED_ATTEMPTS, PublicationTarget},
 };
 use cell_vmm::Channel;
 
 use crate::error::{Error, Result};
-
-pub(crate) const MAX_ROUTED_ATTEMPTS: usize = MAX_REPLICAS as usize;
 
 // One ready attempt that published connections may be routed to.
 #[derive(Clone)]

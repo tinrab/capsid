@@ -1,4 +1,5 @@
 mod launch;
+mod value;
 
 use std::{
     ffi::OsString,
@@ -10,16 +11,15 @@ use std::{
 };
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey};
-pub use launch::LaunchEnvironment;
-pub(crate) use launch::{
-    decode_launch_environment, encode_launch_environment, receive_launch_environment,
-    send_launch_environment,
+pub use launch::{
+    LaunchEnvironment, decode_launch_environment, encode_launch_environment,
+    receive_launch_environment, send_launch_environment,
 };
 use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use cell_host::secret::{MAX_SECRET_BYTES, Value};
+pub use value::{MAX_SECRET_BYTES, Value};
 
 use crate::error::{Error, Result};
 

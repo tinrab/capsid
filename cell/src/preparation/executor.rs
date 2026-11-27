@@ -12,7 +12,7 @@ use cell_host::{PreparationDir, StateLayout};
 use cell_image::{ImageLimits, VerifiedImage};
 use cell_model::{
     AttemptId, Category, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
-    time::BootId,
+    logs::RetainedLog, time::BootId, versions,
 };
 use cell_protocol::{
     ContentDigest, ErrorReport,
@@ -39,10 +39,8 @@ use crate::{
     disk::{self, Ext4},
     error::{Error, Result},
     fault, image,
-    logs::RetainedLog,
     storage::{ArtifactCache, Writer, WriterKind},
     supervisor::{self, ProcessState},
-    versions,
 };
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);

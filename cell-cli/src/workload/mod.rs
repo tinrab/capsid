@@ -6,14 +6,17 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 
 use cell::{
     error::{Error, Result},
-    workload::{Inspection, RevisionInspection, read_definition},
+    workload::read_definition,
 };
 use cell_client::Client;
 use cell_model::{
     IdempotentRequest, JobRunId, RevisionId,
     api::route,
     job::{RetryRequest, Run as JobRun},
-    workload::{DeployRequest, MAX_REPLICAS, RollbackRequest, ScaleRequest, Workload},
+    workload::{
+        DeployRequest, Inspection, MAX_REPLICAS, RevisionInspection, RollbackRequest, ScaleRequest,
+        Workload,
+    },
 };
 use clap::{Args, Subcommand};
 

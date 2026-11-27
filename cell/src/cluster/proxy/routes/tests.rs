@@ -1,5 +1,5 @@
 use cell_host::StateLayout;
-use cell_model::{AgentId, Category, RequestId, Valid, time::UnixMillis};
+use cell_model::{AgentId, Category, RequestId, Valid, time::UnixMillis, versions};
 
 use super::*;
 use crate::{
@@ -7,7 +7,6 @@ use crate::{
     error,
     node::NodeAddress,
     testing::{Result, free_address},
-    versions,
 };
 
 struct Fixture {
@@ -40,7 +39,7 @@ impl Fixture {
             targets: Vec::new(),
         };
         cell_host::private_directory(&cluster.path().publisher(workload))?;
-        route.write(&cluster.path().publisher(workload).route())?;
+        crate::publication::wire::save_route(&cluster.path().publisher(workload).route(), &route)?;
         Ok(Self {
             cluster,
             store,
@@ -135,9 +134,10 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
     assert!(fixture.send(&conflicting).is_err());
     assert_eq!(fixture.publication()?.connections.get(&old), Some(&3));
     fixture.route.generation = 2;
-    fixture
-        .route
-        .write(&fixture.cluster.path().publisher(fixture.workload).route())?;
+    crate::publication::wire::save_route(
+        &fixture.cluster.path().publisher(fixture.workload).route(),
+        &fixture.route,
+    )?;
     assert!(!fixture.publication()?.bound);
     poll.sequence = NonZeroU64::new(3).ok_or("sequence")?;
     poll.observation = Observation::Serving {

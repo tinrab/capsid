@@ -3,15 +3,16 @@ use std::{fs, mem, num::NonZeroU64};
 use cell_model::{
     Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
     cluster::WorkerSession,
+    execution::{Command, Delivery},
+    versions,
+    worker::{CleanupState, WorkerRecord},
 };
 
 use super::*;
 use crate::{
-    execution::{Command, Delivery},
     store::WorkerJournal,
     testing::{self, Result, enrolled_journal, image_id, spec},
-    versions,
-    worker::{CleanupState, HISTORY_CAPACITY, Worker, WorkerRecord},
+    worker::{HISTORY_CAPACITY, Worker},
 };
 
 struct Fixture {

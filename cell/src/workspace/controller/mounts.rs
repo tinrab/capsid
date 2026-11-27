@@ -1,12 +1,11 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
-use cell_host::reason;
 use cell_model::{
     DesiredState, Instance, WorkspaceAttachmentId,
-    workspace::{Attachment, DetachMode, Grant, Intent, MountState},
+    workspace::{Attachment, DetachMode, Grant, Intent, MountState, client_ready},
 };
 use cell_protocol::{
-    GuestAction, GuestResult,
+    GuestAction, GuestResult, reason,
     workspace::{self, MountStatus},
 };
 use cell_vmm::Channel;
@@ -21,7 +20,7 @@ use crate::{
     fault,
     node::Capability,
     store::ControllerStore,
-    workspace::{client_ready, storage},
+    workspace::storage,
 };
 
 const MAX_PENDING: usize = 4;

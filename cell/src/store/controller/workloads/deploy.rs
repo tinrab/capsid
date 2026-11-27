@@ -1,8 +1,9 @@
 use cell_model::{
     JobRunId, RequestId, RevisionId, Source, Valid, VolumeMount, WorkloadId,
+    run::RunSource,
     workload::{
-        Kind, Lifecycle, MAX_WORKLOADS, Placement, Revision, Spec, Template, UpdateStrategy,
-        Workload,
+        AcquisitionState, Kind, Lifecycle, MAX_WORKLOADS, Placement, Revision, Spec, Template,
+        UpdateStrategy, Workload,
     },
 };
 use rusqlite::{Connection, params};
@@ -12,18 +13,14 @@ use super::{
     revision, save, scale_in_transaction,
     scaling::{desired, increment, reconcile_slots, start_rollout, validate_template_change},
 };
-use crate::{
-    runs::RunSource,
-    store::{
-        authority::Transaction,
-        controller::{
-            autoscale, autoscale_queue, egress, find_volume, job_groups, jobs, ledgers,
-            private_network, resolve_mounts, validate_placed_mounts, workload_sources,
-            workspaces::declarations,
-        },
-        receipts::RequestKind,
+use crate::store::{
+    authority::Transaction,
+    controller::{
+        autoscale, autoscale_queue, egress, find_volume, job_groups, jobs, ledgers,
+        private_network, resolve_mounts, validate_placed_mounts, workload_sources,
+        workspaces::declarations,
     },
-    workload::AcquisitionState,
+    receipts::RequestKind,
 };
 
 const DECLARED_WORKLOADS: &str = "SELECT COUNT(*) FROM workloads WHERE name IS NOT NULL";

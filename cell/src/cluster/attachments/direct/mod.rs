@@ -10,7 +10,7 @@ use std::{
 use cell_client::Attachment;
 use cell_host::net::{SESSION_LIFETIME, read_frame, write_frame};
 use cell_model::{
-    AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession, time::UnixMillis,
+    AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession, time::UnixMillis, versions,
 };
 use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
@@ -26,7 +26,6 @@ use crate::{
     },
     error::{Error, Result},
     node::NodeAddress,
-    versions,
 };
 
 pub(crate) const ALPN: &[u8] = b"cell-attachment-v3";

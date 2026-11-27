@@ -3,7 +3,8 @@ use std::{collections::BTreeSet, fmt, net::Ipv4Addr, num::NonZeroU16, str::FromS
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, InstanceId, NetworkId, NodeId, PublishedPort, RequestId, ServiceId, Validate,
+    AttemptId, Instance, InstanceId, NetworkId, NodeId, PublishedPort, RequestId, ServiceId,
+    Validate,
     error::{Error, Result},
 };
 
@@ -287,6 +288,31 @@ pub fn tcp_ports(
         ));
     }
     Ok(ports)
+}
+
+pub fn active(instance: &Instance) -> bool {
+    use crate::{DesiredState, ObservedState, StartupStage};
+    instance.desired == DesiredState::Running
+        && matches!(
+            instance.observed,
+            ObservedState::Running { .. }
+                | ObservedState::Pending {
+                    stage: StartupStage::Application,
+                    ..
+                }
+        )
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectRequest {
+    pub instance: InstanceId,
+
+    pub attempt: AttemptId,
+
+    pub address: Ipv4Addr,
+
+    pub port: NonZeroU16,
 }
 
 #[cfg(test)]

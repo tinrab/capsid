@@ -1,15 +1,12 @@
 use std::{process::ExitCode, time::Duration};
 
-use cell::{
-    error::{Error, Result},
-    workload::Inspection,
-};
+use cell::error::{Error, Result};
 use cell_client::Client;
 use cell_model::{
     JobRunId, ObservedState, WorkloadId,
     api::route,
     job::{Outcome, Run, State as JobState},
-    workload::{Lifecycle, State, UpdatePhase, Workload},
+    workload::{Inspection, Lifecycle, State, UpdatePhase, Workload},
 };
 
 use super::display;

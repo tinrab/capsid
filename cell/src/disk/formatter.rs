@@ -5,12 +5,12 @@ use std::{
 };
 
 use cell_host::IgnoreNotFound;
-use cell_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity};
+use cell_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity, versions};
 
 use super::{Disk, Ext4, GroupPhase, GroupRecord, Owner, read_group};
 use crate::{
     error::{Error, Result},
-    supervisor, versions,
+    supervisor,
 };
 
 pub(crate) fn preparation_group(

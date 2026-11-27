@@ -11,14 +11,13 @@ license-file.workspace = true
 sql = ["dep:rusqlite", "cell-protocol/sql"]
 
 [dependencies]
+cell-oci-spec = { workspace = true, features = ["distribution"] }
 cell-protocol.workspace = true
 rusqlite = { workspace = true, optional = true }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

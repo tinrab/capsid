@@ -2,12 +2,16 @@ pub mod api;
 pub mod autoscale;
 pub mod checkpoint;
 pub mod cluster;
+pub mod drain;
 mod egress;
 mod error;
+pub mod execution;
 pub mod failure;
 mod instance;
 pub mod job;
 pub mod ledger;
+pub mod logs;
+pub mod management;
 mod mounts;
 mod name;
 mod operation;
@@ -15,7 +19,9 @@ pub mod pool;
 mod ports;
 pub mod private_network;
 pub mod publication;
+mod reference;
 pub mod restart;
+pub mod run;
 mod runtime;
 mod secrets;
 mod spec;
@@ -24,7 +30,9 @@ pub mod template;
 mod testing;
 pub mod time;
 mod valid;
+pub mod versions;
 pub mod volume;
+pub mod worker;
 pub mod workload;
 pub mod workspace;
 
@@ -47,6 +55,7 @@ pub use name::{
 };
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
+pub use reference::RegistryReference;
 pub use runtime::{
     Isolation, MAX_MEMORY_MIB, MAX_VCPUS, MAX_WRITABLE_MIB, MIN_MEMORY_MIB, MIN_WRITABLE_MIB,
     Resources, Runtime, RuntimeMode,

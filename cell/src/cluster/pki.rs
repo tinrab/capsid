@@ -4,6 +4,7 @@ use cell_model::{
     Category, ClusterId, NodeId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
+    versions,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
@@ -19,7 +20,6 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 use x509_parser::extensions::GeneralName;
 
 use super::{CERT_TTL, Certificate, Identity, Info, MemberInfo, PeerDigest};
-use crate::versions;
 
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 

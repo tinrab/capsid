@@ -41,7 +41,7 @@ pub(crate) fn prepare(
     let Some(runtime) = runtime else {
         return Ok(Prepared {
             image: None,
-            temporary_bytes: cell_files::MAX_BYTES,
+            temporary_bytes: cell_protocol::copy::MAX_BYTES,
             pin: None,
         });
     };
@@ -78,7 +78,7 @@ pub(crate) fn prepare(
 
     image::import_manifest(root, &id, &manifest, &writer)?;
     writer.finish()?;
-    let temporary_bytes = cell_files::MAX_BYTES
+    let temporary_bytes = cell_protocol::copy::MAX_BYTES
         .checked_add(runtime.kernel.size_bytes)
         .and_then(|bytes| bytes.checked_add(runtime.runtime.size_bytes))
         .ok_or_else(|| Error::internal("management staging reservation overflow"))?;

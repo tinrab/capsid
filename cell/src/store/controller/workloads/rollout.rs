@@ -1,6 +1,6 @@
-use cell_host::reason;
 use cell_model::{
     DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, WorkloadId,
+    drain::Mode,
     publication::PublicationTarget,
     time::UnixMillis,
     workload::{
@@ -8,19 +8,16 @@ use cell_model::{
         Workload,
     },
 };
+use cell_protocol::reason;
 use rusqlite::{Connection, params};
 
 use super::{
     ControllerStore, StoreError, cleanup_request, created, find_by_id, manual_stop, revision, save,
     scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
 };
-use crate::{
-    drain::Mode,
-    runs,
-    store::{
-        authority::Transaction,
-        controller::{drain, find_instance, find_intent, save_intent},
-    },
+use crate::store::{
+    authority::Transaction,
+    controller::{drain, find_instance, find_intent, save_intent},
 };
 
 pub(crate) fn insert_launch(
@@ -290,9 +287,9 @@ impl ControllerStore {
             }
 
             if let Some(mut intent) = find_intent(&tx, expected.selection.run_request)?
-                && matches!(intent.state, runs::State::Pending { .. })
+                && matches!(intent.state, cell_model::run::State::Pending { .. })
             {
-                intent.state = runs::State::Cancelled;
+                intent.state = cell_model::run::State::Cancelled;
                 save_intent(&tx, &intent)?;
             }
             if let Some(created) = created(&tx, expected.selection.run_request)?

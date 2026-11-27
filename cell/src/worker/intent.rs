@@ -1,18 +1,18 @@
 use std::{num::NonZeroU64, path::PathBuf};
 
 use cell_egress::grants::{Handle, Scope};
+use cell_host::secret::{HostKey, LaunchEnvironment};
 use cell_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
     checkpoint::{RestoreSource, State},
+    logs::RetainedLog,
     time::UnixMillis,
+    worker::WorkerRecord,
 };
 
 use crate::{
     error::{Error, Result},
-    logs::RetainedLog,
-    secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
-    worker::WorkerRecord,
 };
 
 pub trait IntentStore {

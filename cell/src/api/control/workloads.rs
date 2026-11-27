@@ -5,7 +5,10 @@ use cell_model::{
     autoscale::{self, queue},
     job::{RetryRequest, Run},
     publication::Http,
-    workload::{DeployRequest, Placement, RollbackRequest, ScaleRequest, Workload},
+    workload::{
+        DeployRequest, Inspection, Placement, RevisionInspection, RollbackRequest, ScaleRequest,
+        Workload,
+    },
 };
 
 use crate::{
@@ -13,7 +16,7 @@ use crate::{
     error::Result,
     netns,
     store::{ControllerStore, Resource, StoreError},
-    workload::{Inspection, RevisionInspection, controller, sources},
+    workload::{controller, sources},
 };
 
 // The inspection a mutation answers with, carrying what its request selected.

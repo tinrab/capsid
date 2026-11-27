@@ -12,6 +12,7 @@ use cell_host::{
 use cell_model::{
     AttemptId, InstanceId, NodeId, ServiceId,
     cluster::{Role, WorkerSession},
+    private_network::ConnectRequest,
 };
 use cell_protocol::forwarding;
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,7 @@ use crate::{
     cluster::{PeerDigest, transport::Route},
     error::{Error, Result},
     node::{Capability, Ingress, Report},
-    private_network::{self, ConnectRequest},
+    private_network,
     store::{Backends, WorkerJournal},
 };
 

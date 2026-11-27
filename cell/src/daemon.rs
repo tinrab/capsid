@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-use cell_host::StateLayout;
+use cell_host::{StateLayout, secret::HostKey};
 use cell_model::RuntimeMode;
 use cell_registry::RegistryOptions;
 use cell_vmm::Drivers;
@@ -28,7 +28,6 @@ use crate::{
     preparation::{self, BuilderConcurrency},
     private_network::GatewayKind,
     pruning, pull, recovery,
-    secrets::HostKey,
     storage::ArtifactCache,
     store::{self, Authority, ControllerStore},
     template, volume,

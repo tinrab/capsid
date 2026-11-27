@@ -6,13 +6,14 @@ use std::{
     time::Duration,
 };
 
-use cell::{
-    error::Result,
-    job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
-    workload::{Inspection as WorkloadInspection, read_definition},
-};
+use cell::{error::Result, workload::read_definition};
 use cell_client::Client;
-use cell_model::{IdempotentRequest, RequestId, Validate, api::route};
+use cell_model::{
+    IdempotentRequest, RequestId, Validate,
+    api::route,
+    job::group::{CreateRequest, Group, Inspection, Progress, Spec, SubmitRequest},
+    workload::Inspection as WorkloadInspection,
+};
 use clap::Subcommand;
 
 use crate::{

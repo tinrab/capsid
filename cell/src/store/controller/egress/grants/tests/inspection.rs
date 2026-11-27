@@ -228,7 +228,7 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
 fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> Result {
     use cell_egress::access::BrokerRoute;
 
-    use crate::secrets::HostKey;
+    use cell_host::secret::HostKey;
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..
