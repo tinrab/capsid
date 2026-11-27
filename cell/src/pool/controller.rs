@@ -7,12 +7,12 @@ use cell_model::{
     time::Backoff,
     versions,
 };
+use cell_store::ControllerStore;
 
 use crate::{
     controller::Context,
     error::{Error, Result},
     fault,
-    store::ControllerStore,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     workload::updates,
 };

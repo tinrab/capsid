@@ -9,6 +9,7 @@ use cell_model::{
     run::{RunIntent, RunResponse},
 };
 use cell_protocol::copy;
+use cell_store::{NewInstance, Placement, node::Capability};
 use cell_vmm::Channel;
 
 use crate::{
@@ -18,10 +19,8 @@ use crate::{
     controller::{Context, InstanceUse, Request},
     error::{Error, Result},
     management::{self, Disposal, staging},
-    node::Capability,
     runs,
     storage::ArtifactCache,
-    store::{NewInstance, Placement},
     supervisor::SupervisorConfig,
     worker::{self, admission::UploadAllocation},
 };

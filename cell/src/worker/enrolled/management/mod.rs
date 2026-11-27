@@ -13,6 +13,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_protocol::{ContentDigest, ErrorReport, reason};
+use cell_store::WorkerJournal;
 use cell_vmm::{Channel, ManagementRuntime};
 use tokio_util::sync::CancellationToken;
 
@@ -20,7 +21,6 @@ use crate::{
     error::{Error, Result},
     image,
     management::{self, Controller},
-    store::WorkerJournal,
     worker::Worker,
 };
 

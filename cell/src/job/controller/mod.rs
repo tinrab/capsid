@@ -7,14 +7,13 @@ use cell_model::{
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
 use cell_protocol::reason;
+use cell_store::{ControllerStore, StoreError, node::Capability};
 
 use crate::{
     cluster,
     controller::Context,
     error::{Error, Result},
     fault,
-    node::Capability,
-    store::{ControllerStore, StoreError},
 };
 
 struct Step<'a> {

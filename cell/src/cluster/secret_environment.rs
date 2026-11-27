@@ -11,13 +11,13 @@ use cell_model::{
     AttemptId, Instance, InstanceId,
     cluster::{Role, WorkerSession},
 };
+use cell_store::WorkerJournal;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
     cluster::transport::Route,
     error::{Error, Result},
-    store::WorkerJournal,
 };
 
 const RETRY_DELAY: Duration = Duration::from_millis(250);

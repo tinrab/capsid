@@ -17,6 +17,7 @@ use cell_model::{
     RuntimeMode,
     api::{FOLLOWER_HEADER, VERSION, VERSION_HEADER},
 };
+use cell_store::{Commits, Leadership};
 use rustix::fs::{FileTypeExt, MetadataExt};
 use serde::Serialize;
 use tokio::{net::UnixListener, sync::Semaphore};
@@ -29,9 +30,7 @@ use crate::{
     cluster::Service,
     controller::Channel,
     error::{Error, Result},
-    ledger::Commits,
     storage::ArtifactCache,
-    store::Leadership,
 };
 
 const MAX_EGRESS_CALLS: usize = 16;

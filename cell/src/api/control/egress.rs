@@ -8,11 +8,11 @@ use cell_egress::{
 use cell_model::{
     EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid, time::UnixMillis, versions,
 };
+use cell_store::ControllerStore;
 
 use crate::{
     controller::{Context, Request},
     error::{Error, Result},
-    store::ControllerStore,
     worker::Worker,
 };
 

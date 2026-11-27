@@ -6,14 +6,11 @@ use cell_model::{
     AttemptId, ClusterId, EgressPolicy, InstanceId, NodeId, ProcessIdentity,
     cluster::WorkerSession, time::BootId, versions, worker::CleanupState,
 };
+use cell_store::{ControllerStore, node::Capability};
 use serde::{Deserialize, Serialize};
 
 use super::dispatch::{Reply, Worker};
-use crate::{
-    error::{Error, Result},
-    node::Capability,
-    store::ControllerStore,
-};
+use crate::error::{Error, Result};
 
 pub(crate) const BODY_LIMIT: usize = 8192;
 pub(crate) const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;

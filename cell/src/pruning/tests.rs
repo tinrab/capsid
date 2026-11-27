@@ -5,13 +5,13 @@ use std::{
 
 use cell_host::StateLayout;
 use cell_model::{Category, InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId};
+use cell_store::{NewInstance, testing::valid_name};
 use cell_vmm::{Firecracker, Purpose, RuntimeConfig};
 
 use super::*;
 use crate::{
     storage::{ObjectSpec, WriterKind},
-    store::NewInstance,
-    testing::{Result, valid_name},
+    testing::Result,
 };
 
 fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {

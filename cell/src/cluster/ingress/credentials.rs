@@ -12,6 +12,7 @@ use cell_model::{
     AttemptId, Category, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
     publication::PublicationTarget, time::UnixMillis, versions,
 };
+use cell_store::node::Ingress;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -21,7 +22,6 @@ use crate::{
         private_read,
     },
     error::{Error, Result},
-    node::Ingress,
 };
 
 pub(crate) const GRANT_TTL: Duration = Duration::from_secs(300);

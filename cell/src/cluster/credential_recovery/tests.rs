@@ -2,6 +2,7 @@ use std::{fs, path::PathBuf, time::Duration};
 
 use cell_host::StateLayout;
 use cell_model::time::UnixMillis;
+use cell_store::WorkerJournal;
 
 use super::*;
 use crate::{
@@ -10,7 +11,6 @@ use crate::{
         membership::{Membership, load_membership, verify},
         registry::Registry,
     },
-    store::WorkerJournal,
     testing::{Result, free_address},
 };
 

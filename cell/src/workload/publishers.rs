@@ -12,6 +12,7 @@ use cell_model::{
     workload::{Lifecycle, Placement, Replica, Revision, State, Workload},
 };
 use cell_protocol::ErrorReport;
+use cell_store::ControllerStore;
 
 use crate::{
     cluster::{self, proxy::routes},
@@ -19,7 +20,6 @@ use crate::{
     error::Result,
     internal::{Invocation, Task},
     publication,
-    store::ControllerStore,
 };
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);

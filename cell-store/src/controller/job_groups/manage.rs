@@ -1,0 +1,304 @@
+use cell_model::{
+    JobGroupId, OperationKind, RequestId,
+    job::{
+        Outcome, Run, State as JobState,
+        group::{Group, Inspection, Member, Progress, State},
+    },
+    restart::Origin,
+    workload::{Lifecycle, Replica, State as ReplicaState},
+};
+use rusqlite::Connection;
+
+use super::{
+    ControllerStore, Membership, Request, StoreError, find, find_by_id, insert_receipt, members,
+    save, workloads,
+};
+use crate::{
+    Target,
+    controller::{find_intent, jobs, request_in_transaction, save_intent},
+    receipts::{self, RequestKind},
+};
+
+fn matches_target(target: &str, accepted: &str, group: JobGroupId) -> bool {
+    target == accepted || target == group.to_string()
+}
+
+fn blocked_reason(
+    group: &Group,
+    member: &Membership,
+    run: &Run,
+    replica: &Replica,
+) -> Option<String> {
+    if matches!(run.state, JobState::Finished { .. }) && member.slot.is_none() {
+        return None;
+    }
+
+    replica.blocked.clone().or_else(|| match &run.state {
+        JobState::Retrying { blocked, .. } => blocked
+            .clone()
+            .or_else(|| Some("waiting for retry backoff or group admission".into())),
+        JobState::Unknown { reason, .. } => Some(reason.clone()),
+        JobState::Preparing { .. } => Some("waiting for worker admission or preparation".into()),
+        JobState::Pending if member.slot.is_none() => Some(
+            if group.state == State::Active {
+                "waiting for job-group admission"
+            } else {
+                "group cancellation or removal is pending"
+            }
+            .into(),
+        ),
+        JobState::Finished { .. } if member.slot.is_some() => {
+            Some("waiting for application termination proof".into())
+        }
+        _ => None,
+    })
+}
+
+fn inspect_member(
+    connection: &Connection,
+    group: &Group,
+    member: Membership,
+) -> Result<Member, StoreError> {
+    let workload = workloads::find_by_id(connection, member.workload)?;
+    let run = jobs::find(
+        connection,
+        workload
+            .job
+            .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?,
+    )?;
+    let replica = workload
+        .job_replica()
+        .ok_or_else(|| StoreError::conflict("group member lost its allocation"))?;
+    let instance = workloads::created(connection, replica.run_request)?;
+    let blocked = blocked_reason(group, &member, &run, replica);
+    Ok(Member {
+        workload: workload.id,
+        name: workload.name,
+        submission: member.submission,
+        queue_order: member.queue_order,
+        admitted: member.slot.is_some(),
+        run,
+        instance: instance.as_ref().map(|instance| instance.id),
+        attempt: instance.as_ref().map(|instance| instance.attempt),
+        worker: instance.and_then(|instance| instance.worker),
+        removed: workload.state == Lifecycle::Removed,
+        blocked,
+    })
+}
+
+fn progress(group: &Group, members: &[Member], occupied: usize) -> Progress {
+    if group.state == State::Removed {
+        Progress::Removed
+    } else if group.state == State::Cancelled {
+        Progress::Cancelled
+    } else if members
+        .iter()
+        .any(|member| matches!(member.run.state, JobState::Unknown { .. }))
+    {
+        Progress::Unknown
+    } else if group.state != State::Active
+        || members.is_empty()
+        || occupied != 0
+        || members
+            .iter()
+            .any(|member| !matches!(member.run.state, JobState::Finished { .. }))
+    {
+        Progress::Pending
+    } else if members.iter().any(|member| {
+        matches!(
+            member.run.state,
+            JobState::Finished {
+                result: Outcome::Cancelled { .. }
+            }
+        )
+    }) {
+        Progress::Cancelled
+    } else if members.iter().any(|member| {
+        !matches!(
+            member.run.state,
+            JobState::Finished {
+                result: Outcome::Exited {
+                    outcome: cell_protocol::ExitOutcome::Code(0),
+                    ..
+                }
+            }
+        )
+    }) {
+        Progress::Failed
+    } else {
+        Progress::Succeeded
+    }
+}
+
+impl ControllerStore {
+    pub fn inspect_job_group(
+        &self,
+        target: impl Into<Target<JobGroupId>>,
+    ) -> Result<Inspection, StoreError> {
+        let tx = self.connection.snapshot()?;
+        let group = find(&tx, target)?;
+        let values = members(&tx, Some(group.id))?
+            .into_iter()
+            .map(|member| inspect_member(&tx, &group, member))
+            .collect::<Result<Vec<_>, _>>()?;
+        let occupied = values.iter().filter(|member| member.admitted).count();
+        let queued = values
+            .iter()
+            .filter(|member| {
+                !member.admitted
+                    && matches!(
+                        member.run.state,
+                        JobState::Pending | JobState::Retrying { .. }
+                    )
+            })
+            .count();
+        Ok(Inspection {
+            progress: progress(&group, &values, occupied),
+            group,
+            occupied,
+            queued,
+            members: values,
+        })
+    }
+
+    pub fn cancel_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
+        let tx = self.connection.write()?;
+        if let Some(group) =
+            receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
+                Request::Cancel {
+                    target: accepted,
+                    group,
+                } if matches_target(target, &accepted, group) => Some(group),
+                _ => None,
+            })?
+        {
+            return find_by_id(&tx, group);
+        }
+
+        let mut group = find(&tx, target)?;
+        if matches!(group.state, State::Removing | State::Removed) {
+            return Err(StoreError::conflict("group removal is already in progress"));
+        }
+
+        if group.state == State::Active {
+            group.state = State::Cancelling;
+            save(&tx, &group)?;
+        }
+
+        for member in members(&tx, Some(group.id))? {
+            let mut workload = workloads::find_by_id(&tx, member.workload)?;
+            let mut run = jobs::find(
+                &tx,
+                workload
+                    .job
+                    .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?,
+            )?;
+            if matches!(run.state, JobState::Finished { .. }) || workload.state != Lifecycle::Active
+            {
+                continue;
+            }
+
+            let replica = workload
+                .job_replica()
+                .ok_or_else(|| StoreError::conflict("group member lost its allocation"))?;
+            if let Some(instance) = workloads::created(&tx, replica.run_request)? {
+                run.state = JobState::Stopping {
+                    attempt: instance.attempt,
+                    stop: member.cancel,
+                    timed_out: false,
+                };
+                request_in_transaction(
+                    &tx,
+                    instance.id,
+                    member.cancel,
+                    OperationKind::Stop,
+                    Origin::Job { previous: None },
+                )?;
+            } else {
+                if let Some(mut intent) = find_intent(&tx, replica.run_request)?
+                    && matches!(intent.state, cell_model::run::State::Pending { .. })
+                {
+                    intent.state = cell_model::run::State::Cancelled;
+                    save_intent(&tx, &intent)?;
+                }
+
+                for replica in &mut workload.replicas {
+                    replica.state = ReplicaState::Failed {
+                        reason: "group cancelled before application creation".into(),
+                    };
+                }
+
+                workloads::save(&tx, &workload)?;
+                run.state = JobState::Finished {
+                    result: Outcome::Cancelled { attempt: None },
+                };
+            }
+
+            jobs::save(&tx, &run)?;
+        }
+
+        insert_receipt(
+            &tx,
+            id,
+            &Request::Cancel {
+                target: target.into(),
+                group: group.id,
+            },
+        )?;
+        tx.commit()?;
+        Ok(group)
+    }
+
+    pub fn remove_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
+        let tx = self.connection.write()?;
+        if let Some(group) =
+            receipts::replay(&tx, RequestKind::JobGroup, id, |old: Request| match old {
+                Request::Remove {
+                    target: accepted,
+                    group,
+                } if matches_target(target, &accepted, group) => Some(group),
+                _ => None,
+            })?
+        {
+            return find_by_id(&tx, group);
+        }
+
+        let mut group = find(&tx, target)?;
+        for member in members(&tx, Some(group.id))? {
+            let workload = workloads::find_by_id(&tx, member.workload)?;
+            let run = jobs::find(
+                &tx,
+                workload
+                    .job
+                    .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?,
+            )?;
+            if member.slot.is_some()
+                || workload.state != Lifecycle::Removed
+                    && !matches!(
+                        run.state,
+                        JobState::Finished { .. } | JobState::Unknown { .. }
+                    )
+            {
+                return Err(StoreError::conflict(
+                    "group still owns queued, active, or uncertain execution; cancel and wait for termination before removal",
+                ));
+            }
+        }
+
+        if group.state != State::Removed {
+            group.state = State::Removing;
+            save(&tx, &group)?;
+        }
+
+        insert_receipt(
+            &tx,
+            id,
+            &Request::Remove {
+                target: target.into(),
+                group: group.id,
+            },
+        )?;
+        tx.commit()?;
+        Ok(group)
+    }
+}

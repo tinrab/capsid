@@ -1,10 +1,15 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use cell_host::StateLayout;
-use cell_model::Category;
+use cell_model::{
+    Category,
+    management::{Observation, State},
+    time::UnixMillis,
+};
+use cell_store::{NewInstance, testing::management::Fixture};
 
 use super::*;
-use crate::{cluster::testing::reporting, error, store::NewInstance, testing::Result};
+use crate::{cluster::testing::reporting, error, testing::Result};
 
 fn target() -> Target {
     Target {
@@ -391,7 +396,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     let node = NodeId::new();
-    let spec: InstanceSpec = crate::testing::small_spec("remote");
+    let spec: InstanceSpec = cell_store::testing::small_spec("remote");
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
@@ -444,7 +449,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     let node = NodeId::new();
-    let spec = crate::testing::small_spec("booting");
+    let spec = cell_store::testing::small_spec("booting");
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
@@ -646,5 +651,47 @@ async fn test_authorization_loss_cancels_a_half_open_relay_and_reclaims_its_slot
     );
     assert!(broker.entries.lock().map_err(|_| "lock")?.is_empty());
     broker.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn test_management_channel_requires_a_live_grant_and_never_authorizes_application_exec() -> Result {
+    let mut f = Fixture::create()?;
+    let mut request = f.request();
+    request.now = UnixMillis::now();
+    let lease = f.source.begin_management(&request, &f.report)?;
+    let target = Target {
+        node: lease.node,
+        instance: lease.intent.instance,
+        attempt: lease.intent.id,
+    };
+    assert!(check(&f.source, &target, Access::Management).is_err());
+    f.deliver()?;
+    check(&f.source, &target, Access::Management)?;
+    assert!(check(&f.source, &target, Access::Application).is_err());
+    assert!(check(&f.source, &target, Access::Logs).is_err());
+    assert!(
+        check(
+            &f.source,
+            &Target {
+                node: NodeId::new(),
+                ..target.clone()
+            },
+            Access::Management
+        )
+        .is_err()
+    );
+    f.worker.observe_management(&Observation {
+        id: lease.intent.id,
+        state: State::Terminated {
+            error: None,
+            receipt: None,
+        },
+    })?;
+    f.send_observation()?;
+    // An immutable download may keep streaming after the application disk is free.
+    check(&f.source, &target, Access::Management)?;
+    f.source.close_management(lease.intent.id)?;
+    assert!(check(&f.source, &target, Access::Management).is_err());
     Ok(())
 }

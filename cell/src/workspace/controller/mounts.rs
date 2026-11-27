@@ -8,6 +8,7 @@ use cell_protocol::{
     GuestAction, GuestResult, reason,
     workspace::{self, MountStatus},
 };
+use cell_store::{ControllerStore, node::Capability};
 use cell_vmm::Channel;
 use tokio::sync::oneshot;
 
@@ -18,8 +19,6 @@ use crate::{
     controller::Context,
     error::{Error, Result},
     fault,
-    node::Capability,
-    store::ControllerStore,
     workspace::storage,
 };
 

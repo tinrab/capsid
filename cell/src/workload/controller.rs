@@ -9,6 +9,7 @@ use cell_model::{
     },
 };
 use cell_protocol::reason;
+use cell_store::{ControllerStore, StoreError};
 
 use super::{infrastructure, publishers};
 use crate::{
@@ -16,7 +17,6 @@ use crate::{
     controller::Context,
     error::{Error, Result},
     fault,
-    store::{ControllerStore, StoreError},
 };
 
 pub(crate) fn inspect(

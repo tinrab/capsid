@@ -3,13 +3,13 @@ use cell_model::{
     RequestId, Valid,
     private_network::{ConnectRequest, Inspection, Network, NetworkSpec},
 };
+use cell_store::Backend;
 use cell_vmm::Channel;
 
 use crate::{
     controller::{Context, Request},
     error::{Error, Result},
     private_network::{Route, verify_source},
-    store::Backend,
     supervisor::SupervisorConfig,
 };
 

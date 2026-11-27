@@ -12,18 +12,15 @@ use cell_model::time::{BootTime, UnixMillis};
 
 pub(crate) use actor::Actor;
 use cell_host::secret::HostKey;
+use cell_store::{ControllerStore, reservation::Reservations};
 pub(crate) use channel::{Channel, ExecutionHandle};
 #[cfg(test)]
 pub(crate) use request::execute;
 pub(crate) use request::{InstanceUse, Job, Reply, Request};
 
 use crate::{
-    error::Result,
-    management, pool, preparation, pruning, pull,
-    store::ControllerStore,
-    template::files,
-    volume,
-    worker::{Worker, admission::Reservations},
+    error::Result, management, pool, preparation, pruning, pull, template::files, volume,
+    worker::Worker,
 };
 
 // What the control actor owns and lends to requests and controllers as a `Context`.

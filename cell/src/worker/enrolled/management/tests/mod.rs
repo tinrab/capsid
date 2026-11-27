@@ -9,11 +9,11 @@ use cell_model::{
     time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
+use cell_store::NewInstance;
 use cell_vmm::Drivers;
 
 use super::*;
 use crate::{
-    store::NewInstance,
     testing::{self, Result},
     worker::{Enrolled, WorkerConfig},
 };
@@ -28,12 +28,12 @@ fn stopped(root: &Path, drivers: Drivers) -> Result<(Worker, WorkerJournal, Deli
         RuntimeMode::DiagnosticUnjailed,
         drivers,
     ))?;
-    let (mut journal, session) = testing::enrolled_journal(&root.worker_db())?;
+    let (mut journal, session) = cell_store::testing::enrolled_journal(&root.worker_db())?;
     let node = session.node;
-    let mut source = testing::store()?;
+    let mut source = cell_store::testing::store()?;
     let spec = InstanceSpec {
         argv: vec!["/bin/false".to_owned()],
-        ..testing::small_spec("managed")
+        ..cell_store::testing::small_spec("managed")
     };
     let parent = source
         .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?

@@ -1,5 +1,6 @@
 mod admission;
 mod reconcile;
+mod remote_history;
 mod retention;
 
 use std::{num::NonZeroU64, process::Command, slice, thread, time::Duration};
@@ -14,16 +15,16 @@ use cell_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
+use cell_store::{NewInstance, reservation::Reservations, testing::valid_name};
 
 use super::{
-    admission::{Reservations, host_memory, reserved_memory_mib},
+    admission::{host_memory, reserved_memory_mib},
     *,
 };
 use crate::{
     cluster, image, recovery,
-    store::NewInstance,
     supervisor::{self, ProcessState, Snapshot},
-    testing::{Result, valid_name},
+    testing::Result,
 };
 
 struct TestProcess(Child);
@@ -59,7 +60,7 @@ fn uncreated_attempt(
                 egress,
                 published_ports: Vec::new(),
                 name: valid_name("pre-spawn"),
-                image: crate::testing::image_id('0'),
+                image: cell_store::testing::image_id('0'),
                 argv: vec!["/app".into()],
                 environment: Default::default(),
                 process: Default::default(),

@@ -11,13 +11,13 @@ use cell_model::{
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
     time::UnixMillis,
 };
+use cell_store::{Authority, ControllerStore, NewInstance, StoreError, testing::valid_name};
 use serde_json::json;
 
 use super::*;
 use crate::{
     cluster::Service,
-    store::{Authority, ControllerStore, NewInstance, StoreError},
-    testing::{Result, free_address, valid_name},
+    testing::{Result, free_address},
 };
 
 fn address() -> Result<SocketAddr> {

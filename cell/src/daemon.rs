@@ -10,6 +10,7 @@ use std::{
 use cell_host::{StateLayout, secret::HostKey};
 use cell_model::RuntimeMode;
 use cell_registry::RegistryOptions;
+use cell_store::{Authority, ControllerStore};
 use cell_vmm::Drivers;
 use tokio::{signal::unix::SignalKind, sync::Semaphore};
 
@@ -29,7 +30,6 @@ use crate::{
     private_network::GatewayKind,
     pruning, pull, recovery,
     storage::ArtifactCache,
-    store::{self, Authority, ControllerStore},
     template, volume,
     worker::{PrivateGateway, Worker, WorkerConfig},
     workload, workspace,
@@ -257,7 +257,7 @@ impl Controllers {
 fn check_state(root: &Path) -> Result<()> {
     recovery::check(root)?;
     cluster::check_standalone(root)?;
-    Ok(store::check_controller_binding(root)?)
+    Ok(cell_store::check_controller_binding(root)?)
 }
 
 fn absolute(socket: &Path) -> Result<PathBuf> {

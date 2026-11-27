@@ -9,11 +9,9 @@ use cell_model::{
     time::UnixMillis,
     worker::WorkerRecord,
 };
+use cell_store::{ControllerStore, WorkerJournal};
 
-use crate::{
-    error::{Error, Result},
-    store::{ControllerStore, WorkerJournal},
-};
+use crate::error::{Error, Result};
 
 pub trait IntentStore {
     fn accepted_command(&self, _instance: &Instance) -> Result<NonZeroU64> {

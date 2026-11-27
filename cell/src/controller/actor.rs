@@ -6,15 +6,14 @@ use std::{
 
 use cell_host::diagnostic;
 use cell_protocol::ErrorReport;
+use cell_store::reservation::Reservations;
 
 use super::{Context, Core, Job};
 use crate::{
     checkpoint,
     error::{Error, Result},
     guest::children,
-    job, management, pool, pruning, pull, restart, runs, template, volume,
-    worker::admission::Reservations,
-    workload, workspace,
+    job, management, pool, pruning, pull, restart, runs, template, volume, workload, workspace,
 };
 
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);

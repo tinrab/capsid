@@ -10,12 +10,12 @@ use cell_model::{
         Workload,
     },
 };
+use cell_store::{ControllerStore, Resource, StoreError};
 
 use crate::{
     controller::{Context, Request},
     error::Result,
     netns,
-    store::{ControllerStore, Resource, StoreError},
     workload::{controller, sources},
 };
 

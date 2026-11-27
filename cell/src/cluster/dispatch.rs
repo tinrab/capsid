@@ -21,6 +21,11 @@ use cell_model::{
     volume::remote::{self, Snapshot},
 };
 use cell_protocol::ContentDigest;
+use cell_store::{
+    ControllerStore, ManagementLease, StoreError,
+    node::{Capability, Report},
+    placement::{self, Candidate},
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -38,9 +43,6 @@ use crate::{
     error::{Error, Result},
     guest::{self, GuestReply},
     image,
-    node::{Capability, Report},
-    placement::{self, Candidate},
-    store::{ControllerStore, ManagementLease, StoreError},
     workspace::data::{self, Source},
 };
 

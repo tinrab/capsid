@@ -11,6 +11,7 @@ use cell_model::{
     versions,
     workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Placement, Workload},
 };
+use cell_store::ControllerStore;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +23,6 @@ use crate::{
         registry::{self, Registry, controllers},
     },
     error::{Error, Result},
-    store::ControllerStore,
 };
 
 const MAX_SERVICE_BYTES: usize = 128;

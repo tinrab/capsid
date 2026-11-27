@@ -4,11 +4,9 @@ use cell_model::{
     RequestId,
     pool::{Claim, ClaimState, End},
 };
+use cell_store::{ControllerStore, StoreError};
 
-use crate::{
-    controller::Reply,
-    store::{ControllerStore, StoreError},
-};
+use crate::controller::Reply;
 
 const MAX_PENDING_REPLIES: usize = 128;
 

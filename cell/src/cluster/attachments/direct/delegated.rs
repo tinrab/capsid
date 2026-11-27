@@ -3,6 +3,7 @@ use std::{num::NonZeroU16, time::Duration};
 use cell_client::{Attachment, Client, Delegate, DelegatedCopy, Handoff};
 use cell_host::net::{read_frame, write_frame};
 use cell_model::{InstanceId, api::CopyRequest};
+use cell_store::node::NodeAddress;
 use tokio::io::AsyncReadExt as _;
 
 use super::Delegation;
@@ -10,7 +11,6 @@ use crate::{
     attachment::Operation,
     cluster::{connect_destination, peers::DATA_PROTOCOL},
     error::{Error, Result},
-    node::NodeAddress,
 };
 
 const RECEIPT_ACK_TIMEOUT: Duration = Duration::from_secs(2);

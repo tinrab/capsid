@@ -2,10 +2,11 @@ use std::{fs, os::unix::fs::PermissionsExt};
 
 use cell_host::{StateLayout, private_directory};
 use cell_model::{InstanceId, Runtime, time::UnixMillis};
+use cell_store::testing::valid_name;
 use cell_vmm::{Firecracker, RuntimeConfig};
 
 use super::*;
-use crate::testing::{Result, valid_name};
+use crate::testing::Result;
 
 #[test]
 fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
@@ -39,7 +40,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             egress: Default::default(),
             published_ports: Vec::new(),
             name: valid_name("cancelled"),
-            image: crate::testing::image_id('0'),
+            image: cell_store::testing::image_id('0'),
             argv: vec!["/app/hello".to_owned()],
             environment: Default::default(),
             process: Default::default(),

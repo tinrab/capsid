@@ -653,6 +653,7 @@ dependencies = [
  "cell-raft",
  "cell-registry",
  "cell-relay",
+ "cell-store",
  "cell-vmm",
  "futures-util",
  "goblin",
@@ -670,7 +671,6 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "socket2",
  "tar",
  "tempfile",
@@ -729,6 +729,7 @@ dependencies = [
  "cell-p2p",
  "cell-protocol",
  "cell-registry",
+ "cell-store",
  "cell-vmm",
  "clap",
  "futures-util",
@@ -961,6 +962,26 @@ version = "0.1.0"
 dependencies = [
  "cell-protocol",
  "socket2",
+]
+
+[[package]]
+name = "cell-store"
+version = "0.1.0"
+dependencies = [
+ "cell-egress",
+ "cell-host",
+ "cell-model",
+ "cell-p2p",
+ "cell-protocol",
+ "cell-raft",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -3,12 +3,12 @@ use cell_model::{
     DesiredState, IdempotentRequest, OperationKind, RequestId,
     checkpoint::{self, Checkpoint, RestoreReply, State},
 };
+use cell_store::PoolAccess;
 
 use crate::{
     checkpoint::{quota, verify_manifest},
     controller::{Context, Request},
     error::{Error, Result},
-    store::PoolAccess,
     supervisor::SupervisorConfig,
     worker::IntentStore,
 };

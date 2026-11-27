@@ -5,6 +5,7 @@ use std::{
 
 use cell_client::Attachment;
 use cell_model::cluster::{Role, WorkerSession};
+use cell_store::node::Capability;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
 
@@ -16,7 +17,6 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    node::Capability,
     workspace::{
         data::{self, Source},
         gateway::Connector,

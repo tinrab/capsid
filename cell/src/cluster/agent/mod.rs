@@ -13,6 +13,10 @@ use cell_model::{
     versions,
 };
 use cell_protocol::{ErrorReport, reason};
+use cell_store::{
+    WorkerJournal,
+    node::{Capability, Ingress, Report},
+};
 use cell_vmm::Drivers;
 use serde::{Deserialize, Serialize};
 
@@ -34,10 +38,8 @@ use crate::{
     error::{Error, Result},
     guest,
     netns::{NetworkOptions, protection},
-    node::{Capability, Ingress, Report},
     private_network::GatewayKind,
     recovery,
-    store::WorkerJournal,
     worker::{Authority, Enrolled, PrivateGateway, Worker, WorkerConfig},
     workspace,
 };

@@ -2,14 +2,11 @@ use cell_model::{
     RequestId, WorkspaceGrantId,
     workspace::{Access, AttachRequest},
 };
+use cell_store::{NewInstance, testing::valid_name};
 use cell_vmm::Channel;
 
 use super::*;
-use crate::{
-    store::NewInstance,
-    testing::{Result, valid_name},
-    workspace::controller::tests::fixture as workspace_fixture,
-};
+use crate::{testing::Result, workspace::controller::tests::fixture as workspace_fixture};
 
 fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
     let (root, mut store, allocation, storage) = workspace_fixture()?;

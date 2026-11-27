@@ -7,6 +7,7 @@ use cell_model::{
     workload::{Inspection, Workload},
 };
 use cell_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
+use cell_store::ControllerStore;
 use serde::{Deserialize, Serialize};
 
 use super::{ChildOperation, GuestReply};
@@ -15,7 +16,6 @@ use crate::{
     attachment::{Broker, Operation, Target, result},
     error::{Error, Result},
     logs::local,
-    store::ControllerStore,
     workload::controller::inspect,
 };
 

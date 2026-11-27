@@ -14,6 +14,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_p2p::PeerId;
+use cell_store::node::NodeAddress;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use tokio::{
@@ -35,7 +36,6 @@ use crate::{
     },
     controller::ExecutionHandle,
     error::{Error, Result},
-    node::NodeAddress,
 };
 
 const MAX_PEER_STREAMS: usize = 32;

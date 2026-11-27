@@ -121,6 +121,10 @@ impl RuntimeMode {
     }
 }
 
+pub const ARCHITECTURE: &str = "x86_64";
+
+pub const OPERATING_SYSTEM: &str = "linux";
+
 pub const MAX_VCPUS: u8 = 32;
 
 pub const MIN_MEMORY_MIB: u32 = 128;

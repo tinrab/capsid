@@ -3,11 +3,11 @@ use cell_model::{
     job::group::State,
     workload::{Lifecycle, Workload},
 };
+use cell_store::controller::job_groups::Observation;
 
 use crate::{
     controller::Context,
     error::{Error, Result},
-    store::controller::job_groups::Observation,
 };
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {

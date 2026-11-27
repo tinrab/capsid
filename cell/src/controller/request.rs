@@ -1,13 +1,11 @@
 use cell_host::diagnostic;
 use cell_model::RequestId;
 use cell_protocol::ErrorReport;
+use cell_store::PoolAccess;
 use tokio::sync::oneshot;
 
 use super::Context;
-use crate::{
-    error::{Error, Result},
-    store::PoolAccess,
-};
+use crate::error::{Error, Result};
 
 pub(crate) type Reply<T> = oneshot::Sender<Result<T>>;
 

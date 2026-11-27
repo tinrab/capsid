@@ -6,19 +6,15 @@ use cell_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use cell_protocol::ErrorReport;
+use cell_store::{ControllerStore, WorkerJournal};
 
 use super::Worker;
 use crate::{
     disk,
     error::{Error, Result},
     fault,
-    store::{ControllerStore, WorkerJournal},
     supervisor::{ProcessState, Snapshot},
 };
-
-pub(crate) const HISTORY_CAPACITY: usize = 16;
-
-pub(crate) const COLLECTION_BATCH: usize = 8;
 
 pub(crate) const METADATA_HEADROOM: u64 = 16 * 1024 * 1024;
 
@@ -146,10 +142,11 @@ mod tests {
     use cell_model::{
         InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId, RuntimeMode,
     };
+    use cell_store::{NewInstance, worker::HISTORY_CAPACITY};
     use cell_vmm::{Drivers, Firecracker};
 
     use super::*;
-    use crate::{store::NewInstance, supervisor, testing::Result, worker::WorkerConfig};
+    use crate::{supervisor, testing::Result, worker::WorkerConfig};
 
     #[test]
     fn test_collection_requires_journal_proof_and_actual_process_death_and_preserves_current_files()

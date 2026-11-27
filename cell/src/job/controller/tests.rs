@@ -8,12 +8,10 @@ use cell_model::{
     job::RetryPolicy,
     time::{BootTime, UnixMillis},
 };
+use cell_store::{NewInstance, Placement, controller::failure::WorkerPresence};
 
 use super::*;
-use crate::{
-    controller::Core,
-    store::{NewInstance, Placement, controller::failure::WorkerPresence},
-};
+use crate::controller::Core;
 
 #[cfg(feature = "fault-injection")]
 use cell_model::PendingReason;

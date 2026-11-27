@@ -5,12 +5,12 @@ use cell_model::{
     AgentId, Category, RequestId, Runtime,
     time::{BootId, UnixMillis},
 };
+use cell_store::node::Ingress;
 
 use super::*;
 use crate::{
     cluster::{PeerDigest, peers, testing::Cluster},
     error::Error,
-    node::Ingress,
     testing::Result,
 };
 
@@ -103,7 +103,7 @@ impl Fixture {
                 runtimes: BTreeSet::from([Runtime::Firecracker]),
                 diagnostic_unjailed: true,
                 minimum_isolation: Default::default(),
-                capacity: crate::node::Capacity {
+                capacity: cell_store::node::Capacity {
                     logical_cpus: 2,
                     memory_total_mib: 1024,
                     memory_available_mib: 512,

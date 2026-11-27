@@ -13,6 +13,10 @@ use cell_client::Attachment;
 use cell_host::{StateLayout, diagnostic};
 use cell_model::{ClusterId, versions};
 use cell_p2p::{Config, Identity, Incoming, LocalServer, Management, PeerId, Runtime};
+use cell_store::{
+    node::{Ingress, NodeAddress},
+    reservation::Reservations,
+};
 use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 pub(crate) use worker::PeerIngress;
@@ -25,8 +29,7 @@ use super::{
 use crate::{
     error::{Error, Result},
     netns::protection,
-    node::{Ingress, NodeAddress},
-    worker::admission::{self, Reservations},
+    worker::admission,
 };
 
 pub(crate) fn configured(root: &Path) -> Result<bool> {

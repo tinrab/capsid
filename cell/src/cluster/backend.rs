@@ -3,11 +3,11 @@ use std::{num::NonZeroU16, os::unix::net::UnixStream, path::Path};
 use cell_host::StateLayout;
 use cell_model::{AttemptId, DesiredState, Instance, InstanceId, NodeId};
 use cell_protocol::{forwarding, read_frame, write_frame};
+use cell_store::WorkerJournal;
 use cell_vmm::Channel;
 
 use crate::{
     error::{Error, Result},
-    store::WorkerJournal,
     supervisor::{Snapshot, SupervisorConfig},
 };
 

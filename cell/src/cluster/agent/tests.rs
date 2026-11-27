@@ -6,6 +6,7 @@ use cell_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
+use cell_store::node::Capacity;
 
 use super::*;
 use crate::{
@@ -17,7 +18,6 @@ use crate::{
         require_worker,
         transport::Route,
     },
-    node::Capacity,
     testing::{Result, free_address},
 };
 
@@ -93,7 +93,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_worker_admission_uses_current_execution_capability() -> Result {
     let (root, service, worker, mut report) = fixture(Duration::from_secs(1800)).await?;
-    report.scheduling = Some(crate::node::Scheduling {
+    report.scheduling = Some(cell_store::node::Scheduling {
         labels: Default::default(),
         public_egress: false,
         overhead_mib: 128,

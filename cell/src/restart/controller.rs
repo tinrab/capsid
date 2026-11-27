@@ -7,15 +7,13 @@ use cell_model::{
     time::BootTime,
 };
 use cell_protocol::reason;
+use cell_store::{ControllerStore, StoreError, node::Capability, placement::Candidate};
 
 use crate::{
     cluster::{placement_candidates, require_worker},
     controller::Context,
     error::{Error, Result},
     fault, management,
-    node::Capability,
-    placement::Candidate,
-    store::{ControllerStore, StoreError},
     worker::Worker,
 };
 

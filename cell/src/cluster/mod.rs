@@ -41,6 +41,7 @@ use cell_model::{
     versions,
 };
 use cell_protocol::{ContentDigest, read_bounded};
+use cell_store::node::NodeAddress;
 pub(crate) use control_addresses::protected_addresses;
 pub use controllers::join_controller;
 pub use credential_recovery::{
@@ -58,11 +59,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub use sessions::{Availability, Node};
 pub use transport::Service;
 
-use crate::{
-    error::{Error, Result},
-    node::NodeAddress,
-    store,
-};
+use crate::error::{Error, Result};
 
 const BODY_LIMIT: usize = 32 * 1024;
 const CERT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -283,7 +280,7 @@ fn present(path: &Path) -> Result<bool> {
 }
 
 pub(crate) fn check_standalone(root: &Path) -> Result<()> {
-    if store::cluster_worker(root)?
+    if cell_store::cluster_worker(root)?
         || present(&root.membership())?
         || present(&root.enrollment_pending())?
     {

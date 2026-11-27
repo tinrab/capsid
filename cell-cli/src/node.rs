@@ -110,7 +110,7 @@ pub(crate) async fn run(
     match command {
         Command::Inspect => {
             session::run(context, socket, async |client| {
-                let node: cell::node::Report = client.get(route::NODE).await?;
+                let node: cell_store::node::Report = client.get(route::NODE).await?;
                 output::print_json(&node)?;
                 Ok(ExitCode::SUCCESS)
             })

@@ -13,13 +13,13 @@ use cell_model::{
         SnapshotRequest,
     },
 };
+use cell_store::MAX_READ_WAIT;
 use serde::Deserialize;
 
 use super::{ApiState, control::ledgers as control};
 use crate::{
     error::Result,
     guest::{GuestCall, GuestReply, attach, decide_waiting},
-    ledger::MAX_READ_WAIT,
 };
 
 pub(crate) async fn create(

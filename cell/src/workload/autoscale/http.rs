@@ -6,9 +6,10 @@ use cell_model::{
     time::BootTime,
     workload::Workload,
 };
+use cell_store::ControllerStore;
 
 use super::{Blocked, waiting};
-use crate::{error::Error, publication, store::ControllerStore};
+use crate::{error::Error, publication};
 
 pub(crate) fn observe(
     root: &Path,

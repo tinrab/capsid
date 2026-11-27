@@ -5,9 +5,10 @@ use cell_model::{
     time::BootTime,
     workload::Workload,
 };
+use cell_store::ControllerStore;
 
 use super::{Blocked, Control, Demand, Direction, Progress, Source, ready_targets, step, waiting};
-use crate::{error::Error, store::ControllerStore};
+use crate::error::Error;
 
 pub(crate) fn observe(
     store: &mut ControllerStore,

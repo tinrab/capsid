@@ -23,6 +23,10 @@ use cell_model::{
 };
 use cell_p2p::Incoming;
 use cell_protocol::reason;
+use cell_store::{
+    WorkerJournal,
+    node::{Ingress, NodeAddress},
+};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
@@ -43,8 +47,6 @@ use crate::{
         transport::{self, Route},
     },
     error::{Error, Result},
-    node::{Ingress, NodeAddress},
-    store::WorkerJournal,
 };
 
 const STATUS: &str = "relay-status.json";

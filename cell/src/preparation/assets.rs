@@ -43,7 +43,7 @@ impl Assets {
             || manifest.schema_version != cell_protocol::builder::BUNDLE_SCHEMA_VERSION
             || manifest.builder_protocol_version != cell_protocol::builder::VERSION
             || manifest.preparer.as_deref() != Some(cell_protocol::builder::PREPARER)
-            || manifest.architecture != image::ARCHITECTURE
+            || manifest.architecture != cell_model::ARCHITECTURE
             || manifest.firecracker_version != image::FIRECRACKER_VERSION
         {
             return Err(Error::from(cell_protocol::image::ImageFailure::new(

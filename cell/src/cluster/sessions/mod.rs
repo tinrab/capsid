@@ -9,9 +9,9 @@ use cell_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
+use cell_store::{
+    controller::failure::WorkerPresence,
     node::{Capability, Report},
-    store::controller::failure::WorkerPresence,
 };
 
 pub(crate) const LIVE_MS: u64 = 10_000;

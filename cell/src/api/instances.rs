@@ -17,6 +17,7 @@ use cell_model::{
     publication::MAX_ROUTED_ATTEMPTS,
     run::{RunIntent, RunResponse},
 };
+use cell_store::worker::HISTORY_CAPACITY;
 use cell_vmm::label;
 use serde::Deserialize;
 
@@ -30,7 +31,6 @@ use crate::{
     attachment::{self, Operation as AttachmentOperation},
     error::{Error, Result},
     logs,
-    worker::HISTORY_CAPACITY,
 };
 
 const START_REDIRECT_TIMEOUT: Duration = Duration::from_secs(10);

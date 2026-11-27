@@ -19,16 +19,18 @@ use cell_model::{
     worker::WorkerRecord,
 };
 use cell_protocol::ErrorReport;
+use cell_store::{
+    WorkerJournal,
+    node::{Capability, Report},
+    reservation::Reservations,
+};
 pub(crate) use management::Handle as ManagementHandle;
 
 use super::{IntentStore, Worker};
 use crate::{
     cluster::{egress_authority, secret_environment},
     error::{Error, Result},
-    node::{Capability, Report},
-    store::WorkerJournal,
     volume::{self, Controller as Volumes},
-    worker::admission::Reservations,
 };
 
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(100);

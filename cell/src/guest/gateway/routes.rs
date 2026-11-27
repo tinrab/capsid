@@ -21,6 +21,7 @@ use cell_protocol::{
     ErrorReport,
     guest::{REQUEST_HEADER, VERSION},
 };
+use cell_store::MAX_READ_WAIT;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::time::Instant;
 
@@ -31,7 +32,6 @@ use super::{
 use crate::{
     error::{Error, Result},
     guest::{Broker, Child, ChildCommand, ChildLogs},
-    ledger::MAX_READ_WAIT,
 };
 
 const DEFAULT_LEASE_TTL_MS: u64 = 30_000;

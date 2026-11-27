@@ -16,6 +16,7 @@ use cell_protocol::{
     VERSION, reason,
     workspace::{StorageAction, StorageRequest, StorageResponse, StorageResult, StorageState},
 };
+use cell_store::{ControllerStore, node::Capability};
 use cell_vmm::Channel;
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
@@ -25,8 +26,6 @@ use crate::{
     controller::Context,
     error::{Error, Result},
     fault,
-    node::Capability,
-    store::ControllerStore,
 };
 
 const CAPACITY: usize = 2;

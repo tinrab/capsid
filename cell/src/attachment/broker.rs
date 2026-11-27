@@ -6,6 +6,7 @@ use std::{
 };
 
 use cell_model::{NodeId, WorkspaceGrantId, cluster::WorkerSession};
+use cell_store::node::Report;
 use serde::{Deserialize, Serialize};
 use tokio::{io::DuplexStream, sync::oneshot};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -17,7 +18,6 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    node::Report,
     workspace::data::{GLOBAL_LIMIT, NODE_LIMIT},
 };
 

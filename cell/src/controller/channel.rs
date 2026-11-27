@@ -1,15 +1,13 @@
 use std::sync::{Arc, Weak, mpsc};
 
+use cell_store::Commits;
 use tokio::sync::oneshot;
 
 use super::{
     Job, Request,
     request::{self, Reply},
 };
-use crate::{
-    error::{Error, Result},
-    ledger::Commits,
-};
+use crate::error::{Error, Result};
 
 const CONTROL_QUEUE: usize = 128;
 

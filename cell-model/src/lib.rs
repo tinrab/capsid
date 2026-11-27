@@ -57,8 +57,8 @@ pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use reference::RegistryReference;
 pub use runtime::{
-    Isolation, MAX_MEMORY_MIB, MAX_VCPUS, MAX_WRITABLE_MIB, MIN_MEMORY_MIB, MIN_WRITABLE_MIB,
-    Resources, Runtime, RuntimeMode,
+    ARCHITECTURE, Isolation, MAX_MEMORY_MIB, MAX_VCPUS, MAX_WRITABLE_MIB, MIN_MEMORY_MIB,
+    MIN_WRITABLE_MIB, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode,
 };
 pub use secrets::{SecretBindings, SecretReference, validate_secret_bindings};
 use serde::{Deserialize, Serialize};

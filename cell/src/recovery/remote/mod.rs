@@ -4,13 +4,11 @@ use cell_host::StateLayout;
 use cell_model::{
     AttemptId, DesiredState, InstanceId, NodeId, VolumeId, volume::State, worker::CleanupState,
 };
+use cell_store::OfflineDatabase;
 use serde::Serialize;
 
 use super::Blocker;
-use crate::{
-    error::{Error, Result},
-    store::{self, OfflineDatabase},
-};
+use crate::error::{Error, Result};
 
 #[derive(Debug, Serialize)]
 pub struct RemoteInstance {
@@ -37,14 +35,14 @@ pub struct RemoteVolume {
 pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<RemoteInstance>> {
     let path = root.controller_db();
     let database = OfflineDatabase::open(&path)?;
-    store::check_recovery_projection(database.connection(), &path)?;
+    cell_store::check_recovery_projection(database.connection(), &path)?;
     let instances = database.remote_instances()?;
     let mut dependencies = Vec::new();
     for instance in instances {
         let node = instance
             .worker
             .ok_or_else(|| Error::internal("remote instance has no worker"))?;
-        let recovered = store::recovery_ownership(database.connection(), &instance)?;
+        let recovered = cell_store::recovery_ownership(database.connection(), &instance)?;
         let cleanup = recovered.ownership.map(|ownership| ownership.cleanup);
         let quiescent = match instance.desired {
             DesiredState::Running => false,

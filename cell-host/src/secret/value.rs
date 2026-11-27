@@ -27,6 +27,11 @@ impl Value {
     pub fn expose(&self) -> &[u8] {
         &self.0
     }
+
+    // Compares in constant time, so a mismatch reveals nothing about the value.
+    pub fn matches(&self, bytes: &[u8]) -> bool {
+        aws_lc_rs::constant_time::verify_slices_are_equal(&self.0, bytes).is_ok()
+    }
 }
 
 impl fmt::Debug for Value {

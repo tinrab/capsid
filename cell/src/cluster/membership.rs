@@ -12,6 +12,7 @@ use cell_model::{
 };
 use cell_p2p::{Config, Identity, PeerId};
 use cell_protocol::{ErrorReport, reason};
+use cell_store::WorkerJournal;
 use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +24,6 @@ use super::{
 use crate::{
     cluster::{pki::Credentials, transport::Route},
     error::{Error, Result},
-    store::WorkerJournal,
 };
 
 pub(crate) const RENEW_BEFORE: Duration = Duration::from_secs(3600);
@@ -172,7 +172,7 @@ pub(crate) fn load_membership(root: &Path, role: Role) -> Result<Membership> {
         return Err(Error::invalid("node credentials have a different role"));
     }
 
-    crate::store::check_worker_cluster(
+    cell_store::check_worker_cluster(
         root,
         member.certificate.member.node,
         member.cluster.id,
@@ -309,8 +309,8 @@ fn prepare_enrollment(
     }
 
     check_empty_state(root, grant)?;
-    crate::store::check_controller_binding(root)?;
-    crate::store::check_enrollment_state(
+    cell_store::check_controller_binding(root)?;
+    cell_store::check_enrollment_state(
         root,
         grant.cluster.id,
         &digest(grant.cluster.ca_certificate.as_bytes()),
@@ -449,7 +449,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberIn
     }
 
     check_empty_state(&root, &grant)?;
-    crate::store::check_controller_binding(&root)?;
+    cell_store::check_controller_binding(&root)?;
     let mut journal = WorkerJournal::open(&root.worker_db())?;
     if !journal.list()?.is_empty() {
         return Err(Error::conflict("worker execution journal is not empty"));

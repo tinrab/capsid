@@ -22,6 +22,7 @@ use cell_model::{
     worker::CleanupState,
 };
 use cell_protocol::{ErrorReport, read_bounded};
+use cell_store::OfflineDatabase;
 pub use remote::{RemoteInstance, RemoteVolume};
 use serde::Serialize;
 
@@ -30,7 +31,6 @@ use crate::{
     error::{Error, Result},
     management,
     preparation::{self, Preparation},
-    store::OfflineDatabase,
     volume,
     workload::publishers,
 };

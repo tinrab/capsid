@@ -14,6 +14,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_protocol::{ContentDigest, ErrorReport, reason};
+use cell_store::WorkerJournal;
 use tokio::task::JoinSet;
 
 use super::{
@@ -25,7 +26,6 @@ use super::{
 use crate::{
     error::{Error, Result},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
-    store::WorkerJournal,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);

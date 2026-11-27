@@ -13,6 +13,10 @@ use cell_model::{
     volume::{State, Volume},
 };
 use cell_protocol::reason;
+use cell_store::{
+    ControllerStore, WorkerJournal,
+    reservation::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},
+};
 use cell_vmm::Drivers;
 
 use super::{
@@ -25,8 +29,6 @@ use crate::{
     error::{Error, Result},
     fault,
     internal::{Invocation, Task},
-    store::{ControllerStore, WorkerJournal},
-    worker::admission::{Reservations, VOLUME_PROVISIONING_MEMORY_MIB},
 };
 
 const RELAUNCH_INTERVAL: Duration = Duration::from_secs(1);
@@ -313,13 +315,10 @@ mod tests {
         AttemptId, NodeId, ProcessIdentity, RequestId, Valid,
         volume::{Filesystem, Spec},
     };
+    use cell_store::testing::valid_name;
 
     use super::*;
-    use crate::{
-        disk::DiskClaims,
-        testing::{Result, valid_name},
-        volume::provision::WorkerStatus,
-    };
+    use crate::{disk::DiskClaims, testing::Result, volume::provision::WorkerStatus};
 
     #[test]
     fn test_remote_storage_does_not_reserve_or_inspect_controller_disk_paths() -> Result {

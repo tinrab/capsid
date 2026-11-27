@@ -6,6 +6,7 @@ use cell_model::{
     cluster::Role, time::BootId, versions,
 };
 use cell_protocol::reason;
+use cell_store::WorkerJournal;
 use serde::{Deserialize, Serialize};
 
 use super::routes::{Close, Observation, Released, RoutePoll, Snapshot};
@@ -22,7 +23,6 @@ use crate::{
         TcpPorts,
         routing::{Backends, Endpoint, Routing, Upstream},
     },
-    store::WorkerJournal,
 };
 
 const STATUS: &str = "proxy-status.json";

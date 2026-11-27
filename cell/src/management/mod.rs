@@ -17,6 +17,7 @@ use cell_model::{
     time::UnixMillis,
     versions,
 };
+use cell_store::reservation::Reservations;
 use cell_vmm::{Channel, Drivers, ManagementRuntime, Purpose};
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +27,7 @@ use crate::{
     error::{Error, Result},
     fault, recovery,
     supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
-    worker::{
-        Worker,
-        admission::{Reservations, reserved_memory_mib},
-    },
+    worker::{Worker, admission::reserved_memory_mib},
 };
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {

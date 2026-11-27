@@ -2,12 +2,12 @@ use cell_model::{
     DesiredState, IdempotentRequest, ObservedState, RequestId,
     template::{self, Inspection, State},
 };
+use cell_store::PoolAccess;
 
 use crate::{
     controller::{Context, Request},
     error::{Error, Result},
     storage::ArtifactCache,
-    store::PoolAccess,
     template::files,
     worker::IntentStore,
 };

@@ -7,13 +7,13 @@ use cell_model::{
     workload::{Placement, Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
 };
 use cell_protocol::reason;
+use cell_store::reservation::Footprint;
 
 use super::{infrastructure, publishers};
 use crate::{
     controller::Context,
     error::{Error, Result},
     fault,
-    worker::admission::Footprint,
 };
 
 pub(crate) fn remove_launch(

@@ -7,6 +7,7 @@ use cell_model::{
     workspace::{self, DetachMode, Grant, Intent, MountState},
 };
 use cell_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
+use cell_store::{ControllerStore, node::Capability};
 use cell_vmm::Channel;
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
@@ -21,8 +22,6 @@ use crate::{
     attachment::{Broker, Operation, Target},
     cluster,
     error::{Error, Result},
-    node::Capability,
-    store::ControllerStore,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -274,4 +273,94 @@ pub(crate) fn require_upgrade(headers: &hyper::http::HeaderMap) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use cell_model::{AttemptId, NodeId, ObservedState, RequestId, WorkspaceGrantId};
+    use cell_store::testing::{Result, workspace::Fixture};
+
+    use super::{self as data, Source};
+
+    #[test]
+    fn test_data_admission_rejects_foreign_source_grant_and_attempt() -> Result {
+        let mut f = Fixture::create()?;
+        let mount = f.mount()?;
+        for instance in [&f.client, &f.storage] {
+            f.store.observe_instance(
+                instance.id,
+                instance.attempt,
+                ObservedState::Running {
+                    application_ready: true,
+                    readiness: None,
+                },
+            )?;
+        }
+        let source = Source {
+            instance: f.client.id,
+            attempt: f.client.attempt,
+            attachment: mount.id,
+            grant: mount.execution.id,
+        };
+        assert!(data::authorize(&f.store, source, None, true).is_ok());
+        assert!(data::authorize(&f.store, source, Some(NodeId::new()), true).is_err());
+        for forged in [
+            Source {
+                grant: WorkspaceGrantId::new(),
+                ..source
+            },
+            Source {
+                attempt: AttemptId::new(),
+                ..source
+            },
+            Source {
+                instance: f.storage.id,
+                ..source
+            },
+        ] {
+            assert!(data::authorize(&f.store, forged, None, true).is_err());
+        }
+        f.store
+            .begin_workspace_revocation(mount.id, mount.execution.id)?;
+        assert!(data::authorize(&f.store, source, None, true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_data_stream_survives_unknown_client_observation_but_new_admission_waits() -> Result {
+        let mut f = Fixture::create()?;
+        let mount = f.mount()?;
+        for instance in [&f.client, &f.storage] {
+            f.store.observe_instance(
+                instance.id,
+                instance.attempt,
+                ObservedState::Running {
+                    application_ready: true,
+                    readiness: None,
+                },
+            )?;
+        }
+        let source = Source {
+            instance: f.client.id,
+            attempt: f.client.attempt,
+            attachment: mount.id,
+            grant: mount.execution.id,
+        };
+        f.store.observe_instance(
+            f.client.id,
+            f.client.attempt,
+            ObservedState::Unknown {
+                reason: "control partition".into(),
+            },
+        )?;
+        assert!(data::authorize(&f.store, source, None, false).is_ok());
+        assert!(data::authorize(&f.store, source, None, true).is_err());
+        f.store.request_operation(
+            f.client.id,
+            RequestId::new(),
+            cell_model::OperationKind::Stop,
+        )?;
+        assert!(data::authorize(&f.store, source, None, false).is_err());
+        Ok(())
+    }
 }

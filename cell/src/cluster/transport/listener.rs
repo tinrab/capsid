@@ -16,6 +16,7 @@ use cell_host::{ServiceTask, StateLayout, diagnostic};
 use cell_model::time::UnixMillis;
 use cell_p2p::Incoming;
 use cell_protocol::reason;
+use cell_store::{Leadership, ReplicatedConnection};
 use hyper::{http::StatusCode, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
@@ -39,7 +40,6 @@ use crate::{
     controller::ExecutionHandle,
     error::{self, Error, Result},
     netns::protection,
-    store::{Leadership, ReplicatedConnection},
 };
 
 const MAX_CLIENTS: usize = 32;

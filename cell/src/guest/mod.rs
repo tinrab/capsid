@@ -15,6 +15,7 @@ use cell_model::{
     time::UnixMillis,
     workload::Spec,
 };
+use cell_store::{Commits, ControllerStore};
 use children::{Child, ChildCommand, ChildLogs};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -22,8 +23,6 @@ use tokio::time::Instant;
 use crate::{
     attachment,
     error::{Error, Result},
-    ledger::Commits,
-    store::ControllerStore,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

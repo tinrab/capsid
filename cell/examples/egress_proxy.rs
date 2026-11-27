@@ -8,7 +8,6 @@ use std::{
 use cell::{
     internal,
     netns::{NetworkLease, NetworkOptions, NetworkPlan, Uplink},
-    store::{ControllerStore, NewInstance},
 };
 use cell_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
@@ -19,6 +18,7 @@ use cell_host::StateLayout;
 use cell_model::{
     EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources, Valid, api::route,
 };
+use cell_store::{ControllerStore, NewInstance};
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
 use tokio_util::sync::CancellationToken;

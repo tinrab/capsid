@@ -8,6 +8,7 @@ use std::sync::Arc;
 use cell_host::StateLayout;
 use cell_model::{Category, versions};
 use cell_protocol::encoding;
+use cell_store::{ControllerStore, WorkerJournal};
 use rcgen::KeyPair;
 
 use super::*;
@@ -18,7 +19,6 @@ use crate::{
         testing::{bootstrap, enrollment},
         transport::Route,
     },
-    store::{ControllerStore, WorkerJournal},
     testing::{Result, free_address},
 };
 

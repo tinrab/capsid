@@ -7,6 +7,7 @@ use cell_model::{
     workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision, Spec},
 };
 use cell_protocol::reason;
+use cell_store::{ControllerStore, NewInstance, PullJournal, reservation::Footprint};
 
 use super::infrastructure;
 use crate::{
@@ -18,9 +19,8 @@ use crate::{
     preparation::{self, PreparedRecord},
     pull,
     storage::{ArtifactCache, Roots},
-    store::{ControllerStore, NewInstance, PullJournal},
     template::files,
-    worker::{Worker, admission::Footprint},
+    worker::Worker,
 };
 
 pub(crate) fn select_template(
@@ -264,4 +264,84 @@ pub(crate) fn cache_roots(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use cell_host::StateLayout;
+    use cell_model::{RequestId, Valid};
+    use cell_store::{
+        ControllerStore,
+        testing::{
+            Result, image_id,
+            templates::{capture, job_source, ready},
+        },
+    };
+
+    use super::launch;
+
+    #[test]
+    fn test_template_jobs_and_services_wait_for_capacity_without_allocating_attempts() -> Result {
+        for kind in [
+            cell_model::workload::Kind::Job,
+            cell_model::workload::Kind::Service,
+        ] {
+            capacity_wait(kind)?;
+        }
+        Ok(())
+    }
+
+    fn capacity_wait(kind: cell_model::workload::Kind) -> Result {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("node");
+        let path = root.controller_db();
+        let mut core = crate::testing::core(&root)?;
+        let store = &mut core.store;
+        let (_, record) = capture(store)?;
+        let record = ready(store, &record)?;
+        let (mut definition, selection) = job_source(store, &record, "waiting")?;
+        definition.template.kind = kind;
+        let job = store.deploy_workload_with_source(
+            RequestId::new(),
+            Valid::create(definition)?,
+            Some(selection),
+        )?;
+        std::fs::create_dir_all(root.image(&record.image))?;
+        std::fs::write(
+            root.image(&record.image).manifest(),
+            crate::image::test_manifest("unopened.ext4", &image_id('0'), 1, "/bin/true"),
+        )?;
+        core.worker.admission_mut().auxiliary = Some(cell_store::reservation::Reservations {
+            memory_mib: crate::worker::admission::host_memory()?.total_mib,
+            disk_bytes: 0,
+        });
+        let run_request = job.replicas.first().ok_or("missing replica")?.run_request;
+        for _ in 0..2 {
+            let revision = core.store.find_workload_revision(job.revision)?;
+            match launch(
+                &mut core.context()?,
+                &revision,
+                run_request,
+                false,
+                &Default::default(),
+            ) {
+                Err(error) if error.category() == cell_model::Category::Busy => {}
+                Err(error) => return Err(error.into()),
+                Ok(_) => return Err("capacity wait unexpectedly accepted a launch".into()),
+            }
+            drop(core.store);
+            core.store = ControllerStore::open(&path)?;
+        }
+        let store = &core.store;
+        assert!(store.get_creation(run_request)?.is_none());
+        if let Some(run) = job.job {
+            assert_eq!(store.find_job_run(&job.id.to_string(), run)?.attempts, 0);
+        }
+        assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
+        assert_eq!(
+            store.inspect_template("python")?.workload_consumers,
+            vec![job.id]
+        );
+        Ok(())
+    }
 }

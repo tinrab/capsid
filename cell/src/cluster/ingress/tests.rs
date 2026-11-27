@@ -8,6 +8,7 @@ use cell_model::{
     time::UnixMillis,
     versions,
 };
+use cell_store::node::Ingress;
 use rcgen::KeyPair;
 
 use super::{
@@ -20,7 +21,6 @@ use crate::{
         pki::{self, ScopedGrant},
         private_read,
     },
-    node::Ingress,
     testing::Result,
 };
 

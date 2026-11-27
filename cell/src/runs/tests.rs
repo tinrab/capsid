@@ -6,18 +6,24 @@ use cell_model::{
     versions,
 };
 use cell_protocol::ContentDigest;
+use cell_store::{reservation::Reservations, testing::valid_name};
 
 use super::*;
 use crate::{
-    testing::{self, Result, valid_name},
-    worker::admission::{self, Reservations},
+    testing::{self, Result},
+    worker::admission,
 };
 
 fn prepared_metadata(root: &Path, id: &ContentDigest) -> std::io::Result<()> {
     std::fs::create_dir_all(root.image(id))?;
     std::fs::write(
         root.image(id).manifest(),
-        image::test_manifest("unopened.ext4", &testing::image_id('0'), 1, "/app"),
+        image::test_manifest(
+            "unopened.ext4",
+            &cell_store::testing::image_id('0'),
+            1,
+            "/app",
+        ),
     )?;
     Ok(())
 }
@@ -29,7 +35,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     let state = temporary.path().join("node");
     let root = state.as_path();
     let mut core = testing::core(root)?;
-    let image = testing::image_id('a');
+    let image = cell_store::testing::image_id('a');
     prepared_metadata(root, &image)?;
     let id = PreparationId::new();
     let prepared = serde_json::json!({
@@ -213,7 +219,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts() ->
     ready.state = template::State::Ready;
     let artifact = Artifact {
         size_bytes: 1,
-        digest: testing::image_id('b'),
+        digest: cell_store::testing::image_id('b'),
     };
     ready.manifest = Some(Manifest {
         version: versions::STATE_RECORD,

@@ -7,13 +7,16 @@ use cell_model::{
     volume::{Filesystem, Spec, State},
     worker::{CleanupState, WorkerRecord},
 };
+use cell_store::{
+    ControllerStore, NewInstance,
+    testing::{small_spec, valid_name},
+};
 
 use super::*;
 use crate::{
     disk::{Disk, DiskClaims},
     recovery::{self, Blocker, tests},
-    store::{ControllerStore, NewInstance},
-    testing::{Result, small_spec, valid_name},
+    testing::Result,
 };
 
 #[test]

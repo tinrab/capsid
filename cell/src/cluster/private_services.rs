@@ -15,6 +15,10 @@ use cell_model::{
     private_network::ConnectRequest,
 };
 use cell_protocol::forwarding;
+use cell_store::{
+    Backends, WorkerJournal,
+    node::{Capability, Ingress, Report},
+};
 use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};
 
@@ -29,9 +33,7 @@ use super::{
 use crate::{
     cluster::{PeerDigest, transport::Route},
     error::{Error, Result},
-    node::{Capability, Ingress, Report},
     private_network,
-    store::{Backends, WorkerJournal},
 };
 
 pub(crate) const ALPN: &[u8] = b"cell-private-service-v1";

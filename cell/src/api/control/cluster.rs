@@ -3,13 +3,12 @@ use cell_model::{
     drain::{DrainRequest, Inspection as Drain, Policy},
     failure::Loss,
 };
+use cell_store::{ControllerStatus, node::Report};
 
 use crate::{
     cluster::controllers,
     controller::{Context, Request},
     error::Result,
-    node::Report,
-    store::ControllerStatus,
 };
 
 pub(crate) struct Controllers;

@@ -12,6 +12,7 @@ use cell_protocol::{
     image::{FailureCategory, ImageFailure},
 };
 use cell_registry::{Credentials, RegistryClient, RegistryOptions};
+use cell_store::{ControllerStore, PullJournal, reservation::Reservations};
 
 use super::{
     ACQUISITION_RESERVATION, MAX_ACQUISITIONS, MAX_PENDING_EVENTS, MAX_QUEUED, PullOperation,
@@ -23,8 +24,7 @@ use crate::{
     fault,
     preparation::{self, Availability, ImportRequest},
     storage::{ArtifactCache, CacheLock, ObjectSpec, Writer},
-    store::{ControllerStore, PullJournal},
-    worker::{Worker, admission::Reservations},
+    worker::Worker,
 };
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {

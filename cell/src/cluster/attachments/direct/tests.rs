@@ -10,6 +10,7 @@ use cell_model::{
     AgentId, AgentTag, AttemptId, Category, InstanceId, cluster::Role, logs::LogStream,
     time::UnixMillis, versions,
 };
+use cell_store::node::{Capability, NodeAddress};
 use rcgen::KeyPair;
 
 use super::*;
@@ -20,7 +21,6 @@ use crate::{
         testing::{Cluster, reporting},
     },
     error,
-    node::{Capability, NodeAddress},
     testing::Result,
 };
 

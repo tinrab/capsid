@@ -4,13 +4,13 @@ use cell_model::{
     run::{RunSource, RunStage},
 };
 use cell_protocol::image::FailureCategory;
+use cell_store::PullJournal;
 
 use crate::{
     error::{Error, Result},
     preparation::{self, Availability, Preparation, PreparedRecord},
     pull::{self, PullOperation, PullRequest},
     storage::Roots,
-    store::PullJournal,
 };
 
 // Where a run or a workload revision stands in getting its prepared image.

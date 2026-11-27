@@ -579,7 +579,7 @@ fn test_stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key() -
 fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathBuf)> {
     let (root, worker, instance, _) = uncreated_attempt(EgressPolicy::None)?;
     let mut spec = instance.spec;
-    spec.image = crate::testing::image_id('a');
+    spec.image = cell_store::testing::image_id('a');
     spec.process.readiness = Some(serde_json::from_value(serde_json::json!({
         "kind":"http", "port":8080, "path":"/ready", "interval_ms":100,
         "timeout_ms":100, "success_threshold":1, "failure_threshold":1
@@ -588,7 +588,12 @@ fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathB
     fs::create_dir_all(path.parent().ok_or("missing manifest directory")?)?;
     fs::write(
         &path,
-        image::test_manifest("unopened.ext4", &crate::testing::image_id('0'), 1, "/app"),
+        image::test_manifest(
+            "unopened.ext4",
+            &cell_store::testing::image_id('0'),
+            1,
+            "/app",
+        ),
     )?;
     Ok((root, worker, spec, path))
 }

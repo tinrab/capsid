@@ -9,6 +9,11 @@ use cell_model::{
     time::UnixMillis,
     versions,
 };
+use cell_store::{
+    NewInstance,
+    node::{Capability, Capacity},
+    testing::{spec, valid_name},
+};
 
 use super::*;
 use crate::{
@@ -19,9 +24,7 @@ use crate::{
         testing::{Cluster, reporting},
     },
     error,
-    node::{Capability, Capacity},
-    store::NewInstance,
-    testing::{self, Result, spec, valid_name},
+    testing::Result,
 };
 
 struct Fixture {
@@ -225,7 +228,10 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     fixture.session = owner_session;
     // Reopen from disk; the previous owner must close the state first.
     let path = fixture.cluster.path().controller_db();
-    drop(mem::replace(&mut fixture.store, testing::store()?));
+    drop(mem::replace(
+        &mut fixture.store,
+        cell_store::testing::store()?,
+    ));
     fixture.store = ControllerStore::open(&path)?;
     for _ in 0..2 {
         fixture.request(terminated(handle.scope.clone()))?;

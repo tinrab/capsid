@@ -1,0 +1,79 @@
+use std::{fmt, str::FromStr};
+
+use cell_model::{
+    CheckpointId, InstanceId, JobGroupId, LedgerId, NetworkId, PoolId, RequestId, TemplateId,
+    VolumeId, WorkloadId, WorkspaceId,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target<Id> {
+    Id(Id),
+    Name(String),
+}
+
+impl<Id: FromStr> Target<Id> {
+    pub fn parse(target: &str) -> Self {
+        match target.parse() {
+            Ok(id) => Self::Id(id),
+            Err(_) => Self::Name(target.to_owned()),
+        }
+    }
+}
+
+impl<Id: fmt::Display> fmt::Display for Target<Id> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Id(id) => id.fmt(formatter),
+            Self::Name(name) => formatter.write_str(name),
+        }
+    }
+}
+
+// A blanket `From<Id>` would overlap with `From<&str>`, so each target type is listed.
+macro_rules! target {
+    ($($id:ty),+ $(,)?) => {$(
+        impl From<$id> for Target<$id> {
+            fn from(id: $id) -> Self {
+                Self::Id(id)
+            }
+        }
+
+        impl From<&$id> for Target<$id> {
+            fn from(id: &$id) -> Self {
+                Self::Id(*id)
+            }
+        }
+
+        impl From<&str> for Target<$id> {
+            fn from(target: &str) -> Self {
+                Self::parse(target)
+            }
+        }
+
+        impl From<&String> for Target<$id> {
+            fn from(target: &String) -> Self {
+                Self::parse(target)
+            }
+        }
+
+        impl From<String> for Target<$id> {
+            fn from(target: String) -> Self {
+                Self::parse(&target)
+            }
+        }
+    )+};
+}
+
+target!(
+    CheckpointId,
+    InstanceId,
+    JobGroupId,
+    LedgerId,
+    NetworkId,
+    PoolId,
+    RequestId,
+    TemplateId,
+    VolumeId,
+    WorkloadId,
+    WorkspaceId,
+);

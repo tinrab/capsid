@@ -2,15 +2,14 @@ use cell_model::{
     RequestId, Valid,
     volume::{CreateRequest, Inspection, MAX_PROVISIONING_JOBS, Ownership, Volume},
 };
+use cell_store::{node::Capability, reservation::VOLUME_PROVISIONING_MEMORY_MIB};
 
 use crate::{
     cluster,
     controller::{Context, Request},
     disk::{Disk, DiskLease},
     error::{Error, Result},
-    node::Capability,
     volume,
-    worker::admission::VOLUME_PROVISIONING_MEMORY_MIB,
 };
 
 pub(crate) struct Create {

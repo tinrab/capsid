@@ -6,13 +6,11 @@ use cell_model::{
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
+use cell_store::{NewInstance, testing::valid_name};
 use cell_vmm::Channel;
 
 use super::*;
-use crate::{
-    store::NewInstance,
-    testing::{Result, valid_name},
-};
+use crate::testing::Result;
 
 pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
     let root = tempfile::tempdir()?;
@@ -37,7 +35,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 runtime: Runtime::Firecracker,
                 workspaces: Vec::new(),
                 name: valid_name("storage"),
-                image: crate::testing::image_id('0'),
+                image: cell_store::testing::image_id('0'),
                 argv: vec!["/bin/cell-workspace".into()],
                 environment: Default::default(),
                 process: Default::default(),

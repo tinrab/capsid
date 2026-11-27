@@ -19,6 +19,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_protocol::{ErrorReport, copy, forwarding, reason};
+use cell_store::WorkerJournal;
 use cell_vmm::{Channel, DeadlineStream};
 use serde::Serialize;
 use tokio::{io::AsyncWriteExt, task::JoinSet};
@@ -34,7 +35,6 @@ use crate::{
         transport::{self, Route},
     },
     error::{Error, Result},
-    store::WorkerJournal,
     supervisor::{Snapshot, SupervisorConfig},
     worker::ManagementHandle,
     workspace::{data::NODE_LIMIT, storage},

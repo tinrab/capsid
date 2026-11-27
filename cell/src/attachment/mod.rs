@@ -10,14 +10,13 @@ use cell_model::{
     WorkspaceGrantId, cluster::WorkerSession, logs::LogStream, management::Desired,
     time::UnixMillis,
 };
+use cell_store::{ControllerStore, node::Capability};
 pub(crate) use channel::{Channel, Registration, read, result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     error::{Error, Result},
-    node::Capability,
-    store::ControllerStore,
     workspace,
 };
 

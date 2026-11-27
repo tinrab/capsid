@@ -14,6 +14,7 @@ use cell_model::{
     versions,
 };
 use cell_protocol::{ContentDigest, Hasher};
+use cell_store::{ControllerStore, reservation::Reservations};
 
 use super::DISK_HEADROOM;
 use crate::{
@@ -23,8 +24,6 @@ use crate::{
     fault,
     image::PreparedImage,
     storage::ArtifactCache,
-    store::ControllerStore,
-    worker::admission::Reservations,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);

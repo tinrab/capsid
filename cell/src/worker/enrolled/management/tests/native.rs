@@ -18,6 +18,7 @@ use cell_model::{
     worker::CleanupState,
 };
 use cell_protocol::ContentDigest;
+use cell_store::{ControllerStore, NewInstance, StoreError, node::Capability};
 use cell_vmm::{Channel, Drivers, Firecracker};
 
 use super::{
@@ -27,8 +28,6 @@ use super::{
 use crate::{
     error::{self, Error},
     image::PreparedImage,
-    node::Capability,
-    store::{ControllerStore, NewInstance, StoreError},
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     testing::Result,
     worker::{Enrolled, WorkerConfig},

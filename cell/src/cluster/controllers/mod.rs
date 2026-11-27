@@ -10,6 +10,9 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_raft::Request;
+use cell_store::{
+    ControllerStore, ReplicatedConnection, WorkerJournal, has_local_instances, prepare_join,
+};
 pub(crate) use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
 use x509_parser::extensions::GeneralName;
@@ -18,9 +21,6 @@ use super::{ControlTransport, Identity, present, private_read, registry::Registr
 use crate::{
     cluster::transport::Route,
     error::{Error, Result},
-    store::{
-        ControllerStore, ReplicatedConnection, WorkerJournal, has_local_instances, prepare_join,
-    },
 };
 
 pub(crate) const BODY_LIMIT: usize = 64 * 1024 * 1024;
@@ -92,7 +92,7 @@ pub(crate) fn remove(root: &Path, store: &ControllerStore, member: u64) -> Resul
 pub(crate) async fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
     let request: Request =
         serde_json::from_slice(body).map_err(|_| Error::invalid("invalid raft request"))?;
-    let response = crate::store::serve_raft(&root.controller_db(), request).await?;
+    let response = cell_store::serve_raft(&root.controller_db(), request).await?;
     Ok(serde_json::to_vec(&response)?)
 }
 

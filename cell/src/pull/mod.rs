@@ -12,6 +12,7 @@ use cell_image::MAX_SOURCE_BYTES;
 use cell_model::{PendingReason, PreparationId, RegistryReference, RequestId, Runtime};
 use cell_protocol::{ContentDigest, image::FailureCategory, read_bounded};
 use cell_registry::{Credentials, RegistryOptions};
+use cell_store::{ControllerStore, PullJournal, reservation::Reservations};
 pub(crate) use controller::{Controller, poll};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -20,8 +21,6 @@ use crate::{
     error::{Error, Result},
     preparation,
     storage::{ObjectSpec, Roots},
-    store::{ControllerStore, PullJournal},
-    worker::admission::Reservations,
 };
 
 const PLAN_LIMIT: u64 = 40 * 1024 * 1024;

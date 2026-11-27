@@ -14,6 +14,7 @@ use cell_host::{StateLayout, net::hop};
 use cell_model::{
     AttemptId, Instance, NodeId, ObservedState, api::DELEGATION_HEADER, logs::LogStream,
 };
+use cell_store::{ControllerStore, PoolAccess, node::Capability};
 use cell_vmm::Channel;
 pub(crate) use copy::open_copy;
 use hyper::upgrade::OnUpgrade;
@@ -25,8 +26,6 @@ use crate::{
     attachment::{self, Access, Operation, Target},
     cluster::{self, attachments::direct, proxy::relay::Plan},
     error::{Error, Result},
-    node::Capability,
-    store::{ControllerStore, PoolAccess},
     supervisor::SupervisorConfig,
 };
 

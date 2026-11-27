@@ -15,12 +15,12 @@ use cell_model::{
     workload::{State, Workload},
 };
 use cell_protocol::{ErrorReport, reason};
+use cell_store::{ControllerStore, StoreError};
 
 use crate::{
     controller::Context,
     error::{Error, Result},
     publication,
-    store::{ControllerStore, StoreError},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);

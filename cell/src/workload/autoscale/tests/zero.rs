@@ -13,9 +13,9 @@ use cell_model::{
     time::{BootTime, UnixMillis},
     workload::{Spec, State},
 };
+use cell_store::{ControllerStore, NewInstance};
 
 use crate::{
-    store::{ControllerStore, NewInstance},
     testing::Result,
     workload::{autoscale::Controller, controller::queue_lifecycle},
 };
@@ -163,7 +163,7 @@ fn bind(store: &mut ControllerStore) -> Result<(Instance, Activity)> {
     let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = Name::workload_run(replica.run_request.as_uuid());
-    let resolved: InstanceSpec = crate::testing::small_spec(run.name.as_str());
+    let resolved: InstanceSpec = cell_store::testing::small_spec(run.name.as_str());
     let instance = store
         .create_instance(
             NewInstance::new(replica.run_request, resolved).run(NamedCreation {

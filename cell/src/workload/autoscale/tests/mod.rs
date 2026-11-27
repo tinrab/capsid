@@ -2,9 +2,10 @@ mod zero;
 
 use cell_host::StateLayout;
 use cell_model::{Name, ProcessIdentity, Valid, WorkloadId, autoscale::Policy};
+use cell_store::NewInstance;
 
 use super::*;
-use crate::{store::NewInstance, testing::Result};
+use crate::testing::Result;
 
 fn time(millis: u64) -> BootTime {
     BootTime {
@@ -137,7 +138,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
         let revision = store.find_workload_revision(replica.revision)?;
         let mut run = revision.spec.run(revision.id);
         run.name = Name::workload_run(replica.run_request.as_uuid());
-        let resolved: InstanceSpec = crate::testing::small_spec(run.name.as_str());
+        let resolved: InstanceSpec = cell_store::testing::small_spec(run.name.as_str());
         let instance = store
             .create_instance(
                 NewInstance::new(replica.run_request, resolved).run(NamedCreation {

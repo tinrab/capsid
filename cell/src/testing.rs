@@ -2,19 +2,14 @@ use std::{
     io::{self, Read, Write},
     mem,
     net::{Ipv4Addr, SocketAddr, TcpListener},
-    num::NonZeroU64,
     path::Path,
     process,
     sync::atomic::{AtomicU16, Ordering},
 };
 
 use cell_host::StateLayout;
-use cell_model::{
-    ClusterId, InstanceSpec, Name, Resources, Runtime, RuntimeMode,
-    cluster::{Role, WorkerSession},
-    time::{BootTime, UnixMillis},
-};
-use cell_protocol::ContentDigest;
+use cell_model::RuntimeMode;
+use cell_store::ControllerStore;
 use cell_vmm::{Drivers, Firecracker};
 
 use crate::{
@@ -23,7 +18,6 @@ use crate::{
     preparation::{self, BuilderConcurrency},
     pruning, pull,
     storage::ArtifactCache,
-    store::{ControllerStore, StoreError, WorkerJournal},
     worker::{Worker, WorkerConfig},
 };
 
@@ -72,54 +66,6 @@ pub(crate) fn accept_forwarding(
 
     stream.write_all(b"OK 1026\n")?;
     cell_protocol::read_frame(stream)
-}
-
-pub(crate) fn valid_name(value: impl Into<String>) -> Name {
-    let value = value.into();
-    Name::create(value.clone()).unwrap_or_else(|error| panic!("invalid test name {value}: {error}"))
-}
-
-// A well-formed prepared image identity made of one repeated hex digit.
-pub(crate) fn image_id(digit: char) -> ContentDigest {
-    ContentDigest::from_hex(&digit.to_string().repeat(64))
-        .unwrap_or_else(|error| panic!("invalid test image digit {digit}: {error}"))
-}
-
-pub(crate) fn spec(name: impl Into<String>) -> InstanceSpec {
-    InstanceSpec {
-        isolation: Default::default(),
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secret_environment: Default::default(),
-        ledgers: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        name: valid_name(name),
-        image: image_id('0'),
-        argv: vec!["/app/hello".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Resources::default(),
-    }
-}
-
-pub(crate) fn small_spec(name: impl Into<String>) -> InstanceSpec {
-    InstanceSpec {
-        image: image_id('a'),
-        argv: vec!["/bin/true".to_owned()],
-        resources: Resources {
-            vcpus: 1,
-            memory_mib: 128,
-            writable_mib: 32,
-            gpus: 0,
-        },
-        ..spec(name)
-    }
 }
 
 // Drivers that are never executed.
@@ -183,31 +129,4 @@ pub(crate) fn reopen_store(core: &mut Core) -> crate::error::Result<()> {
     ));
     core.store = ControllerStore::open(&core.root.controller_db())?;
     Ok(())
-}
-
-// Fixes the boot and wall times the store stamps on job runs and workload events.
-pub(crate) fn fix_clock(store: &ControllerStore, boot: BootTime, wall: UnixMillis) {
-    store.connection.clock().fix(boot, wall);
-}
-
-// A controller store in its own temporary directory, for tests that never reopen it.
-pub(crate) fn store() -> Result<ControllerStore, StoreError> {
-    ControllerStore::open(Path::new(":memory:"))
-}
-
-// Opens the worker journal at `path` as a worker enrolled in a new cluster
-// that has accepted the first controller epoch, and returns its session.
-pub(crate) fn enrolled_journal(path: &Path) -> Result<(WorkerJournal, WorkerSession), StoreError> {
-    let mut journal = WorkerJournal::open(path)?;
-    let cluster = ClusterId::new();
-    journal.join_cluster(cluster, &"b".repeat(64), Role::Worker)?;
-    let agent = journal.begin_agent()?.tag;
-    journal.accept_controller_epoch(NonZeroU64::MIN)?;
-    let session = WorkerSession {
-        cluster,
-        node: journal.node_id()?,
-        agent,
-        controller_epoch: NonZeroU64::MIN,
-    };
-    Ok((journal, session))
 }

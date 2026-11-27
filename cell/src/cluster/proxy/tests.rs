@@ -7,15 +7,18 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_protocol::encoding;
+use cell_store::WorkerJournal;
 use rcgen::KeyPair;
 
 use crate::{
     cluster::{
         self, Certificate, ControlTransport, Enrollment, Identity, MemberInfo, Renewal, Service,
-        digest, membership, pki, pki::Credentials, private_read, registry::Registry, transport,
-        transport::Route,
+        digest, membership,
+        pki::{self, Credentials},
+        private_read,
+        registry::Registry,
+        transport::{self, Route},
     },
-    store::WorkerJournal,
     testing::{Result, free_address},
 };
 

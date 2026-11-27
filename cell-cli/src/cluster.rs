@@ -14,7 +14,6 @@ use cell::{
         proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
     error::{Error, Result},
-    store::ControllerStatus,
 };
 use cell_client::Client;
 use cell_model::{
@@ -23,6 +22,7 @@ use cell_model::{
     cluster::{Endpoint, Role},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
 };
+use cell_store::ControllerStatus;
 use clap::Subcommand;
 
 use crate::{

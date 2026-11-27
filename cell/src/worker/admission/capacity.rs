@@ -6,6 +6,7 @@ use cell_model::{
     StartupStage,
     worker::{CleanupState, WorkerRecord},
 };
+use cell_store::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations};
 use rustix::fs::MetadataExt;
 
 use crate::{
@@ -16,10 +17,7 @@ use crate::{
     pull::ACQUISITION_RESERVATION,
     worker::{
         self, Worker,
-        admission::{
-            self, Admission, EGRESS_AUTHORITY_MEMORY_MIB, Footprint, Reservations,
-            UploadAllocation, reserved_memory_mib,
-        },
+        admission::{self, Admission, UploadAllocation, reserved_memory_mib},
     },
 };
 
@@ -142,7 +140,7 @@ impl Worker {
         self.admit_cpus(footprint.resources, all, None)?;
         self.admit_gpus(footprint.resources, all, None)?;
         self.admit_capacity(
-            footprint.reserved_memory_mib()?,
+            admission::footprint_memory_mib(&footprint)?,
             self.reservations(all, None)?,
             u64::from(footprint.resources.writable_mib),
         )
@@ -150,7 +148,7 @@ impl Worker {
 
     pub(crate) fn admit_publication(&self, all: &[Instance], additional_mib: u64) -> Result<()> {
         self.admit_capacity(
-            admission::PUBLISHER_MEMORY_MIB + additional_mib,
+            reservation::PUBLISHER_MEMORY_MIB + additional_mib,
             self.reservations(all, None)?,
             0,
         )
@@ -446,7 +444,7 @@ impl Worker {
 
     pub(crate) fn admit_volume(&self, disk_mib: u64, all: &[Instance]) -> Result<()> {
         self.admit_capacity(
-            admission::VOLUME_PROVISIONING_MEMORY_MIB,
+            reservation::VOLUME_PROVISIONING_MEMORY_MIB,
             self.reservations(all, None)?,
             disk_mib,
         )

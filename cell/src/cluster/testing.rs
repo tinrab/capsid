@@ -6,6 +6,7 @@ use cell_model::{
     time::UnixMillis,
     versions,
 };
+use cell_store::node::{Capability, Capacity, Report};
 use rcgen::KeyPair;
 
 use super::{
@@ -13,10 +14,7 @@ use super::{
     registry::Registry,
     sessions::{Connect, Heartbeat},
 };
-use crate::{
-    error::{Error, Result},
-    node::{Capability, Capacity, Report},
-};
+use crate::error::{Error, Result};
 
 const LOOPBACK: &str = "127.0.0.1:19000";
 

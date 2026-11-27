@@ -12,6 +12,7 @@ use cell_host::net::{SESSION_LIFETIME, read_frame, write_frame};
 use cell_model::{
     AttemptId, ClusterId, InstanceId, NodeId, cluster::WorkerSession, time::UnixMillis, versions,
 };
+use cell_store::node::NodeAddress;
 use serde::{Deserialize, Serialize};
 use tokio_rustls::client::TlsStream;
 use uuid::Uuid;
@@ -25,7 +26,6 @@ use crate::{
         transport::REQUEST_TIMEOUT,
     },
     error::{Error, Result},
-    node::NodeAddress,
 };
 
 pub(crate) const ALPN: &[u8] = b"cell-attachment-v3";

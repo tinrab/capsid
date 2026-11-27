@@ -6,6 +6,7 @@ use cell_model::{
     time::{BootId, UnixMillis},
     versions,
 };
+use cell_store::node::{Capability, Ingress, Report};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +18,6 @@ use crate::{
         sessions::{Ack, Availability, Connect, Connected, Disconnect, Heartbeat, LIVE_MS, Node},
     },
     error::{Error, Result},
-    node::{Capability, Ingress, Report},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -346,7 +346,7 @@ impl Registry {
                 "capacity observation belongs to a different worker or boot",
             ));
         }
-        report.validate(identity.info.libp2p.is_some())
+        Ok(report.validate(identity.info.libp2p.is_some())?)
     }
 
     pub(crate) fn disconnect(

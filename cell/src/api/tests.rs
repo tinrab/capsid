@@ -13,6 +13,7 @@ use cell_model::{
     api::{CreateRequest, Creation, RunRequest},
     run::RunResponse,
 };
+use cell_store::{NewInstance, WorkerJournal};
 use serde_json::json;
 
 use super::*;
@@ -22,7 +23,6 @@ use crate::{
         instances::{Create, Run},
     },
     controller::{Core, Request, execute},
-    store::{NewInstance, WorkerJournal},
     testing,
 };
 
@@ -53,9 +53,9 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist() -> testing::R
     let mut core = testing::core(&root)?;
     let request_id = RequestId::new();
     let spec = InstanceSpec {
-        image: testing::image_id('a'),
+        image: cell_store::testing::image_id('a'),
         argv: vec!["/echo".to_owned()],
-        ..testing::spec("retry")
+        ..cell_store::testing::spec("retry")
     };
     let original = core
         .store
@@ -101,7 +101,7 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
     let mut core = testing::core(&root)?;
     let request_id = RequestId::new();
     let run = RunSpec {
-        name: testing::valid_name("named-retry"),
+        name: cell_store::testing::valid_name("named-retry"),
         auto_remove: false,
         launch: Launch::new(Source::Image("alias-no-longer-present".to_owned())),
     };
@@ -110,10 +110,10 @@ fn test_named_run_retry_does_not_require_its_alias_or_image_to_still_exist() -> 
             request_id,
             InstanceSpec {
                 name: run.name.clone(),
-                image: testing::image_id('b'),
+                image: cell_store::testing::image_id('b'),
                 argv: vec!["/app".to_owned()],
                 resources: run.launch.resources.clone(),
-                ..testing::spec("named-retry")
+                ..cell_store::testing::spec("named-retry")
             },
         )
         .run(NamedCreation {
@@ -186,7 +186,7 @@ fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch() 
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],
         egress: EgressPolicy::Restricted(policy.reference),
-        ..testing::spec("stopped-agent")
+        ..cell_store::testing::spec("stopped-agent")
     };
     let instance = core
         .store

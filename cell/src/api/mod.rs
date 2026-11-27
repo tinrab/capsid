@@ -37,6 +37,7 @@ use axum::{
 use cell_client::Stream;
 use cell_host::net;
 use cell_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
+use cell_store::Commits;
 use serde::{Deserialize, Serialize};
 pub(crate) use server::{Config, bind, serve};
 use tokio::sync::Semaphore;
@@ -46,7 +47,6 @@ use crate::{
     cluster::Service,
     controller::{self, Request},
     error::{Error, Result},
-    ledger::Commits,
     storage::ArtifactCache,
 };
 

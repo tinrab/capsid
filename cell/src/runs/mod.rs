@@ -7,6 +7,7 @@ use cell_model::{
     run::{RunIntent, RunResponse, RunSource, RunStage, State},
 };
 use cell_protocol::reason;
+use cell_store::{ControllerStore, NewInstance, PullJournal, StoreError, reservation::Footprint};
 
 use crate::{
     acquisition::{self, Progress, Selection},
@@ -15,9 +16,8 @@ use crate::{
     error::{Error, Result},
     fault, image, netns, preparation, pull,
     storage::{ArtifactCache, Roots},
-    store::{ControllerStore, NewInstance, PullJournal, StoreError},
     template::files,
-    worker::{Worker, admission::Footprint},
+    worker::Worker,
 };
 
 pub(crate) fn status(store: &ControllerStore, request: RequestId) -> Result<RunResponse, Error> {

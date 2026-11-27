@@ -5,6 +5,7 @@ use cell_model::{
     time::{BootId, UnixMillis},
     versions,
 };
+use cell_store::node::{Capability, Capacity, Ingress, NodeAddress};
 use rcgen::KeyPair;
 
 use super::*;
@@ -17,7 +18,6 @@ use crate::{
         transport::Route,
     },
     error::Error,
-    node::{Capability, Capacity, Ingress, NodeAddress},
     testing::{Result, free_address},
 };
 

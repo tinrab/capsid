@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, fs, future, io, time::Duration};
 use cell_host::{StateLayout, net};
 use cell_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis, versions};
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
+use cell_store::node::{Ingress, NodeAddress};
 
 use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, install_peer_profile};
 use crate::{
@@ -11,7 +12,6 @@ use crate::{
         transport::{Route, Traffic},
     },
     error::{self, Error},
-    node::{Ingress, NodeAddress},
     testing::{Result, free_address},
 };
 

@@ -10,7 +10,8 @@ use std::{
 use cell_client::Client;
 use cell_host::{IMAGE_MANIFEST, StateLayout};
 use cell_model::{
-    Category, InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings,
+    ARCHITECTURE, Category, InstanceSpec, RunSpec, Runtime, validate_process_input,
+    validate_secret_bindings,
 };
 use cell_protocol::{ContentDigest, DigestError, image::ImageFailure, read_bounded};
 use cell_vmm::{Artifact, ArtifactError, ContainerImage, ManagementRuntime};
@@ -22,8 +23,6 @@ use crate::{
 };
 
 pub const FIRECRACKER_VERSION: &str = "1.17.0";
-
-pub const ARCHITECTURE: &str = "x86_64";
 
 pub(crate) const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 

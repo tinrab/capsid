@@ -347,7 +347,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
                 egress: Default::default(),
                 published_ports: Vec::new(),
                 name: valid_name("cleanup"),
-                image: crate::testing::image_id('0'),
+                image: cell_store::testing::image_id('0'),
                 argv: vec!["/app/hello".to_owned()],
                 environment: Default::default(),
                 process: Default::default(),

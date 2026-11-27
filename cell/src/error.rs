@@ -6,9 +6,10 @@ use cell_protocol::{
     ErrorReport,
     image::{FailureCategory, ImageFailure},
 };
+use cell_store::StoreError;
 use serde::{Serialize, Serializer};
 
-use crate::{image::ImageError, store::StoreError};
+use crate::image::ImageError;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -497,12 +498,6 @@ impl From<Error> for cell_client::Error {
             Error::Client(error) => error,
             error => Self::new(error.category(), error.to_string()).with_source(error),
         }
-    }
-}
-
-impl From<StoreError> for io::Error {
-    fn from(error: StoreError) -> Self {
-        Error::from(error).into()
     }
 }
 

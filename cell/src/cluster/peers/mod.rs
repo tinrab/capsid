@@ -13,6 +13,7 @@ use cell_model::{
 };
 use cell_p2p::{Identity as PeerIdentity, PeerId};
 use cell_protocol::reason;
+use cell_store::node::NodeAddress;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -26,7 +27,6 @@ use super::{
 use crate::{
     cluster::{PeerDigest, transport::Route},
     error::{Error, Result},
-    node::NodeAddress,
 };
 
 pub(crate) const CONTROL_PROTOCOL: &str = "cell-control-v1";

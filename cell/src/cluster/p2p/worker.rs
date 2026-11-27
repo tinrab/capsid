@@ -6,6 +6,7 @@ use cell_host::{
 };
 use cell_model::{cluster::WorkerSession, versions};
 use cell_p2p::{Incoming, PeerId};
+use cell_store::node::Ingress;
 use tokio::{
     sync::watch,
     task::{JoinError, JoinSet},
@@ -16,7 +17,6 @@ use super::Network;
 use crate::{
     cluster::{self, attachments::direct, peers},
     error::{Error, Result},
-    node::Ingress,
 };
 
 static STREAM_ERRORS: ErrorLog = ErrorLog::new("worker peer stream");

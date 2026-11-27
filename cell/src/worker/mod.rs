@@ -16,7 +16,7 @@ use std::{
     time::Instant,
 };
 
-use admission::{Admission, SUPERVISOR_MEMORY_MIB};
+use admission::Admission;
 use cell_host::{
     StateLayout, diagnostic,
     secret::{HostKey, LaunchEnvironment},
@@ -26,19 +26,22 @@ use cell_model::{
     private_network::Network, time::BootId,
 };
 use cell_protocol::ErrorReport;
+use cell_store::{
+    ControllerStore, WorkerJournal,
+    node::{Capability, Capacity, Report, Scheduling},
+    reservation::SUPERVISOR_MEMORY_MIB,
+};
 use cell_vmm::{DockerDriver, Drivers};
 pub(crate) use enrolled::{Authority, Enrolled, ManagementHandle};
 pub use intent::IntentStore;
-pub(crate) use retention::{COLLECTION_BATCH, HISTORY_CAPACITY, admit_metadata};
+pub(crate) use retention::admit_metadata;
 
 use crate::{
     cluster,
     error::{Error, Result, retained_category},
     guest,
     netns::{self, Budget, NetworkOptions, protection},
-    node::{Capability, Capacity, Report, Scheduling},
     private_network::GatewayKind,
-    store::{ControllerStore, WorkerJournal},
     workspace,
 };
 

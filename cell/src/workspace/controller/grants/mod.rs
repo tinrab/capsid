@@ -13,6 +13,7 @@ use cell_protocol::{
     reason,
     workspace::{GrantSpec, StorageAction, StorageGrantState, StorageResult},
 };
+use cell_store::{ControllerStore, GrantReport};
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 use super::{Broker, CAPACITY, RESPONSE_TIMEOUT, RETRY_DELAY, Route, exchange, select_route};
@@ -20,7 +21,6 @@ use crate::{
     controller::Context,
     error::{Error, Result},
     fault,
-    store::{ControllerStore, GrantReport},
 };
 
 const OBSERVE_INTERVAL: Duration = Duration::from_secs(2);

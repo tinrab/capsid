@@ -12,6 +12,10 @@ use cell_model::{
     cluster::{Endpoint, Role},
     drain::{DrainRequest, Inspection as Drain, Mode},
 };
+use cell_store::{
+    ControllerStatus,
+    node::{self, NodeAddress},
+};
 use serde::Serialize;
 
 use super::{ApiState, control::cluster as control, peer};
@@ -23,8 +27,6 @@ use crate::{
         proxy::{FenceReceipt, FenceRequest, Ownership, relay},
     },
     error::{Error, Result},
-    node::{self, NodeAddress},
-    store::ControllerStatus,
 };
 
 const RUNTIME_QUERY_TIMEOUT: Duration = Duration::from_secs(3);

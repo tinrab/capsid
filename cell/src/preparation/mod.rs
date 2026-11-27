@@ -26,6 +26,7 @@ use cell_protocol::{
     ContentDigest,
     image::{FailureCategory, ImageDefaults, ImageFailure},
 };
+use cell_store::{ImageCatalog, ImageTransaction, reservation::Reservations};
 use cell_vmm::{Drivers, ManagementRuntime};
 pub(crate) use executor::run as run_executor;
 use executor::{Config, ExecutionState, Snapshot};
@@ -40,9 +41,8 @@ use crate::{
     internal::{Invocation, Task},
     pull,
     storage::Roots,
-    store::{ImageCatalog, ImageTransaction},
     supervisor::{self, ProcessState},
-    worker::admission::{self, HostMemory, Reservations},
+    worker::admission::{self, HostMemory},
 };
 
 const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
