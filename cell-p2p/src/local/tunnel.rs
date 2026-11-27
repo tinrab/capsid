@@ -55,7 +55,10 @@ impl Reader {
                     _ => false,
                 };
                 if !valid {
-                    return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, Error::Protocol("invalid local stream frame"))));
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        Error::Protocol("invalid local stream frame"),
+                    )));
                 }
 
                 self.bytes = vec![0; length];
@@ -113,7 +116,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
 
     pub async fn finish(&mut self) -> io::Result<()> {
         if !self.read_closed || !self.write_closed {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, Error::Protocol("local stream directions are still open")));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                Error::Protocol("local stream directions are still open"),
+            ));
         }
 
         if self.terminal {
@@ -127,7 +133,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
                 Ok(())
             }
             FAILED => Err(failed()),
-            _ => Err(io::Error::new(io::ErrorKind::InvalidData, Error::Protocol("missing local stream completion"))),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                Error::Protocol("missing local stream completion"),
+            )),
         }
     }
 
@@ -181,7 +190,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncRead for Tunnel<T> {
                 }
                 FAILED => return Poll::Ready(Err(failed())),
                 _ => {
-                    return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, Error::Protocol("unexpected local stream completion"))));
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        Error::Protocol("unexpected local stream completion"),
+                    )));
                 }
             }
         }
@@ -203,7 +215,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Tunnel<T> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         if this.fin_queued {
-            return Poll::Ready(Err(io::Error::new(io::ErrorKind::ConnectionAborted, Error::StreamClosed)));
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                Error::StreamClosed,
+            )));
         }
 
         ready!(this.poll_pending(cx))?;
@@ -269,7 +284,10 @@ where
                     DATA => remote_write.write_all(&packet.bytes).await?,
                     FIN => return remote_write.shutdown().await,
                     _ => {
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, Error::Protocol("unexpected local upload frame")));
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            Error::Protocol("unexpected local upload frame"),
+                        ));
                     }
                 }
 

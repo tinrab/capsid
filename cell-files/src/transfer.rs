@@ -234,9 +234,7 @@ fn receive_tree(input: &mut impl Read) -> Result<(Tree, ContentDigest, usize)> {
 
 fn packet(input: &mut impl Read) -> Result<Packet> {
     match read_frame(input)? {
-        Packet::Failure { message } => Err(Error::Source(
-            truncate(&message, MAX_FAILURE_CHARS),
-        )),
+        Packet::Failure { message } => Err(Error::Source(truncate(&message, MAX_FAILURE_CHARS))),
         packet => Ok(packet),
     }
 }

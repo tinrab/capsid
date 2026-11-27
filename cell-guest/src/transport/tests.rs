@@ -41,5 +41,6 @@ fn test_a_stale_guest_socket_is_replaced() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let transport = Transport::Unix(directory.path().to_owned());
     drop(transport.listen(1024)?);
-    transport.listen(1024).map(drop)
+    drop(transport.listen(1024)?);
+    Ok(())
 }

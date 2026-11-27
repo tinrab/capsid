@@ -13,11 +13,7 @@ fn blob(root: &Path, bytes: &[u8], media: &str) -> Result<Value> {
     Ok(json!({"mediaType": media, "digest": digest, "size": bytes.len()}))
 }
 
-fn fixture(
-    root: &Path,
-    architecture: &str,
-    diff_id: Option<&str>,
-) -> Result<Value> {
+fn fixture(root: &Path, architecture: &str, diff_id: Option<&str>) -> Result<Value> {
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_ustar();
     header.set_size(5);
@@ -106,11 +102,7 @@ fn test_platform_and_expansion_limits_fail_before_unpacking() -> Result {
     Ok(())
 }
 
-fn with_config(
-    root: &Path,
-    original: &Value,
-    changes: Value,
-) -> Result<Value> {
+fn with_config(root: &Path, original: &Value, changes: Value) -> Result<Value> {
     let read = |descriptor: &Value| -> Result<Value> {
         let digest = descriptor["digest"].as_str().ok_or("missing digest")?;
         Ok(serde_json::from_slice(&fs::read(

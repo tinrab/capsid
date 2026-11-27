@@ -5,7 +5,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use cell_p2p::{Identity, IdentityStore, PeerId};
 
 #[test]
-fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions() -> testing::Result {
+fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions() -> testing::Result
+{
     let root = tempfile::tempdir()?;
     let directory = root.path().join("active");
     let old = Identity::create(&directory)?;

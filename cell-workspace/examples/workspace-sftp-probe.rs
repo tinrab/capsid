@@ -195,8 +195,8 @@ fn main() -> io::Result<()> {
             &mut wire,
             &cell_protocol::workspace::ClientRequest {
                 version: cell_protocol::VERSION,
-                attachment: args[2].clone(),
-                grant: args[3].clone(),
+                attachment: args[2].parse().map_err(io::Error::other)?,
+                grant: args[3].parse().map_err(io::Error::other)?,
             },
         )?;
         return match cell_protocol::read_frame::<cell_protocol::workspace::DataResponse>(&mut wire)

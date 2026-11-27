@@ -123,7 +123,9 @@ mod tests {
 
     fn config() -> BootConfig {
         BootConfig {
-            attempt: AttemptId::from_uuid(uuid::Uuid::from_u128(0x0b6f_3c1e_2a4d_4b8e_9f10_1234_5678_90ab)),
+            attempt: AttemptId::from_uuid(uuid::Uuid::from_u128(
+                0x0b6f_3c1e_2a4d_4b8e_9f10_1234_5678_90ab,
+            )),
             platform: Platform::Vm,
             purpose: Purpose::Application,
             fresh_template: false,

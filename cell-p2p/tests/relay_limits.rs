@@ -8,7 +8,6 @@ use std::{
 };
 
 use cell_p2p::{Config, Identity, Incoming, Limits, Multiaddr, Peer, PeerId, RelayLimits, Runtime};
-use crate::testing::Result;
 use libp2p::multiaddr::Protocol;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -16,6 +15,8 @@ use tokio::{
     task::JoinSet,
     time::Instant,
 };
+
+use crate::testing::Result;
 
 fn permission(id: PeerId, addresses: Vec<Multiaddr>) -> Peer {
     testing::peer(id, addresses)

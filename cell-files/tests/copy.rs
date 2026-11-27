@@ -14,7 +14,7 @@ use cell_protocol::{ContentDigest, VERSION, read_frame, write_frame};
 fn round_trip(snapshot: &Snapshot, scratch: &std::path::Path) -> Result<Snapshot> {
     let mut bytes = Vec::new();
     snapshot.send(&mut bytes)?;
-    Ok(Snapshot::receive(&mut Cursor::new(bytes), scratch)?)
+    Snapshot::receive(&mut Cursor::new(bytes), scratch)
 }
 
 #[test]
@@ -75,8 +75,7 @@ fn test_directory_merge_preserves_binary_names_modes_links_and_unrelated_data() 
 }
 
 #[test]
-fn test_explicit_rooted_symlinks_work_but_received_parent_symlinks_cannot_escape() -> Result<()>
-{
+fn test_explicit_rooted_symlinks_work_but_received_parent_symlinks_cannot_escape() -> Result<()> {
     let input = tempfile::tempdir()?;
     let output = tempfile::tempdir()?;
     let outside = tempfile::tempdir()?;
@@ -139,8 +138,7 @@ fn test_directory_conflicts_are_preflighted_before_replacing_an_earlier_file() -
 }
 
 #[test]
-fn test_directory_contents_and_explicit_leaf_replacement_have_distinct_semantics() -> Result<()>
-{
+fn test_directory_contents_and_explicit_leaf_replacement_have_distinct_semantics() -> Result<()> {
     let input = tempfile::tempdir()?;
     let output = tempfile::tempdir()?;
     let scratch = tempfile::tempdir()?;
@@ -180,8 +178,11 @@ fn test_corrupt_or_truncated_streams_leave_no_received_payloads() -> Result<()> 
     let mut cursor = Cursor::new(&bytes);
     while cursor.position() < bytes.len() as u64 {
         let mut packet: serde_json::Value = read_frame(&mut cursor)?;
-        if packet["kind"] == "data" {
-            packet["bytes"][0] = serde_json::json!(255);
+        if packet["kind"] == "data"
+            && let Some(encoded) = packet["bytes"].as_str()
+        {
+            let replacement = if encoded.starts_with('A') { "B" } else { "A" };
+            packet["bytes"] = serde_json::json!(format!("{replacement}{}", &encoded[1..]));
         }
         write_frame(&mut damaged, &packet)?;
     }
@@ -191,8 +192,7 @@ fn test_corrupt_or_truncated_streams_leave_no_received_payloads() -> Result<()> 
 }
 
 #[test]
-fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets() -> Result<()>
-{
+fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets() -> Result<()> {
     let root = Entry {
         path: Vec::new(),
         node: Node::Directory { mode: 0o755 },

@@ -50,11 +50,7 @@ fn test_revoke_keeps_writer_reserved_until_process_barrier() -> Result<()> {
     journal.revoke(first.clone())?;
     let replacement = grant(workspace, storage);
     assert!(journal.grant(replacement.clone(), storage).is_err());
-    assert!(
-        journal
-            .delete(workspace, MIN_STORAGE_UID, quota())
-            .is_err()
-    );
+    assert!(journal.delete(workspace, MIN_STORAGE_UID, quota()).is_err());
     journal
         .grants
         .get_mut(&first.id)
@@ -128,7 +124,12 @@ fn test_removed_workspace_replay_never_recreates_or_reuses_uid() -> Result<()> {
     assert_eq!(journal.workspaces[&workspace].state, StorageState::Removed);
     assert!(
         journal
-            .create(WorkspaceId::new(), MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)
+            .create(
+                WorkspaceId::new(),
+                MIN_STORAGE_UID,
+                quota(),
+                1024 * 1024 * 1024
+            )
             .is_err()
     );
     assert!(
@@ -173,11 +174,7 @@ fn test_full_history_still_accepts_revocation_and_delete() -> Result<()> {
             },
         );
     }
-    assert!(
-        journal
-            .grant(grant(workspace, storage), storage)
-            .is_err()
-    );
+    assert!(journal.grant(grant(workspace, storage), storage).is_err());
     let delayed = grant(workspace, storage);
     journal.revoke(delayed.clone())?;
     journal.revoke(active.clone())?;
@@ -249,7 +246,12 @@ fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Re
     assert!(recovered.delete(workspace, 1_000_001, quota()).is_err());
     assert!(
         recovered
-            .create(WorkspaceId::new(), MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)
+            .create(
+                WorkspaceId::new(),
+                MIN_STORAGE_UID,
+                quota(),
+                1024 * 1024 * 1024
+            )
             .is_err()
     );
     Ok(())

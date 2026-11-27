@@ -29,15 +29,15 @@ use serde::{Deserialize, Serialize};
 
 pub use digest::{ContentDigest, DigestError, Hasher, HashingReader, HashingWriter};
 pub use error::{Error, Result};
-pub use ids::{
-    AgentId, AgentTag, AttemptId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId, InstanceId, JobGroupId,
-    JobRunId, LeaseId, LedgerId, NetworkId, NodeId, OperationId, PoolId, PreparationId, ReplicaId,
-    RequestId, RevisionId, ServiceId, TemplateId, TransferId, VolumeId, WorkloadId,
-    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
-};
 pub use frame::{
     FRAME_HEADER_BYTES, FrameDecoder, MAX_FRAME_BYTES, decode_frame, encode_frame, frame_length,
     read_bounded, read_frame, write_frame,
+};
+pub use ids::{
+    AgentId, AgentTag, AttemptId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
+    InstanceId, JobGroupId, JobRunId, LeaseId, LedgerId, NetworkId, NodeId, OperationId, PoolId,
+    PreparationId, ReplicaId, RequestId, RevisionId, ServiceId, TemplateId, TransferId, VolumeId,
+    WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 pub use process::{ExecOverrides, ProcessSettings, ReadinessProbe, StopSignal};
 pub use report::{ErrorReport, Report, truncate};

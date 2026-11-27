@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, EgressPolicy, InstanceId, InstanceSpec, Launch, LeaseId, Name, PoolId, PullPolicy, RequestId,
-    Resources, RunSpec, SELECTOR, Source, TemplateId,
+    AttemptId, EgressPolicy, InstanceId, InstanceSpec, Launch, LeaseId, Name, PoolId, PullPolicy,
+    RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId,
     error::{Error, Result},
     one,
     time::BootTime,

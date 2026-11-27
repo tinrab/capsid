@@ -325,7 +325,8 @@ impl Template {
                 "filesystem templates require local placement; remote placement requires an image",
             ));
         }
-        self.run_for_name(Name::create(self.name.clone())?).validate()
+        self.run_for_name(Name::create(self.name.clone())?)
+            .validate()
     }
 
     pub fn run(&self, revision: RevisionId) -> RunSpec {

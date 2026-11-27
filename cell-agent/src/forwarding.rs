@@ -53,8 +53,7 @@ impl Forwarding {
                         && !stop.is_stopped()
                 };
                 let request: Request = read_frame(&mut stream)?;
-                let target = if request.is_for(attempt) && ports.contains(&request.port) && open()
-                {
+                let target = if request.is_for(attempt) && ports.contains(&request.port) && open() {
                     TcpStream::connect_timeout(
                         &SocketAddr::from((Ipv4Addr::LOCALHOST, request.port.get())),
                         stream.remaining()?,

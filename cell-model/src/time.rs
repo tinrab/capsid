@@ -53,14 +53,19 @@ impl fmt::Display for UnixMillis {
 #[cfg(feature = "sql")]
 impl rusqlite::ToSql for UnixMillis {
     fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        self.0.to_sql()
+        let value = i64::try_from(self.0)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        Ok(rusqlite::types::ToSqlOutput::from(value))
     }
 }
 
 #[cfg(feature = "sql")]
 impl rusqlite::types::FromSql for UnixMillis {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        u64::column_result(value).map(Self)
+        let value = i64::column_result(value)?;
+        u64::try_from(value)
+            .map(Self)
+            .map_err(|_| rusqlite::types::FromSqlError::OutOfRange(value))
     }
 }
 

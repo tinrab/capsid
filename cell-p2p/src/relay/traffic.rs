@@ -178,7 +178,8 @@ mod tests {
     use crate::testing::Result;
 
     #[tokio::test]
-    async fn test_tiny_allowance_rotates_between_waiting_directions_and_releases_leases() -> Result {
+    async fn test_tiny_allowance_rotates_between_waiting_directions_and_releases_leases() -> Result
+    {
         let traffic = Arc::new(Traffic::new(50));
         let tickets = [
             traffic.direction()?,

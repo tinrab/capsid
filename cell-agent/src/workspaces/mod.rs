@@ -158,9 +158,7 @@ fn spawn_client(binding: &Mount, attempt: AttemptId, identity: &Identity) -> io:
 
 fn validate(binding: &Mount) -> Result<()> {
     workspace::validate_target(&binding.target)?;
-    if binding.generation == 0
-        || binding.user.len() > MAX_USER_BYTES
-    {
+    if binding.generation == 0 || binding.user.len() > MAX_USER_BYTES {
         return Err(Error::Invalid("invalid workspace mount identity or user"));
     }
     Ok(())
@@ -188,10 +186,8 @@ impl Mounts {
         for (index, value) in required.iter().enumerate() {
             workspace::validate_target(&value.target)?;
             if required[..index].iter().any(|other| {
-                    other.attachment == value.attachment
-                        || path::overlap(&other.target, &value.target)
-                })
-            {
+                other.attachment == value.attachment || path::overlap(&other.target, &value.target)
+            }) {
                 return Err(Error::Invalid("invalid required workspace mount set"));
             }
         }

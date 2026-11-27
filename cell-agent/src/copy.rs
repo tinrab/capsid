@@ -341,8 +341,7 @@ fn transfer(
 
     {
         let mut live = cell_guest::lock(&live, "copy admission")?;
-        if live.active.len() >= copy::MAX_ACTIVE || !live.active.insert(request.request_id)
-        {
+        if live.active.len() >= copy::MAX_ACTIVE || !live.active.insert(request.request_id) {
             return respond(
                 &mut handshake,
                 &rejected("copy concurrency limit reached or request is already active"),
@@ -531,14 +530,7 @@ impl Service {
             transport.listen(ports::COPY)?,
             "file-copy",
             move |handshake, stop| {
-                transfer(
-                    handshake,
-                    attempt,
-                    &context,
-                    &disk,
-                    Arc::clone(&live),
-                    stop,
-                )
+                transfer(handshake, attempt, &context, &disk, Arc::clone(&live), stop)
             },
         )?;
         Ok(Self { owner, server })

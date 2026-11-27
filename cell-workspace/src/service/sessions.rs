@@ -9,8 +9,7 @@ use std::{
 
 use cell_guest::{Error, Result};
 use cell_protocol::{
-    VERSION,
-    WorkspaceGrantId,
+    VERSION, WorkspaceGrantId,
     workspace::{Access, DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState},
     write_frame,
 };
@@ -59,8 +58,7 @@ pub(crate) fn recover(journal: &Journal, boot: &str) -> Result<()> {
             continue;
         }
 
-        let pid =
-            Pid::from_raw(session.pid as i32).ok_or(Error::Invalid("invalid session PID"))?;
+        let pid = Pid::from_raw(session.pid as i32).ok_or(Error::Invalid("invalid session PID"))?;
         let handle = match pidfd_open(pid, PidfdFlags::empty()) {
             Ok(handle) => handle,
             Err(rustix::io::Errno::SRCH) => continue,

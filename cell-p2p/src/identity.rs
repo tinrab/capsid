@@ -189,12 +189,7 @@ impl Identity {
         Ok(self.key.sign(bytes)?)
     }
 
-    pub fn verify(
-        peer: PeerId,
-        public_key: &[u8],
-        bytes: &[u8],
-        signature: &[u8],
-    ) -> Result<()> {
+    pub fn verify(peer: PeerId, public_key: &[u8], bytes: &[u8], signature: &[u8]) -> Result<()> {
         if public_key.len() > 256 || signature.len() > 256 {
             return Err(Error::Protocol("peer proof exceeds limit"));
         }
@@ -233,18 +228,22 @@ mod tests {
         let peer = Identity::create(&directory)?.peer_id();
         assert_eq!(Identity::load(&directory)?.peer_id(), peer);
         assert_eq!(
-            Identity::create(&directory).err().and_then(|error| match error {
-                Error::Io(error) => Some(error.kind()),
-                _ => None,
-            }),
+            Identity::create(&directory)
+                .err()
+                .and_then(|error| match error {
+                    Error::Io(error) => Some(error.kind()),
+                    _ => None,
+                }),
             Some(io::ErrorKind::AlreadyExists)
         );
         fs::remove_file(directory.join("identity.json"))?;
         assert_eq!(
-            Identity::load(&directory).err().and_then(|error| match error {
-                Error::Io(error) => Some(error.kind()),
-                _ => None,
-            }),
+            Identity::load(&directory)
+                .err()
+                .and_then(|error| match error {
+                    Error::Io(error) => Some(error.kind()),
+                    _ => None,
+                }),
             Some(io::ErrorKind::NotFound)
         );
         Ok(())

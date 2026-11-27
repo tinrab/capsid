@@ -47,9 +47,9 @@ const KINDS: [FailureKind; 9] = [
 impl FailureKind {
     pub(crate) fn from_error(error: &Error) -> Self {
         match error {
-            Error::Unauthorized => Self::Authorization,
-            Error::Overloaded => Self::Capacity,
-            Error::Timeout => Self::Timeout,
+            Error::Unauthorized | Error::GossipRejected => Self::Authorization,
+            Error::Overloaded | Error::GossipRateExhausted | Error::StreamBudget => Self::Capacity,
+            Error::Timeout | Error::RelayIdle => Self::Timeout,
             Error::Io(error)
                 if matches!(
                     error.kind(),
@@ -58,13 +58,22 @@ impl FailureKind {
             {
                 Self::Protocol
             }
-            Error::Closed | Error::Io(_) | Error::Listen(_) => Self::Connection,
+            Error::Closed
+            | Error::Io(_)
+            | Error::Listen(_)
+            | Error::SocketNotOwned
+            | Error::SocketReplaced
+            | Error::StreamCancelled
+            | Error::StreamClosed
+            | Error::StreamFailed => Self::Connection,
             Error::Configuration(_)
             | Error::Unsupported
             | Error::Protocol(_)
             | Error::Noise(_)
             | Error::Gossip(_)
-            | Error::Message(_) => Self::Protocol,
+            | Error::Message(_)
+            | Error::FrameSize => Self::Protocol,
+            Error::Identity(_) | Error::Key(_) | Error::Signing(_) => Self::Validation,
             Error::Uncertain(_) => Self::Uncertain,
             Error::Task(_) | Error::Poisoned(_) | Error::Accounting(_) => Self::Task,
         }

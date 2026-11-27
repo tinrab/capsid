@@ -27,14 +27,14 @@ pub mod volume;
 pub mod workload;
 pub mod workspace;
 
+pub use cell_protocol::{
+    AgentId, AgentTag, AttemptId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId,
+    InstanceId, JobGroupId, JobRunId, LeaseId, LedgerId, NetworkId, NodeId, OperationId, PoolId,
+    PreparationId, ReplicaId, RequestId, RevisionId, ServiceId, TemplateId, TransferId, VolumeId,
+    WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+};
 pub use egress::{EgressPolicy, PolicyReference};
 pub use error::{Category, Error, Result};
-pub use cell_protocol::{
-    AgentId, AgentTag, AttemptId, CheckpointId, ClusterId, DiskStagingId, EgressGrantId, InstanceId, JobGroupId,
-    JobRunId, LeaseId, LedgerId, NetworkId, NodeId, OperationId, PoolId, PreparationId, ReplicaId,
-    RequestId, RevisionId, ServiceId, TemplateId, TransferId, VolumeId, WorkloadId,
-    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
-};
 pub use instance::{
     Attempt, Completion, DesiredState, Instance, ObservedState, PendingReason, StartupStage,
     accepts_observation,

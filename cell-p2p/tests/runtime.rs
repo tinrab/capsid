@@ -15,12 +15,13 @@ use cell_p2p::{
     Error, Event, GossipMessage, Identity, Limits, Management, Multiaddr, PeerId, RelayLimits,
     Runtime, Validator,
 };
-use crate::testing::{Result, TOPIC, config, listening, peer};
 use libp2p::multiaddr::Protocol;
 use tokio::{
     io::AsyncWriteExt,
     sync::{broadcast, mpsc::error::TryRecvError},
 };
+
+use crate::testing::{Result, TOPIC, config, listening, peer};
 
 #[tokio::test]
 async fn test_binary_request_half_close_and_owned_shutdown() -> Result {

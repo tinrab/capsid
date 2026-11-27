@@ -53,11 +53,15 @@ pub enum Input {
         bytes: Vec<u8>,
     },
 
-    Resize { size: Size },
+    Resize {
+        size: Size,
+    },
 
     Eof,
 
-    Signal { signal: i32 },
+    Signal {
+        signal: i32,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

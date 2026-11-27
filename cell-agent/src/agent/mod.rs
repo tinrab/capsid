@@ -9,8 +9,8 @@ use std::{
 
 use cell_guest::{Error, Result};
 use cell_protocol::{
-    AttemptId, ErrorReport, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
-    GuestState, ProcessSettings, ReadinessProbe, VERSION,
+    AttemptId, ErrorReport, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest,
+    GuestResult, GuestState, ProcessSettings, ReadinessProbe, VERSION,
     boot::{BootConfig, Purpose},
     checkpoint::Status,
     readiness,
@@ -194,12 +194,12 @@ impl Agent {
             return Ok(self.boot.file_owner().map(|record| record.owner));
         }
         match &self.main {
-            MainProcess::Started { context, .. } if self.forwarding_active() => Ok(Some(
-                cell_files::Owner::create(
+            MainProcess::Started { context, .. } if self.forwarding_active() => {
+                Ok(Some(cell_files::Owner::create(
                     context.identity.uid.as_raw(),
                     context.identity.gid.as_raw(),
-                )?,
-            )),
+                )?))
+            }
             _ => Ok(None),
         }
     }

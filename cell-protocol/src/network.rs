@@ -20,8 +20,4 @@ pub const PROXY_ADDRESS: &str = host!(":3128");
 
 pub const PRIVATE_GATEWAY_ADDRESS: &str = host!(":1054");
 
-pub const RESOLV_CONF: &str = concat!(
-    "nameserver ",
-    host!(""),
-    "\noptions timeout:2 attempts:2\n"
-);
+pub const RESOLV_CONF: &str = concat!("nameserver ", host!(""), "\noptions timeout:2 attempts:2\n");

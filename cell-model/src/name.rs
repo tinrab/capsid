@@ -199,7 +199,10 @@ mod tests {
 
     #[test]
     fn test_name_validates_on_create_parse_and_deserialize() {
-        assert_eq!(Name::create("web-1").map(String::from).ok(), Some("web-1".into()));
+        assert_eq!(
+            Name::create("web-1").map(String::from).ok(),
+            Some("web-1".into())
+        );
         assert!("web.1".parse::<Name>().is_err());
         let run = Name::workload_run(Uuid::new_v4());
         assert!(NAME.validate(run.as_str()).is_ok());

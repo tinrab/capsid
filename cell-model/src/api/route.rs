@@ -1,9 +1,6 @@
 use std::fmt::Display;
 
-use crate::{
-    LedgerId, NAME, PolicyReference, SECRET_NAME, SELECTOR,
-    error::Result,
-};
+use crate::{LedgerId, NAME, PolicyReference, SECRET_NAME, SELECTOR, error::Result};
 
 // Each item route is written once: the axum router mounts the pattern constant and
 // clients build the same path with the function of the same name.
@@ -247,9 +244,15 @@ mod tests {
 
     #[test]
     fn test_builders_fill_the_router_patterns() {
-        assert_eq!(INSTANCE_ATTEMPT, "/v1/instances/{target}/attempts/{attempt}");
+        assert_eq!(
+            INSTANCE_ATTEMPT,
+            "/v1/instances/{target}/attempts/{attempt}"
+        );
         assert_eq!(instance_attempt("web", 3), "/v1/instances/web/attempts/3");
-        assert_eq!(image("library/alpine:3"), "/v1/image-catalog/library/alpine:3");
+        assert_eq!(
+            image("library/alpine:3"),
+            "/v1/image-catalog/library/alpine:3"
+        );
     }
 
     #[test]

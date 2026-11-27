@@ -2,7 +2,9 @@ pub mod route;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, Instance, InstanceSpec, NodeId, Operation, RequestId, RunSpec, SecretReference};
+use crate::{
+    AttemptId, Instance, InstanceSpec, NodeId, Operation, RequestId, RunSpec, SecretReference,
+};
 
 pub const VERSION_HEADER: &str = "x-cell-api";
 

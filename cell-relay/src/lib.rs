@@ -246,7 +246,10 @@ fn decode(mut transport: Socket, tcp: &mut Socket, activity: &Activity) -> io::R
         }
 
         if count > MAX_DATA_BYTES {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, Error::DataFrameSize));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                Error::DataFrameSize,
+            ));
         }
 
         receive_exact(&mut transport, &mut bytes[..count], activity)?;

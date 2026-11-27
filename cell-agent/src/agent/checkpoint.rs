@@ -8,7 +8,7 @@ use super::{Agent, MainProcess};
 use crate::checkpoint::Barrier;
 
 impl Agent {
-    fn checkpoint_action(
+    pub(crate) fn checkpoint_action(
         &mut self,
         envelope: AttemptId,
         version: u32,
@@ -70,7 +70,9 @@ impl Agent {
                     .checkpoint
                     .as_mut()
                     .ok_or(Error::NotFound("missing checkpoint barrier"))?;
-                if barrier.status().checkpoint != checkpoint || barrier.status().phase == Phase::Bound {
+                if barrier.status().checkpoint != checkpoint
+                    || barrier.status().phase == Phase::Bound
+                {
                     return Err(Error::Conflict(
                         "another checkpoint owns this guest barrier",
                     ));
@@ -89,7 +91,9 @@ impl Agent {
                     return self
                         .checkpoint_receipt
                         .as_ref()
-                        .filter(|status| status.checkpoint == checkpoint && status.attempt == envelope)
+                        .filter(|status| {
+                            status.checkpoint == checkpoint && status.attempt == envelope
+                        })
                         .cloned()
                         .ok_or(Error::NotFound("guest has no matching checkpoint barrier"));
                 };

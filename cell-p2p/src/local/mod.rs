@@ -23,8 +23,7 @@ use tokio_util::sync::CancellationToken;
 pub use tunnel::Tunnel;
 
 use crate::{
-    Error, Event, GossipMessage, Handle, IdentityStore, PeerId, Result, Status,
-    config::StreamClass,
+    Error, Event, GossipMessage, Handle, IdentityStore, PeerId, Result, Status, config::StreamClass,
 };
 
 pub(crate) const MAX_LOCAL_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -85,7 +84,7 @@ pub enum LocalRequest {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LocalReply {
-    Inspected(Inspection),
+    Inspected(Box<Inspection>),
 
     Response {
         #[serde(with = "encoding")]
@@ -96,13 +95,20 @@ pub enum LocalReply {
 
     Published,
 
-    Subscribed { topic: String },
+    Subscribed {
+        topic: String,
+    },
 
     Gossip(GossipMessage),
 
-    Revoked { peer: PeerId },
+    Revoked {
+        peer: PeerId,
+    },
 
-    Error { message: String, uncertain: bool },
+    Error {
+        message: String,
+        uncertain: bool,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -285,12 +291,12 @@ async fn client_closed(descriptor: OwnedFd) -> Result<()> {
 
 async fn execute(request: LocalRequest, stream: &mut UnixStream, handle: &Handle) -> Result<()> {
     let reply = match request {
-        LocalRequest::Inspect => LocalReply::Inspected(Inspection {
+        LocalRequest::Inspect => LocalReply::Inspected(Box::new(Inspection {
             capability_version: crate::VERSION,
             status: handle.status(),
             active_streams: handle.active_streams(),
             waiting_control_opens: handle.waiting_control_opens(),
-        }),
+        })),
         LocalRequest::Request {
             peer,
             protocol,
@@ -457,7 +463,10 @@ impl Socket {
                 fs::remove_file(&path)?
             }
             Ok(_) => {
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, Error::SocketNotOwned));
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    Error::SocketNotOwned,
+                ));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -489,7 +498,10 @@ impl Socket {
             || metadata.dev() != self.device
             || metadata.ino() != self.inode
         {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, Error::SocketReplaced));
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                Error::SocketReplaced,
+            ));
         }
 
         fs::remove_file(&self.path)?;

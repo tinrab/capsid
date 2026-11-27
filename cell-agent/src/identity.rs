@@ -81,9 +81,10 @@ pub(crate) fn management_owner(user: &str) -> Result<cell_files::Owner> {
             // Runtimes predating retained identity can still be managed. Read
             // immutable image accounts, never the host or management accounts.
             let identity = ApplicationRoot::open(Path::new("/run/lower"))?.resolve(user)?;
-            return Ok(
-                cell_files::Owner::create(identity.uid.as_raw(), identity.gid.as_raw())?,
-            );
+            return Ok(cell_files::Owner::create(
+                identity.uid.as_raw(),
+                identity.gid.as_raw(),
+            )?);
         }
         Err(error) => return Err(error.into()),
     };
@@ -161,9 +162,7 @@ impl ApplicationRoot {
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
         )?);
         if !file.metadata()?.is_file() {
-            return Err(Error::Invalid(
-                "application lookup requires a regular file",
-            ));
+            return Err(Error::Invalid("application lookup requires a regular file"));
         }
         Ok(file)
     }
@@ -386,10 +385,11 @@ mod tests {
             temporary.path().join("etc/machine-id"),
         )?;
         let root = ApplicationRoot::open(temporary.path())?;
-        root.initialize_clone("e497b3e7-4416-4e1a-9b2b-699bc9ecef5d")?;
+        let attempt = AttemptId::new();
+        root.initialize_clone(attempt)?;
         assert_eq!(
             fs::read_to_string(temporary.path().join("etc/machine-id"))?,
-            "e497b3e744164e1a9b2b699bc9ecef5d\n"
+            format!("{}\n", attempt.as_uuid().simple())
         );
         assert_eq!(
             fs::read(temporary.path().join("original"))?,
@@ -397,14 +397,15 @@ mod tests {
         );
         fs::remove_file(temporary.path().join("etc/machine-id"))?;
         symlink("/original", temporary.path().join("etc/machine-id"))?;
-        root.initialize_clone("e497b3e7-4416-4e1a-9b2b-699bc9ecef5e")?;
+        let clone = AttemptId::new();
+        root.initialize_clone(clone)?;
         assert_eq!(
             fs::read(temporary.path().join("original"))?,
             b"prepared identity"
         );
         assert_eq!(
             fs::read_to_string(temporary.path().join("etc/machine-id"))?,
-            "e497b3e744164e1a9b2b699bc9ecef5e\n"
+            format!("{}\n", clone.as_uuid().simple())
         );
         Ok(())
     }

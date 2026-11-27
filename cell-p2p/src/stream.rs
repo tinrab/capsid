@@ -50,7 +50,10 @@ impl Stream {
 
     pub async fn write_frame(&mut self, bytes: &[u8]) -> io::Result<()> {
         if bytes.is_empty() || bytes.len() > self.frame_bytes {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, Error::FrameSize));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                Error::FrameSize,
+            ));
         }
 
         self.write_u32(bytes.len() as u32).await?;
@@ -100,7 +103,10 @@ impl Guard {
 
     fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
         if self.cancelled.as_mut().poll(cx).is_ready() {
-            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, Error::StreamCancelled));
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                Error::StreamCancelled,
+            ));
         }
 
         if self.deadline.as_mut().poll(cx).is_ready() {

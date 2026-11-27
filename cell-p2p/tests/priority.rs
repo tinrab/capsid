@@ -6,9 +6,10 @@ use cell_p2p::{
     Config, Error, Identity, Limits, LocalReply, LocalRequest, LocalServer, Management, Peer,
     PeerId, Runtime, connect_control, connect_local, receive_local,
 };
-use crate::testing::{Result, listening};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_util::sync::CancellationToken;
+
+use crate::testing::{Result, listening};
 
 fn permission(id: PeerId) -> Peer {
     Peer {
@@ -148,9 +149,7 @@ async fn test_private_control_and_inspection_survive_full_application_subscriber
         )
         .await?;
         let reply: LocalReply = receive_local(&mut stream).await?;
-        assert!(
-            matches!(reply, LocalReply::Response { bytes } if bytes == b"yes")
-        );
+        assert!(matches!(reply, LocalReply::Response { bytes } if bytes == b"yes"));
         Ok::<_, Box<dyn std::error::Error>>(())
     };
     let (served, requested) = tokio::time::timeout(Duration::from_secs(2), async {
@@ -323,9 +322,7 @@ async fn test_local_request_write_half_close_preserves_the_response() -> Result 
         receive_local::<LocalReply>(&mut client),
     )
     .await??;
-    assert!(
-        matches!(reply, LocalReply::Response { bytes } if bytes == b"response\0\xff")
-    );
+    assert!(matches!(reply, LocalReply::Response { bytes } if bytes == b"response\0\xff"));
     drop(request);
     stop.cancel();
     serving.await??;
@@ -469,7 +466,7 @@ async fn test_application_connections_leave_room_for_a_new_control_peer() -> Res
     let applications = ["c", "d", "e"]
         .into_iter()
         .map(|name| Identity::create(&root.path().join(name)))
-        .collect::<io::Result<Vec<_>>>()?;
+        .collect::<cell_p2p::Result<Vec<_>>>()?;
     let mut peers = vec![permission(a.peer_id())];
     peers.extend(applications.iter().map(|identity| Peer {
         id: identity.peer_id(),

@@ -5,7 +5,8 @@ use std::{
 
 use cell_guest::{Error, Result};
 use cell_protocol::{
-    ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId, path,
+    ErrorReport, ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId,
+    path,
     session::{self, Options, Size},
     volume,
     workspace::{self, Mount},
@@ -320,8 +321,8 @@ impl Agent {
         }
 
         let context = self.exec_context(&argv, &overrides)?;
-        let process = spawn(&argv, &context, None)
-            .map_err(|error| Error::ExecLaunch(Box::new(error)))?;
+        let process =
+            spawn(&argv, &context, None).map_err(|error| Error::ExecLaunch(Box::new(error)))?;
         self.execs.insert(
             request_id,
             RetainedExec {

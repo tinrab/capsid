@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{AttemptId, Error, InstanceId, Result, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId};
+use crate::{
+    AttemptId, Error, InstanceId, Result, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+};
 
 pub const MAX_MOUNTS: usize = 64;
 
