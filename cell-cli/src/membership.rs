@@ -46,7 +46,7 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) async fn run(role: Role, command: Command) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, role: Role, json: bool) -> Result<ExitCode> {
     let info = match command {
         Command::Join {
             state_dir,
@@ -89,6 +89,6 @@ pub(crate) async fn run(role: Role, command: Command) -> Result<ExitCode> {
             cluster::recover(&state_dir, certificate, role).await?
         }
     };
-    output::print_json(&info)?;
+    output::describe(json, &info)?;
     Ok(ExitCode::SUCCESS)
 }

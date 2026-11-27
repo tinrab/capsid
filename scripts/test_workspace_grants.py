@@ -84,7 +84,7 @@ def main():
         return session.command("exec", name, "--", *argv, expected=0 if success else 1)
 
     def attachment(value):
-        return json.loads(session.command("workspace", "attachment", value["id"]))
+        return session.json("workspace", "attachment", value["id"])
 
     def wait_grant(value, state):
         return session.wait(
@@ -98,19 +98,17 @@ def main():
 
     def attach(name, *, write=False, target="/workspaces/alpha"):
         client = session.inspect(name)
-        value = json.loads(
-            session.command(
-                "workspace",
-                "attach",
-                "shared",
-                "--instance",
-                name,
-                "--attempt",
-                client["attempt"],
-                "--target",
-                target,
-                *(["--write"] if write else []),
-            )
+        value = session.json(
+            "workspace",
+            "attach",
+            "shared",
+            "--instance",
+            name,
+            "--attempt",
+            client["attempt"],
+            "--target",
+            target,
+            *(["--write"] if write else []),
         )
         return wait_grant(value, "active")
 
@@ -186,14 +184,14 @@ def main():
                 256,
             )
         storage_endpoint = Endpoint(root, session.inspect("storage"))
-        workspace = json.loads(
-            session.command("workspace", "create", "shared", "--storage", "storage")
+        workspace = session.json(
+            "workspace", "create", "shared", "--storage", "storage"
         )
         session.wait(
             lambda: (
-                json.loads(session.command("workspace", "inspect", workspace["id"]))[
-                    "workspace"
-                ]["state"]["kind"]
+                session.json("workspace", "inspect", workspace["id"])["workspace"][
+                    "state"
+                ]["kind"]
                 == "ready"
             )
         )
@@ -370,9 +368,9 @@ def main():
         session.command("workspace", "rm", workspace["id"])
         session.wait(
             lambda: (
-                json.loads(session.command("workspace", "inspect", workspace["id"]))[
-                    "workspace"
-                ]["state"]["kind"]
+                session.json("workspace", "inspect", workspace["id"])["workspace"][
+                    "state"
+                ]["kind"]
                 == "removed"
             )
         )
@@ -394,7 +392,7 @@ def main():
                 report["cleanup_errors"].append(repr(error))
         if session.daemon is not None and session.daemon.poll() is None:
             try:
-                for value in json.loads(session.command("ps", "--json")):
+                for value in session.json("ps"):
                     stop(value["id"])
             except Exception as error:
                 report["cleanup_errors"].append(repr(error))

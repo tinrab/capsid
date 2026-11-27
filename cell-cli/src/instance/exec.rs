@@ -62,7 +62,7 @@ struct Session {
     offset: u64,
 }
 
-pub(crate) async fn run(client: &Client, args: ExecArgs, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<ExitCode> {
     let instance: Instance = client.get(&path(&args.target)?).await?;
     let mut overrides = ExecOverrides {
         user: args.user,

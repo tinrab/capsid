@@ -51,7 +51,7 @@ def main():
     }
 
     def workspace(target):
-        return json.loads(session.command("workspace", "inspect", target))["workspace"]
+        return session.json("workspace", "inspect", target)["workspace"]
 
     def wait_workspace(target, state):
         return session.wait(
@@ -103,7 +103,7 @@ def main():
             "--request-id",
             request,
         )
-        accepted = json.loads(session.command(*command))
+        accepted = session.json(*command)
         ready = wait_workspace(accepted["id"], "ready")
         assert ready["id"] == accepted["id"] and ready["blocked"] is None
         path = f"/storage/workspaces/{ready['id']}/data"
@@ -118,7 +118,7 @@ def main():
         )
         session.crash_daemon()
         session.start()
-        replay = json.loads(session.command(*command))
+        replay = session.json(*command)
         assert replay == ready
         assert (
             process(original)
@@ -136,8 +136,8 @@ def main():
         session.execute("rm", "storage", expected=1)
         session.execute("volume", "rm", "data", expected=1)
         deletion = str(uuid.uuid4())
-        removing = json.loads(
-            session.command("workspace", "rm", ready["id"], "--request-id", deletion)
+        removing = session.json(
+            "workspace", "rm", ready["id"], "--request-id", deletion
         )
         assert removing["state"] == {"kind": "deleting", "request": deletion}
         assert workspace(ready["id"])["state"]["kind"] == "deleting"
@@ -150,13 +150,11 @@ def main():
         assert replacement["attempt"] != storage["attempt"]
         assert removed["state"] == {"kind": "removed", "request": deletion}
         session.command("exec", "storage", "--", "/bin/sh", "-c", f"test ! -e {path}")
-        assert json.loads(session.command(*command)) == removed
+        assert session.json(*command) == removed
         checked(
             "replacement storage execution resumes deletion without resurrecting the old creation"
         )
-        second = json.loads(
-            session.command("workspace", "create", "result", "--storage", "storage")
-        )
+        second = session.json("workspace", "create", "result", "--storage", "storage")
         second = wait_workspace(second["id"], "ready")
         assert second["id"] != ready["id"] and second["uid"] > ready["uid"]
         session.command("workspace", "rm", second["id"])
@@ -178,7 +176,7 @@ def main():
     finally:
         if session.daemon is not None and session.daemon.poll() is None:
             try:
-                for instance in json.loads(session.command("ps", "--json")):
+                for instance in session.json("ps"):
                     session.command("stop", instance["id"])
             except Exception as error:
                 report["cleanup_errors"].append(repr(error))

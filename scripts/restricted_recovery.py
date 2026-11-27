@@ -24,7 +24,7 @@ def run(
     checks, observations = [], []
 
     def command(*args):
-        return json.loads(session.command(*args))
+        return session.json(*args)
 
     def inspect():
         return command("egress", "status", instance["id"])

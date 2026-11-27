@@ -24,7 +24,7 @@ fn cli(socket: &std::path::Path, args: &[&str]) -> std::io::Result<Output> {
     Command::new(env!("CARGO_BIN_EXE_cell"))
         .arg("--socket")
         .arg(socket)
-        .args(["egress"])
+        .args(["--json", "egress"])
         .args(args)
         .output()
 }

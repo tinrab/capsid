@@ -40,7 +40,7 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     let network: Network = match command {
         Command::Create {
             name,
@@ -56,13 +56,13 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         }
         Command::Ls => {
             let networks: Vec<Network> = client.get(route::NETWORKS).await?;
-            output::print_json(&networks)?;
+            output::describe(json, &networks)?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Inspect(args) => {
             let path = route::network_status(route::selector(&args.target)?);
             let network: Inspection = client.get(&path).await?;
-            output::print_json(&network)?;
+            output::describe(json, &network)?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Rm { target, request } => {
@@ -73,7 +73,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             client.post(&path, &request).await?
         }
     };
-    output::print_json(&network)?;
+    output::describe(json, &network)?;
     Ok(ExitCode::SUCCESS)
 }
 

@@ -420,7 +420,7 @@ def lab(args):
     finally:
         try:
             if session.daemon is not None and session.daemon.poll() is None:
-                for instance in json.loads(session.command("ps", "--json")):
+                for instance in session.json("ps"):
                     session.command("stop", instance["id"])
                     session.command("rm", instance["id"])
         finally:

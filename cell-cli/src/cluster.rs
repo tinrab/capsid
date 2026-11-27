@@ -134,7 +134,7 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Controllers => {
             let status: ControllerStatus = client.get(route::CLUSTER_CONTROLLERS).await?;
@@ -143,31 +143,33 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         Command::ControllerRemove { member } => {
             let path = route::cluster_controller_remove(member);
             let status: ControllerStatus = client.post(&path, &()).await?;
-            output::print_json(&status)?;
+            output::describe(json, &status)?;
         }
         Command::Networking => {
             // The networking report embeds the peer runtime's own inspection,
             // which the command relays without interpreting.
             let report: serde_json::Value = client.get(route::CLUSTER_NETWORKING).await?;
-            output::print_json(&report)?;
+            output::describe(json, &report)?;
         }
         Command::Peers => {
             let bindings: Vec<Binding> = client.get(route::CLUSTER_PEERS).await?;
-            output::print_json(&bindings)?;
+            output::describe(json, &bindings)?;
         }
-        Command::ReplacePeer { expected, proof } => replace_peer(client, expected, proof).await?,
+        Command::ReplacePeer { expected, proof } => {
+            replace_peer(client, expected, proof, json).await?
+        }
         Command::Init {
             endpoint,
             peer_config,
             control_transport,
-        } => init(client, endpoint, peer_config, control_transport).await?,
+        } => init(client, endpoint, peer_config, control_transport, json).await?,
         Command::Relays => {
             let relays: Vec<relay::Inspection> = client.get(route::CLUSTER_RELAYS).await?;
-            output::print_json(&relays)?;
+            output::describe(json, &relays)?;
         }
         Command::Inspect => {
             let info: Info = client.get(route::CLUSTER).await?;
-            output::print_json(&info)?;
+            output::describe(json, &info)?;
         }
         Command::Nodes => {
             let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
@@ -181,21 +183,21 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         Command::ProxyOwnership { node } => {
             let path = route::cluster_node_proxy_ownership(node);
             let ownership: Ownership = client.get(&path).await?;
-            output::print_json(&ownership)?;
+            output::describe(json, &ownership)?;
         }
         Command::FenceProxy {
             node,
             expected_sha256,
             evidence,
-        } => fence_proxy(client, node, expected_sha256, evidence).await?,
+        } => fence_proxy(client, node, expected_sha256, evidence, json).await?,
         Command::Revoke { node } => {
             let path = route::cluster_node_revoke(node);
             let revocation: Revocation = client.post(&path, &()).await?;
-            output::print_json(&revocation)?;
+            output::describe(json, &revocation)?;
         }
         Command::DrainStatus { node } => {
             let drain: Drain = client.get(&route::cluster_node_drain(node)).await?;
-            output::print_json(&drain)?;
+            output::describe(json, &drain)?;
         }
         Command::Resume { node, request } => return resume(client, node, request, json).await,
         Command::Drain {
@@ -224,6 +226,7 @@ async fn fence_proxy(
     node: NodeId,
     expected_sha256: String,
     evidence: String,
+    json: bool,
 ) -> Result<()> {
     let request = FenceRequest {
         expected_sha256,
@@ -231,16 +234,21 @@ async fn fence_proxy(
     };
     let path = route::cluster_node_fence_proxy(node);
     let receipt: FenceReceipt = client.post(&path, &request).await?;
-    output::print_json(&receipt)?;
+    output::describe(json, &receipt)?;
     Ok(())
 }
 
-async fn replace_peer(client: &Client, expected: cell_p2p::PeerId, proof: PathBuf) -> Result<()> {
+async fn replace_peer(
+    client: &Client,
+    expected: cell_p2p::PeerId,
+    proof: PathBuf,
+    json: bool,
+) -> Result<()> {
     let binding: BindRequest = serde_json::from_slice(&fs::read(proof)?)
         .map_err(|error| Error::invalid("invalid peer proof").with_source(error))?;
     let request = ReplaceRequest { expected, binding };
     let binding: Binding = client.post(route::CLUSTER_PEER_REPLACE, &request).await?;
-    output::print_json(&binding)?;
+    output::describe(json, &binding)?;
     Ok(())
 }
 
@@ -255,7 +263,7 @@ async fn resume(
     let drain: Drain = client
         .post(&path, &IdempotentRequest { request_id })
         .await?;
-    output::print_json(&drain)?;
+    output::describe(json, &drain)?;
     Ok(if superseded(&drain, request_id) {
         ExitCode::FAILURE
     } else {
@@ -268,6 +276,7 @@ async fn init(
     endpoint: Endpoint,
     peer_config: Option<PathBuf>,
     control_transport: Option<ControlTransport>,
+    json: bool,
 ) -> Result<()> {
     let libp2p = match peer_config {
         Some(path) => Some(peer::profile(&path).await?),
@@ -284,7 +293,7 @@ async fn init(
         control_transport,
     };
     let info: Info = client.post(route::CLUSTER, &request).await?;
-    output::print_json(&info)?;
+    output::describe(json, &info)?;
     Ok(())
 }
 

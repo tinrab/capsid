@@ -23,7 +23,7 @@ class PeerPath:
 
     def local(self, *args, check=True):
         result = subprocess.run(
-            [self.session.cell, *args],
+            [self.session.cell, "--json", *args],
             capture_output=True,
             timeout=10,
             check=False,

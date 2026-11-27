@@ -337,7 +337,7 @@ class Coordinator:
         self.peak_vms = max(self.peak_vms, live)
         assert live <= 3
         assert shutil.disk_usage(REPO).free >= 20 * 1024**3
-        return json.loads(self.session.command("workload", "inspect", "workers"))
+        return self.session.json("workload", "inspect", "workers")
 
     @staticmethod
     def ready(value):
@@ -365,6 +365,7 @@ class Coordinator:
             json.dumps({"request_id": str(uuid.uuid4()), "operation": operation})
         )
         value = self.session.command(
+            "--json",
             "workload",
             "autoscale",
             "queue",

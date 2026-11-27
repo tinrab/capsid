@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use cell::error::{Error, Result};
 use cell_client::Client;
 use cell_model::{
-    AttemptId, IdempotentRequest, RequestId, WorkspaceAttachmentId,
+    AttemptId, IdempotentRequest, WorkspaceAttachmentId,
     api::route,
     workspace::{
         Access, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection,
@@ -82,7 +82,7 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Create {
             name,
@@ -93,13 +93,13 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         } => create(client, name, storage, size_mib, inodes, request, json).await?,
         Command::Ls => {
             let values: Vec<Workspace> = client.get(route::WORKSPACES).await?;
-            output::print_json(&values)?;
+            output::describe(json, &values)?;
         }
         Command::Inspect(args) => {
             let value: Inspection = client
                 .get(&route::workspace(route::selector(&args.target)?))
                 .await?;
-            output::print_json(&value)?;
+            output::describe(json, &value)?;
         }
         Command::Attach {
             workspace,
@@ -109,20 +109,23 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             write,
             request,
         } => {
-            let access = if write {
-                Access::ReadWrite
-            } else {
-                Access::ReadOnly
+            cell_protocol::workspace::validate_target(&target)?;
+            let request = AttachRequest {
+                request_id: request.announce("workspace attachment", json),
+                instance,
+                expected_attempt: attempt,
+                target,
+                access: if write {
+                    Access::ReadWrite
+                } else {
+                    Access::ReadOnly
+                },
             };
-            let request_id = request.announce("workspace attachment", json);
-            attach(
-                client, workspace, instance, attempt, target, access, request_id,
-            )
-            .await?;
+            attach(client, &workspace, &request, json).await?;
         }
         Command::Attachment { id } => {
             let value: Attachment = client.get(&route::workspace_attachment(id)).await?;
-            output::print_json(&value)?;
+            output::describe(json, &value)?;
         }
         Command::Detach {
             id,
@@ -140,7 +143,7 @@ async fn remove(client: &Client, target: String, request: RequestArgs, json: boo
     };
     let path = route::workspace_remove(route::selector(&target)?);
     let value: Workspace = client.post(&path, &request).await?;
-    output::print_json(&value)?;
+    output::describe(json, &value)?;
     Ok(())
 }
 
@@ -161,30 +164,19 @@ async fn detach(
     };
     let path = route::workspace_detach(id);
     let value: Attachment = client.post(&path, &request).await?;
-    output::print_json(&value)?;
+    output::describe(json, &value)?;
     Ok(())
 }
 
 async fn attach(
     client: &Client,
-    workspace: String,
-    instance: String,
-    attempt: AttemptId,
-    target: String,
-    access: Access,
-    request_id: RequestId,
+    workspace: &str,
+    request: &AttachRequest,
+    json: bool,
 ) -> Result<()> {
-    cell_protocol::workspace::validate_target(&target)?;
-    let request = AttachRequest {
-        request_id,
-        instance,
-        expected_attempt: attempt,
-        target,
-        access,
-    };
-    let path = route::workspace_attach(route::selector(&workspace)?);
-    let value: Attachment = client.post(&path, &request).await?;
-    output::print_json(&value)?;
+    let path = route::workspace_attach(route::selector(workspace)?);
+    let value: Attachment = client.post(&path, request).await?;
+    output::describe(json, &value)?;
     Ok(())
 }
 
@@ -209,6 +201,6 @@ async fn create(
         quota,
     };
     let value: Workspace = client.post(route::WORKSPACES, &request).await?;
-    output::print_json(&value)?;
+    output::describe(json, &value)?;
     Ok(())
 }

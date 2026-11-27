@@ -23,7 +23,7 @@ def live(record):
 
 def run(session, root, report, instance, execution_state, failure, replace):
     def command(*args):
-        return json.loads(session.command(*args))
+        return session.json(*args)
 
     def count():
         return json.loads((root / "broker-observed.json").read_text())["requests"]

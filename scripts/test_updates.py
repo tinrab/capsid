@@ -73,7 +73,7 @@ def main():
         print(f"PASS: {label}", flush=True)
 
     def inspect(name):
-        return json.loads(session.command("workload", "inspect", name))
+        return session.json("workload", "inspect", name)
 
     def remember():
         for path in [
@@ -125,7 +125,7 @@ def main():
         return path
 
     def deploy(path, *argv):
-        return json.loads(session.command("deploy", path, "--json", *argv))
+        return session.json("deploy", path, *argv)
 
     def phase(name, wanted):
         value = inspect(name)
@@ -206,7 +206,7 @@ def main():
         during = session.wait(lambda: phase("web", "draining"))
         assert during["instance"]["id"] != original["id"]
         assert process(old_snapshot["runtime"]["process"])
-        assert len(json.loads(session.command("ps", "--json"))) == 2
+        assert len(session.json("ps")) == 2
         assert held[0].read(5) == b"tick\n"
         remember()
         session.crash_daemon()
@@ -270,16 +270,13 @@ def main():
         session.command("image", "prune", "--all", "--json")
         requests_before = len(registry.records)
         rollback_request = str(uuid.uuid4())
-        rolled = json.loads(
-            session.command(
-                "workload",
-                "rollback",
-                "web",
-                first["revision"]["id"],
-                "--request-id",
-                rollback_request,
-                "--json",
-            )
+        rolled = session.json(
+            "workload",
+            "rollback",
+            "web",
+            first["revision"]["id"],
+            "--request-id",
+            rollback_request,
         )
         remember()
         session.wait(lambda: fetch(port) == b"v1\n")
@@ -301,22 +298,17 @@ def main():
         )
         assert len(registry.records) == requests_before
         assert (
-            json.loads(
-                session.command(
-                    "workload",
-                    "rollback",
-                    "web",
-                    first["revision"]["id"],
-                    "--request-id",
-                    rollback_request,
-                    "--json",
-                )
+            session.json(
+                "workload",
+                "rollback",
+                "web",
+                first["revision"]["id"],
+                "--request-id",
+                rollback_request,
             )["instance"]["id"]
             == rolled["instance"]["id"]
         )
-        revisions = json.loads(
-            session.command("workload", "revisions", "web", "--json")
-        )
+        revisions = session.json("workload", "revisions", "web")
         assert len(revisions) == 3
         checked(
             "explicit_rollback_after_tag_refresh_and_prune_uses_original_pinned_image_and_new_private_instance_without_registry_access"
@@ -338,7 +330,7 @@ def main():
                 inspect("web")["workload"]["replicas"][0]["rollout"]["selection"]
                 == selected_capacity
             )
-            assert len(json.loads(session.command("ps", "--json"))) == 1
+            assert len(session.json("ps")) == 1
             flag.unlink()
             session.wait(lambda: phase("web", "succeeded"), timeout=40)
             assert fetch(port) == b"capacity\n"
@@ -441,10 +433,8 @@ def main():
                 and replay.get("candidate") is None
             )
             requests_before = len(registry.records)
-            pinned_rollback = json.loads(
-                session.command(
-                    "workload", "rollback", "web", pinned_source["revision"], "--json"
-                )
+            pinned_rollback = session.json(
+                "workload", "rollback", "web", pinned_source["revision"]
             )
             assert (
                 pinned_rollback["instance"]["spec"]["image"]
@@ -493,7 +483,7 @@ def main():
                 flag.unlink()
                 session.wait(lambda: phase("web", "succeeded"), timeout=40)
                 session.wait(lambda: fetch(port) == (value + "\n").encode())
-                assert len(json.loads(session.command("ps", "--json"))) == 1
+                assert len(session.json("ps")) == 1
                 remember()
                 flag.with_suffix(".reached").unlink()
             checked(
@@ -630,10 +620,8 @@ def main():
             "declarative workload"
             in session.execute("volume", "rm", "data", expected=1).stderr
         )
-        rolled = json.loads(
-            session.command(
-                "workload", "rollback", "writer", stateful["revision"]["id"], "--json"
-            )
+        rolled = session.json(
+            "workload", "rollback", "writer", stateful["revision"]["id"]
         )
         remember()
         assert (
@@ -681,16 +669,13 @@ def main():
                 == 0
             )
         session.command("scale", "writer", "--replicas", "1", "--json")
-        single = json.loads(
-            session.command(
-                "workload",
-                "rollback",
-                "writer",
-                stateful["revision"]["id"],
-                "--request-id",
-                rejected_request,
-                "--json",
-            )
+        single = session.json(
+            "workload",
+            "rollback",
+            "writer",
+            stateful["revision"]["id"],
+            "--request-id",
+            rejected_request,
         )
         assert (
             single["instance"]["spec"]["mounts"]
@@ -713,8 +698,8 @@ def main():
             "stateful_updates_require_explicit_stop_before_start_and_rollback_retains_same_volume_identity_and_committed_data"
         )
 
-        assert json.loads(session.command("workload", "ls", "--json")) == []
-        assert json.loads(session.command("ps", "--json")) == []
+        assert session.json("workload", "ls") == []
+        assert session.json("ps") == []
         remember()
         session.wait(lambda: all(not process(record) for record in identities.values()))
         checked("all_workload_instances_publishers_and_observed_processes_are_removed")
@@ -733,7 +718,7 @@ def main():
                 session.cell = current
                 session.start()
             remember()
-            for workload in json.loads(session.command("workload", "ls", "--json")):
+            for workload in session.json("workload", "ls"):
                 session.command("workload", "rm", workload["id"])
         except Exception:
             clean = False

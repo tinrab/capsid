@@ -40,7 +40,7 @@ struct Page {
     count: usize,
 }
 
-pub(crate) async fn run(client: &Client, args: LogsArgs) -> Result<ExitCode> {
+pub(crate) async fn run(args: LogsArgs, client: &Client) -> Result<ExitCode> {
     if args.follow {
         let options = Follow {
             offset: args.offset,

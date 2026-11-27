@@ -67,62 +67,62 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match command {
         Commands::Version => version::run(json),
         Commands::Doctor(args) => doctor::run(args, json),
-        Commands::Recovery { command } => recovery::run(command),
-        Commands::Internal { args } => {
-            internal::run(args)?;
+        Commands::Recovery(command) => recovery::run(command, json),
+        Commands::Internal(arguments) => {
+            internal::run(arguments.args)?;
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Context { command } => context::run(command, json),
+        Commands::Context(command) => context::run(command, json),
         Commands::Ssh(args) => ssh::run(args, context),
         Commands::Transport(args) => block_on(ssh::transport(args, socket)),
         Commands::Up(args) => block_on(service::up(args, socket)),
         Commands::Daemon(args) => block_on(daemon::run(*args, socket)),
         Commands::Worker(args) => block_on(daemon::worker(*args)),
-        Commands::Peer { command } => block_on(peer::run(command)),
-        Commands::Proxy { command } => block_on(proxy::run(command)),
-        Commands::Node { command } => block_on(node::run(command, context, socket)),
-        Commands::Secret { command } => block_on(secret::run(command, context, socket, json)),
+        Commands::Peer(command) => block_on(peer::run(command, json)),
+        Commands::Proxy(command) => block_on(proxy::run(command, json)),
+        Commands::Node(command) => block_on(node::run(command, context, socket, json)),
+        Commands::Secret(command) => block_on(secret::run(command, context, socket, json)),
         Commands::Instance(command) => connected(context, socket, async |client| {
-            instance::run(client, command, json).await
+            instance::run(command, client, json).await
         }),
         Commands::Checkpoint(command) => connected(context, socket, async |client| {
-            checkpoint::run(client, command, json).await
+            checkpoint::run(command, client, json).await
         }),
         Commands::Workload(command) => connected(context, socket, async |client| {
-            workload::run(client, command, json).await
+            workload::run(command, client, json).await
         }),
-        Commands::JobGroup { command } => connected(context, socket, async |client| {
-            job_group::run(client, command, json).await
+        Commands::JobGroup(command) => connected(context, socket, async |client| {
+            job_group::run(command, client, json).await
         }),
-        Commands::Template { command } => connected(context, socket, async |client| {
-            template::run(client, command, json).await
+        Commands::Template(command) => connected(context, socket, async |client| {
+            template::run(command, client, json).await
         }),
-        Commands::Pool { command } => connected(context, socket, async |client| {
-            pool::run(client, command, json).await
+        Commands::Pool(command) => connected(context, socket, async |client| {
+            pool::run(command, client, json).await
         }),
         Commands::Image(command) => connected(context, socket, async |client| {
-            image::run(client, command, json).await
+            image::run(command, client, json).await
         }),
-        Commands::Volume { command } => connected(context, socket, async |client| {
-            volume::run(client, command, json).await
+        Commands::Volume(command) => connected(context, socket, async |client| {
+            volume::run(command, client, json).await
         }),
-        Commands::Network { command } => connected(context, socket, async |client| {
-            private_network::run(client, command, json).await
+        Commands::Network(command) => connected(context, socket, async |client| {
+            private_network::run(command, client, json).await
         }),
-        Commands::Ledger { command } => connected(context, socket, async |client| {
-            ledger::run(client, command, json).await
+        Commands::Ledger(command) => connected(context, socket, async |client| {
+            ledger::run(command, client, json).await
         }),
-        Commands::Registry { command } => connected(context, socket, async |client| {
-            registry::run(client, command, json).await
+        Commands::Registry(command) => connected(context, socket, async |client| {
+            registry::run(command, client, json).await
         }),
-        Commands::Egress { command } => connected(context, socket, async |client| {
-            egress::run(client, command, json).await
+        Commands::Egress(command) => connected(context, socket, async |client| {
+            egress::run(command, client, json).await
         }),
-        Commands::Workspace { command } => connected(context, socket, async |client| {
-            workspace::run(client, command, json).await
+        Commands::Workspace(command) => connected(context, socket, async |client| {
+            workspace::run(command, client, json).await
         }),
-        Commands::Cluster { command } => connected(context, socket, async |client| {
-            cluster::run(client, command, json).await
+        Commands::Cluster(command) => connected(context, socket, async |client| {
+            cluster::run(command, client, json).await
         }),
     }
 }

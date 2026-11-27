@@ -34,7 +34,7 @@ def run(
     waiter = None
 
     def command(*args):
-        return json.loads(session.command(*args))
+        return session.json(*args)
 
     def inspect():
         return command("workload", "inspect", "preparation-job")
@@ -235,7 +235,7 @@ def rejected(session, execution_state, report, definition, policy, code):
     flag.write_text(code + "\n")
 
     def command(*args):
-        return json.loads(session.command(*args))
+        return session.json(*args)
 
     try:
         print(f"PREPARATION: rejecting committed grant with {code}", flush=True)

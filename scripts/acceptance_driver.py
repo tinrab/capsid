@@ -48,7 +48,7 @@ def start_worker(binary, worker, report_dir, agents, node_id, controller, wait):
             node["id"] == node_id
             and node["availability"] == "online"
             and node["agent"] == saved["agent"]
-            for node in json.loads(controller.command("cluster", "nodes", "--json"))
+            for node in controller.json("cluster", "nodes")
         )
 
     wait(online)

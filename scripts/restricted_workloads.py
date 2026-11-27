@@ -69,7 +69,7 @@ def run(
     (root / "broker-continue").touch()
 
     def command(*args):
-        return json.loads(session.command(*args))
+        return session.json(*args)
 
     def publish(name, definition, prior=None):
         path = root / f"{name}.json"

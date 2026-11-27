@@ -59,7 +59,7 @@ impl Endpoint {
     }
 }
 
-pub(crate) async fn run(client: &Client, args: CopyArgs, json: bool) -> Result<()> {
+pub(crate) async fn run(args: CopyArgs, client: &Client, json: bool) -> Result<()> {
     let source = Endpoint::parse(args.source)?;
     let destination = Endpoint::parse(args.destination)?;
     let target = match (&source, &destination) {
@@ -92,7 +92,7 @@ pub(crate) async fn run(client: &Client, args: CopyArgs, json: bool) -> Result<(
         _ => return Err(Error::invalid(ONE_GUEST_ENDPOINT)),
     };
     if json {
-        output::print_json(&receipt)?;
+        output::describe(json, &receipt)?;
     } else {
         eprintln!(
             "copied {} entries ({} bytes)",

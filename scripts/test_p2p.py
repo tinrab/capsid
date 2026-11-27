@@ -90,6 +90,7 @@ class Fixture:
         result = subprocess.run(
             [
                 str(self.binary),
+                "--json",
                 "peer",
                 *map(str, args),
                 "--state-dir",

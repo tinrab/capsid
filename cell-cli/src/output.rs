@@ -10,6 +10,7 @@ use std::{
 use cell::error::Error;
 use cell_model::RequestId;
 use serde::Serialize;
+use serde_json::{Map, Value};
 
 #[derive(Debug)]
 struct ClosedStdout;
@@ -28,7 +29,7 @@ pub(crate) fn stdout() -> Output<io::Stdout> {
     Output(io::stdout())
 }
 
-pub(crate) fn print_json(value: &impl Serialize) -> io::Result<()> {
+fn print_json(value: &impl Serialize) -> io::Result<()> {
     json(&mut stdout().lock(), value, true)
 }
 
@@ -41,6 +42,72 @@ pub(crate) fn show(
         print_json(value)
     } else {
         text(&mut stdout().lock())
+    }
+}
+
+// Prints a record as JSON with `--json`, and otherwise as indented
+// `field: value` lines for a reader.
+pub(crate) fn describe(json: bool, value: &impl Serialize) -> io::Result<()> {
+    if json {
+        return print_json(value);
+    }
+
+    let value = serde_json::to_value(value)?;
+    write_value(&mut stdout().lock(), &value, 0)
+}
+
+fn write_value(out: &mut impl Write, value: &Value, indent: usize) -> io::Result<()> {
+    match value {
+        Value::Object(fields) => write_fields(out, fields, indent),
+        Value::Array(items) => write_items(out, items, indent),
+        scalar => writeln!(out, "{:indent$}{}", "", inline(scalar)),
+    }
+}
+
+fn write_fields(
+    out: &mut impl Write,
+    fields: &Map<String, Value>,
+    indent: usize,
+) -> io::Result<()> {
+    for (key, value) in fields {
+        if nested(value) {
+            writeln!(out, "{:indent$}{key}:", "")?;
+            write_value(out, value, indent + 2)?;
+        } else {
+            writeln!(out, "{:indent$}{key}: {}", "", inline(value))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_items(out: &mut impl Write, items: &[Value], indent: usize) -> io::Result<()> {
+    for item in items {
+        if nested(item) {
+            writeln!(out, "{:indent$}-", "")?;
+            write_value(out, item, indent + 2)?;
+        } else {
+            writeln!(out, "{:indent$}- {}", "", inline(item))?;
+        }
+    }
+    Ok(())
+}
+
+fn nested(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => !fields.is_empty(),
+        Value::Array(items) => items.iter().any(|item| item.is_object() || item.is_array()),
+        _ => false,
+    }
+}
+
+fn inline(value: &Value) -> String {
+    match value {
+        Value::Null => "-".to_owned(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) if items.is_empty() => "none".to_owned(),
+        Value::Array(items) => items.iter().map(inline).collect::<Vec<_>>().join(", "),
+        Value::Object(_) => "none".to_owned(),
+        scalar => scalar.to_string(),
     }
 }
 
@@ -168,6 +235,25 @@ mod tests {
             .err()
             .ok_or("expected closed stdout")?;
         assert!(closed(&error.into()));
+        Ok(())
+    }
+
+    #[test]
+    fn test_text_records_indent_nested_fields_and_list_items() -> Result {
+        let value = serde_json::json!({
+            "name": "web",
+            "ports": [80, 443],
+            "owner": null,
+            "labels": {},
+            "placement": {"node": "a", "zones": []},
+            "replicas": [{"id": 1, "ready": true}],
+        });
+        let mut out = Vec::new();
+        write_value(&mut out, &value, 0)?;
+        assert_eq!(
+            String::from_utf8(out)?,
+            "labels: none\nname: web\nowner: -\nplacement:\n  node: a\n  zones: none\nports: 80, 443\nreplicas:\n  -\n    id: 1\n    ready: true\n"
+        );
         Ok(())
     }
 

@@ -89,7 +89,7 @@ def main():
         return controller.daemon is not None and controller.daemon.poll() is None
 
     def status(controller):
-        return json.loads(controller.command("cluster", "controllers", "--json"))
+        return controller.json("cluster", "controllers")
 
     def leader(excluding=None):
         def find():
@@ -147,7 +147,7 @@ def main():
         return path
 
     def inspect(controller, name):
-        return json.loads(controller.command("workload", "inspect", name))
+        return controller.json("workload", "inspect", name)
 
     def pause(name):
         for controller in controllers:
@@ -160,7 +160,7 @@ def main():
             (controller.root / "faults" / name).unlink(missing_ok=True)
 
     def node_epoch(controller):
-        for entry in json.loads(controller.command("cluster", "nodes", "--json")):
+        for entry in controller.json("cluster", "nodes"):
             if entry["id"] == node and entry["availability"] == "online":
                 return entry["controller_epoch"]
         return None
@@ -244,7 +244,7 @@ def main():
         )
         assert "not the leader" in refused.stderr, refused.stderr
         assert f"the leader is {current.address}" in refused.stderr, refused.stderr
-        assert json.loads(current.command("workload", "ls", "--json")) == []
+        assert current.json("workload", "ls") == []
         checked("follower_reads_warn_and_writes_name_the_leader")
 
         worker, node = enroll(
@@ -262,9 +262,7 @@ def main():
         pause("workload_created")
         current.command("deploy", "-d", definition("dispatch", COUNTER + "sleep 5"))
         old, current = fail_over("workload_created")
-        result = json.loads(
-            current.command("workload", "wait", "dispatch", "--json", timeout=300)
-        )
+        result = current.json("workload", "wait", "dispatch", timeout=300)
         remember()
         assert result["attempts"] == 1, result
         assert result["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
@@ -325,8 +323,7 @@ def main():
         removal.wait(timeout=30)
         current.wait(
             lambda: all(
-                entry["name"] != "service"
-                for entry in json.loads(current.command("workload", "ls", "--json"))
+                entry["name"] != "service" for entry in current.json("workload", "ls")
             ),
             180,
         )
@@ -364,9 +361,9 @@ def main():
         assert fetch_ready(port) == b"two\n"
         checked("published_service_keeps_serving_and_proxy_follows_the_new_leader")
 
-        for workload in json.loads(current.command("workload", "ls", "--json")):
+        for workload in current.json("workload", "ls"):
             current.command("workload", "rm", workload["id"])
-        current.wait(lambda: json.loads(current.command("ps", "--json")) == [], 120)
+        current.wait(lambda: current.json("ps") == [], 120)
         current.wait(
             lambda: all(not process(record) for record in identities.values()), 60
         )
@@ -386,7 +383,7 @@ def main():
                 None,
             )
             if current is not None:
-                for workload in json.loads(current.command("workload", "ls", "--json")):
+                for workload in current.json("workload", "ls"):
                     current.command("workload", "rm", workload["id"])
         except Exception:
             clean = False
@@ -426,6 +423,7 @@ def enroll(controller, root, execution, report_dir, diagnostic_unjailed=True):
     joined = subprocess.run(
         [
             controller.cell,
+            "--json",
             "node",
             "join",
             "--state-dir",
@@ -466,6 +464,7 @@ def serve_proxy(controller, root, report_dir, public):
     subprocess.run(
         [
             controller.cell,
+            "--json",
             "proxy",
             "join",
             "--state-dir",

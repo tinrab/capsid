@@ -179,10 +179,8 @@ def recovery_and_cancel(lab):
     assert replacement != group
     assert lab.create("recovery", request=create)["group"]["id"] == group
     for action, request in (("cancel", cancel), ("rm", cleanup)):
-        receipt = json.loads(
-            lab.session.command(
-                "job-group", action, "recovery", "--request-id", request, "--json"
-            )
+        receipt = lab.session.json(
+            "job-group", action, "recovery", "--request-id", request
         )
         assert receipt["group"]["id"] == group
     assert lab.inspect(replacement)["group"]["state"] == "active"
@@ -207,7 +205,7 @@ def retries_and_timeouts(lab):
         {"request_id": create, "spec": {"name": "retry", "concurrency": 1}},
         lambda: any(
             row["spec"]["name"] == "retry"
-            for row in json.loads(lab.session.command("job-group", "ls", "--json"))
+            for row in lab.session.json("job-group", "ls")
         ),
     )
     group = lab.create("retry", concurrency=1, request=create)["group"]["id"]
@@ -233,27 +231,21 @@ def retries_and_timeouts(lab):
     assert member["run"]["last_failure"]["outcome"] == {"kind": "code", "value": 7}
     lab.session.execute("start", member["instance"], expected=1)
     rerun = str(uuid.uuid4())
-    result = json.loads(
-        lab.session.command(
-            "workload",
-            "retry",
-            first["workload"]["id"],
-            "--request-id",
-            rerun,
-            "--detach",
-            "--json",
-        )
+    result = lab.session.json(
+        "workload",
+        "retry",
+        first["workload"]["id"],
+        "--request-id",
+        rerun,
+        "--detach",
     )
-    repeated = json.loads(
-        lab.session.command(
-            "workload",
-            "retry",
-            first["workload"]["id"],
-            "--request-id",
-            rerun,
-            "--detach",
-            "--json",
-        )
+    repeated = lab.session.json(
+        "workload",
+        "retry",
+        first["workload"]["id"],
+        "--request-id",
+        rerun,
+        "--detach",
     )
     assert result["job_submission"]["id"] == repeated["job_submission"]["id"]
     assert result["job_submission"]["id"] != member["run"]["id"]
@@ -437,11 +429,7 @@ def receipt_limits(lab):
     lab.session.execute(
         "deploy", path, "--request-id", str(uuid.uuid4()), "--detach", expected=1
     )
-    replay = json.loads(
-        lab.session.command(
-            "deploy", path, "--request-id", submission, "--detach", "--json"
-        )
-    )
+    replay = lab.session.json("deploy", path, "--request-id", submission, "--detach")
     assert replay["workload"]["id"] == accepted["workload"]["id"]
     stop = str(uuid.uuid4())
     lab.session.command("stop", member["instance"], "--request-id", stop)

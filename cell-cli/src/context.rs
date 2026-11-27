@@ -295,11 +295,14 @@ pub(crate) fn run(command: Command, json: bool) -> Result<ExitCode> {
         Command::Inspect { name } => {
             let config = read(&directory)?;
             let selected = name.as_deref().unwrap_or(&config.active);
-            output::print_json(&Inspection {
-                name: selected,
-                active: selected == config.active,
-                endpoint: lookup(&config, selected)?,
-            })?;
+            output::describe(
+                json,
+                &Inspection {
+                    name: selected,
+                    active: selected == config.active,
+                    endpoint: lookup(&config, selected)?,
+                },
+            )?;
         }
         Command::Ls => {
             let config = read(&directory)?;

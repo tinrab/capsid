@@ -80,7 +80,7 @@ def main():
 
     def inspect(name="web"):
         remember()
-        return json.loads(session.command("workload", "inspect", name))
+        return session.json("workload", "inspect", name)
 
     def definition(count, value="first", name="web", volume=None, read_only=False):
         path = root / f"{name}-{value}-{count}.toml"
@@ -99,14 +99,10 @@ def main():
         return path
 
     def deploy(path, *options):
-        return json.loads(session.command("deploy", path, "--json", *options))
+        return session.json("deploy", path, *options)
 
     def scale(count, *options):
-        return json.loads(
-            session.command(
-                "scale", "web", "--replicas", str(count), "--json", *options
-            )
-        )
+        return session.json("scale", "web", "--replicas", str(count), *options)
 
     def active(value):
         return [
@@ -261,7 +257,7 @@ def main():
             connection.close()
         clients.clear()
         session.wait(lambda: settled(0), timeout=20)
-        assert json.loads(session.command("ps", "--json")) == []
+        assert session.json("ps") == []
         checked(
             "scale_to_zero_recovers_same_drain_deadline_and_listener_after_controller_loss_then_removes_all_vms"
         )
@@ -373,7 +369,7 @@ def main():
             scale(0)
             empty = session.wait(lambda: settled(0), timeout=20)
             assert not empty["publication"]["bound"]
-            assert json.loads(session.command("ps", "--json")) == []
+            assert session.json("ps") == []
             assert foreign.getsockname()[1] == port
         session.wait(lambda: inspect()["publication"]["bound"])
         checked(
@@ -386,7 +382,7 @@ def main():
             lambda: all(not process(record) for record in identities.values()),
             timeout=20,
         )
-        assert json.loads(session.command("ps", "--json")) == []
+        assert session.json("ps") == []
         checked(
             "removal_terminates_every_observed_publisher_builder_and_application_process"
         )
@@ -402,7 +398,7 @@ def main():
             if session.daemon is None or session.daemon.poll() is not None:
                 session.start()
             remember()
-            for workload in json.loads(session.command("workload", "ls", "--json")):
+            for workload in session.json("workload", "ls"):
                 session.command("workload", "rm", workload["id"])
         except Exception:
             clean = False

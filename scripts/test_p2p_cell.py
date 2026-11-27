@@ -216,7 +216,7 @@ def main():
         return result.stdout
 
     def run(*argv, timeout=60):
-        return json.loads(local(*argv, timeout=timeout))
+        return json.loads(local("--json", *argv, timeout=timeout))
 
     def checked(label):
         assert limits.valid(), "native resource budget exceeded"
@@ -268,7 +268,7 @@ def main():
     def online(node, role="worker"):
         if role_sessions[role].daemon.poll() is not None:
             raise RuntimeError("worker exited")
-        nodes = json.loads(session.command("cluster", "nodes", "--json"))
+        nodes = session.json("cluster", "nodes")
         return next(
             (
                 item
@@ -282,7 +282,7 @@ def main():
         )
 
     def running():
-        value = json.loads(session.command("workload", "inspect", "peer-web"))
+        value = session.json("workload", "inspect", "peer-web")
         return next(
             (
                 item["instance"]
@@ -385,22 +385,20 @@ def main():
             profiles[name] = profile(name, peers, ports[name], relays)
         session.start()
         endpoint = allocate_port()
-        initialized = json.loads(
-            session.command(
-                "cluster",
-                "init",
-                "--endpoint",
-                f"127.0.0.1:{endpoint}",
-                "--peer-config",
-                profiles["controller"],
-                "--control-transport",
-                report["control_transport"],
-            )
+        initialized = session.json(
+            "cluster",
+            "init",
+            "--endpoint",
+            f"127.0.0.1:{endpoint}",
+            "--peer-config",
+            profiles["controller"],
+            "--control-transport",
+            report["control_transport"],
         )
         assert initialized["control_transport"] == report["control_transport"]
         assert initialized["libp2p"] == identities["controller"]
         report["cluster"] = initialized
-        networking = json.loads(session.command("cluster", "networking"))
+        networking = session.json("cluster", "networking")
         assert networking["role"] == "controller"
         assert networking["cluster"] == initialized["id"]
         assert networking["control_transport"] == report["control_transport"]
@@ -464,9 +462,7 @@ def main():
         assert reservation == runtime_reservation
         assert reservation["version"] == 2 and reservation["memory_mib"] >= 64
         checked("peer networking memory is reserved in the worker capacity report")
-        controller_reservation = json.loads(session.command("node", "inspect"))[
-            "peer_network"
-        ]
+        controller_reservation = session.json("node", "inspect")["peer_network"]
         assert (
             controller_reservation
             == run("peer", "inspect", "--state-dir", controller / "peer")["status"][
@@ -507,16 +503,14 @@ def main():
                 lambda: online(client_node, "client_worker"),
                 "private caller worker online",
             )
-            private_network = json.loads(
-                session.command(
-                    "network",
-                    "create",
-                    "peer-private",
-                    "--service",
-                    "web:8080",
-                    "--service",
-                    "hidden:8080",
-                )
+            private_network = session.json(
+                "network",
+                "create",
+                "peer-private",
+                "--service",
+                "web:8080",
+                "--service",
+                "hidden:8080",
             )
             checked(
                 "second peer-connected worker and private service catalogue are ready"
@@ -565,7 +559,7 @@ def main():
             def proxy_ready():
                 if role_sessions["proxy"].daemon.poll() is not None:
                     raise RuntimeError("peer attachment proxy exited")
-                entries = json.loads(session.command("cluster", "relays"))
+                entries = session.json("cluster", "relays")
                 return next(
                     (
                         entry
@@ -613,25 +607,18 @@ def main():
             '[placement]\nmode = "cluster"\n[placement.labels]\npool = "peer"\n'
         )
         job_request = str(uuid.uuid4())
-        job = json.loads(
-            session.command(
-                "deploy",
-                job_definition,
-                "--request-id",
-                job_request,
-                "--json",
-                timeout=180,
-            )
+        job = session.json(
+            "deploy",
+            job_definition,
+            "--request-id",
+            job_request,
+            timeout=180,
         )
         assert job["instance"]["worker"] == node
         assert job["job_submission"]["attempts"] == 1
         assert job["job_submission"]["state"]["result"]["outcome"]["value"] == 0
         assert "peer-job-complete" in session.command("logs", job["instance"]["id"])
-        replayed = json.loads(
-            session.command(
-                "deploy", job_definition, "--request-id", job_request, "--json"
-            )
-        )
+        replayed = session.json("deploy", job_definition, "--request-id", job_request)
         assert replayed["job_submission"] == job["job_submission"]
         session.command("workload", "rm", "peer-job")
         wait(
@@ -666,9 +653,7 @@ def main():
         checked(
             "source download, readiness, and guest service forwarding over the selected peer route"
         )
-        workload = json.loads(session.command("workload", "inspect", "peer-web"))[
-            "workload"
-        ]["id"]
+        workload = session.json("workload", "inspect", "peer-web")["workload"]["id"]
         route = json.loads(
             (
                 controller
@@ -787,7 +772,7 @@ def main():
                 == identities["controller"]
             )
             assert (
-                json.loads(session.command("node", "inspect"))["peer_network"]
+                session.json("node", "inspect")["peer_network"]
                 == controller_reservation
             )
             recovered = wait(
@@ -1001,10 +986,8 @@ def main():
                 )
             )
             proof.chmod(0o600)
-            binding = json.loads(
-                session.command(
-                    "cluster", "replace-peer", "--expected", old_peer, "--proof", proof
-                )
+            binding = session.json(
+                "cluster", "replace-peer", "--expected", old_peer, "--proof", proof
             )
             assert binding["peer"] == new_peer and binding["node"] == client_node
             changed = time.monotonic()
@@ -1183,7 +1166,7 @@ def main():
             status = run("peer", "inspect", "--state-dir", directory / "peer")
             report[f"{name}_peer"] = status
             if name == "controller":
-                networking = json.loads(session.command("cluster", "networking"))
+                networking = session.json("cluster", "networking")
             else:
                 networking = run(
                     "node",

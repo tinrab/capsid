@@ -112,7 +112,7 @@ def main():
 
     def run(*argv):
         result = subprocess.run(
-            [str(cell), *map(str, argv)],
+            [str(cell), "--json", *map(str, argv)],
             capture_output=True,
             text=True,
             timeout=90,
@@ -159,7 +159,7 @@ def main():
 
         def online():
             assert child.poll() is None, f"worker {index} exited"
-            nodes = json.loads(session.command("cluster", "nodes", "--json"))
+            nodes = session.json("cluster", "nodes")
             if not (worker.root / "agent-status.json").exists():
                 return False
             saved = json.loads((worker.root / "agent-status.json").read_bytes())
@@ -175,7 +175,7 @@ def main():
         return child
 
     def inspect(name="web"):
-        return json.loads(session.command("workload", "inspect", name))
+        return session.json("workload", "inspect", name)
 
     def running(count, name="web"):
         current = inspect(name)
@@ -458,7 +458,7 @@ def main():
         wait(
             lambda: all(
                 n["availability"] == "online"
-                for n in json.loads(session.command("cluster", "nodes", "--json"))
+                for n in session.json("cluster", "nodes")
                 if n["id"] in ids
             )
         )

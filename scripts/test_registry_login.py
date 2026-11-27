@@ -92,7 +92,7 @@ def main():
             "--secret",
             "registry",
         )
-        logins = json.loads(session.command("registry", "ls", "--json"))
+        logins = session.json("registry", "ls")
         assert logins == [
             {
                 "registry": registry.authority,
@@ -117,7 +117,7 @@ def main():
         check("the_password_is_not_stored_in_plaintext")
 
         session.command("registry", "logout", registry.authority)
-        assert json.loads(session.command("registry", "ls", "--json")) == []
+        assert session.json("registry", "ls") == []
         check("logout_forgets_the_login")
     finally:
         session.stop_daemon()

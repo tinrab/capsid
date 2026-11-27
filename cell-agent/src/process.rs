@@ -52,16 +52,16 @@ impl Process {
         self.outcome.is_none()
     }
 
-    pub(crate) fn state(&self) -> Result<ExecState> {
+    pub(crate) fn state(&self) -> ExecState {
         let output = cell_guest::lock(&self.output);
         match (self.outcome, output.drained) {
-            (Some(outcome), 2) => Ok(ExecState::Exited {
+            (Some(outcome), 2) => ExecState::Exited {
                 outcome,
                 stdout: output.stdout.clone(),
                 stderr: output.stderr.clone(),
                 truncated: output.truncated,
-            }),
-            _ => Ok(ExecState::Running),
+            },
+            _ => ExecState::Running,
         }
     }
 }

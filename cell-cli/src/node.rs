@@ -106,34 +106,35 @@ pub(crate) async fn run(
     command: Command,
     context: Option<&str>,
     socket: Option<&Path>,
+    json: bool,
 ) -> Result<ExitCode> {
     match command {
         Command::Inspect => {
             session::run(context, socket, async |client| {
                 let node: cell_store::node::Report = client.get(route::NODE).await?;
-                output::print_json(&node)?;
+                output::describe(json, &node)?;
                 Ok(ExitCode::SUCCESS)
             })
             .await
         }
-        Command::Host(command) => host(command).await,
+        Command::Host(command) => host(command, json).await,
     }
 }
 
-async fn host(command: HostCommand) -> Result<ExitCode> {
+async fn host(command: HostCommand, json: bool) -> Result<ExitCode> {
     match command {
         HostCommand::Status(args) => {
-            output::print_json(&cluster::agent::status(&args.state_dir)?)?;
+            output::describe(json, &cluster::agent::status(&args.state_dir)?)?;
         }
         HostCommand::Networking { state_dir, role } => {
-            output::print_json(&peers::inspect(&state_dir, role).await?)?;
+            output::describe(json, &peers::inspect(&state_dir, role).await?)?;
         }
         HostCommand::BindPeer { state_dir, role } => {
-            output::print_json(&peers::bind(&state_dir, role).await?)?;
+            output::describe(json, &peers::bind(&state_dir, role).await?)?;
         }
         HostCommand::ConfigurePeer { state_dir, config } => {
             let config = peer::profile(&config).await?;
-            output::print_json(&peers::configure_profile(&state_dir, &config)?)?;
+            output::describe(json, &peers::configure_profile(&state_dir, &config)?)?;
         }
         HostCommand::ActivatePeer {
             state_dir,
@@ -141,23 +142,20 @@ async fn host(command: HostCommand) -> Result<ExitCode> {
             expected,
             role,
         } => {
-            output::print_json(&peers::activate(
-                &state_dir,
-                expected,
-                &peer_state_dir,
-                role,
-            )?)?;
+            output::describe(
+                json,
+                &peers::activate(&state_dir, expected, &peer_state_dir, role)?,
+            )?;
         }
         HostCommand::PeerProof {
             state_dir,
             peer_state_dir,
             role,
         } => {
-            output::print_json(&peers::replacement_proof(
-                &state_dir,
-                &peer_state_dir,
-                role,
-            )?)?;
+            output::describe(
+                json,
+                &peers::replacement_proof(&state_dir, &peer_state_dir, role)?,
+            )?;
         }
         HostCommand::JoinController {
             state_dir,
@@ -168,7 +166,7 @@ async fn host(command: HostCommand) -> Result<ExitCode> {
             writeln!(output::stdout(), "joined as controller member {member}")?;
         }
         HostCommand::Membership(command) => {
-            return membership::run(Role::Worker, command).await;
+            return membership::run(command, Role::Worker, json).await;
         }
     }
     Ok(ExitCode::SUCCESS)

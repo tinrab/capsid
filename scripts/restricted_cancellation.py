@@ -19,7 +19,7 @@ def run(session, execution_state, report, definition, policy, mode, worker):
     snapshots = []
 
     def command(*args):
-        return json.loads(session.command(*args))
+        return session.json(*args)
 
     def request(method, path, value=None):
         connection = UnixHTTP(session.socket_path)

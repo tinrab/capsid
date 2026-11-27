@@ -100,18 +100,18 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Create { file, request } => create(client, file, request, json).await?,
         Command::Ls => {
             let result: Vec<Pool> = client.get(route::POOLS).await?;
-            output::print_json(&result)?;
+            output::describe(json, &result)?;
         }
         Command::Inspect(args) => {
             let result: Inspection = client
                 .get(&route::pool(route::selector(&args.target)?))
                 .await?;
-            output::print_json(&result)?;
+            output::describe(json, &result)?;
         }
         Command::Pause { target, request } => {
             change(client, &target, request, Change::Pause, json).await?;
@@ -141,16 +141,16 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         } => claim(client, &target, request, lease_seconds, wait_seconds, json).await?,
         Command::Lease { lease } => {
             let result: Claim = client.get(&route::claim(lease)).await?;
-            output::print_json(&result)?;
+            output::describe(json, &result)?;
         }
         Command::Release {
             lease,
             expected_attempt,
-        } => release(client, lease, expected_attempt).await?,
+        } => release(client, lease, expected_attempt, json).await?,
         Command::Cancel { lease } => {
             let path = route::claim_cancel(lease);
             let result: Claim = client.post(&path, &()).await?;
-            output::print_json(&result)?;
+            output::describe(json, &result)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -160,6 +160,7 @@ async fn release(
     client: &Client,
     lease: RequestId,
     expected_attempt: Option<AttemptId>,
+    json: bool,
 ) -> Result<()> {
     let path = route::claim(lease);
     let claim: Claim = client.get(&path).await?;
@@ -176,7 +177,7 @@ async fn release(
         expected_attempt: expected_attempt.unwrap_or(captured.attempt),
     };
     let released: Claim = client.post(&route::claim_release(lease), &release).await?;
-    output::print_json(&released)?;
+    output::describe(json, &released)?;
     Ok(())
 }
 
@@ -186,7 +187,7 @@ async fn create(client: &Client, file: PathBuf, request: RequestArgs, json: bool
         request_id: request.announce("pool", json),
     };
     let result: Inspection = client.post(route::POOLS, &request).await?;
-    output::print_json(&result)?;
+    output::describe(json, &result)?;
     Ok(())
 }
 
@@ -203,7 +204,7 @@ async fn change(
     };
     let path = route::pool_mutate(route::selector(target)?);
     let result: Pool = client.post(&path, &request).await?;
-    output::print_json(&result)?;
+    output::describe(json, &result)?;
     Ok(())
 }
 

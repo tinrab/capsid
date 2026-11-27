@@ -171,7 +171,7 @@ struct Settings {
     isolation: Isolation,
 }
 
-pub(crate) async fn run(client: &Client, args: RunArgs, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(args: RunArgs, client: &Client, json: bool) -> Result<ExitCode> {
     let request_id = args.request.announce("run", json);
     let detach = args.detach;
     let worker = args.worker;

@@ -10,7 +10,7 @@ from cli_session import UnixHTTP
 
 def run(session, report, definition, policy):
     def command(*args):
-        return json.loads(session.command(*args))
+        return session.json(*args)
 
     def inspect(name):
         return command("workload", "inspect", name)

@@ -23,10 +23,8 @@ const PRUNE_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    Image {
-        #[command(subcommand)]
-        command: ImageCommand,
-    },
+    #[command(subcommand)]
+    Image(ImageCommand),
 
     Pull(PullArgs),
 }
@@ -77,10 +75,10 @@ pub(crate) enum ImageCommand {
     },
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Pull(args) => pull(client, args, json).await?,
-        Command::Image { command } => image(client, command, json).await?,
+        Command::Image(command) => image(client, command, json).await?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -200,7 +198,7 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
         }
         ImageCommand::Inspect { name } => {
             let image: ImageInspection = client.get(&image_route(&name)?).await?;
-            output::print_json(&image)?;
+            output::describe(json, &image)?;
         }
         ImageCommand::Usage => {
             let usage: CacheUsage = client.get(route::CACHE).await?;

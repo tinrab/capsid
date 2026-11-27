@@ -58,22 +58,19 @@ def main():
 
     def create(name, *options, request=None):
         request = request or str(uuid.uuid4())
-        return json.loads(
-            session.command(
-                "volume",
-                "create",
-                name,
-                "--size",
-                "32MiB",
-                "--request-id",
-                request,
-                "--json",
-                *options,
-            )
+        return session.json(
+            "volume",
+            "create",
+            name,
+            "--size",
+            "32MiB",
+            "--request-id",
+            request,
+            *options,
         )
 
     def info(target):
-        return json.loads(session.command("volume", "inspect", target))
+        return session.json("volume", "inspect", target)
 
     def run(name, mounts, expected=0, memory=128):
         options = [option for mount in mounts for option in ("--mount", mount)]
@@ -124,7 +121,7 @@ def main():
         assert info("data")["volume"]["id"] == volume["id"]
         assert info("data")["ownership"] == {"kind": "available"}
         assert info("data")["instances"] == []
-        assert len(json.loads(session.command("volume", "ls", "--json"))) == 1
+        assert len(session.json("volume", "ls")) == 1
         report["allocated_bytes"] = metadata.st_blocks * 512
         checked(
             "creation_is_idempotent_and_ready_disks_retain_their_full_physical_allocation"
@@ -161,8 +158,8 @@ def main():
             expected=1,
         )
         session.execute("volume", "create", "oversize", "--size", "1TiB", expected=1)
-        assert json.loads(session.command("ps", "--json")) == []
-        assert len(json.loads(session.command("volume", "ls", "--json"))) == 1
+        assert session.json("ps") == []
+        assert len(session.json("volume", "ls")) == 1
         checked(
             "unsupported_sharing_host_paths_escaping_targets_and_capacity_fail_before_workload_side_effects"
         )
@@ -375,8 +372,8 @@ def main():
             "eight_distinct_volumes_map_to_their_drives_and_cleanly_remount_read_only_after_shutdown"
         )
 
-        assert json.loads(session.command("ps", "--json")) == []
-        assert json.loads(session.command("volume", "ls", "--json")) == []
+        assert session.json("ps") == []
+        assert session.json("volume", "ls") == []
         assert not list((root / "attempts").iterdir())
         assert not list((root / "volumes").iterdir())
         assert not any(process(identity) for identity in identities)
@@ -387,10 +384,10 @@ def main():
     finally:
         try:
             if session.daemon is not None and session.daemon.poll() is None:
-                for instance in json.loads(session.command("ps", "--json")):
+                for instance in session.json("ps"):
                     session.command("stop", instance["id"])
                     session.command("rm", instance["id"])
-                for volume in json.loads(session.command("volume", "ls", "--json")):
+                for volume in session.json("volume", "ls"):
                     session.command("volume", "rm", volume["id"])
         finally:
             session.stop_daemon()

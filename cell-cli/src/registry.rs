@@ -26,7 +26,7 @@ pub(crate) enum Command {
     Ls,
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Login {
             registry,

@@ -131,7 +131,7 @@ async fn store(client: &Client, command: StoreCommand, json: bool) -> Result<Exi
             let metadata: SecretMetadata = client
                 .get(&route::secret(route::secret_name(&name)?))
                 .await?;
-            output::print_json(&metadata)?;
+            output::describe(json, &metadata)?;
         }
     }
     Ok(ExitCode::SUCCESS)

@@ -98,20 +98,20 @@ impl Change {
     }
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
-        Command::Run(args) => return create::run(client, *args, json).await,
-        Command::Logs(args) => return logs::run(client, args).await,
-        Command::Exec(args) => return exec::run(client, args, json).await,
-        Command::Cp(args) => copy::run(client, args, json).await?,
-        Command::Forward(args) => forward::run(client, args).await?,
+        Command::Run(args) => return create::run(*args, client, json).await,
+        Command::Logs(args) => return logs::run(args, client).await,
+        Command::Exec(args) => return exec::run(args, client, json).await,
+        Command::Cp(args) => copy::run(args, client, json).await?,
+        Command::Forward(args) => forward::run(args, client).await?,
         Command::Ps => list(client, json).await?,
         Command::Cancel { request } => cancel(client, request, json).await?,
         Command::Inspect {
             target,
             request,
             attempt,
-        } => inspect(client, target, request, attempt).await?,
+        } => inspect(client, target, request, attempt, json).await?,
         Command::Attempts(args) => attempts(client, args, json).await?,
         Command::Start {
             target,
@@ -166,20 +166,21 @@ async fn inspect(
     target: String,
     request: bool,
     attempt: Option<AttemptId>,
+    json: bool,
 ) -> Result<()> {
     if request {
         let id: RequestId = target
             .parse()
             .map_err(|_| Error::invalid("--request requires a run request UUID"))?;
         let result: RunResponse = client.get(&route::run(id)).await?;
-        output::print_json(&result)?;
+        output::describe(json, &result)?;
     } else if let Some(attempt) = attempt {
         let path = route::instance_attempt(route::selector(&target)?, attempt);
         let record: Attempt = client.get(&path).await?;
-        output::print_json(&record)?;
+        output::describe(json, &record)?;
     } else {
         let instance: Instance = client.get(&path(&target)?).await?;
-        output::print_json(&instance)?;
+        output::describe(json, &instance)?;
     }
     Ok(())
 }
@@ -235,7 +236,7 @@ async fn start(
     }
 
     if json {
-        output::print_json(&operation)?;
+        output::describe(json, &operation)?;
     } else {
         let instance: Instance = client.get(&route::instance(operation.instance)).await?;
         writeln!(output::stdout(), "{}", instance.spec.name)?;

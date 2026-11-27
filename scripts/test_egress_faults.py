@@ -392,7 +392,7 @@ def lab(args):
         clean = True
     finally:
         if session.daemon is not None and session.daemon.poll() is None:
-            for instance in json.loads(session.command("ps", "--json")):
+            for instance in session.json("ps"):
                 if instance["observed"]["kind"] != "removed":
                     stop_request(session, instance["id"])
         for flag in faults.iterdir():

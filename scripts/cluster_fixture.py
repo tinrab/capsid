@@ -34,6 +34,7 @@ def enroll(
     joined = subprocess.run(
         [
             session.cell,
+            "--json",
             "node",
             "join",
             "--state-dir",
@@ -71,7 +72,7 @@ def enroll(
     def ready():
         if worker.poll() is not None:
             raise RuntimeError("enrolled worker exited; inspect worker.log")
-        nodes = json.loads(session.command("cluster", "nodes", "--json"))
+        nodes = session.json("cluster", "nodes")
         return any(
             entry["id"] == node
             and entry["availability"] == "online"

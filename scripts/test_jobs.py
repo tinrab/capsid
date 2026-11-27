@@ -111,7 +111,7 @@ def main():
         return path
 
     def inspect(name):
-        return json.loads(session.command("workload", "inspect", name))
+        return session.json("workload", "inspect", name)
 
     def state(name, kind):
         value = inspect(name)
@@ -127,20 +127,15 @@ def main():
         )
 
     def deploy(path, *options, expected=0):
-        return json.loads(
-            session.command("deploy", path, "--json", *options, expected=expected)
-        )
+        return session.json("deploy", path, *options, expected=expected)
 
     def wait(name, expected=0, run=None):
-        value = json.loads(
-            session.command(
-                "workload",
-                "wait",
-                name,
-                "--json",
-                *(["--run", run] if run else []),
-                expected=expected,
-            )
+        value = session.json(
+            "workload",
+            "wait",
+            name,
+            *(["--run", run] if run else []),
+            expected=expected,
         )
         results[name] = value
         remember()
@@ -169,7 +164,7 @@ def main():
                 definition("invalid", "exit 0", settings=settings, extra=extra),
                 expected=1,
             )
-        assert json.loads(session.command("workload", "ls", "--json")) == []
+        assert session.json("workload", "ls") == []
         assert not registry.records
         checked("invalid_job_policies_fail_before_acquisition_or_declaration")
 
@@ -244,10 +239,8 @@ def main():
         path = definition("once", COUNTER + "sleep 1; exit 0")
         retry_request = str(uuid.uuid4())
         registry.selected = registry.other
-        retried = json.loads(
-            session.command(
-                "workload", "retry", "once", "--request-id", retry_request, "--json"
-            )
+        retried = session.json(
+            "workload", "retry", "once", "--request-id", retry_request
         )
         assert retried["job_submission"]["id"] != job["id"]
         assert retried["instance"]["id"] == instance["id"]
@@ -258,15 +251,13 @@ def main():
         assert "attempt-2" in session.command("logs", instance["id"])
         assert deploy(path, "--request-id", request)["job_submission"] == job
         assert wait("once", run=job["id"]) == job
-        runs = json.loads(session.command("workload", "runs", "once", "--json"))
+        runs = session.json("workload", "runs", "once")
         assert len(runs) == 2
         assert deploy(path)["job_submission"] == retried["job_submission"]
         assert (
-            json.loads(
-                session.command(
-                    "workload", "retry", "once", "--request-id", retry_request, "--json"
-                )
-            )["job_submission"]
+            session.json("workload", "retry", "once", "--request-id", retry_request)[
+                "job_submission"
+            ]
             == retried["job_submission"]
         )
         checked(
@@ -317,14 +308,7 @@ def main():
         )
         assert value["job_submission"]["attempts"] == 3
         assert "attempt-3" in session.command("logs", value["instance"]["id"])
-        assert (
-            len(
-                json.loads(
-                    session.command("attempts", value["instance"]["id"], "--json")
-                )
-            )
-            == 3
-        )
+        assert len(session.json("attempts", value["instance"]["id"])) == 3
         checked(
             "known_failures_retry_to_success_with_bounded_attempts_and_retained_writable_state"
         )
@@ -385,10 +369,8 @@ def main():
             "allow-unknown"
             in session.execute("workload", "retry", "uncertain", expected=1).stderr
         )
-        retried = json.loads(
-            session.command(
-                "workload", "retry", "uncertain", "--allow-unknown", "-d", "--json"
-            )
+        retried = session.json(
+            "workload", "retry", "uncertain", "--allow-unknown", "-d"
         )
         replacement = session.wait(
             lambda: (
@@ -404,9 +386,7 @@ def main():
                 "attempt-2" in session.command("logs", replacement["instance"]["id"])
             )
         )
-        history = json.loads(
-            session.command("attempts", replacement["instance"]["id"], "--json")
-        )
+        history = session.json("attempts", replacement["instance"]["id"])
         assert history[0]["observed"]["kind"] == "unknown"
         assert (
             wait("uncertain", run=uncertain["job"]["id"], expected=125)["state"]["kind"]
@@ -455,9 +435,7 @@ def main():
             wait("paused", expected=130)
             scheduled.unlink()
             capacity = pause("job_capacity")
-            retry = json.loads(
-                session.command("workload", "retry", "paused", "-d", "--json")
-            )
+            retry = session.json("workload", "retry", "paused", "-d")
             session.wait(lambda: capacity.with_suffix(".reached").exists())
             assert (
                 inspect("paused")["instance"]["attempt"]
@@ -505,8 +483,8 @@ def main():
                 "missing_retained_disk_blocks_only_its_job_without_recreating_empty_storage_or_starving_other_jobs"
             )
 
-        assert json.loads(session.command("workload", "ls", "--json")) == []
-        assert json.loads(session.command("ps", "--json")) == []
+        assert session.json("workload", "ls") == []
+        assert session.json("ps") == []
         session.wait(lambda: all(not process(record) for record in identities.values()))
         checked("all_owned_instances_and_observed_processes_are_removed")
         clean = True
@@ -521,7 +499,7 @@ def main():
             if session.daemon is None or session.daemon.poll() is not None:
                 session.start()
             remember()
-            for workload in json.loads(session.command("workload", "ls", "--json")):
+            for workload in session.json("workload", "ls"):
                 session.command("workload", "rm", workload["id"])
         except Exception:
             clean = False

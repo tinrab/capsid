@@ -11,11 +11,18 @@ from test_egress_proxy import end
 
 def run(session, root, report, instance, execution_state, replace):
     def command(*args):
-        return json.loads(session.command(*args))
+        return session.json(*args)
 
     def active(directory):
         result = subprocess.run(
-            [session.cell, "peer", "inspect", "--state-dir", directory / "peer"],
+            [
+                session.cell,
+                "--json",
+                "peer",
+                "inspect",
+                "--state-dir",
+                directory / "peer",
+            ],
             capture_output=True,
             check=True,
             timeout=10,
@@ -32,7 +39,7 @@ def run(session, root, report, instance, execution_state, replace):
         if not directory.exists():
             return None
         result = subprocess.run(
-            [session.cell, "peer", "inspect", "--state-dir", directory],
+            [session.cell, "--json", "peer", "inspect", "--state-dir", directory],
             capture_output=True,
             timeout=10,
             env=session.environment,
@@ -44,7 +51,14 @@ def run(session, root, report, instance, execution_state, replace):
 
     limits = json.loads(
         subprocess.run(
-            [session.cell, "peer", "inspect", "--state-dir", execution_state / "peer"],
+            [
+                session.cell,
+                "--json",
+                "peer",
+                "inspect",
+                "--state-dir",
+                execution_state / "peer",
+            ],
             capture_output=True,
             check=True,
             timeout=10,
@@ -132,6 +146,7 @@ def run(session, root, report, instance, execution_state, replace):
                 subprocess.run(
                     [
                         session.cell,
+                        "--json",
                         "peer",
                         "inspect",
                         "--state-dir",

@@ -312,7 +312,7 @@ def main():
             file.writelines(
                 f"{key} = {json.dumps(value)}\n" for key, value in source.items()
             )
-        return json.loads(session.command("deploy", path, "--detach", "--json"))
+        return session.json("deploy", path, "--detach")
 
     def remove(target):
         session.command("workload", "rm", target, "--json", timeout=90)
@@ -373,16 +373,13 @@ def main():
             f"/tmp/{args.wheel.name}",
         )
         session.command("stop", source["id"], timeout=45)
-        template = json.loads(
-            session.command(
-                "template",
-                "create",
-                "api-python",
-                "--from",
-                source["id"],
-                "--json",
-                timeout=180,
-            )
+        template = session.json(
+            "template",
+            "create",
+            "api-python",
+            "--from",
+            source["id"],
+            timeout=180,
         )
         sealed = root / "templates" / template["id"] / "private.ext4"
         report["template"] = template
@@ -795,10 +792,10 @@ def main():
                     session.command(
                         "workload", "rm", workload["id"], "--json", timeout=90
                     )
-                for template in json.loads(session.command("template", "ls", "--json")):
+                for template in session.json("template", "ls"):
                     if template["deletion_request"] is None:
                         session.command("template", "rm", template["id"], "--json")
-                for instance in json.loads(session.command("ps", "--json")):
+                for instance in session.json("ps"):
                     if instance["observed"]["kind"] != "removed":
                         session.command("stop", instance["id"], timeout=45)
                         session.command("rm", instance["id"], timeout=45)

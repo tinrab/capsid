@@ -98,15 +98,17 @@ pub(crate) async fn selection(client: &Client, selector: &str) -> Result<EgressP
     })
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Status(args) => {
             let path = route::instance_egress(route::selector(&args.target)?);
             let inspection: Inspection = client.get(&path).await?;
-            output::print_json(&inspection)?;
+            output::describe(json, &inspection)?;
         }
-        Command::Grant { id, details } => grant(client, id, details).await?,
-        Command::Operations { id, after, state } => operations(client, id, after, state).await?,
+        Command::Grant { id, details } => grant(client, id, details, json).await?,
+        Command::Operations { id, after, state } => {
+            operations(client, id, after, state, json).await?
+        }
         Command::Revoke { id, request } => revoke(client, id, request, json).await?,
         Command::Put {
             name,
@@ -114,10 +116,10 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             expect,
             request,
         } => put(client, name, file, expect, request, json).await?,
-        Command::Ls { after } => list(client, after).await?,
+        Command::Ls { after } => list(client, after, json).await?,
         Command::Inspect(args) => {
             let entry: Entry = client.get(&route::egress_policy(&args.target)?).await?;
-            output::print_json(&entry)?;
+            output::describe(json, &entry)?;
         }
         Command::Rm { reference, request } => remove(client, reference, request, json).await?,
     }
@@ -135,11 +137,11 @@ async fn remove(
         reference,
     };
     let entry: Entry = client.post(route::EGRESS_REMOVE, &request).await?;
-    output::print_json(&entry)?;
+    output::describe(json, &entry)?;
     Ok(())
 }
 
-async fn list(client: &Client, after: Option<String>) -> Result<()> {
+async fn list(client: &Client, after: Option<String>, json: bool) -> Result<()> {
     let path = match after {
         Some(name) => {
             NAME.validate(&name)?;
@@ -148,7 +150,7 @@ async fn list(client: &Client, after: Option<String>) -> Result<()> {
         None => route::EGRESS.to_owned(),
     };
     let entries: Vec<Entry> = client.get(&path).await?;
-    output::print_json(&entries)?;
+    output::describe(json, &entries)?;
     Ok(())
 }
 
@@ -172,7 +174,7 @@ async fn put(
         definition,
     };
     let entry: Entry = client.post(route::EGRESS, &request).await?;
-    output::print_json(&entry)?;
+    output::describe(json, &entry)?;
     Ok(())
 }
 
@@ -187,7 +189,7 @@ async fn revoke(
     };
     let path = route::egress_grant_revoke(id);
     let grant: Grant = client.post(&path, &request).await?;
-    output::print_json(&grant)?;
+    output::describe(json, &grant)?;
     Ok(())
 }
 
@@ -196,6 +198,7 @@ async fn operations(
     id: EgressGrantId,
     after: Option<RequestId>,
     state: OperationFilter,
+    json: bool,
 ) -> Result<()> {
     let mut path = format!("{}/operations?state={state}", route::egress_grant(id));
     if let Some(after) = after {
@@ -203,18 +206,18 @@ async fn operations(
     }
 
     let page: OperationPage = client.get(&path).await?;
-    output::print_json(&page)?;
+    output::describe(json, &page)?;
     Ok(())
 }
 
-async fn grant(client: &Client, id: EgressGrantId, details: bool) -> Result<()> {
+async fn grant(client: &Client, id: EgressGrantId, details: bool, json: bool) -> Result<()> {
     let path = route::egress_grant(id);
     if details {
         let inspection: Inspection = client.get(&route::egress_grant_inspection(id)).await?;
-        output::print_json(&inspection)?;
+        output::describe(json, &inspection)?;
     } else {
         let grant: Grant = client.get(&path).await?;
-        output::print_json(&grant)?;
+        output::describe(json, &grant)?;
     }
     Ok(())
 }

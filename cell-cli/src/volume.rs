@@ -62,7 +62,7 @@ enum Goal {
     Removed,
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Create {
             name,
@@ -111,7 +111,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             let volume: Inspection = client
                 .get(&route::volume(route::selector(&args.target)?))
                 .await?;
-            output::print_json(&volume)?;
+            output::describe(json, &volume)?;
         }
         Command::Rm { target, request } => {
             let path = route::volume_remove(route::selector(&target)?);

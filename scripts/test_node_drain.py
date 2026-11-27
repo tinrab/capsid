@@ -141,16 +141,16 @@ def main():
             assert child.poll() is None, "worker exited"
             return any(
                 node["id"] == nodes[index] and node["availability"] == "online"
-                for node in json.loads(session.command("cluster", "nodes", "--json"))
+                for node in session.json("cluster", "nodes")
             )
 
         wait(online)
 
     def workload(name="web"):
-        return json.loads(session.command("workload", "inspect", name))
+        return session.json("workload", "inspect", name)
 
     def status():
-        return json.loads(session.command("cluster", "drain-status", nodes[0]))
+        return session.json("cluster", "drain-status", nodes[0])
 
     def serving_on(node, name="web"):
         current = workload(name)
@@ -212,6 +212,7 @@ def main():
             joined = subprocess.run(
                 [
                     str(cell),
+                    "--json",
                     "node",
                     "join",
                     "--state-dir",
@@ -233,20 +234,17 @@ def main():
             "--name",
             "base",
         )
-        volume = json.loads(
-            session.command(
-                "volume",
-                "create",
-                "data",
-                "--node",
-                nodes[0],
-                "--size",
-                "32MiB",
-                "--json",
-            )
+        volume = session.json(
+            "volume",
+            "create",
+            "data",
+            "--node",
+            nodes[0],
+            "--size",
+            "32MiB",
         )
         direct("held", mount=True)
-        held = json.loads(session.command("inspect", "held"))
+        held = session.json("inspect", "held")
         shell("held", "echo retained-data > /data/marker; /bin/busybox sync")
         port = unused_port()
         session.command("deploy", definition("web", port=port))
@@ -281,7 +279,7 @@ def main():
             "-d",
             "--json",
         )
-        initial = json.loads(session.command(*drain))
+        initial = session.json(*drain)
         assert initial["phase"] == "blocked"
         assert {blocker["kind"] for blocker in initial["blockers"]} >= {
             "volume",
@@ -289,7 +287,7 @@ def main():
         }
         candidate = wait(lambda: workload()["replicas"][0]["replica"].get("rollout"))
         assert candidate["migration"]["request_id"] == request
-        assert json.loads(session.command(*drain))["policy"] == initial["policy"]
+        assert session.json(*drain)["policy"] == initial["policy"]
         assert "draining" in direct("refused", expected=1).stderr
         refused = session.execute(
             "volume",
@@ -340,15 +338,11 @@ def main():
         wait(lambda: fetch(port) == b"drain\n")
         assert json.loads(publisher_path.read_bytes())["process"] == publisher
         assert (
-            json.loads(session.command("inspect", original["instance"]["id"]))[
-                "observed"
-            ]["kind"]
+            session.json("inspect", original["instance"]["id"])["observed"]["kind"]
             == "removed"
         )
         assert not process(original_vmm)
-        assert (
-            json.loads(session.command("inspect", "held"))["attempt"] == held["attempt"]
-        )
+        assert session.json("inspect", "held")["attempt"] == held["attempt"]
         assert "retained-data" in shell("held", "/bin/busybox cat /data/marker")
         assert status()["phase"] == "blocked"
         checked(
@@ -380,7 +374,7 @@ def main():
         session.command("rm", "held")
         session.command("volume", "rm", volume["id"])
         wait(lambda: status()["phase"] == "drained")
-        listed = json.loads(session.command("cluster", "nodes", "--json"))
+        listed = session.json("cluster", "nodes")
         assert next(node for node in listed if node["id"] == nodes[0])["draining"]
         assert "draining" in direct("still-refused", expected=1).stderr
         session.command("cluster", "resume", nodes[0])

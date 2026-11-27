@@ -321,7 +321,7 @@ def swarm(args):
             print(f"killed {killed['name']}", flush=True)
 
             def finished():
-                job = json.loads(session.command("workload", "inspect", "coordinator"))
+                job = session.json("workload", "inspect", "coordinator")
                 state = (job.get("job") or {}).get("state", {})
                 return job["job"] if state.get("kind") == "finished" else None
 
@@ -330,13 +330,11 @@ def swarm(args):
         else:
             run = timed(
                 "swarm",
-                lambda: json.loads(
-                    session.command("deploy", definition, "--json", timeout=1000)
-                ),
+                lambda: session.json("deploy", definition, timeout=1000),
             )
         remember()
         report["run"] = run
-        coordinator = json.loads(session.command("workload", "inspect", "coordinator"))
+        coordinator = session.json("workload", "inspect", "coordinator")
         report["coordinator_logs"] = session.command(
             "logs", coordinator["instance"]["id"]
         )[-4000:]
@@ -364,13 +362,13 @@ def swarm(args):
             return all(
                 not entry["name"].startswith(("crawlers-", "leads-"))
                 or entry["state"]["kind"] == "removed"
-                for entry in json.loads(session.command("workload", "ls", "--json"))
+                for entry in session.json("workload", "ls")
             )
 
         session.wait(crawlers_gone, 120)
-        for workload in json.loads(session.command("workload", "ls", "--json")):
+        for workload in session.json("workload", "ls"):
             session.command("workload", "rm", workload["id"])
-        session.wait(lambda: json.loads(session.command("ps", "--json")) == [], 120)
+        session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: all(not process(r) for r in identities.values()), 60)
         clean = True
     except Exception:

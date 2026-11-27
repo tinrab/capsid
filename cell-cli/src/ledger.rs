@@ -85,7 +85,7 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Create {
             name,
@@ -98,7 +98,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             let ledger: Ledger = client
                 .get(&route::ledger(route::ledger_target(&args.target)?))
                 .await?;
-            output::print_json(&ledger)?;
+            output::describe(json, &ledger)?;
         }
         Command::Rm { target, request } => remove(client, target, request, json).await?,
         Command::Append {

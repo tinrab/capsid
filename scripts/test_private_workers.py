@@ -195,7 +195,7 @@ def lab(args):
 
         def online():
             assert child.poll() is None, f"worker exited; inspect {path}"
-            for node in json.loads(session.command("cluster", "nodes", "--json")):
+            for node in session.json("cluster", "nodes"):
                 if node["id"] == ids[index] and node["availability"] == "online":
                     record = json.loads(
                         (worker.root / "agent-status.json").read_bytes()
@@ -347,6 +347,7 @@ def lab(args):
             joined = json.loads(
                 command(
                     str(session.cell),
+                    "--json",
                     "node",
                     "join",
                     "--state-dir",
@@ -377,18 +378,16 @@ def lab(args):
         assert len(set(report["worker_namespaces"])) == 2
         checked("two_enrolled_workers_advertise_private_gateways_in_isolated_networks")
 
-        network = json.loads(
-            session.command(
-                "network",
-                "create",
-                "app",
-                "--service",
-                "db:5432",
-                "--service",
-                "db:5433",
-                "--service",
-                "api:8080",
-            )
+        network = session.json(
+            "network",
+            "create",
+            "app",
+            "--service",
+            "db:5432",
+            "--service",
+            "db:5433",
+            "--service",
+            "api:8080",
         )
         vip = next(s["address"] for s in network["services"] if s["name"] == "db")
         session.command("image", "import", args.layout, "--name", "api", timeout=300)
@@ -599,7 +598,7 @@ def lab(args):
             '[placement]\nmode = "cluster"\n[placement.labels]\npool = "worker0"\n'
         )
         session.command("deploy", manifest, "--json")
-        job = json.loads(session.command("workload", "wait", "private-job", "--json"))
+        job = session.json("workload", "wait", "private-job")
         assert job["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         session.command("workload", "rm", "private-job")
         checked(
@@ -607,13 +606,11 @@ def lab(args):
         )
 
         session.command("network", "rm", "app", expected=1)
-        for instance in json.loads(session.command("ps", "--json")):
+        for instance in session.json("ps"):
             session.command("stop", instance["id"])
             session.command("rm", instance["id"])
         session.command("network", "rm", "app")
-        replacement = json.loads(
-            session.command("network", "create", "app", "--service", "db:5432")
-        )
+        replacement = session.json("network", "create", "app", "--service", "db:5432")
         assert replacement["id"] != network["id"]
         assert replacement["services"][0]["address"] != vip
         session.command("network", "rm", "app")
@@ -626,7 +623,7 @@ def lab(args):
             for terminal in terminals:
                 terminal.close()
             if session.daemon is not None and session.daemon.poll() is None:
-                instances = json.loads(session.command("ps", "--json"))
+                instances = session.json("ps")
                 if not clean:
                     report["instances_at_failure"] = instances
                     for instance in instances:

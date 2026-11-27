@@ -59,6 +59,10 @@ class CliSession:
     def command(self, *argv, expected=0, timeout=60):
         return self.execute(*argv, expected=expected, timeout=timeout).stdout
 
+    def json(self, *argv, timeout=60):
+        """Runs a command with --json and parses its output."""
+        return self.json(*argv, timeout=timeout)
+
     def execute(self, *argv, expected=0, timeout=60):
         """Retain both output streams when the diagnostic itself is under test."""
         result = subprocess.run(
@@ -76,7 +80,7 @@ class CliSession:
         return result
 
     def initialize_cluster(self, endpoint):
-        return json.loads(self.command("cluster", "init", "--endpoint", endpoint))
+        return self.json("cluster", "init", "--endpoint", endpoint)
 
     def wait(self, predicate, timeout=10):
         deadline = time.monotonic() + timeout
@@ -152,7 +156,7 @@ class CliSession:
         self.daemon.wait(timeout=5)
 
     def inspect(self, name):
-        return json.loads(self.command("inspect", name))
+        return self.json("inspect", name)
 
     def send(self, path, body):
         """Submit a mutation and let the caller discard or read its response."""

@@ -29,10 +29,8 @@ use crate::{
 pub(crate) enum Command {
     Deploy(DeployArgs),
 
-    Workload {
-        #[command(subcommand)]
-        command: WorkloadCommand,
-    },
+    #[command(subcommand)]
+    Workload(WorkloadCommand),
 
     Scale(ScaleArgs),
 }
@@ -67,10 +65,8 @@ pub(crate) struct ScaleArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum WorkloadCommand {
-    Autoscale {
-        #[command(subcommand)]
-        command: autoscale::Command,
-    },
+    #[command(subcommand)]
+    Autoscale(autoscale::Command),
 
     Runs(TargetArgs),
 
@@ -120,11 +116,11 @@ pub(crate) enum WorkloadCommand {
     },
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Deploy(args) => deploy(client, args, json).await,
         Command::Scale(args) => scale(client, args, json).await,
-        Command::Workload { command } => workload(client, command, json).await,
+        Command::Workload(command) => workload(client, command, json).await,
     }
 }
 
@@ -177,7 +173,7 @@ async fn settle(
 
 async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Result<ExitCode> {
     match command {
-        WorkloadCommand::Autoscale { command } => autoscale::run(client, command, json).await?,
+        WorkloadCommand::Autoscale(command) => autoscale::run(command, client, json).await?,
         WorkloadCommand::Runs(args) => {
             let path = route::workload_runs(route::selector(&args.target)?);
             let runs: Vec<JobRun> = client.get(&path).await?;
@@ -243,7 +239,7 @@ async fn workload(client: &Client, command: WorkloadCommand, json: bool) -> Resu
         }
         WorkloadCommand::Inspect(args) => {
             let inspection: Inspection = client.get(&path(&args.target)?).await?;
-            output::print_json(&inspection)?;
+            output::describe(json, &inspection)?;
         }
         WorkloadCommand::Rm { target, request } => {
             let request = IdempotentRequest {

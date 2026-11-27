@@ -9,7 +9,7 @@ import uuid
 
 def run(session, root, report, instance, definition):
     def command(*args):
-        return json.loads(session.command(*args))
+        return session.json(*args)
 
     def port():
         with socket.socket() as listener:
@@ -92,7 +92,14 @@ def run(session, root, report, instance, definition):
     before = json.loads((session.root / "network-protected.json").read_text())
     assert target not in before["addresses"]
     initialized = subprocess.run(
-        [session.cell, "peer", "init", "--state-dir", root / "protected-peer"],
+        [
+            session.cell,
+            "--json",
+            "peer",
+            "init",
+            "--state-dir",
+            root / "protected-peer",
+        ],
         capture_output=True,
         check=True,
         timeout=10,

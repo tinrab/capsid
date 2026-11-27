@@ -100,19 +100,15 @@ class Jobs(Fixture):
         return self.request("GET", f"/v1/workloads/{target}")
 
     def create_group(self, name, concurrency):
-        return json.loads(
-            self.session.command(
-                "job-group", "create", name, "--concurrency", concurrency, "--json"
-            )
+        return self.session.json(
+            "job-group", "create", name, "--concurrency", concurrency
         )["group"]["id"]
 
     def submit(self, group, spec, request=None):
         request = request or str(uuid.uuid4())
         path = write_definition(self.session.root, spec)
-        value = json.loads(
-            self.session.command(
-                "job-group", "submit", group, path, "--request-id", request, "--json"
-            )
+        value = self.session.json(
+            "job-group", "submit", group, path, "--request-id", request
         )
         return request, path, value
 
@@ -242,16 +238,13 @@ def main():
             f"/tmp/{args.wheel.name}",
         )
         session.command("stop", source["id"], timeout=40)
-        template = json.loads(
-            session.command(
-                "template",
-                "create",
-                "python",
-                "--from",
-                source["id"],
-                "--json",
-                timeout=180,
-            )
+        template = session.json(
+            "template",
+            "create",
+            "python",
+            "--from",
+            source["id"],
+            timeout=180,
         )
         template_id = template["id"]
         report["template"] = template
@@ -307,7 +300,7 @@ def main():
 
         timed = definition("timed", mode="timeout", timeout_ms=5000)
         path = write_definition(root, timed)
-        timed_job = json.loads(session.command("deploy", path, "--json", "--detach"))
+        timed_job = session.json("deploy", path, "--detach")
         timed_id = timed_job["workload"]["id"]
         timed_result = session.wait(
             lambda: (
@@ -378,7 +371,7 @@ def main():
             "active jobs own independent writable disks and leave sealed bytes unchanged",
             digest(sealed) == sealed_digest,
         )
-        deletion = json.loads(session.command("template", "rm", template_id, "--json"))
+        deletion = session.json("template", "rm", template_id)
         check(
             "template deletion retains queued and active job references",
             deletion["state"]["kind"] == "deleting"
@@ -429,11 +422,7 @@ def main():
             time.sleep(0.05)
         else:
             raise TimeoutError("batch did not finish")
-        final = json.loads(
-            session.command(
-                "job-group", "wait", group, "--timeout-seconds", "30", "--json"
-            )
-        )
+        final = session.json("job-group", "wait", group, "--timeout-seconds", "30")
         report["batch"] = final
         session.wait(lambda: terminal(root, ["attempts", "management"]), timeout=40)
         results = []
@@ -471,16 +460,13 @@ def main():
             member for member in final["members"] if member["name"] == "task-0"
         )
         retry_request = str(uuid.uuid4())
-        rerun = json.loads(
-            session.command(
-                "workload",
-                "retry",
-                retained["workload"],
-                "--request-id",
-                retry_request,
-                "--detach",
-                "--json",
-            )
+        rerun = session.json(
+            "workload",
+            "retry",
+            retained["workload"],
+            "--request-id",
+            retry_request,
+            "--detach",
         )
         completed = session.wait(
             lambda: (
@@ -499,16 +485,13 @@ def main():
         session.wait(lambda: terminal(root, ["management"]), timeout=40)
         rerun_result = json.loads(rerun_path.read_text())
         report["explicit_rerun"] = {"inspection": completed, "result": rerun_result}
-        replayed = json.loads(
-            session.command(
-                "workload",
-                "retry",
-                retained["workload"],
-                "--request-id",
-                retry_request,
-                "--detach",
-                "--json",
-            )
+        replayed = session.json(
+            "workload",
+            "retry",
+            retained["workload"],
+            "--request-id",
+            retry_request,
+            "--detach",
         )
         check(
             "explicit rerun and its replay retain the original disk after template deletion intent",
@@ -528,16 +511,13 @@ def main():
             not sealed.parent.exists(),
         )
         for request, path, value in submissions:
-            replay = json.loads(
-                session.command(
-                    "job-group",
-                    "submit",
-                    group,
-                    path,
-                    "--request-id",
-                    request,
-                    "--json",
-                )
+            replay = session.json(
+                "job-group",
+                "submit",
+                group,
+                path,
+                "--request-id",
+                request,
             )
             assert replay["workload"]["id"] == value["workload"]["id"]
             assert replay["source"]["state"]["template"] == template_id
@@ -569,29 +549,23 @@ def main():
         )
         replacement_source = lab.running("replacement-source")
         session.command("stop", replacement_source["id"], timeout=40)
-        replacement = json.loads(
-            session.command(
-                "template",
-                "create",
-                "python",
-                "--from",
-                replacement_source["id"],
-                "--json",
-                timeout=180,
-            )
+        replacement = session.json(
+            "template",
+            "create",
+            "python",
+            "--from",
+            replacement_source["id"],
+            timeout=180,
         )
         assert replacement["id"] != template_id
         for request, path, value in submissions:
-            replay = json.loads(
-                session.command(
-                    "job-group",
-                    "submit",
-                    group,
-                    path,
-                    "--request-id",
-                    request,
-                    "--json",
-                )
+            replay = session.json(
+                "job-group",
+                "submit",
+                group,
+                path,
+                "--request-id",
+                request,
             )
             assert replay["workload"]["id"] == value["workload"]["id"]
             assert replay["source"]["state"]["template"] == template_id
@@ -621,15 +595,15 @@ def main():
                             timeout=60,
                         )
                         lab.remove_group(group)
-                for value in json.loads(session.command("workload", "ls", "--json")):
+                for value in session.json("workload", "ls"):
                     target = (
                         value["workload"]["id"] if "workload" in value else value["id"]
                     )
                     session.command("workload", "rm", target, "--json")
-                for value in json.loads(session.command("template", "ls", "--json")):
+                for value in session.json("template", "ls"):
                     if value["deletion_request"] is None:
                         session.command("template", "rm", value["id"], "--json")
-                for instance in json.loads(session.command("ps", "--json")):
+                for instance in session.json("ps"):
                     session.command("stop", instance["id"], timeout=40)
                     session.command("rm", instance["id"], timeout=40)
                 session.wait(

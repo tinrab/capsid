@@ -42,13 +42,12 @@ type SharedState = Arc<Mutex<State>>;
 pub(crate) struct Registry(Arc<Mutex<BTreeMap<String, SharedState>>>);
 
 impl Registry {
-    pub(crate) fn insert(&self, exec_id: String, session: &Session) -> Result<()> {
+    pub(crate) fn insert(&self, exec_id: String, session: &Session) {
         cell_guest::lock(&self.0).insert(exec_id, session.shared());
-        Ok(())
     }
 
-    fn get(&self, exec_id: &str) -> Result<Option<SharedState>> {
-        Ok(cell_guest::lock(&self.0).get(exec_id).cloned())
+    fn get(&self, exec_id: &str) -> Option<SharedState> {
+        cell_guest::lock(&self.0).get(exec_id).cloned()
     }
 }
 
@@ -164,19 +163,19 @@ impl Session {
         Arc::clone(&self.state)
     }
 
-    pub(crate) fn active(&self) -> Result<bool> {
+    pub(crate) fn active(&self) -> bool {
         let state = cell_guest::lock(&self.state);
-        Ok(state.outcome.is_none() || !state.drained)
+        state.outcome.is_none() || !state.drained
     }
 
-    pub(crate) fn exited(&mut self, outcome: ExitOutcome) -> Result<bool> {
+    pub(crate) fn exited(&mut self, outcome: ExitOutcome) -> bool {
         let mut state = cell_guest::lock(&self.state);
         if state.outcome.is_some() {
-            return Ok(false);
+            return false;
         }
 
         state.outcome = Some(outcome);
-        Ok(true)
+        true
     }
 
     pub(crate) fn tick(&mut self) -> Result<()> {
@@ -554,7 +553,7 @@ fn claim(
     attempt: AttemptId,
 ) -> Result<std::result::Result<SharedState, Rejection>> {
     let state = if request.version == cell_protocol::VERSION && request.attempt_id == attempt {
-        registry.get(&request.exec_id)?
+        registry.get(&request.exec_id)
     } else {
         None
     };
@@ -719,15 +718,15 @@ mod tests {
             input: None,
             output: Vec::new(),
         };
-        assert!(previous.exited(ExitOutcome::Code(7))?);
+        assert!(previous.exited(ExitOutcome::Code(7)));
         let mut current = Session {
             pid: previous.pid,
             state: Arc::new(Mutex::new(empty_state())),
             input: None,
             output: Vec::new(),
         };
-        assert!(!previous.exited(ExitOutcome::Signal(15))?);
-        assert!(current.exited(ExitOutcome::Signal(15))?);
+        assert!(!previous.exited(ExitOutcome::Signal(15)));
+        assert!(current.exited(ExitOutcome::Signal(15)));
         assert_eq!(
             cell_guest::lock(&previous.shared()).outcome,
             Some(ExitOutcome::Code(7))

@@ -68,7 +68,7 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Create {
             name,
@@ -83,7 +83,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
         Command::Ls => list(client, json).await?,
         Command::Inspect(args) => {
             let response: Inspection = client.get(&path(&args.target)?).await?;
-            output::print_json(&response)?;
+            output::describe(json, &response)?;
         }
         Command::Wait {
             target,

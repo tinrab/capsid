@@ -34,12 +34,10 @@ class WorkspaceFaults:
         return self.execute(name, "/bin/sh", "-c", command, expected=expected)
 
     def workspace(self, target):
-        return json.loads(self.session.command("workspace", "inspect", target))[
-            "workspace"
-        ]
+        return self.session.json("workspace", "inspect", target)["workspace"]
 
     def attachment(self, value):
-        return json.loads(self.session.command("workspace", "attachment", value["id"]))
+        return self.session.json("workspace", "attachment", value["id"])
 
     def mounted(self, value, *, fresh=None):
         return self.session.wait(
@@ -78,20 +76,18 @@ class WorkspaceFaults:
     def attach(
         self, workspace, instance, target, *, write=False, request=None, wait=True
     ):
-        value = json.loads(
-            self.session.command(
-                "workspace",
-                "attach",
-                workspace,
-                "--instance",
-                instance,
-                "--attempt",
-                self.session.inspect(instance)["attempt"],
-                "--target",
-                target,
-                *(["--write"] if write else []),
-                *(["--request-id", request] if request else []),
-            )
+        value = self.session.json(
+            "workspace",
+            "attach",
+            workspace,
+            "--instance",
+            instance,
+            "--attempt",
+            self.session.inspect(instance)["attempt"],
+            "--target",
+            target,
+            *(["--write"] if write else []),
+            *(["--request-id", request] if request else []),
         )
         return self.mounted(value) if wait else value
 
@@ -133,11 +129,11 @@ class WorkspaceFaults:
             "--request-id",
             request,
         )
-        value = json.loads(self.session.command(*create))
+        value = self.session.json(*create)
         assert self.reached(create_flag)["binding"] == value["id"]
         assert self.workspace(value["id"])["state"]["kind"] == "creating"
         self.shell("storage", f"test -d /storage/workspaces/{value['id']}/data")
-        assert json.loads(self.session.command(*create))["id"] == value["id"]
+        assert self.session.json(*create)["id"] == value["id"]
         self.session.command(
             "workspace",
             "create",
@@ -249,22 +245,20 @@ class WorkspaceFaults:
             lambda: self.workspace(value["id"])["state"]["kind"] == "removed",
             timeout=20,
         )
-        assert json.loads(self.session.command(*create))["id"] == value["id"]
-        replacement = json.loads(
-            self.session.command(
-                "workspace",
-                "create",
-                "fault-io",
-                "--storage",
-                "storage",
-                "--size-mib",
-                1,
-                "--inodes",
-                32,
-            )
+        assert self.session.json(*create)["id"] == value["id"]
+        replacement = self.session.json(
+            "workspace",
+            "create",
+            "fault-io",
+            "--storage",
+            "storage",
+            "--size-mib",
+            1,
+            "--inodes",
+            32,
         )
         assert replacement["id"] != value["id"] and replacement["uid"] > value["uid"]
-        assert json.loads(self.session.command(*create))["id"] == value["id"]
+        assert self.session.json(*create)["id"] == value["id"]
         self.session.wait(
             lambda: self.workspace(replacement["id"])["state"]["kind"] == "ready",
             timeout=20,
@@ -516,25 +510,23 @@ class WorkspaceFaults:
         return reader, writer
 
     def quota(self):
-        value = json.loads(
-            self.session.command(
-                "workspace",
-                "create",
-                "quota-io",
-                "--storage",
-                "storage",
-                "--size-mib",
-                1,
-                "--inodes",
-                16,
-            )
+        value = self.session.json(
+            "workspace",
+            "create",
+            "quota-io",
+            "--storage",
+            "storage",
+            "--size-mib",
+            1,
+            "--inodes",
+            16,
         )
         self.session.wait(
             lambda: self.workspace(value["id"])["state"]["kind"] == "ready", timeout=20
         )
         writer = self.attach("quota-io", "child", "/workspaces/quota", write=True)
         reader = self.attach("quota-io", "parent", "/workspaces/quota")
-        existing = json.loads(self.session.command("workspace", "ls"))
+        existing = self.session.json("workspace", "ls")
         reserved = sum(
             item["quota"]["bytes"] + 4 * 1024**2
             for item in existing
@@ -544,18 +536,16 @@ class WorkspaceFaults:
         assert 1 <= slots <= 20, slots
         metadata = []
         for index in range(slots):
-            item = json.loads(
-                self.session.command(
-                    "workspace",
-                    "create",
-                    f"metadata-{index}",
-                    "--storage",
-                    "storage",
-                    "--size-mib",
-                    1,
-                    "--inodes",
-                    16,
-                )
+            item = self.session.json(
+                "workspace",
+                "create",
+                f"metadata-{index}",
+                "--storage",
+                "storage",
+                "--size-mib",
+                1,
+                "--inodes",
+                16,
             )
             self.session.wait(
                 lambda: self.workspace(item["id"])["state"]["kind"] == "ready",
@@ -606,7 +596,7 @@ class WorkspaceFaults:
         self.remove(value)
         for item in metadata:
             self.remove(item)
-        recovered = json.loads(self.session.command(*overflow))
+        recovered = self.session.json(*overflow)
         self.session.wait(
             lambda: self.workspace(recovered["id"])["state"]["kind"] == "ready",
             timeout=20,
@@ -651,14 +641,10 @@ class WorkspaceFaults:
             "guests": guest,
             **journal,
             "logical_attachments": len(
-                json.loads(self.session.command("workspace", "inspect", "shared"))[
-                    "attachments"
-                ]
+                self.session.json("workspace", "inspect", "shared")["attachments"]
             ),
             "storage_references": len(
-                json.loads(self.session.command("volume", "inspect", "data"))[
-                    "workspaces"
-                ]
+                self.session.json("volume", "inspect", "data")["workspaces"]
             ),
         }
 

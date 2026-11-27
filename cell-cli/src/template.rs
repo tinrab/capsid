@@ -48,7 +48,7 @@ pub(crate) enum Command {
     },
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
         Command::Create {
             name,
@@ -84,7 +84,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             let value: Inspection = client
                 .get(&route::template(route::selector(&args.target)?))
                 .await?;
-            output::print_json(&value)?;
+            output::describe(json, &value)?;
         }
         Command::Rm { target, request } => {
             let request = IdempotentRequest {

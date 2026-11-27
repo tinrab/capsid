@@ -138,7 +138,7 @@ def peer_profiles(session, root, directories, peer_path):
     addresses = {}
     for role, directory in directories.items():
         initialized = subprocess.run(
-            [session.cell, "peer", "init", "--state-dir", directory / "peer"],
+            [session.cell, "--json", "peer", "init", "--state-dir", directory / "peer"],
             capture_output=True,
             check=True,
             timeout=10,
@@ -311,6 +311,7 @@ def native_guest(root, report, options):
             joined = subprocess.run(
                 [
                     session.cell,
+                    "--json",
                     "node",
                     "join",
                     "--state-dir",
@@ -353,7 +354,7 @@ def native_guest(root, report, options):
             def capable():
                 if worker.poll() is not None:
                     raise RuntimeError("enrolled worker exited; inspect worker.log")
-                nodes = json.loads(session.command("cluster", "nodes", "--json"))
+                nodes = session.json("cluster", "nodes")
                 return any(
                     entry["id"] == node
                     and entry["availability"] == "online"
@@ -410,30 +411,26 @@ def native_guest(root, report, options):
                     }
                 )
             )
-            route = json.loads(
-                session.command("egress", "put", "mock-api", "--file", route_path)
-            )
+            route = session.json("egress", "put", "mock-api", "--file", route_path)
             routes["api"] = route["reference"]
             if lifecycle:
                 original = route_path.read_text()
                 live_route = json.loads(original)
                 live_route["spec"]["paths"] = ["/v1/stall"]
                 route_path.write_text(json.dumps(live_route))
-                routes["live"] = json.loads(
-                    session.command(
-                        "egress",
-                        "put",
-                        "live-api",
-                        "--file",
-                        route_path,
-                    )
+                routes["live"] = session.json(
+                    "egress",
+                    "put",
+                    "live-api",
+                    "--file",
+                    route_path,
                 )["reference"]
                 route_path.write_text(original)
             bad = json.loads(route_path.read_text())
             bad["spec"]["upstream"]["host"] = "wrong.fixture.test"
             route_path.write_text(json.dumps(bad))
-            invalid_tls = json.loads(
-                session.command("egress", "put", "invalid-tls", "--file", route_path)
+            invalid_tls = session.json(
+                "egress", "put", "invalid-tls", "--file", route_path
             )
             routes["invalid-tls"] = invalid_tls["reference"]
         policy = root / "policy.json"
@@ -793,21 +790,19 @@ def native_guest(root, report, options):
                     # BusyBox stops printing after an error status line. Use the
                     # Python client's HTTPError response to inspect actual headers.
                     if python_agent:
-                        quota = json.loads(
-                            session.command(
-                                "exec",
-                                "agent",
-                                "--",
-                                "/bin/python3",
-                                "-B",
-                                "-c",
-                                "import json, urllib.request, urllib.error\n"
-                                "try:\n"
-                                f"    response = urllib.request.urlopen(urllib.request.Request('http://{proxy}/broker/api/v1/stream', data=b'fixture'), timeout=3)\n"
-                                "    print(json.dumps({'status': response.status, 'error': response.headers.get('x-cell-egress-error')}))\n"
-                                "except urllib.error.HTTPError as response:\n"
-                                "    print(json.dumps({'status': response.code, 'error': response.headers.get('x-cell-egress-error')}))\n",
-                            )
+                        quota = session.json(
+                            "exec",
+                            "agent",
+                            "--",
+                            "/bin/python3",
+                            "-B",
+                            "-c",
+                            "import json, urllib.request, urllib.error\n"
+                            "try:\n"
+                            f"    response = urllib.request.urlopen(urllib.request.Request('http://{proxy}/broker/api/v1/stream', data=b'fixture'), timeout=3)\n"
+                            "    print(json.dumps({'status': response.status, 'error': response.headers.get('x-cell-egress-error')}))\n"
+                            "except urllib.error.HTTPError as response:\n"
+                            "    print(json.dumps({'status': response.code, 'error': response.headers.get('x-cell-egress-error')}))\n",
                         )
                         (report / "quota-response.json").write_text(
                             json.dumps(quota, indent=2) + "\n"
@@ -872,11 +867,9 @@ def native_guest(root, report, options):
         )
         assert snapshot["runtime"]["kind"] == "running"
         helpers.append(snapshot["runtime"]["process"])
-        grant = json.loads(
-            session.command("egress", "grant", context["handle"]["grant"])
-        )
+        grant = session.json("egress", "grant", context["handle"]["grant"])
         assert grant["usage"]["requests"] >= 1 and grant["usage"]["bytes"] > 0
-        details = json.loads(session.command("egress", "status", "agent"))
+        details = session.json("egress", "status", "agent")
         assert details["grant"]["id"] == context["handle"]["grant"]
         assert details["authorization"] == "active"
         assert details["grant"]["policy"] == grant["policy"]
@@ -931,18 +924,14 @@ def native_guest(root, report, options):
                 ),
                 timeout=5,
             )
-            active = json.loads(
-                session.command("egress", "grant", context["handle"]["grant"])
-            )
+            active = session.json("egress", "grant", context["handle"]["grant"])
             assert active["brokers"]["live"]["active"] == 1
-            open_page = json.loads(
-                session.command(
-                    "egress",
-                    "operations",
-                    context["handle"]["grant"],
-                    "--state",
-                    "open",
-                )
+            open_page = session.json(
+                "egress",
+                "operations",
+                context["handle"]["grant"],
+                "--state",
+                "open",
             )
             live_open = [
                 operation
@@ -950,42 +939,34 @@ def native_guest(root, report, options):
                 if operation["target"].get("route") == "live"
             ]
             assert len(live_open) == 1 and live_open[0]["state"]["kind"] == "dispatched"
-        revocation = json.loads(
-            session.command("egress", "revoke", context["handle"]["grant"])
-        )
+        revocation = session.json("egress", "revoke", context["handle"]["grant"])
         if lifecycle:
             output, error = stalled.communicate(timeout=6)
             assert stalled.returncode != 0, (output, error)
             session.wait(lambda: (root / "broker-stall-closed").exists(), timeout=2)
             session.wait(
                 lambda: (
-                    json.loads(
-                        session.command("egress", "grant", context["handle"]["grant"])
-                    )["usage"]["active"]
+                    session.json("egress", "grant", context["handle"]["grant"])[
+                        "usage"
+                    ]["active"]
                     == 0
                 ),
                 timeout=5,
             )
-            retained = json.loads(
-                session.command("egress", "grant", context["handle"]["grant"])
-            )
+            retained = session.json("egress", "grant", context["handle"]["grant"])
             assert retained["usage"]["requests"] == revocation["usage"]["requests"]
             assert retained["usage"]["bytes"] == revocation["usage"]["bytes"]
-            page = json.loads(
-                session.command(
-                    "egress",
-                    "operations",
-                    context["handle"]["grant"],
-                    "--state",
-                    "uncertain",
-                )
+            page = session.json(
+                "egress",
+                "operations",
+                context["handle"]["grant"],
+                "--state",
+                "uncertain",
             )
             operations = page["operations"]
             assert "next" not in page
-            details = json.loads(
-                session.command(
-                    "egress", "grant", context["handle"]["grant"], "--details"
-                )
+            details = session.json(
+                "egress", "grant", context["handle"]["grant"], "--details"
             )
             assert (
                 details["authorization"] == "revoked"
@@ -1078,25 +1059,19 @@ def native_guest(root, report, options):
             ]
         session.command("stop", "agent")
         session.command("rm", "agent")
-        session.wait(
-            lambda: json.loads(session.command("ps", "--json")) == [], timeout=15
-        )
+        session.wait(lambda: session.json("ps") == [], timeout=15)
         created = None
-        grant = json.loads(
-            session.command("egress", "grant", context["handle"]["grant"])
-        )
+        grant = session.json("egress", "grant", context["handle"]["grant"])
         session.wait(
             lambda: (
-                json.loads(
-                    session.command("egress", "grant", context["handle"]["grant"])
-                )["usage"]["active"]
+                session.json("egress", "grant", context["handle"]["grant"])["usage"][
+                    "active"
+                ]
                 == 0
             ),
             timeout=10,
         )
-        grant = json.loads(
-            session.command("egress", "grant", context["handle"]["grant"])
-        )
+        grant = session.json("egress", "grant", context["handle"]["grant"])
         assert grant["state"]["kind"] == "revoked"
         for process in helpers:
             try:
@@ -1188,7 +1163,7 @@ def native_guest(root, report, options):
                 and session.daemon.poll() is None
                 and created is not None
             ):
-                instances = json.loads(session.command("ps", "--json"))
+                instances = session.json("ps")
                 if any(instance["spec"]["name"] == "agent" for instance in instances):
                     session.command("stop", "agent")
                     session.command("rm", "agent")

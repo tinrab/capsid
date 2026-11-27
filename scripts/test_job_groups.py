@@ -97,7 +97,7 @@ class Lab:
         raise TimeoutError("job-group state did not converge")
 
     def inspect(self, target):
-        return json.loads(self.session.command("job-group", "inspect", target))
+        return self.session.json("job-group", "inspect", target)
 
     def start_worker(self, index):
         owner = self.workers[index]
@@ -135,6 +135,7 @@ class Lab:
         joined = json.loads(
             command(
                 self.session.cell,
+                "--json",
                 "proxy",
                 "join",
                 "--state-dir",
@@ -169,6 +170,7 @@ class Lab:
             owner.node = json.loads(
                 self.network.workers[index].run(
                     self.session.cell,
+                    "--json",
                     "node",
                     "join",
                     "--state-dir",
@@ -204,14 +206,14 @@ class Lab:
             assert json.loads(response.read())["code"] == "invalid_input"
         finally:
             rejected.close()
-        assert json.loads(self.session.command("job-group", "ls", "--json")) == []
+        assert self.session.json("job-group", "ls") == []
         self.checked(
             "invalid_group_concurrency_is_rejected_at_the_api_before_creating_a_group"
         )
 
     def online(self):
         def ready():
-            nodes = json.loads(self.session.command("cluster", "nodes", "--json"))
+            nodes = self.session.json("cluster", "nodes")
             online = [
                 node
                 for node in nodes
@@ -239,24 +241,21 @@ class Lab:
                 row["node"] == self.relay.node
                 and row["online"]
                 and row["acknowledged_workers"] == 2
-                for row in json.loads(self.session.command("cluster", "relays"))
+                for row in self.session.json("cluster", "relays")
             )
 
         self.wait(routes, timeout=30)
         return nodes
 
     def create(self, name, concurrency=4, request=None):
-        result = json.loads(
-            self.session.command(
-                "job-group",
-                "create",
-                name,
-                "--concurrency",
-                concurrency,
-                "--request-id",
-                request or uuid.uuid4(),
-                "--json",
-            )
+        result = self.session.json(
+            "job-group",
+            "create",
+            name,
+            "--concurrency",
+            concurrency,
+            "--request-id",
+            request or uuid.uuid4(),
         )
         if result["group"]["id"] not in self.groups:
             self.groups.append(result["group"]["id"])
@@ -301,13 +300,10 @@ class Lab:
             if group is not None
             else ["deploy", path, "--detach"]
         )
-        return json.loads(
-            self.session.command(
-                *argv,
-                "--request-id",
-                request,
-                "--json",
-            )
+        return self.session.json(
+            *argv,
+            "--request-id",
+            request,
         )
 
     def running(self, group, count):
@@ -321,9 +317,7 @@ class Lab:
             if len(active) != count:
                 return None
             for member in active:
-                instance = json.loads(
-                    self.session.command("inspect", member["instance"])
-                )
+                instance = self.session.json("inspect", member["instance"])
                 if (
                     instance["observed"]["kind"] != "running"
                     or member["attempt"] not in self.monitor.seen
@@ -494,11 +488,7 @@ def qualify_batch(lab):
     # Allow nine normal waves to spend most of their 60-second job deadline
     # in startup after releasing the four setup jobs. The group cap stays four.
     lab.wait(lambda: lab.inspect(group)["progress"] == "succeeded", timeout=600)
-    result = json.loads(
-        lab.session.command(
-            "job-group", "wait", group, "--timeout-seconds", 1, "--json"
-        )
-    )
+    result = lab.session.json("job-group", "wait", group, "--timeout-seconds", 1)
     assert (
         result["progress"] == "succeeded"
         and result["occupied"] == 0

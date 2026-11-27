@@ -52,96 +52,64 @@ pub(crate) enum Commands {
     #[command(flatten)]
     Workload(workload::Command),
 
-    JobGroup {
-        #[command(subcommand)]
-        command: job_group::Command,
-    },
+    #[command(subcommand)]
+    JobGroup(job_group::Command),
 
-    Template {
-        #[command(subcommand)]
-        command: template::Command,
-    },
+    #[command(subcommand)]
+    Template(template::Command),
 
-    Pool {
-        #[command(subcommand)]
-        command: pool::Command,
-    },
+    #[command(subcommand)]
+    Pool(pool::Command),
 
     #[command(flatten)]
     Image(image::Command),
 
-    Volume {
-        #[command(subcommand)]
-        command: volume::Command,
-    },
+    #[command(subcommand)]
+    Volume(volume::Command),
 
-    Network {
-        #[command(subcommand)]
-        command: private_network::Command,
-    },
+    #[command(subcommand)]
+    Network(private_network::Command),
 
-    Ledger {
-        #[command(subcommand)]
-        command: ledger::Command,
-    },
+    #[command(subcommand)]
+    Ledger(ledger::Command),
 
-    Secret {
-        #[command(subcommand)]
-        command: secret::Command,
-    },
+    #[command(subcommand)]
+    Secret(secret::Command),
 
-    Registry {
-        #[command(subcommand)]
-        command: registry::Command,
-    },
+    #[command(subcommand)]
+    Registry(registry::Command),
 
-    Egress {
-        #[command(subcommand)]
-        command: egress::Command,
-    },
+    #[command(subcommand)]
+    Egress(egress::Command),
 
-    Workspace {
-        #[command(subcommand)]
-        command: workspace::Command,
-    },
+    #[command(subcommand)]
+    Workspace(workspace::Command),
 
     Up(service::UpArgs),
 
     Daemon(Box<daemon::DaemonArgs>),
 
-    Context {
-        #[command(subcommand)]
-        command: context::Command,
-    },
+    #[command(subcommand)]
+    Context(context::Command),
 
     Ssh(ssh::SshArgs),
 
-    Node {
-        #[command(subcommand)]
-        command: node::Command,
-    },
+    #[command(subcommand)]
+    Node(node::Command),
 
     Worker(Box<daemon::WorkerArgs>),
 
-    Proxy {
-        #[command(subcommand)]
-        command: proxy::Command,
-    },
+    #[command(subcommand)]
+    Proxy(proxy::Command),
 
-    Cluster {
-        #[command(subcommand)]
-        command: cluster::Command,
-    },
+    #[command(subcommand)]
+    Cluster(cluster::Command),
 
-    Peer {
-        #[command(subcommand)]
-        command: peer::Command,
-    },
+    #[command(subcommand)]
+    Peer(peer::Command),
 
-    Recovery {
-        #[command(subcommand)]
-        command: recovery::Command,
-    },
+    #[command(subcommand)]
+    Recovery(recovery::Command),
 
     Doctor(doctor::DoctorArgs),
 
@@ -151,10 +119,13 @@ pub(crate) enum Commands {
     Transport(ssh::TransportArgs),
 
     #[command(name = cell::internal::SUBCOMMAND, hide = true)]
-    Internal {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<OsString>,
-    },
+    Internal(InternalArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct InternalArgs {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub(crate) args: Vec<OsString>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,29 +155,29 @@ impl Commands {
             Self::Instance(_)
             | Self::Checkpoint(_)
             | Self::Workload(_)
-            | Self::JobGroup { .. }
-            | Self::Template { .. }
-            | Self::Pool { .. }
+            | Self::JobGroup(_)
+            | Self::Template(_)
+            | Self::Pool(_)
             | Self::Image(_)
-            | Self::Volume { .. }
-            | Self::Network { .. }
-            | Self::Ledger { .. }
-            | Self::Registry { .. }
-            | Self::Egress { .. }
-            | Self::Workspace { .. }
-            | Self::Cluster { .. } => Scope::Daemon,
-            Self::Secret { command } => command.scope(),
-            Self::Node { command } => command.scope(),
+            | Self::Volume(_)
+            | Self::Network(_)
+            | Self::Ledger(_)
+            | Self::Registry(_)
+            | Self::Egress(_)
+            | Self::Workspace(_)
+            | Self::Cluster(_) => Scope::Daemon,
+            Self::Secret(command) => command.scope(),
+            Self::Node(command) => command.scope(),
             Self::Up(_) | Self::Daemon(_) | Self::Transport(_) => Scope::LocalSocket,
             Self::Ssh(_) => Scope::Ssh,
-            Self::Context { .. }
+            Self::Context(_)
             | Self::Worker(_)
-            | Self::Proxy { .. }
-            | Self::Peer { .. }
-            | Self::Recovery { .. }
+            | Self::Proxy(_)
+            | Self::Peer(_)
+            | Self::Recovery(_)
             | Self::Doctor(_)
             | Self::Version
-            | Self::Internal { .. } => Scope::Host,
+            | Self::Internal(_) => Scope::Host,
         }
     }
 }

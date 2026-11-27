@@ -119,13 +119,11 @@ def lab(args):
         index = json.loads((args.postgres_layout / "index.json").read_bytes())
         assert index["manifests"][0]["digest"] == POSTGRES
         session.start()
-        assert (
-            "private_networks"
-            in json.loads(session.command("node", "inspect"))["capabilities"]
-        )
+        assert "private_networks" in session.json("node", "inspect")["capabilities"]
         request = str(uuid.uuid4())
         network = json.loads(
             cli(
+                "--json",
                 "network",
                 "create",
                 "app",
@@ -142,6 +140,7 @@ def lab(args):
         assert (
             json.loads(
                 cli(
+                    "--json",
                     "network",
                     "create",
                     "app",
@@ -157,11 +156,11 @@ def lab(args):
             )
             == network
         )
-        assert json.loads(cli("network", "inspect", "app")) == {
+        assert json.loads(cli("--json", "network", "inspect", "app")) == {
             "network": network,
             "members": [],
         }
-        assert json.loads(cli("network", "ls")) == [network]
+        assert json.loads(cli("--json", "network", "ls")) == [network]
         vip = network["services"][0]["address"]
         checked("network_catalogue_and_create_replay")
         cli("image", "import", args.layout, "--name", "api")
@@ -365,9 +364,7 @@ def lab(args):
         probe("outsider", "query", f"{vip}:5432", expected=1)
         probe("isolated", "query", f"{vip}:5432", expected=1)
         checked("network_membership_and_known_service_address_do_not_grant_access")
-        other = json.loads(
-            session.command("network", "create", "other", "--service", "db:5432")
-        )
+        other = session.json("network", "create", "other", "--service", "db:5432")
         run(
             "other",
             "api",
@@ -560,7 +557,7 @@ def lab(args):
         checked(
             "backend_attempt_replacement_preserves_service_address_and_restores_sql_connections"
         )
-        members = json.loads(cli("network", "inspect", "app"))["members"]
+        members = json.loads(cli("--json", "network", "inspect", "app"))["members"]
         assert any(m["instance"] == api["id"] and m["active"] for m in members)
         assert any(m["instance"] == restarted["id"] and m["ready"] for m in members)
         caller = next(m for m in members if m["instance"] == api["id"])
@@ -632,7 +629,7 @@ def lab(args):
         assert repeated["workload"]["id"] == first["workload"]["id"]
 
         def declared():
-            value = json.loads(cli("workload", "inspect", "private-client"))
+            value = json.loads(cli("--json", "workload", "inspect", "private-client"))
             instance = value["instance"]
             return (
                 instance
@@ -669,9 +666,7 @@ def lab(args):
             )
         )
         cli("deploy", manifest, "--json")
-        finished = json.loads(
-            session.command("workload", "wait", "private-client", "--json")
-        )
+        finished = session.json("workload", "wait", "private-client")
         assert finished["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         session.command("workload", "rm", "private-client")
         checked(
@@ -699,14 +694,12 @@ def lab(args):
         session.command("stop", "public-private")
         session.command("rm", "public-private")
         command("ip", "link", "del", "wan0")
-        for instance in json.loads(session.command("ps", "--json")):
+        for instance in session.json("ps"):
             session.command("stop", instance["id"])
             session.command("rm", instance["id"])
         session.command("network", "rm", "app")
         session.command("network", "rm", "other")
-        replacement = json.loads(
-            session.command("network", "create", "app", "--service", "db:5432")
-        )
+        replacement = session.json("network", "create", "app", "--service", "db:5432")
         assert replacement["id"] != network["id"]
         assert replacement["services"][0]["address"] != vip
         session.command("network", "rm", "app")
@@ -722,7 +715,7 @@ def lab(args):
     finally:
         try:
             if session.daemon is not None and session.daemon.poll() is None:
-                for instance in json.loads(session.command("ps", "--json")):
+                for instance in session.json("ps"):
                     session.command("stop", instance["id"])
                     session.command("rm", instance["id"])
         finally:

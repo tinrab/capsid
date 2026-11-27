@@ -79,18 +79,15 @@ def main():
             "ext4_quota",
             expected=1,
         )
-        assert json.loads(session.command("volume", "ls", "--json")) == []
-        volume = json.loads(
-            session.command(
-                "volume",
-                "create",
-                "data",
-                "--size",
-                "128MiB",
-                "--filesystem",
-                "ext4_quota",
-                "--json",
-            )
+        assert session.json("volume", "ls") == []
+        volume = session.json(
+            "volume",
+            "create",
+            "data",
+            "--size",
+            "128MiB",
+            "--filesystem",
+            "ext4_quota",
         )
         assert volume["spec"]["filesystem"] == "ext4_quota"
         session.command(
@@ -133,14 +130,14 @@ def main():
             "--request-id",
             request,
         )
-        workspace = json.loads(session.command(*command))
+        workspace = session.json(*command)
         assert workspace["state"] == {"kind": "creating"} and workspace["blocked"]
         assert (
             workspace["storage"] == storage["id"]
             and workspace["volume"] == volume["id"]
         )
-        assert_pending_replay(json.loads(session.command(*command)), workspace)
-        inspection = json.loads(session.command("workspace", "inspect", "result"))
+        assert_pending_replay(session.json(*command), workspace)
+        inspection = session.json("workspace", "inspect", "result")
         assert_pending_replay(inspection["workspace"], workspace)
         assert inspection["attachments"] == []
         checked(
@@ -149,7 +146,7 @@ def main():
 
         session.crash_daemon()
         session.start()
-        assert_pending_replay(json.loads(session.command(*command)), workspace)
+        assert_pending_replay(session.json(*command), workspace)
         assert json.loads(status_path.read_bytes())["runtime"][
             "process"
         ] == original and process(original)
@@ -158,18 +155,14 @@ def main():
         )
 
         deletion = str(uuid.uuid4())
-        removing = json.loads(
-            session.command("workspace", "rm", "result", "--request-id", deletion)
-        )
+        removing = session.json("workspace", "rm", "result", "--request-id", deletion)
         assert removing["state"] == {"kind": "deleting", "request": deletion}
         assert_pending_replay(
-            json.loads(
-                session.command("workspace", "rm", "result", "--request-id", deletion)
-            ),
+            session.json("workspace", "rm", "result", "--request-id", deletion),
             removing,
         )
-        assert json.loads(session.command(*command))["id"] == workspace["id"]
-        info = json.loads(session.command("volume", "inspect", "data"))
+        assert session.json(*command)["id"] == workspace["id"]
+        info = session.json("volume", "inspect", "data")
         assert info["workspaces"] == [workspace["id"]]
         session.command("stop", "storage")
         session.wait(lambda: not process(original), timeout=15)
@@ -187,7 +180,7 @@ def main():
     finally:
         if session.daemon is not None and session.daemon.poll() is None:
             try:
-                for instance in json.loads(session.command("ps", "--json")):
+                for instance in session.json("ps"):
                     session.command("stop", instance["id"])
             except Exception as error:
                 report["cleanup_errors"].append(str(error))

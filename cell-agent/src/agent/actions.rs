@@ -44,10 +44,7 @@ impl Agent {
     pub(crate) fn mount_workspace(&mut self, binding: Mount) -> Result<GuestResult> {
         if self.boot.is_management()
             || self.stop_deadline.is_some()
-            || !matches!(
-                self.state()?,
-                GuestState::Ready | GuestState::Running { .. }
-            )
+            || !matches!(self.state(), GuestState::Ready | GuestState::Running { .. })
         {
             return Err(Error::Conflict(
                 "workspace mounts require an active application boot",
@@ -124,7 +121,7 @@ impl Agent {
 
         if let Some(old) = &self.volumes {
             return if old.bindings == mounts {
-                self.state_result()
+                Ok(self.state_result())
             } else {
                 Err(Error::Conflict(
                     "volume bindings are immutable within a boot",
@@ -172,7 +169,7 @@ impl Agent {
 
         if let Some(accepted) = self.boot.launch() {
             return if accepted.request_id == request_id && accepted.launch == launch {
-                self.state_result()
+                Ok(self.state_result())
             } else {
                 Err(Error::Conflict(
                     "main application has already received a different launch request",
@@ -209,7 +206,7 @@ impl Agent {
             Ok(main) => main,
             Err(error) => MainProcess::Failed(error.report().to_string()),
         };
-        self.state_result()
+        Ok(self.state_result())
     }
 
     fn start_main(&mut self, launch: Launch) -> Result<MainProcess> {
@@ -264,7 +261,7 @@ impl Agent {
 
         let mut active = 0;
         for record in self.sessions.values() {
-            active += usize::from(record.session.active()?);
+            active += usize::from(record.session.active());
         }
 
         if active >= session::MAX_ACTIVE {
@@ -273,7 +270,7 @@ impl Agent {
 
         let context = self.exec_context(&argv, &overrides)?;
         let session = sessions::spawn(&argv, &context, options, initial_size)?;
-        self.session_registry.insert(request_id.clone(), &session)?;
+        self.session_registry.insert(request_id.clone(), &session);
         self.sessions.insert(
             request_id,
             RetainedSession {
@@ -301,7 +298,7 @@ impl Agent {
         if let Some(record) = self.execs.get(&request_id) {
             return if record.argv == argv && record.overrides == overrides {
                 Ok(GuestResult::Exec {
-                    state: record.process.state()?,
+                    state: record.process.state(),
                 })
             } else {
                 Err(Error::Conflict(
@@ -339,7 +336,7 @@ impl Agent {
     pub(crate) fn exec_status(&self, exec_id: &str) -> Result<GuestResult> {
         Ok(GuestResult::Exec {
             state: match self.execs.get(exec_id) {
-                Some(record) => record.process.state()?,
+                Some(record) => record.process.state(),
                 None => ExecState::Unknown,
             },
         })
@@ -365,7 +362,7 @@ impl Agent {
     }
 
     pub(crate) fn acknowledge_exit(&mut self) -> Result<GuestResult> {
-        if !self.is_terminal()? {
+        if !self.is_terminal() {
             return Err(Error::Conflict(
                 "application has no terminal result to acknowledge",
             ));

@@ -26,10 +26,8 @@ const RESTORE_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    Checkpoint {
-        #[command(subcommand)]
-        command: CheckpointCommand,
-    },
+    #[command(subcommand)]
+    Checkpoint(CheckpointCommand),
 
     Restore(RestoreArgs),
 }
@@ -69,9 +67,9 @@ pub(crate) struct RestoreArgs {
     request: RequestArgs,
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<ExitCode> {
     match command {
-        Command::Checkpoint { command } => checkpoint(client, command, json).await?,
+        Command::Checkpoint(command) => checkpoint(client, command, json).await?,
         Command::Restore(args) => restore(client, args, json).await?,
     }
     Ok(ExitCode::SUCCESS)

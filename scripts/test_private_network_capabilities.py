@@ -39,12 +39,10 @@ def main():
     clean = False
     try:
         session.start()
-        assert "private_networks" not in json.loads(
-            session.command("node", "inspect")
-        ).get("capabilities", [])
-        network = json.loads(
-            session.command("network", "create", "app", "--service", "db:5432")
+        assert "private_networks" not in session.json("node", "inspect").get(
+            "capabilities", []
         )
+        network = session.json("network", "create", "app", "--service", "db:5432")
         attachment = {"network": network["id"], "allow": ["db:5432"]}
         run = {
             "name": "unsupported",

@@ -144,7 +144,7 @@ def main():
                 expected=1,
             )
             assert "readiness" in failed.stderr, failed.stderr
-        assert json.loads(session.command("ps", "--json")) == []
+        assert session.json("ps") == []
         assert not list((root / "images").iterdir())
         checked(
             "invalid_probe_input_fails_before_artifact_transfer_or_instance_creation"
@@ -312,11 +312,10 @@ def main():
 
         def bound():
             if not any(
-                value["name"] == "slow"
-                for value in json.loads(session.command("workload", "ls", "--json"))
+                value["name"] == "slow" for value in session.json("workload", "ls")
             ):
                 return None
-            value = json.loads(session.command("workload", "inspect", "slow"))
+            value = session.json("workload", "inspect", "slow")
             instance = value.get("instance")
             return (
                 instance
@@ -351,7 +350,7 @@ def main():
         assert child.returncode == 0, (output, error)
         deployed = json.loads(output)
         assert deployed["instance"]["observed"]["application_ready"]
-        equivalent = json.loads(session.command("deploy", definition, "--json"))
+        equivalent = session.json("deploy", definition)
         assert equivalent["workload"]["revision"] == deployed["workload"]["revision"]
         assert equivalent["instance"]["attempt"] == deployed["instance"]["attempt"]
         shell(
@@ -366,7 +365,7 @@ def main():
             "declarative_readiness_thresholds_reapply_and_stop_work_without_health_driven_restarts"
         )
 
-        assert json.loads(session.command("ps", "--json")) == []
+        assert session.json("ps") == []
         clean = True
     except Exception:  # noqa: BLE001 - retain failed runtime evidence.
         report["error"] = traceback.format_exc()
@@ -381,9 +380,9 @@ def main():
         try:
             if session.daemon is not None and session.daemon.poll() is None:
                 remember()
-                for workload in json.loads(session.command("workload", "ls", "--json")):
+                for workload in session.json("workload", "ls"):
                     session.command("workload", "rm", workload["id"])
-                for instance in json.loads(session.command("ps", "--json")):
+                for instance in session.json("ps"):
                     remove(instance["id"])
         except Exception:  # noqa: BLE001 - preserve state when cleanup is unproven.
             clean = False

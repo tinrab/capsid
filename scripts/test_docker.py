@@ -238,7 +238,7 @@ def main():
     try:
         session.start()
         if gvisor:
-            node = json.loads(session.command("node", "inspect"))
+            node = session.json("node", "inspect")
             assert "gvisor" in node["capabilities"], node
             check("gvisor_runtime_passes_its_probe")
         refused = session.execute(
@@ -268,7 +268,7 @@ def main():
             assert listed.stdout.startswith("GPU 0:"), listed
             check("a_gpu_reaches_the_container")
 
-            node = json.loads(session.command("node", "inspect"))
+            node = session.json("node", "inspect")
             gpus = node["capacity"]["gpus"]
             for index in range(gpus):
                 run(
@@ -512,7 +512,7 @@ def main():
         session.wait(lambda: not (owned & volumes()), timeout=60)
         check("removal_deletes_the_container_and_its_volumes")
 
-        manifest = json.loads(session.command("image", "inspect", IMAGE))
+        manifest = session.json("image", "inspect", IMAGE)
         manifest = manifest["preparation"]["state"]["image"]["manifest"]
         session.command("image", "prune", "--all", timeout=120)
         session.stop_daemon()

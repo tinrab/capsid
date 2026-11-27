@@ -118,13 +118,11 @@ def main():
         return [json.loads(line) for line in output.splitlines() if line.strip()]
 
     def logs(name):
-        instance = json.loads(session.command("workload", "inspect", name))
+        instance = session.json("workload", "inspect", name)
         return session.command("logs", instance["instance"]["id"])
 
     def wait(name):
-        return json.loads(
-            session.command("workload", "wait", name, "--json", timeout=300)
-        )
+        return session.json("workload", "wait", name, timeout=300)
 
     try:
         session.start()
@@ -243,7 +241,7 @@ def main():
             'egress = "none"\nenvironment = { SWARM_OFFLINE = "1" }',
         )
         coordinator.write_text(text)
-        run = json.loads(session.command("deploy", coordinator, "--json", timeout=300))
+        run = session.json("deploy", coordinator, timeout=300)
         remember()
         tasks = {entry["index"]: entry["data"]["item"] for entry in entries("tasks")}
         assert sorted(tasks.values()) == sorted(ITEMS), (tasks, run)
@@ -267,7 +265,7 @@ def main():
             return all(
                 not entry["name"].startswith("workers-")
                 or entry["state"]["kind"] == "removed"
-                for entry in json.loads(session.command("workload", "ls", "--json"))
+                for entry in session.json("workload", "ls")
             )
 
         session.wait(workers_gone, 120)
@@ -283,9 +281,9 @@ def main():
         assert len(entries("results")) == len(results)
         checked("rerun_coordinator_replays_its_task_appends")
 
-        for workload in json.loads(session.command("workload", "ls", "--json")):
+        for workload in session.json("workload", "ls"):
             session.command("workload", "rm", workload["id"])
-        session.wait(lambda: json.loads(session.command("ps", "--json")) == [], 60)
+        session.wait(lambda: session.json("ps") == [], 60)
         session.wait(
             lambda: all(not process(record) for record in identities.values()), 30
         )
@@ -298,7 +296,7 @@ def main():
         try:
             if session.daemon is not None and session.daemon.poll() is None:
                 remember()
-                for workload in json.loads(session.command("workload", "ls", "--json")):
+                for workload in session.json("workload", "ls"):
                     session.command("workload", "rm", workload["id"])
         except Exception:
             clean = False

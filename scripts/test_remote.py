@@ -211,15 +211,15 @@ def main():
         )
 
         assert remote("ssh", "--", "printf host-session").stdout == "host-session"
-        assert json.loads(decoy.command("ps", "--json")) == []
+        assert decoy.json("ps") == []
         checked("host_ssh_uses_the_context_identity_without_a_daemon_or_guest_shell")
 
         # Import a caller-owned layout through the byte-upload API.
         source = root / "client-only-image"
         shutil.copytree(args.layout.resolve(strict=True), source)
         remote("image", "import", source, "--name", "app")
-        assert json.loads(node.command("image", "ls", "--json"))
-        assert json.loads(decoy.command("image", "ls", "--json")) == []
+        assert node.json("image", "ls")
+        assert decoy.json("image", "ls") == []
         assert not shutil.which("firecracker", path=env["PATH"])
         checked(
             "caller_oci_layout_transfers_to_selected_server_with_no_local_vmm_tools_or_daemon_selection"
@@ -519,7 +519,8 @@ def main():
         node.crash_daemon()
         node.start()
         assert (
-            json.loads(remote("inspect", "remote").stdout)["attempt"] == live["attempt"]
+            json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
+            == live["attempt"]
         )
         checked(
             "active_remote_context_and_explicit_local_socket_remain_distinct_across_controller_restart"
@@ -532,7 +533,8 @@ def main():
         assert node.inspect("remote")["attempt"] == live["attempt"]
         fixture.trust_host()
         assert (
-            json.loads(remote("inspect", "remote").stdout)["attempt"] == live["attempt"]
+            json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
+            == live["attempt"]
         )
         checked(
             "changed_host_keys_fail_verification_without_fallback_or_workload_restart"
@@ -562,7 +564,7 @@ def main():
         fixture.stop()
         remote("stop", "remote", expected=1)
         assert node.inspect("remote")["observed"]["kind"] == "running"
-        assert json.loads(decoy.command("ps", "--json")) == []
+        assert decoy.json("ps") == []
         fixture.start()
         remote("stop", "remote")
         remote("cp", "remote:/tmp/remote-file", root / "stopped-download")
@@ -590,7 +592,7 @@ def main():
             if node.daemon is None or node.daemon.poll() is not None:
                 node.start()
             remember()
-            for value in json.loads(node.command("ps", "--json")):
+            for value in node.json("ps"):
                 node.command("stop", value["id"])
                 node.command("rm", value["id"])
         except Exception:

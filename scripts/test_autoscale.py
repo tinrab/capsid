@@ -89,7 +89,7 @@ def inspect():
             live += 1
     peak_application_vms = max(peak_application_vms, live)
     assert live <= 3, "application VMM ceiling exceeded"
-    return json.loads(session.command("workload", "inspect", "web"))
+    return session.json("workload", "inspect", "web")
 
 
 def settled(count):

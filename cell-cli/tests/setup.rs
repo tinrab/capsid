@@ -146,7 +146,7 @@ impl Installed {
 #[test]
 fn test_installed_local_context_discovers_its_socket() -> Result {
     let installed = Installed::create()?;
-    let output = installed.run(&["context", "inspect", "local"])?;
+    let output = installed.run(&["--json", "context", "inspect", "local"])?;
     assert!(
         output.status.success(),
         "{}",
@@ -219,7 +219,7 @@ fn test_linked_receipt_is_rejected_instead_of_switching_targets() -> Result {
     let receipt = installed.root.path().join("installation.json");
     fs::rename(&receipt, installed.root.path().join("other.json"))?;
     symlink("other.json", &receipt)?;
-    let output = installed.run(&["context", "inspect", "local"])?;
+    let output = installed.run(&["--json", "context", "inspect", "local"])?;
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("installation.json"));
     Ok(())

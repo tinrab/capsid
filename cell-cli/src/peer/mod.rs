@@ -126,21 +126,24 @@ struct Created {
     identity_version: u32,
 }
 
-pub(crate) async fn run(command: Command) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
     match command {
         Command::Init(args) => {
             let identity = Identity::create(&args.state_dir)?;
-            output::print_json(&Created {
-                peer: identity.peer_id(),
-                identity_version: IDENTITY_VERSION,
-            })?;
+            output::describe(
+                json,
+                &Created {
+                    peer: identity.peer_id(),
+                    identity_version: IDENTITY_VERSION,
+                },
+            )?;
         }
         Command::Run {
             state_dir,
             config,
             demo,
         } => serve(&state_dir, &config, demo).await?,
-        Command::Inspect(args) => print(&args.state_dir, &LocalRequest::Inspect).await?,
+        Command::Inspect(args) => print(&args.state_dir, &LocalRequest::Inspect, json).await?,
         Command::Request {
             state_dir,
             peer,
@@ -168,16 +171,16 @@ pub(crate) async fn run(command: Command) -> Result<ExitCode> {
             input,
         } => {
             let bytes = read(&input, MAX_PUBLISH_BYTES).await?;
-            print(&state_dir, &LocalRequest::Publish { topic, bytes }).await?;
+            print(&state_dir, &LocalRequest::Publish { topic, bytes }, json).await?;
         }
-        Command::Subscribe { state_dir, topic } => subscribe(&state_dir, topic).await?,
+        Command::Subscribe { state_dir, topic } => subscribe(&state_dir, topic, json).await?,
         Command::Announce {
             state_dir,
             topic,
             digest,
         } => {
             let bytes = ContentDigest::from_hex(&digest)?.hex().as_bytes().to_vec();
-            print(&state_dir, &LocalRequest::Publish { topic, bytes }).await?;
+            print(&state_dir, &LocalRequest::Publish { topic, bytes }, json).await?;
         }
         Command::Fetch {
             state_dir,
@@ -186,7 +189,7 @@ pub(crate) async fn run(command: Command) -> Result<ExitCode> {
             output,
         } => fetch(&state_dir, peer, &digest, &output).await?,
         Command::Revoke { state_dir, peer } => {
-            print(&state_dir, &LocalRequest::Revoke { peer }).await?;
+            print(&state_dir, &LocalRequest::Revoke { peer }, json).await?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -260,17 +263,17 @@ async fn call(directory: &Path, request: &LocalRequest) -> Result<LocalReply> {
     reply(&mut open(directory, request).await?).await
 }
 
-async fn print(directory: &Path, request: &LocalRequest) -> Result<()> {
-    output::print_json(&call(directory, request).await?)?;
+async fn print(directory: &Path, request: &LocalRequest, json: bool) -> Result<()> {
+    output::describe(json, &call(directory, request).await?)?;
     Ok(())
 }
 
-async fn subscribe(directory: &Path, topic: String) -> Result<()> {
+async fn subscribe(directory: &Path, topic: String, json: bool) -> Result<()> {
     let mut stream = open(directory, &LocalRequest::Subscribe { topic }).await?;
     loop {
         tokio::select! {
             signal = tokio::signal::ctrl_c() => return Ok(signal?),
-            value = reply(&mut stream) => output::print_json(&value?)?,
+            value = reply(&mut stream) => output::describe(json, &value?)?,
         }
     }
 }

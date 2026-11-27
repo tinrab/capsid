@@ -174,7 +174,7 @@ def main():
         return session.command("exec", name, "--", *argv, expected=0 if success else 1)
 
     def attachment(value):
-        return json.loads(session.command("workspace", "attachment", value["id"]))
+        return session.json("workspace", "attachment", value["id"])
 
     def wait_mount(value, *, state="mounted", fresh=None):
         return session.wait(
@@ -189,19 +189,17 @@ def main():
 
     def attach(name, *, write=False, target="/workspaces/alpha"):
         client = session.inspect(name)
-        value = json.loads(
-            session.command(
-                "workspace",
-                "attach",
-                "shared",
-                "--instance",
-                name,
-                "--attempt",
-                client["attempt"],
-                "--target",
-                target,
-                *(["--write"] if write else []),
-            )
+        value = session.json(
+            "workspace",
+            "attach",
+            "shared",
+            "--instance",
+            name,
+            "--attempt",
+            client["attempt"],
+            "--target",
+            target,
+            *(["--write"] if write else []),
         )
         return wait_mount(value)
 
@@ -313,14 +311,14 @@ def main():
                 *argv,
             )
         parent_attempt = session.inspect("parent")["attempt"]
-        workspace = json.loads(
-            session.command("workspace", "create", "shared", "--storage", "storage")
+        workspace = session.json(
+            "workspace", "create", "shared", "--storage", "storage"
         )
         session.wait(
             lambda: (
-                json.loads(session.command("workspace", "inspect", workspace["id"]))[
-                    "workspace"
-                ]["state"]["kind"]
+                session.json("workspace", "inspect", workspace["id"])["workspace"][
+                    "state"
+                ]["kind"]
                 == "ready"
             )
         )
@@ -346,9 +344,9 @@ def main():
         writer = wait_mount(
             next(
                 value
-                for value in json.loads(
-                    session.command("workspace", "inspect", "shared")
-                )["attachments"]
+                for value in session.json("workspace", "inspect", "shared")[
+                    "attachments"
+                ]
                 if value["instance"] == child["id"]
             )
         )
@@ -536,10 +534,8 @@ def main():
         session.command(
             "image", "import", job_layout, "--name", "workspace-job", timeout=300
         )
-        group = json.loads(
-            session.command(
-                "job-group", "create", "workspace-jobs", "--concurrency", 1, "--json"
-            )
+        group = session.json(
+            "job-group", "create", "workspace-jobs", "--concurrency", 1
         )["group"]["id"]
         job = args.report_dir / "workspace-job.toml"
         job.write_text(
@@ -560,9 +556,7 @@ def main():
         session.command("job-group", "rm", group)
         session.wait(
             lambda: (
-                json.loads(session.command("job-group", "inspect", group))["group"][
-                    "state"
-                ]
+                session.json("job-group", "inspect", group)["group"]["state"]
                 == "removed"
             ),
             timeout=30,
@@ -570,9 +564,9 @@ def main():
         session.wait(
             lambda: all(
                 value["execution"]["grant"]["kind"] == "revoked"
-                for value in json.loads(
-                    session.command("workspace", "inspect", "shared")
-                )["attachments"]
+                for value in session.json("workspace", "inspect", "shared")[
+                    "attachments"
+                ]
                 if value["access"] == "read_write"
             ),
             timeout=30,
@@ -590,7 +584,7 @@ def main():
                 lambda: next(
                     (
                         value
-                        for value in json.loads(session.command("ps", "--json"))
+                        for value in session.json("ps")
                         if value["spec"]["name"] == "pending-client"
                         and value["observed"]
                         == {"kind": "pending", "stage": "workspaces"}
@@ -633,9 +627,9 @@ def main():
         session.command("workspace", "rm", workspace["id"])
         session.wait(
             lambda: (
-                json.loads(session.command("workspace", "inspect", workspace["id"]))[
-                    "workspace"
-                ]["state"]["kind"]
+                session.json("workspace", "inspect", workspace["id"])["workspace"][
+                    "state"
+                ]["kind"]
                 == "removed"
             )
         )
@@ -652,7 +646,7 @@ def main():
     finally:
         if session.daemon is not None and session.daemon.poll() is None:
             try:
-                for value in json.loads(session.command("ps", "--json")):
+                for value in session.json("ps"):
                     stop(value["id"])
             except BaseException as error:
                 report["cleanup_errors"].append(repr(error))

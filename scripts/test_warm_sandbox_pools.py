@@ -186,23 +186,17 @@ def main():
 
     def release(claim):
         selection = claim["state"]["selection"]
-        return json.loads(
-            session.command(
-                "pool",
-                "release",
-                claim["id"],
-                "--expected-attempt",
-                selection["attempt"],
-            )
+        return session.json(
+            "pool",
+            "release",
+            claim["id"],
+            "--expected-attempt",
+            selection["attempt"],
         )
 
     def claim_cli(label, seconds=90):
         started = time.monotonic()
-        value = json.loads(
-            session.command(
-                "pool", "claim", "agents", "--lease-seconds", str(seconds), "--json"
-            )
-        )
+        value = session.json("pool", "claim", "agents", "--lease-seconds", str(seconds))
         result = task(value, label)
         timings.append(
             {
@@ -281,16 +275,13 @@ path = "/tmp/pool-ready"
         )
         session.command("stop", source["id"], timeout=40)
         templates = [
-            json.loads(
-                session.command(
-                    "template",
-                    "create",
-                    name,
-                    "--from",
-                    source["id"],
-                    "--json",
-                    timeout=180,
-                )
+            session.json(
+                "template",
+                "create",
+                name,
+                "--from",
+                source["id"],
+                timeout=180,
             )
             for name in ("python", "python-next")
         ]
@@ -329,10 +320,8 @@ path = "/tmp/pool-ready"
             capacity.parent.mkdir(exist_ok=True)
             capacity.touch()
         started = time.monotonic()
-        initial = json.loads(
-            session.command(
-                "pool", "create", definition, "--request-id", create_request
-            )
+        initial = session.json(
+            "pool", "create", definition, "--request-id", create_request
         )
         report["accepted"] = initial
         pool_id = initial["pool"]["id"]
@@ -686,7 +675,7 @@ path = "/tmp/pool-ready"
         assert not sealed.parent.exists()
 
         write_pool("python-next", definition)
-        replacement = json.loads(session.command("pool", "create", definition))
+        replacement = session.json("pool", "create", definition)
         replacement_id = replacement["pool"]["id"]
         old_create = lab.request(
             "POST",
@@ -797,7 +786,7 @@ path = "/tmp/pool-ready"
                     ),
                     timeout=40,
                 )
-                for instance in json.loads(session.command("ps", "--json")):
+                for instance in session.json("ps"):
                     session.command("stop", instance["id"], timeout=40)
                     session.command("rm", instance["id"], timeout=40)
                 session.wait(lambda: terminal(root), timeout=40)

@@ -92,7 +92,7 @@ def main():
 
     def run(*arguments, expected=0):
         result = subprocess.run(
-            [str(cell), *map(str, arguments)],
+            [str(cell), "--json", *map(str, arguments)],
             text=True,
             capture_output=True,
             timeout=35,
@@ -232,9 +232,9 @@ def main():
         report["execution_version"] = execution_version
         session.start()
         session.command("image", "import", args.layout.resolve(), "--name", "base")
-        selected = json.loads(session.command("image", "inspect", "base"))[
-            "preparation"
-        ]["state"]["image"]["id"]
+        selected = session.json("image", "inspect", "base")["preparation"]["state"][
+            "image"
+        ]["id"]
         endpoint = f"127.0.0.1:{unused_port()}"
         session.command("cluster", "init", "--endpoint", endpoint)
         grant = root / "worker.json"

@@ -46,7 +46,7 @@ impl FromStr for Ports {
     }
 }
 
-pub(crate) async fn run(client: &Client, args: ForwardArgs) -> Result<()> {
+pub(crate) async fn run(args: ForwardArgs, client: &Client) -> Result<()> {
     let instance = resolve(client, &args.target, args.ports.guest).await?;
     listen(client, instance, args.ports).await
 }

@@ -57,7 +57,7 @@ struct Released {
     released: bool,
 }
 
-pub(crate) async fn run(command: Command) -> Result<ExitCode> {
+pub(crate) async fn run(command: Command, json: bool) -> Result<ExitCode> {
     match command {
         Command::Relay {
             state_dir,
@@ -78,18 +78,18 @@ pub(crate) async fn run(command: Command) -> Result<ExitCode> {
             };
             relay::serve(&state_dir, connectivity).await?;
         }
-        Command::RelayStatus(args) => output::print_json(&relay::status(&args.state_dir)?)?,
+        Command::RelayStatus(args) => output::describe(json, &relay::status(&args.state_dir)?)?,
         Command::Release(args) => {
             proxy::release(&args.state_dir).await?;
-            output::print_json(&Released { released: true })?;
+            output::describe(json, &Released { released: true })?;
         }
         Command::Serve {
             state_dir,
             service,
             ports,
         } => proxy::serve(&state_dir, service, ports).await?,
-        Command::Status(args) => output::print_json(&proxy::status(&args.state_dir)?)?,
-        Command::Membership(command) => return membership::run(Role::Proxy, command).await,
+        Command::Status(args) => output::describe(json, &proxy::status(&args.state_dir)?)?,
+        Command::Membership(command) => return membership::run(command, Role::Proxy, json).await,
     }
     Ok(ExitCode::SUCCESS)
 }

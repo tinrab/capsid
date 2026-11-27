@@ -79,7 +79,7 @@ def run(root, report, image, assets, enrolled):
     )
 
     def command(*args, timeout=60):
-        return json.loads(session.command(*args, timeout=timeout))
+        return session.json(*args, timeout=timeout)
 
     def remember():
         for path in (execution / "attempts").glob("*/status.json"):
@@ -241,9 +241,9 @@ def run(root, report, image, assets, enrolled):
         ledger_text = session.command("ledger", "read", "answers")
         for text in (output, ledger_text, json.dumps(summary)):
             assert token.decode() not in text
-        for workload in json.loads(session.command("workload", "ls", "--json")):
+        for workload in session.json("workload", "ls"):
             session.command("workload", "rm", workload["id"])
-        session.wait(lambda: json.loads(session.command("ps", "--json")) == [], 120)
+        session.wait(lambda: session.json("ps") == [], 120)
         session.wait(
             lambda: all(not process_alive(record) for record in identities.values()),
             60,

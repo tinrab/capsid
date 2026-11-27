@@ -250,17 +250,14 @@ def main():
                 "publication recovery adopts the same synced template disk",
                 sealed.stat().st_ino == inode,
             )
-        replay = json.loads(
-            session.command(
-                "template",
-                "create",
-                "python",
-                "--from",
-                source["id"],
-                "--request-id",
-                capture_request,
-                "--json",
-            )
+        replay = session.json(
+            "template",
+            "create",
+            "python",
+            "--from",
+            source["id"],
+            "--request-id",
+            capture_request,
         )
         check(
             "capture recovery and idempotent replay preserve the selected template",
@@ -403,7 +400,7 @@ def main():
             )
             fixture.accept_clone("conflicting", "python", pending_request, expected=409)
             check("a pending run rejects a conflicting request replay")
-        deleting = json.loads(session.command("template", "rm", template, "--json"))
+        deleting = session.json("template", "rm", template)
         check(
             "deletion blocks new consumers while retaining accepted consumers",
             deleting["state"]["kind"] == "deleting" and len(deleting["consumers"]) >= 2,
@@ -440,18 +437,15 @@ def main():
         session.wait(
             lambda: fixture.template(template)["state"]["kind"] == "deleted", timeout=30
         )
-        replay = json.loads(
-            session.command(
-                "template",
-                "create",
-                "python",
-                "--from",
-                source["id"],
-                "--request-id",
-                capture_request,
-                "--json",
-                "--detach",
-            )
+        replay = session.json(
+            "template",
+            "create",
+            "python",
+            "--from",
+            source["id"],
+            "--request-id",
+            capture_request,
+            "--detach",
         )
         session.command(*fixture.clone_arguments("clone-a", "python", first_request))
         old = fixture.run_status(first_request)
@@ -470,21 +464,19 @@ def main():
         capacity_flag.unlink(missing_ok=True)
         if session.daemon is not None and session.daemon.poll() is None:
             try:
-                for value in json.loads(session.command("template", "ls", "--json")):
+                for value in session.json("template", "ls"):
                     if value["deletion_request"] is None:
                         session.command("template", "rm", value["id"], "--json")
                 session.wait(
                     lambda: (
                         not any(
                             value["state"]["kind"] == "creating"
-                            for value in json.loads(
-                                session.command("template", "ls", "--json")
-                            )
+                            for value in session.json("template", "ls")
                         )
                     ),
                     timeout=30,
                 )
-                for instance in json.loads(session.command("ps", "--json")):
+                for instance in session.json("ps"):
                     if instance["observed"]["kind"] == "removed":
                         continue
                     session.command("stop", instance["id"], timeout=40)

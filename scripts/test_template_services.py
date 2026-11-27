@@ -213,11 +213,7 @@ def main():
             file.writelines(
                 f"{key} = {json.dumps(value)}\n" for key, value in source.items()
             )
-        value = json.loads(
-            session.command(
-                "deploy", path, "--request-id", request, "--detach", "--json"
-            )
-        )
+        value = session.json("deploy", path, "--request-id", request, "--detach")
         return request, value
 
     def remove_service():
@@ -303,16 +299,13 @@ def main():
                 source = lab.running(source["id"])
                 lab.exec(source, "/bin/sh", "-c", "echo v2 > /work/project/version")
             session.command("stop", source["id"], timeout=40)
-            template = json.loads(
-                session.command(
-                    "template",
-                    "create",
-                    f"python-{version}",
-                    "--from",
-                    source["id"],
-                    "--json",
-                    timeout=180,
-                )
+            template = session.json(
+                "template",
+                "create",
+                f"python-{version}",
+                "--from",
+                source["id"],
+                timeout=180,
             )
             templates.append(template)
         session.command("rm", source["id"], timeout=60)
@@ -518,9 +511,7 @@ def main():
             "failed readiness leaves the prior revision serving",
             response()["version"] == "v1",
         )
-        history = json.loads(
-            session.command("workload", "revisions", "workers", "--json")
-        )
+        history = session.json("workload", "revisions", "workers")
         report["history"] = history
         check(
             "revision history exposes immutable filesystem template pins",
@@ -561,7 +552,7 @@ def main():
                 == sealed[template["id"]]
             )
         check("replica work and updates leave both sealed template disks unchanged")
-        report["cache_usage"] = json.loads(session.command("image", "usage", "--json"))
+        report["cache_usage"] = session.json("image", "usage")
         remove_service()
         session.wait(
             lambda: lab.template(templates[0]["id"])["state"]["kind"] == "deleted",
@@ -588,16 +579,13 @@ def main():
         )
         reuse_source = lab.running("reuse-source")
         session.command("stop", reuse_source["id"], timeout=40)
-        replacement = json.loads(
-            session.command(
-                "template",
-                "create",
-                "python-v1",
-                "--from",
-                reuse_source["id"],
-                "--json",
-                timeout=180,
-            )
+        replacement = session.json(
+            "template",
+            "create",
+            "python-v1",
+            "--from",
+            reuse_source["id"],
+            timeout=180,
         )
         session.command("rm", reuse_source["id"], timeout=60)
         _, replacement_service = deploy(spec)
@@ -642,7 +630,7 @@ def main():
                 session.wait(
                     lambda: not lab.request("GET", "/v1/workloads"), timeout=60
                 )
-                for instance in json.loads(session.command("ps", "--json")):
+                for instance in session.json("ps"):
                     if instance["observed"]["kind"] != "removed":
                         session.command("stop", instance["id"], timeout=40)
                         session.command("rm", instance["id"], timeout=40)

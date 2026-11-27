@@ -33,10 +33,8 @@ pub(crate) enum Command {
 
     Resume(Selection),
 
-    Queue {
-        #[command(subcommand)]
-        command: QueueCommand,
-    },
+    #[command(subcommand)]
+    Queue(QueueCommand),
 }
 
 #[derive(Subcommand)]
@@ -63,11 +61,11 @@ pub(crate) struct Selection {
     request: RequestArgs,
 }
 
-pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result<()> {
+pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result<()> {
     match command {
         Command::Pause(selection) => change(client, selection, Action::Pause, json).await,
         Command::Resume(selection) => change(client, selection, Action::Resume, json).await,
-        Command::Queue { command } => queue(client, command, json).await,
+        Command::Queue(command) => queue(client, command, json).await,
     }
 }
 
@@ -111,7 +109,7 @@ async fn queue(client: &Client, command: QueueCommand, json: bool) -> Result<()>
             client.post(&path, &mutation).await?
         }
     };
-    output::print_json(&state)?;
+    output::describe(json, &state)?;
     Ok(())
 }
 

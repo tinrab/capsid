@@ -22,18 +22,15 @@ class PeerCopy:
         self.downloads = 0
 
     def upload(self):
-        return json.loads(
-            self.session.command(
-                "cp",
-                self.source,
-                self.destination,
-                "--attempt",
-                self.instance["attempt"],
-                "--request-id",
-                self.request,
-                "--json",
-                timeout=120,
-            )
+        return self.session.json(
+            "cp",
+            self.source,
+            self.destination,
+            "--attempt",
+            self.instance["attempt"],
+            "--request-id",
+            self.request,
+            timeout=120,
         )
 
     def start(self):
@@ -157,7 +154,7 @@ done""",
         }
 
     def running(self):
-        value = json.loads(self.session.command("inspect", "peer-client"))
+        value = self.session.json("inspect", "peer-client")
         return value if value["observed"]["kind"] == "running" else None
 
     def snapshot(self):
@@ -294,23 +291,15 @@ def stopped_copy(session, root, instance):
     source.write_bytes(bytes(range(256)) * 1024 + b"\0stopped-peer-copy\xff")
     request = str(uuid.uuid4())
     target = f"{instance['id']}:/tmp/stopped-peer-copy.bin"
-    before = json.loads(session.command("inspect", instance["id"]))
+    before = session.json("inspect", instance["id"])
     assert before["observed"]["kind"] == "stopped"
-    receipt = json.loads(
-        session.command(
-            "cp", source, target, "--request-id", request, "--json", timeout=120
-        )
-    )
-    replayed = json.loads(
-        session.command(
-            "cp", source, target, "--request-id", request, "--json", timeout=120
-        )
-    )
+    receipt = session.json("cp", source, target, "--request-id", request, timeout=120)
+    replayed = session.json("cp", source, target, "--request-id", request, timeout=120)
     assert replayed == receipt
     output = root / "peer-stopped-download.bin"
     session.command("cp", target, output, "--json", timeout=120)
     assert source.read_bytes() == output.read_bytes()
-    after = json.loads(session.command("inspect", instance["id"]))
+    after = session.json("inspect", instance["id"])
     assert (
         after["observed"]["kind"] == "stopped" and after["attempt"] == before["attempt"]
     )

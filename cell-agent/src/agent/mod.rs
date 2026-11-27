@@ -9,8 +9,8 @@ use std::{
 
 use cell_guest::{Error, Result};
 use cell_protocol::{
-    AttemptId, ErrorReport, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest,
-    GuestResult, GuestState, ProcessSettings, ReadinessProbe, VERSION,
+    AttemptId, ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult,
+    GuestState, ProcessSettings, ReadinessProbe, VERSION,
     boot::{BootConfig, Purpose},
     checkpoint::Status,
     readiness,
@@ -231,40 +231,40 @@ impl Agent {
         self.readiness_status().is_none_or(|status| status.ready)
     }
 
-    fn state(&self) -> Result<GuestState> {
+    fn state(&self) -> GuestState {
         if self.boot.file_owner().is_some() {
-            return Ok(GuestState::FilesReady);
+            return GuestState::FilesReady;
         }
         match &self.main {
-            MainProcess::Ready => Ok(GuestState::Ready),
-            MainProcess::Failed(message) => Ok(GuestState::LaunchFailed {
+            MainProcess::Ready => GuestState::Ready,
+            MainProcess::Failed(message) => GuestState::LaunchFailed {
                 message: message.clone(),
-            }),
-            MainProcess::Started { process, .. } => match process.state()? {
-                ExecState::Exited { outcome, .. } => Ok(GuestState::Exited { outcome }),
+            },
+            MainProcess::Started { process, .. } => match process.state() {
+                ExecState::Exited { outcome, .. } => GuestState::Exited { outcome },
                 _ => {
                     let readiness = self.readiness_status();
-                    Ok(GuestState::Running {
+                    GuestState::Running {
                         pid: process.pid.as_raw() as u32,
                         application_ready: readiness.as_ref().is_some_and(|status| status.ready),
                         readiness,
-                    })
+                    }
                 }
             },
         }
     }
 
-    fn state_result(&self) -> Result<GuestResult> {
-        Ok(GuestResult::State {
-            state: self.state()?,
-        })
+    fn state_result(&self) -> GuestResult {
+        GuestResult::State {
+            state: self.state(),
+        }
     }
 
-    fn is_terminal(&self) -> Result<bool> {
-        Ok(matches!(
-            self.state()?,
+    fn is_terminal(&self) -> bool {
+        matches!(
+            self.state(),
             GuestState::Exited { .. } | GuestState::LaunchFailed { .. }
-        ))
+        )
     }
 
     pub(crate) fn handle(&mut self, request: GuestRequest) -> GuestResult {
@@ -309,7 +309,7 @@ impl Agent {
             GuestAction::WorkspaceMount { binding } => self.mount_workspace(binding),
             GuestAction::WorkspaceMountStatus { grant } => self.workspace_status(grant),
             GuestAction::WorkspaceUnmount { grant, force } => self.unmount_workspace(grant, force),
-            GuestAction::Hello | GuestAction::Status => self.state_result(),
+            GuestAction::Hello | GuestAction::Status => Ok(self.state_result()),
             GuestAction::Capabilities => Ok(GuestResult::Capabilities {
                 workspace_mounts: self.workspaces.is_some(),
             }),
@@ -364,7 +364,7 @@ impl Agent {
             let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
         }
 
-        if matches!(self.exit, Exit::Pending) && self.is_terminal()? {
+        if matches!(self.exit, Exit::Pending) && self.is_terminal() {
             self.exit = Exit::Retained {
                 until: now + EXIT_RETENTION,
             };
@@ -416,13 +416,7 @@ impl Agent {
         }
         for record in self.sessions.values_mut() {
             let session = &mut record.session;
-            if session.pid == pid {
-                // A poisoned buffer fails the next tick instead of losing PID ownership.
-                match session.exited(outcome) {
-                    Ok(true) => return,
-                    Ok(false) => continue,
-                    Err(error) => eprintln!("session exit recording failed: {}", error.report()),
-                }
+            if session.pid == pid && session.exited(outcome) {
                 return;
             }
         }

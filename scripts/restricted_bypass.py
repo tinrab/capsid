@@ -52,7 +52,7 @@ def results(output):
 
 def run(session, root, report, instance, definition):
     def command(*args):
-        return json.loads(session.command(*args))
+        return session.json(*args)
 
     def lease(value):
         path = session.root / "attempts" / value["attempt"] / "network.json"
