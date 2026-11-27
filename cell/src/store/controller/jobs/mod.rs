@@ -5,14 +5,14 @@ use cell_model::{
     time::BootTime,
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 
 use super::{
     ControllerStore, Resource, StoreError, find_instance, placement,
     receipts::{self, RequestKind},
     records, workloads,
 };
-use crate::{host, job, placement::Candidate, restart::Origin};
+use crate::{host, job, placement::Candidate, restart::Origin, store::authority::Transaction};
 
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run, StoreError> {
     records::find(

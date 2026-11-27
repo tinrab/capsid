@@ -8,13 +8,14 @@ use cell_model::{
     time::BootTime,
     workload::{Lifecycle, MAX_REPLICAS, Workload},
 };
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 
 use super::{
     ControllerStore, StoreError, autoscale, find_instance,
     receipts::{self, RequestKind},
     records, workloads,
 };
+use crate::store::authority::Transaction;
 
 const PUT: &str = "
     INSERT INTO autoscale_queues (workload, record) VALUES (?1, ?2)

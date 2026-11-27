@@ -10,7 +10,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
-    ControllerStore, Resource, StoreError, Target, find_instance,
+    ControllerStore, Resource, StoreError, Target,
+    authority::Transaction,
+    find_instance,
     receipts::{self, RequestKind},
     records::{self, Named},
 };
@@ -118,12 +120,12 @@ pub(crate) fn ensure_events(connection: &Connection, name: &str) -> Result<(), S
 }
 
 pub(crate) fn record_event(
-    connection: &Connection,
+    tx: &Transaction<'_>,
     name: &str,
     data: Value,
     now: UnixMillis,
 ) -> Result<(), StoreError> {
-    let mut ledger = match records::find_named::<Ledger>(connection, name) {
+    let mut ledger = match records::find_named::<Ledger>(tx, name) {
         Ok(ledger) if ledger.state == State::Active => ledger,
         Ok(_) | Err(StoreError::NotFound { .. }) => return Ok(()),
         Err(error) => return Err(error),
@@ -135,12 +137,12 @@ pub(crate) fn record_event(
         let cut = ledger.next - kept / 2;
         let position = i64::try_from(cut).unwrap_or(i64::MAX);
         let released = released_bytes(
-            connection,
+            tx,
             "SELECT COALESCE(SUM(bytes), 0) FROM ledger_entries WHERE ledger = ?1 AND position < ?2",
             ledger.id,
             position,
         )?;
-        connection.execute(
+        tx.execute(
             "DELETE FROM ledger_entries WHERE ledger = ?1 AND position < ?2",
             params![ledger.id, position],
         )?;
@@ -150,7 +152,7 @@ pub(crate) fn record_event(
             committed_ms: now.as_ms(),
             data: json!({ "kind": "truncated" }),
         };
-        connection.execute(
+        tx.execute(
             PUT_SNAPSHOT,
             params![ledger.id, records::encode(&snapshot)?],
         )?;
@@ -165,7 +167,7 @@ pub(crate) fn record_event(
         committed_ms: now.as_ms(),
         data,
     };
-    connection.execute(
+    tx.execute(
         INSERT_ENTRY,
         params![
             ledger.id,
@@ -175,9 +177,10 @@ pub(crate) fn record_event(
             records::encode(&entry)?
         ],
     )?;
+    tx.ledger_appended(ledger.id);
     ledger.next += 1;
     ledger.bytes += size;
-    save(connection, &ledger)
+    save(tx, &ledger)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -422,6 +425,7 @@ impl ControllerStore {
                 records::encode(&entry)?
             ],
         )?;
+        tx.ledger_appended(ledger);
         current.next += 1;
         current.bytes += size;
         save(&tx, &current)?;

@@ -7,7 +7,7 @@ use cell_model::{
         Workload,
     },
 };
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 
 use super::{
     ControllerStore, StoreError, cleanup_request, created, find_by_id, manual_stop, revision, save,
@@ -16,7 +16,10 @@ use super::{
 use crate::{
     drain::Mode,
     reason, runs,
-    store::controller::{drain, find_instance, find_intent, save_intent},
+    store::{
+        authority::Transaction,
+        controller::{drain, find_instance, find_intent, save_intent},
+    },
 };
 
 pub(crate) fn insert_launch(
@@ -32,7 +35,7 @@ pub(crate) fn insert_launch(
 }
 
 pub(crate) fn begin_rollout(
-    connection: &Connection,
+    tx: &Transaction<'_>,
     workload: &mut Workload,
     replica_id: ReplicaId,
     selected: Selection,
@@ -46,7 +49,7 @@ pub(crate) fn begin_rollout(
     let State::Bound { instance } = replica.state else {
         return Err(StoreError::conflict("service has no serving instance"));
     };
-    insert_launch(connection, workload.id, &selected)?;
+    insert_launch(tx, workload.id, &selected)?;
     workload.revision = selected.revision;
     replica.rollout = Some(Rollout {
         migration: None,
@@ -65,7 +68,7 @@ pub(crate) fn begin_rollout(
         cancel_stop: RequestId::new(),
         cancel_remove: RequestId::new(),
     });
-    save(connection, workload)
+    save(tx, workload)
 }
 
 fn migration_blocked(connection: &Connection, workload: &Workload) -> Result<bool, StoreError> {
@@ -145,20 +148,19 @@ fn migration_target(
 }
 
 fn start_node_migration(
-    connection: &Connection,
+    tx: &Transaction<'_>,
     workload: &mut Workload,
     now: UnixMillis,
 ) -> Result<(), StoreError> {
-    if migration_blocked(connection, workload)? {
+    if migration_blocked(tx, workload)? {
         return Ok(());
     }
 
-    let Some(MigrationTarget { replica, cause }) = migration_target(connection, workload, now)?
-    else {
+    let Some(MigrationTarget { replica, cause }) = migration_target(tx, workload, now)? else {
         return Ok(());
     };
     begin_rollout(
-        connection,
+        tx,
         workload,
         replica,
         Selection {
@@ -176,7 +178,7 @@ fn start_node_migration(
         rollout.migration = Some(cause);
     }
 
-    save(connection, workload)
+    save(tx, workload)
 }
 
 pub(crate) fn retire_selected(

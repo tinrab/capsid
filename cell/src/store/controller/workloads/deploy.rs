@@ -5,7 +5,7 @@ use cell_model::{
         Workload,
     },
 };
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, params};
 
 use super::{
     ControllerStore, Request, Resource, StoreError, find, find_by_id, insert, receipts, records,
@@ -15,6 +15,7 @@ use super::{
 use crate::{
     runs::RunSource,
     store::{
+        authority::Transaction,
         controller::{
             autoscale, autoscale_queue, egress, find_volume, job_groups, jobs, ledgers,
             private_network, resolve_mounts, validate_placed_mounts, workload_sources,

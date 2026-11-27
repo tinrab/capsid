@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ControllerStore, Resource, StoreError, Target,
+    authority::Transaction,
     receipts::{self, RequestKind},
     records::{self, Named},
 };
@@ -159,11 +160,11 @@ fn insert(connection: &Connection, workload: &Workload) -> Result<(), StoreError
     write(connection, INSERT, workload)
 }
 
-pub(crate) fn save(connection: &Connection, workload: &Workload) -> Result<(), StoreError> {
-    let old: Option<Workload> = records::get(connection, Workload::BY_ID, [workload.id])?;
-    write(connection, UPDATE, workload)?;
+pub(crate) fn save(tx: &Transaction<'_>, workload: &Workload) -> Result<(), StoreError> {
+    let old: Option<Workload> = records::get(tx, Workload::BY_ID, [workload.id])?;
+    write(tx, UPDATE, workload)?;
     if let Some(old) = old {
-        events::record_changes(connection, &old, workload)?;
+        events::record_changes(tx, &old, workload)?;
     }
     Ok(())
 }
@@ -222,7 +223,7 @@ fn manual_stop(connection: &Connection, instance: &Instance) -> Result<bool, Sto
 }
 
 fn cleanup_request(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Transaction<'_>,
     instance: InstanceId,
     request: RequestId,
     action: OperationKind,

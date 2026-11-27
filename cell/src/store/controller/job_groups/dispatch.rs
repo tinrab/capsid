@@ -4,7 +4,7 @@ use cell_model::{
     time::BootTime,
     workload::{Lifecycle, State as ReplicaState},
 };
-use rusqlite::{Transaction, params};
+use rusqlite::params;
 
 use super::{
     ControllerStore, Membership, StoreError, members, membership, next_order, ordinal, records,
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     job::group::{self, Group, State},
-    store::controller::jobs,
+    store::{authority::Transaction, controller::jobs},
 };
 
 pub(crate) struct Observation {

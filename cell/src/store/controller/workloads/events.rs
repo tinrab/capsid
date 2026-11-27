@@ -3,11 +3,14 @@ use cell_model::{
     time::UnixMillis,
     workload::{Replica, State, UpdatePhase, Workload},
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use super::StoreError;
-use crate::store::controller::ledgers::{events_name, record_event};
+use crate::store::{
+    authority::Transaction,
+    controller::ledgers::{events_name, record_event},
+};
 
 const EVENTS_ENABLED: &str =
     "SELECT json_extract(record, '$.spec.events') FROM workload_revisions WHERE id = ?1";
@@ -96,11 +99,11 @@ fn rollout_phase(replica: &Replica) -> Option<(RevisionId, Phase)> {
 }
 
 pub(crate) fn record_changes(
-    connection: &Connection,
+    tx: &Transaction<'_>,
     old: &Workload,
     new: &Workload,
 ) -> Result<(), StoreError> {
-    let enabled: Option<bool> = connection
+    let enabled: Option<bool> = tx
         .query_row(EVENTS_ENABLED, [new.revision], |row| row.get(0))
         .optional()?
         .flatten();
@@ -153,7 +156,7 @@ pub(crate) fn record_changes(
     let name = events_name(&new.name);
     let now = UnixMillis::now();
     for event in events {
-        record_event(connection, &name, serde_json::to_value(event)?, now)?;
+        record_event(tx, &name, serde_json::to_value(event)?, now)?;
     }
     Ok(())
 }

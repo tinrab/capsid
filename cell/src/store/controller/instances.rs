@@ -17,6 +17,7 @@ use crate::{
     logs::{COMPLETION_RETENTION, LogStream, RetainedLog},
     restart::{self, Origin},
     runs::{self, RunIntent},
+    store::authority::Transaction,
     worker::HISTORY_CAPACITY,
 };
 
@@ -599,7 +600,7 @@ fn settled_state(action: OperationKind, observation: &ObservedState) -> Option<O
 }
 
 pub(crate) fn request_in_transaction(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Transaction<'_>,
     id: InstanceId,
     request: RequestId,
     action: OperationKind,

@@ -1,6 +1,6 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    io::Read,
     ops::Deref,
     path::Path,
     sync::{
@@ -14,9 +14,8 @@ use cell_protocol::ErrorReport;
 use cell_raft::{BasicNode, ChangeMembers, NodeId, replicated_tables};
 use rusqlite::{
     Connection as Sqlite, OptionalExtension, TransactionBehavior,
-    fallible_streaming_iterator::FallibleStreamingIterator,
-    hooks::{Action, AuthAction, AuthContext, Authorization},
-    session::{ChangesetIter, Session},
+    hooks::{AuthAction, AuthContext, Authorization},
+    session::Session,
 };
 
 use super::{
@@ -249,6 +248,7 @@ impl ReplicatedConnection {
             shared: &self.shared,
             database: self.database,
             projection: &self.projection,
+            appended: RefCell::new(BTreeSet::new()),
             _permit: permit,
             _writer: writer,
         })
@@ -318,12 +318,17 @@ pub(crate) struct Transaction<'a> {
     shared: &'a Shared,
     database: &'static str,
     projection: &'a Sqlite,
+    appended: RefCell<BTreeSet<LedgerId>>,
     _permit: MutationPermit,
     // Held until the changeset is applied, so no writer starts from older state.
     _writer: MutexGuard<'a, ()>,
 }
 
 impl Transaction<'_> {
+    pub(crate) fn ledger_appended(&self, ledger: LedgerId) {
+        self.appended.borrow_mut().insert(ledger);
+    }
+
     pub(crate) fn commit(self) -> Result<(), StoreError> {
         let Self {
             transaction,
@@ -331,6 +336,7 @@ impl Transaction<'_> {
             shared,
             database,
             projection,
+            appended,
             _permit,
             _writer,
         } = self;
@@ -342,7 +348,6 @@ impl Transaction<'_> {
             return Ok(());
         }
 
-        let appended = appended_ledgers(&payload)?;
         // The group's state machine applies the accepted changeset through its
         // own connection, so the local transaction must not hold the write lock.
         transaction.rollback()?;
@@ -359,7 +364,7 @@ impl Transaction<'_> {
             Err(error) => Err(error),
         };
         if outcome.is_ok() {
-            for ledger in appended {
+            for ledger in appended.into_inner() {
                 shared.commits.committed(ledger);
             }
         } else {
@@ -379,24 +384,4 @@ impl<'a> Deref for Transaction<'a> {
     fn deref(&self) -> &Self::Target {
         &self.transaction
     }
-}
-
-fn appended_ledgers(payload: &[u8]) -> Result<BTreeSet<LedgerId>, StoreError> {
-    let mut input: &[u8] = payload;
-    let reader: &mut dyn Read = &mut input;
-    let mut changes = ChangesetIter::start_strm(&reader)?;
-    let mut ledgers = BTreeSet::new();
-    while let Some(change) = changes.next()? {
-        let operation = change.op()?;
-        if operation.table_name() == "ledger_entries" && operation.code() == Action::SQLITE_INSERT {
-            let ledger = change
-                .new_value(0)?
-                .as_str()
-                .map_err(rusqlite::Error::from)?;
-            if let Ok(ledger) = ledger.parse() {
-                ledgers.insert(ledger);
-            }
-        }
-    }
-    Ok(ledgers)
 }

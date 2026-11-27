@@ -8,7 +8,7 @@ use cell_model::{
         RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
     },
 };
-use rusqlite::{Connection, Transaction};
+use rusqlite::Connection;
 
 use super::{
     StoreError, created, manual_stop, revision,
@@ -16,7 +16,10 @@ use super::{
 };
 use crate::{
     runs,
-    store::controller::{failure, find_instance, find_intent, put_instance, save_intent},
+    store::{
+        authority::Transaction,
+        controller::{failure, find_instance, find_intent, put_instance, save_intent},
+    },
     workload::MAX_OWNED_REPLICAS,
 };
 
@@ -345,7 +348,7 @@ pub(crate) fn reconcile_slots(
 }
 
 pub(crate) fn start_rollout(
-    connection: &Connection,
+    tx: &Transaction<'_>,
     workload: &mut Workload,
 ) -> Result<(), StoreError> {
     if workload.job.is_some()
@@ -374,8 +377,8 @@ pub(crate) fn start_rollout(
             continue;
         }
         if let State::Bound { instance } = replica.state {
-            let instance = find_instance(connection, instance)?;
-            if instance.desired == DesiredState::Absent || manual_stop(connection, &instance)? {
+            let instance = find_instance(tx, instance)?;
+            if instance.desired == DesiredState::Absent || manual_stop(tx, &instance)? {
                 continue;
             }
 
@@ -386,7 +389,7 @@ pub(crate) fn start_rollout(
 
     if let Some(replica) = eligible {
         begin_rollout(
-            connection,
+            tx,
             workload,
             replica,
             Selection {
