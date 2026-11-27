@@ -19,8 +19,8 @@ use rusqlite::{
 };
 
 use super::{
-    AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY, Shared,
-    StoreError, shared,
+    AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY, Replica,
+    StoreError, replica,
 };
 use crate::{
     host,
@@ -30,7 +30,7 @@ use crate::{
 
 pub(crate) struct ReplicatedConnection {
     pub(crate) projection: Sqlite,
-    pub(crate) shared: Arc<Shared>,
+    pub(crate) replica: Arc<Replica>,
     database: &'static str,
     permit: Arc<AtomicBool>,
 }
@@ -57,11 +57,11 @@ pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>, Sto
 
 impl ReplicatedConnection {
     pub(crate) fn epoch(&self) -> Result<AuthorityEpoch, StoreError> {
-        Ok(self.shared.epoch.clone())
+        Ok(self.replica.epoch.clone())
     }
 
     pub(crate) fn status(&self) -> ControllerStatus {
-        let metrics = self.shared.group.raft.metrics().borrow().clone();
+        let metrics = self.replica.group.raft.metrics().borrow().clone();
         let membership = metrics.membership_config.membership();
         ControllerStatus {
             member: metrics.id,
@@ -79,7 +79,7 @@ impl ReplicatedConnection {
     pub(crate) fn open(path: &Path) -> Result<Self, StoreError> {
         let mut connection = Self::open_named(path, CONTROLLER)?;
         if history(&connection.projection)?.is_none() && connection.leader() {
-            let epoch = connection.shared.epoch.0.to_string();
+            let epoch = connection.replica.epoch.0.to_string();
             let tx = connection.write()?;
             tx.execute(
                 &format!("INSERT OR IGNORE INTO {HISTORY_TABLE} (id, epoch) VALUES (1, ?1)"),
@@ -91,16 +91,16 @@ impl ReplicatedConnection {
     }
 
     pub(crate) fn leader(&self) -> bool {
-        self.shared.leader()
+        self.replica.leader()
     }
 
     pub(crate) fn peer_addresses(&self) -> Vec<String> {
-        let metrics = self.shared.group.raft.metrics().borrow().clone();
+        let metrics = self.replica.group.raft.metrics().borrow().clone();
         let mut peers: Vec<_> = metrics
             .membership_config
             .membership()
             .nodes()
-            .filter(|(id, _)| **id != self.shared.member)
+            .filter(|(id, _)| **id != self.replica.member)
             .map(|(id, node)| (Some(*id) != metrics.current_leader, node.addr.clone()))
             .collect();
         peers.sort();
@@ -108,12 +108,12 @@ impl ReplicatedConnection {
     }
 
     pub(crate) fn leadership(&self) -> Leadership {
-        Leadership(Arc::clone(&self.shared))
+        Leadership(Arc::clone(&self.replica))
     }
 
     fn change(&self, change: ChangeMembers<NodeId, BasicNode>) -> Result<(), StoreError> {
-        let raft = self.shared.group.raft.clone();
-        self.shared
+        let raft = self.replica.group.raft.clone();
+        self.replica
             .group
             .run(async move { raft.change_membership(change, true).await })?
             .map(|_| ())
@@ -127,20 +127,20 @@ impl ReplicatedConnection {
 
     pub(crate) fn set_address(&self, address: &str) -> Result<(), StoreError> {
         let current = self
-            .shared
+            .replica
             .group
             .raft
             .metrics()
             .borrow()
             .membership_config
             .membership()
-            .get_node(&self.shared.member)
+            .get_node(&self.replica.member)
             .map(|node| node.addr.clone());
         if current.as_deref() == Some(address) {
             return Ok(());
         }
         self.change(ChangeMembers::SetNodes(BTreeMap::from([(
-            self.shared.member,
+            self.replica.member,
             BasicNode::new(address),
         )])))
     }
@@ -153,7 +153,7 @@ impl ReplicatedConnection {
     }
 
     pub(crate) fn promote_caught_up(&self) -> Result<Vec<NodeId>, StoreError> {
-        let metrics = self.shared.group.raft.metrics().borrow().clone();
+        let metrics = self.replica.group.raft.metrics().borrow().clone();
         let Some(replication) = &metrics.replication else {
             return Ok(Vec::new());
         };
@@ -179,7 +179,7 @@ impl ReplicatedConnection {
 
     pub(crate) fn remove_member(&self, member: NodeId) -> Result<(), StoreError> {
         let voters: BTreeSet<NodeId> = self
-            .shared
+            .replica
             .group
             .raft
             .metrics()
@@ -203,11 +203,11 @@ impl ReplicatedConnection {
     }
 
     fn open_named(path: &Path, database: &'static str) -> Result<Self, StoreError> {
-        let shared = shared(path)?;
-        let projection = schema::connect(&shared.paths[database])?;
+        let replica = replica(path)?;
+        let projection = schema::connect(&replica.paths[database])?;
         let permit = Arc::new(AtomicBool::new(false));
         let allowed = Arc::clone(&permit);
-        let failed = Arc::clone(&shared.poisoned);
+        let failed = Arc::clone(&replica.poisoned);
         projection.authorizer(Some(move |context: AuthContext<'_>| {
             if failed.load(Ordering::Relaxed)
                 || (!allowed.load(Ordering::Relaxed)
@@ -225,7 +225,7 @@ impl ReplicatedConnection {
         }))?;
         Ok(Self {
             projection,
-            shared,
+            replica,
             database,
             permit,
         })
@@ -238,14 +238,14 @@ impl ReplicatedConnection {
             session.attach(Some(table.as_str()))?;
         }
 
-        let writer = host::lock(&self.shared.writers[self.database]);
-        self.shared.settle()?;
+        let writer = host::lock(&self.replica.writers[self.database]);
+        self.replica.settle()?;
         let transaction =
             rusqlite::Transaction::new_unchecked(&self.projection, TransactionBehavior::Immediate)?;
         Ok(Transaction {
             transaction,
             session,
-            shared: &self.shared,
+            replica: &self.replica,
             database: self.database,
             projection: &self.projection,
             appended: RefCell::new(BTreeSet::new()),
@@ -255,7 +255,7 @@ impl ReplicatedConnection {
     }
 
     pub(crate) fn ledger_commits(&self) -> Arc<Commits> {
-        Arc::clone(&self.shared.commits)
+        Arc::clone(&self.replica.commits)
     }
 
     pub(crate) fn snapshot(&self) -> Result<rusqlite::Transaction<'_>, StoreError> {
@@ -315,7 +315,7 @@ impl Deref for ReplicatedConnection {
 pub(crate) struct Transaction<'a> {
     transaction: rusqlite::Transaction<'a>,
     session: Session<'a>,
-    shared: &'a Shared,
+    replica: &'a Replica,
     database: &'static str,
     projection: &'a Sqlite,
     appended: RefCell<BTreeSet<LedgerId>>,
@@ -333,7 +333,7 @@ impl Transaction<'_> {
         let Self {
             transaction,
             mut session,
-            shared,
+            replica,
             database,
             projection,
             appended,
@@ -351,7 +351,7 @@ impl Transaction<'_> {
         // The group's state machine applies the accepted changeset through its
         // own connection, so the local transaction must not hold the write lock.
         transaction.rollback()?;
-        let outcome = match shared.group.propose(database, payload) {
+        let outcome = match replica.group.propose(database, payload) {
             Ok(Proposal::Applied) => Ok(()),
             // Only the leader accepts changes; nothing changed, so the
             // caller may retry against the leader.
@@ -365,13 +365,13 @@ impl Transaction<'_> {
         };
         if outcome.is_ok() {
             for ledger in appended.into_inner() {
-                shared.commits.committed(ledger);
+                replica.commits.committed(ledger);
             }
         } else {
             // The change may or may not have been accepted. No caller,
             // reconciliation loop, or helper may read possibly stale intent;
             // restart re-applies the committed log.
-            shared.poisoned.store(true, Ordering::Relaxed);
+            replica.poisoned.store(true, Ordering::Relaxed);
             projection.flush_prepared_statement_cache();
         }
         outcome

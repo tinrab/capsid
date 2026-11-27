@@ -239,7 +239,7 @@ fn test_snapshots_rebuild_a_database_older_than_the_retained_log() -> Result {
         tx.execute("INSERT INTO probe VALUES (?1, 'retained')", [id])?;
         tx.commit()?;
     }
-    let purged = store.shared.group.raft.metrics().borrow().purged;
+    let purged = store.replica.group.raft.metrics().borrow().purged;
     assert!(purged.is_some_and(|log_id| log_id.index >= SNAPSHOT_ENTRIES));
     drop(store);
     restore_database(&saved, &path)?;

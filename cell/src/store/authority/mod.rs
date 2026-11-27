@@ -141,11 +141,11 @@ pub(crate) fn prepare_join(
 
 pub(crate) async fn serve_raft(controller: &Path, request: Request) -> std::io::Result<Response> {
     let raft = {
-        let groups = host::lock(&GROUPS);
-        groups
+        let replicas = host::lock(&REPLICAS);
+        replicas
             .get(controller)
-            .and_then(|slot| slot.try_lock().ok().and_then(|group| group.upgrade()))
-            .map(|group| group.group.raft.clone())
+            .and_then(|slot| slot.try_lock().ok().and_then(|replica| replica.upgrade()))
+            .map(|replica| replica.group.raft.clone())
     }
     .ok_or_else(|| StoreError::authority("controller group is not running"))?;
     Ok(cell_raft::serve(&raft, request).await)
@@ -161,7 +161,7 @@ pub(crate) fn registry_path(controller: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-pub(crate) struct Shared {
+pub(crate) struct Replica {
     member: NodeId,
     group: Group,
     epoch: AuthorityEpoch,
@@ -173,13 +173,13 @@ pub(crate) struct Shared {
     _ephemeral: Option<tempfile::TempDir>,
 }
 
-type Slot = Arc<Mutex<Weak<Shared>>>;
+type Slot = Arc<Mutex<Weak<Replica>>>;
 
-// Per-request handles open the controller by path and join the group that the
+// Per-request handles open the controller by path and join the replica that the
 // daemon's `Authority` started for it.
-static GROUPS: Mutex<BTreeMap<PathBuf, Slot>> = Mutex::new(BTreeMap::new());
+static REPLICAS: Mutex<BTreeMap<PathBuf, Slot>> = Mutex::new(BTreeMap::new());
 
-// The transport of a group no `Authority` started: an in-memory test store or an
+// The transport of a replica no `Authority` started: an in-memory test store or an
 // offline tool. It has no peers to reach.
 #[derive(Clone, Copy)]
 struct Isolated;
@@ -195,7 +195,7 @@ impl Transport for Isolated {
     }
 }
 
-pub(crate) struct Authority(Arc<Shared>);
+pub(crate) struct Authority(Arc<Replica>);
 
 impl Authority {
     pub(crate) fn start(path: &Path, transport: impl Transport) -> Result<Self, StoreError> {
@@ -207,9 +207,9 @@ impl Authority {
             ));
         }
 
-        let group = Arc::new(start(path, None, transport)?);
-        *slot = Arc::downgrade(&group);
-        Ok(Self(group))
+        let replica = Arc::new(start(path, None, transport)?);
+        *slot = Arc::downgrade(&replica);
+        Ok(Self(replica))
     }
 
     pub(crate) fn leadership(&self) -> Leadership {
@@ -217,7 +217,7 @@ impl Authority {
     }
 }
 
-impl Shared {
+impl Replica {
     fn leader(&self) -> bool {
         self.group
             .claimed_term(self.member)
@@ -247,7 +247,7 @@ impl Shared {
 }
 
 #[derive(Clone)]
-pub(crate) struct Leadership(Arc<Shared>);
+pub(crate) struct Leadership(Arc<Replica>);
 
 impl Leadership {
     pub(crate) fn is_leader(&self) -> bool {
@@ -268,18 +268,18 @@ impl Leadership {
 }
 
 fn slot(path: &Path) -> Slot {
-    let mut groups = host::lock(&GROUPS);
-    groups.retain(|_, slot| {
-        // Keep slots another thread holds or that still name a live group.
+    let mut replicas = host::lock(&REPLICAS);
+    replicas.retain(|_, slot| {
+        // Keep slots another thread holds or that still name a live replica.
         Arc::strong_count(slot) > 1
             || slot
                 .try_lock()
-                .map_or(true, |group| group.strong_count() > 0)
+                .map_or(true, |replica| replica.strong_count() > 0)
     });
-    Arc::clone(groups.entry(path.to_owned()).or_default())
+    Arc::clone(replicas.entry(path.to_owned()).or_default())
 }
 
-fn shared(path: &Path) -> Result<Arc<Shared>, StoreError> {
+fn replica(path: &Path) -> Result<Arc<Replica>, StoreError> {
     if path == Path::new(":memory:") {
         let directory = tempfile::tempdir()?;
         let path = directory.path().controller_db();
@@ -288,13 +288,13 @@ fn shared(path: &Path) -> Result<Arc<Shared>, StoreError> {
 
     let slot = slot(path);
     let mut slot = host::lock(&slot);
-    if let Some(group) = slot.upgrade() {
-        return Ok(group);
+    if let Some(replica) = slot.upgrade() {
+        return Ok(replica);
     }
 
-    let group = Arc::new(start(path, None, Isolated)?);
-    *slot = Arc::downgrade(&group);
-    Ok(group)
+    let replica = Arc::new(start(path, None, Isolated)?);
+    *slot = Arc::downgrade(&replica);
+    Ok(replica)
 }
 
 fn prepare(path: &Path, fresh: bool, database: Database) -> Result<Sqlite, StoreError> {
@@ -316,7 +316,7 @@ fn start(
     path: &Path,
     ephemeral: Option<tempfile::TempDir>,
     transport: impl Transport,
-) -> Result<Shared, StoreError> {
+) -> Result<Replica, StoreError> {
     let log = log_path(path);
     let fresh = !regular(&log)?;
     let (member, joining) = if fresh {
@@ -363,7 +363,7 @@ fn start(
         // Once started, the member restarts from its own log like any other.
         LogStore::open(&log)?.remove_label(JOINING_LABEL)?;
     }
-    Ok(Shared {
+    Ok(Replica {
         member,
         group,
         epoch,
