@@ -2,7 +2,7 @@ use cell_model::{Instance, OperationKind, Valid, time::UnixMillis, workload::Spe
 
 use super::*;
 use crate::{
-    host::StateLayout,
+    host::{self, StateLayout},
     node::Capability,
     store::{NewInstance, Placement},
     testing::{self, Result, valid_name},
@@ -582,6 +582,11 @@ fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
             reason: "VM result lost".into(),
         },
     )?;
+    let deleted = BootTime {
+        boot_id: "boot".into(),
+        ms: 7_000,
+    };
+    testing::fix_clock(&store, deleted.clone(), UnixMillis::from_ms(7_000));
     let tx = store.connection.write()?;
     deleting(&tx, &workload)?;
     tx.commit()?;
@@ -590,7 +595,7 @@ fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
     tx.commit()?;
     assert!(matches!(
         store.find_job_run("batch", id)?.state,
-        State::Unknown { .. }
+        State::Unknown { started, .. } if started == deleted
     ));
     Ok(())
 }

@@ -12,7 +12,7 @@ use super::{
     receipts::{self, RequestKind},
     records, workloads,
 };
-use crate::{host, job, placement::Candidate, restart::Origin, store::authority::Transaction};
+use crate::{job, placement::Candidate, restart::Origin, store::authority::Transaction};
 
 pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run, StoreError> {
     records::find(
@@ -90,7 +90,10 @@ pub(crate) fn removed(connection: &Connection, workload: &Workload) -> Result<()
     Ok(())
 }
 
-pub(crate) fn deleting(connection: &Connection, workload: &Workload) -> Result<(), StoreError> {
+pub(crate) fn deleting(
+    connection: &Transaction<'_>,
+    workload: &Workload,
+) -> Result<(), StoreError> {
     let Some(id) = workload.job else {
         return Ok(());
     };
@@ -114,7 +117,7 @@ pub(crate) fn deleting(connection: &Connection, workload: &Workload) -> Result<(
                     .attempts
                     .checked_add(1)
                     .ok_or_else(|| StoreError::conflict("job attempt counter exhausted"))?;
-                host::boot_time()?
+                connection.clock().boot_time()?
             };
             run.state = State::Unknown {
                 attempt: instance.attempt,
@@ -142,7 +145,7 @@ pub(crate) fn deleting(connection: &Connection, workload: &Workload) -> Result<(
 }
 
 pub(crate) fn instance_removing(
-    connection: &Connection,
+    connection: &Transaction<'_>,
     instance: &Instance,
 ) -> Result<(), StoreError> {
     if let Some(workload) = workloads::owner(connection, instance.id)? {

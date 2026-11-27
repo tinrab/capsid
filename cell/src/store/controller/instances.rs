@@ -884,7 +884,7 @@ fn begin_attempt(
 }
 
 fn apply_operation(
-    tx: &Connection,
+    tx: &Transaction<'_>,
     instance: &mut Instance,
     operation: &Operation,
     origin: Origin<'_>,

@@ -25,7 +25,7 @@ use super::{
 use crate::{
     host,
     ledger::Commits,
-    store::{authority::group::Proposal, schema},
+    store::{Clock, authority::group::Proposal, schema},
 };
 
 pub(crate) struct ReplicatedConnection {
@@ -254,6 +254,11 @@ impl ReplicatedConnection {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn clock(&self) -> &Clock {
+        &self.replica.clock
+    }
+
     pub(crate) fn ledger_commits(&self) -> Arc<Commits> {
         Arc::clone(&self.replica.commits)
     }
@@ -325,6 +330,10 @@ pub(crate) struct Transaction<'a> {
 }
 
 impl Transaction<'_> {
+    pub(crate) fn clock(&self) -> &Clock {
+        &self.replica.clock
+    }
+
     pub(crate) fn ledger_appended(&self, ledger: LedgerId) {
         self.appended.borrow_mut().insert(ledger);
     }

@@ -20,7 +20,7 @@ pub use status::{ControllerRole, ControllerStatus};
 use tokio::sync::watch;
 
 use super::{
-    AuthorityEpoch, StoreError, Transactions,
+    AuthorityEpoch, Clock, StoreError, Transactions,
     schema::{self, Database},
 };
 use crate::{
@@ -168,6 +168,7 @@ pub(crate) struct Replica {
     poisoned: Arc<AtomicBool>,
 
     commits: Arc<Commits>,
+    clock: Clock,
     _ephemeral: Option<tempfile::TempDir>,
 }
 
@@ -369,6 +370,7 @@ fn start(
         paths,
         poisoned: Arc::new(AtomicBool::new(false)),
         commits: Arc::default(),
+        clock: Clock::default(),
         _ephemeral: ephemeral,
     })
 }

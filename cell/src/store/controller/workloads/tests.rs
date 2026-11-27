@@ -1,7 +1,7 @@
 use cell_model::{
     DesiredState, Instance, InstanceSpec, Name, NamedCreation, NodeId, ObservedState,
     OperationKind, PreparationId, ReplicaId, Source, Valid,
-    time::UnixMillis,
+    time::{BootTime, UnixMillis},
     workload::{MAX_WORKLOADS, Placement, Selection, UpdatePhase},
 };
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ use crate::{
     ledger::{Limits, Query, Writer},
     runs::{self, RunSource, RunStage},
     store::{NewInstance, controller::ledgers::record_event},
-    testing::{Result, valid_name},
+    testing::{self, Result, valid_name},
     workload::AcquisitionState,
 };
 
@@ -174,7 +174,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
     let request = launch(store, revision.id)?;
     let mut run = revision.spec.run(revision.id);
     run.name = Name::workload_run(request.as_uuid());
-    let resolved: InstanceSpec = crate::testing::small_spec(run.name.as_str());
+    let resolved: InstanceSpec = testing::small_spec(run.name.as_str());
     let source = store.request_revision_source(revision.id)?;
     store.observe_revision_source(
         &source,
@@ -670,6 +670,15 @@ fn test_events_record_replacements_and_removal_in_the_workload_ledger() -> Resul
     let mut workload = store.deploy_workload(RequestId::new(), Valid::create(definition)?)?;
     let ledger = store.find_ledger("web-events")?;
     assert_eq!(ledger.next, 1);
+    let committed = UnixMillis::from_ms(1_234);
+    testing::fix_clock(
+        &store,
+        BootTime {
+            boot_id: "boot".into(),
+            ms: 5,
+        },
+        committed,
+    );
     let (first, second) = (InstanceId::new(), InstanceId::new());
     for instance in [first, second] {
         workload.replicas[0].state = State::Bound { instance };
@@ -692,11 +701,9 @@ fn test_events_record_replacements_and_removal_in_the_workload_ledger() -> Resul
     );
     assert_eq!(entries[0].data["instance"], json!(first));
     assert_eq!(entries[1].data["instance"], json!(second));
-    assert!(
-        entries
-            .iter()
-            .all(|entry| entry.writer == Writer::Controller)
-    );
+    assert!(entries.iter().all(|entry| {
+        entry.writer == Writer::Controller && entry.committed_ms == committed.as_ms()
+    }));
     Ok(())
 }
 

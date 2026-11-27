@@ -1,4 +1,5 @@
 mod authority;
+mod clock;
 pub(crate) mod controller;
 mod images;
 mod prunes;
@@ -19,6 +20,7 @@ pub(crate) use authority::{
 };
 pub use authority::{ControllerRole, ControllerStatus};
 use cell_model::{Category, api::NOT_LEADER};
+pub(crate) use clock::Clock;
 pub(crate) use controller::{
     Backend, Backends, GrantReport, Placement, PoolAccess, has_local_instances, recovery_ownership,
     referenced_images,

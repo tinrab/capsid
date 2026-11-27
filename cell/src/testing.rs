@@ -11,6 +11,7 @@ use std::{
 use cell_model::{
     ClusterId, InstanceSpec, Name, Resources, Runtime, RuntimeMode,
     cluster::{Role, WorkerSession},
+    time::{BootTime, UnixMillis},
 };
 use cell_protocol::ContentDigest;
 
@@ -182,6 +183,11 @@ pub(crate) fn reopen_store(core: &mut Core) -> crate::error::Result<()> {
     ));
     core.store = ControllerStore::open(&core.root.controller_db())?;
     Ok(())
+}
+
+// Fixes the boot and wall times the store stamps on job runs and workload events.
+pub(crate) fn fix_clock(store: &ControllerStore, boot: BootTime, wall: UnixMillis) {
+    store.connection.clock().fix(boot, wall);
 }
 
 // A controller store in its own temporary directory, for tests that never reopen it.

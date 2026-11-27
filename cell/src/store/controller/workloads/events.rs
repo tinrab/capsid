@@ -1,6 +1,5 @@
 use cell_model::{
     InstanceId, ReplicaId, RevisionId,
-    time::UnixMillis,
     workload::{Replica, State, UpdatePhase, Workload},
 };
 use rusqlite::OptionalExtension;
@@ -154,7 +153,7 @@ pub(crate) fn record_changes(
     }
 
     let name = events_name(&new.name);
-    let now = UnixMillis::now();
+    let now = tx.clock().wall();
     for event in events {
         record_event(tx, &name, serde_json::to_value(event)?, now)?;
     }
