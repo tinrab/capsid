@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ControllerConnections;
 use crate::{
-    cluster::{Identity, dispatch::CHUNK_BYTES, private_read, transport::Route},
+    cluster::{Identity, dispatch::CHUNK_BYTES, transport::Route},
     diagnostic,
     error::{Error, Result},
     host::StateLayout,

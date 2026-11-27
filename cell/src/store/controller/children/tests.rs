@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use cell_model::{
     AttemptId, ChildBudget, InstanceSpec, Isolation, Name, NamedCreation, OperationKind, Runtime,
-    Source, ledger::Binding,
+    Source, ledger::Binding, time::UnixMillis,
 };
 use serde_json::json;
 
@@ -411,7 +411,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
         store,
         None,
         call,
-        1000,
+        UnixMillis::from_ms(1000),
     ) {
         Err(error) if error.category() == Category::Conflict => "conflict",
         Err(error) if error.category() == Category::NotFound => "not_found",

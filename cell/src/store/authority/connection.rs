@@ -95,10 +95,6 @@ impl ReplicatedConnection {
         self.shared.leader()
     }
 
-    pub(crate) fn leader_address(&self) -> Option<String> {
-        self.shared.leader_address()
-    }
-
     pub(crate) fn peer_addresses(&self) -> Vec<String> {
         let metrics = self.shared.group.raft.metrics().borrow().clone();
         let mut peers: Vec<_> = metrics

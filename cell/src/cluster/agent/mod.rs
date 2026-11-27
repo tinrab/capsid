@@ -20,7 +20,7 @@ use super::{
     egress_authority, ingress,
     membership::{self, Membership, Renewer, renew_locked},
     p2p::{Network, PeerIngress, PeerTraffic},
-    present, private_read, private_services, secret_environment,
+    private_read, private_services, secret_environment,
     sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
     transport::{self, Route},
     workspaces,

@@ -1,5 +1,5 @@
 use std::{
-    fs::File,
+    fs::{self, File},
     mem,
     os::unix::process::ExitStatusExt,
     process::{Command, Stdio},

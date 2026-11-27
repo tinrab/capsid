@@ -113,7 +113,7 @@ impl Fixture {
             },
             runtime_image: Some(crate::testing::image_id('d')),
             temporary_bytes: cell_files::MAX_BYTES,
-            now_ms: UnixMillis::from_ms(1000),
+            now: UnixMillis::from_ms(1000),
         }
     }
 
@@ -194,7 +194,7 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
     let request = f.request();
     let lease = f.source.begin_management(&request, &f.report)?;
     let mut retry = request.clone();
-    retry.now_ms = retry.now_ms.after(1000);
+    retry.now = retry.now.after(1000);
     assert_eq!(
         f.source.begin_management(&retry, &f.report)?.intent,
         lease.intent
@@ -243,7 +243,10 @@ fn test_management_grant_replay_blocks_lifecycle_until_termination_and_preserves
     assert_eq!(unchanged.attempt, original.attempt);
     assert_eq!(unchanged.observed, original.observed);
     assert_eq!(unchanged.spec.argv, ["/bin/application"]);
-    assert_eq!(f.source.list_management_images()?, ["d".repeat(64)]);
+    assert_eq!(
+        f.source.list_management_images()?,
+        [crate::testing::image_id('d')]
+    );
     f.source
         .request_operation(original.id, RequestId::new(), OperationKind::Start)?;
     f.deliver()?;
@@ -365,7 +368,7 @@ fn test_receipt_becomes_replayable_only_with_matching_termination_proof_and_exac
     let mut f = Fixture::create()?;
     let (request, lease) = f.grant()?;
     let receipt = cell_protocol::copy::Receipt {
-        request_id: request.request.to_string(),
+        request_id: request.request,
         identity: cell_protocol::ContentDigest::of(b"b"),
         entries: 1,
         bytes: 5,
@@ -376,7 +379,7 @@ fn test_receipt_becomes_replayable_only_with_matching_termination_proof_and_exac
             .is_none()
     );
     let mut invalid = receipt.clone();
-    invalid.request_id = RequestId::new().to_string();
+    invalid.request_id = RequestId::new();
     assert!(
         f.worker
             .record_management_receipt(lease.intent.id, &invalid)
@@ -545,7 +548,7 @@ fn test_failed_cleanup_never_becomes_a_successful_cached_upload() -> Result {
     let mut f = Fixture::create()?;
     let (request, lease) = f.grant()?;
     let receipt = cell_protocol::copy::Receipt {
-        request_id: request.request.to_string(),
+        request_id: request.request,
         identity: cell_protocol::ContentDigest::of(b"b"),
         entries: 1,
         bytes: 5,
@@ -755,7 +758,7 @@ fn test_management_channel_requires_a_live_grant_and_never_authorizes_applicatio
     use crate::attachment::{Access, Target, check};
     let mut f = Fixture::create()?;
     let mut request = f.request();
-    request.now_ms = UnixMillis::now();
+    request.now = UnixMillis::now();
     let lease = f.source.begin_management(&request, &f.report)?;
     let target = Target {
         node: lease.node,

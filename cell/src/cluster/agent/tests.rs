@@ -227,7 +227,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_expired_worker_credentials_are_fenced_without_reenrollment_or_session_creation()
 -> Result {
-    let (root, service, worker, report) = fixture(2 * 24 * 3600).await?;
+    let (_root, service, worker, report) = fixture(2 * 24 * 3600).await?;
     let original = fs::read(worker.membership())?;
     let mut client = ClientState::open(&worker)?;
     assert_eq!(

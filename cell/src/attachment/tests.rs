@@ -359,11 +359,7 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
         session: selected,
         ticket: tickets[0].id,
     })?;
-    let _ = claimed.response.send(Err(Failure {
-        busy: true,
-        message: "blocked".into(),
-    }
-    .error()));
+    let _ = claimed.response.send(Err(Error::conflict("blocked")));
     tokio::task::yield_now().await;
     assert!(tasks.iter().any(|task| task.is_finished()));
     for task in tasks {

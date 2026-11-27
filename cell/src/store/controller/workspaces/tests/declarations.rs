@@ -37,7 +37,7 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
     assert_eq!(inspection.attachments.len(), 1);
     assert_eq!(
         first.instance.startup_workspaces[0].attachment,
-        inspection.attachments[0].id.to_string()
+        inspection.attachments[0].id
     );
     assert_eq!(inspection.attachments[0].execution.grant, Grant::Reserved);
     selected.name = valid_name("conflicting-writer");

@@ -726,7 +726,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         operation: GuestOperation::Brokers,
     };
     // Routes are listed from the attempt's grant, which launch issues.
-    assert!(execute(root.path(), &mut store, None, &call, 1000).is_err());
+    assert!(execute(root.path(), &mut store, None, &call, UnixMillis::from_ms(1000)).is_err());
     let issued = store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),

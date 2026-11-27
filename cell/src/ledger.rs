@@ -402,10 +402,10 @@ mod tests {
     }
 
     #[test]
-    fn test_entries_count_the_retained_window() {
+    fn test_entries_count_the_retained_window() -> Result {
         let ledger = Ledger {
             id: LedgerId::new(),
-            name: "orders".into(),
+            name: "orders".parse()?,
             limits: Limits::default(),
             first: 5,
             next: 12,
@@ -414,5 +414,6 @@ mod tests {
             lease: None,
         };
         assert_eq!(ledger.entries(), 7);
+        Ok(())
     }
 }

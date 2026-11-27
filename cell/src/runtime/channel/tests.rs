@@ -61,7 +61,7 @@ fn test_full_unix_socket_backlog_cannot_block_guest_rpc_setup() -> Result {
                 full = true;
                 break;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
     assert!(full, "test did not fill the listener backlog");

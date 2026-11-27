@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read as _, Write as _},
+    io::{Read as _, Write as _},
     os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -33,14 +33,14 @@ pub(crate) fn select(
     root: &Path,
     record: &Template,
     run: &RunSpec,
-) -> Result<(cell_protocol::ContentDigest, InstanceSpec)> {
+) -> Result<(ContentDigest, InstanceSpec)> {
     if record.state != State::Ready {
         return Err(Error::conflict("template is not ready or is being deleted"));
     }
 
     let image = PreparedImage::open(root, &record.image)?;
     let spec = super::resolve(record, run, &image)?;
-    let manifest = cell_protocol::ContentDigest::read(open_file(
+    let manifest = ContentDigest::read(open_file(
         &directory(root, record.id).join("manifest.json"),
     )?)?;
     Ok((manifest, spec))

@@ -5,7 +5,7 @@ use rcgen::KeyPair;
 use super::*;
 use crate::{
     cluster::{
-        self, Enrollment, PeerDigest, pki,
+        self, Enrollment, PeerDigest, peers, pki,
         pki::Credentials,
         sessions::Heartbeat,
         testing::{Cluster, reporting},
@@ -123,7 +123,7 @@ fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replaceme
         peer: next.peer_id(),
     };
     assert!(fixture.send(&poll).is_err());
-    registry.replace_peer(&proof, now()?)?;
+    registry.replace_peer(peer.peer_id(), &proof, now()?)?;
     assert!(fixture.send(&poll).is_err());
     poll.agent = tag(2)?;
     poll.sequence = NonZeroU64::MIN;

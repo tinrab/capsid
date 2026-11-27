@@ -83,10 +83,6 @@ impl ControllerStore {
         self.connection.leader()
     }
 
-    pub(crate) fn leader_address(&self) -> Option<String> {
-        self.connection.leader_address()
-    }
-
     pub(crate) fn promote_controllers(&self) -> Result<Vec<u64>, StoreError> {
         self.connection.promote_caught_up()
     }

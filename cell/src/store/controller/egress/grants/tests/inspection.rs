@@ -13,6 +13,7 @@ use crate::{
     },
     host::StateLayout,
     store::{NewInstance, controller::egress::grants::inspection::operation_query},
+    testing,
 };
 
 #[test]

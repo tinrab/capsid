@@ -338,11 +338,11 @@ impl ControllerStore {
             .transpose()
     }
 
-    pub(crate) fn find_egress_grant(&self, id: EgressGrantId) -> Result<Grant, StoreError> {
+    pub fn find_egress_grant(&self, id: EgressGrantId) -> Result<Grant, StoreError> {
         load(&self.connection, id)
     }
 
-    pub(crate) fn egress_request(
+    pub fn egress_request(
         &mut self,
         handle: &Handle,
         action: Action,

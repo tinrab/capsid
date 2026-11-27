@@ -126,7 +126,7 @@ impl Fixture {
                 wait_ms: 0,
             },
             &host::boot_time()?,
-            0,
+            UnixMillis::from_ms(0),
         )?)
     }
 }
@@ -271,7 +271,7 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
             wait_ms: 5000,
         },
         &host::boot_time()?,
-        0,
+        UnixMillis::from_ms(0),
     )?;
     let cancelled = fixture
         .store
@@ -367,10 +367,10 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
             wait_ms: 5000,
         },
         &host::boot_time()?,
-        0,
+        UnixMillis::from_ms(0),
     )?;
     fixture.store.recover_pool_waiters()?;
-    let cancelled = fixture.store.find_pool_claim(reserved.id)?;
+    let cancelled = fixture.store.find_pool_claim(reserved.request.request_id)?;
     assert!(matches!(
         cancelled.state,
         ClaimState::Retiring {
@@ -379,7 +379,7 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
         }
     ));
     assert!(matches!(
-        fixture.store.find_pool_claim(queued.id)?.state,
+        fixture.store.find_pool_claim(queued.request.request_id)?.state,
         ClaimState::Ended {
             selection: None,
             reason: End::Cancelled

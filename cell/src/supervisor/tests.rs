@@ -1,4 +1,4 @@
-use std::{fs, io, os::unix::fs::PermissionsExt};
+use std::{fs, os::unix::fs::PermissionsExt};
 
 use cell_model::{InstanceId, Runtime, time::UnixMillis};
 

@@ -7,7 +7,7 @@ use crate::{
     cluster::{PeerDigest, now, peers, testing::Cluster},
     error::Error,
     host::StateLayout,
-    node::{Capacity, Ingress},
+    node::Ingress,
     testing::Result,
 };
 

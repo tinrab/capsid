@@ -1,15 +1,5 @@
 use super::*;
 
-fn named(name: &str) -> Result<NamedCreation> {
-    Ok(NamedCreation {
-        run: RunSpec {
-            name: valid_name(name),
-            auto_remove: false,
-            launch: Launch::new(Source::Image("local-name".to_owned())),
-        },
-        manifest: cell_protocol::ContentDigest::read(b"original manifest".as_slice())?,
-    })
-}
 
 #[test]
 fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> Result {

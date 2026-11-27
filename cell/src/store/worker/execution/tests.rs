@@ -232,20 +232,20 @@ fn test_command_identity_fences_wrong_sessions_gaps_and_conflicting_retries() ->
     changed.command.sequence = NonZeroU64::new(3).ok_or("zero")?;
     assert!(f.journal.accept_execution(&changed).is_err());
     changed = f.delivery.clone();
-    changed.cluster = ClusterId::new();
+    changed.session.cluster = ClusterId::new();
     assert!(f.journal.accept_execution(&changed).is_err());
     changed = f.delivery.clone();
-    changed.node = NodeId::new();
+    changed.session.node = NodeId::new();
     assert!(f.journal.accept_execution(&changed).is_err());
     let agent = f.journal.begin_agent()?.tag;
     assert!(f.journal.accept_execution(&f.delivery).is_err());
     let mut reconnected = f.delivery.clone();
-    reconnected.agent = agent;
+    reconnected.session.agent = agent;
     assert_eq!(f.journal.accept_execution(&reconnected)?, receipt);
     let epoch = NonZeroU64::new(2).ok_or("zero")?;
     f.journal.accept_controller_epoch(epoch)?;
     assert!(f.journal.accept_execution(&reconnected).is_err());
-    reconnected.controller_epoch = epoch;
+    reconnected.session.controller_epoch = epoch;
     assert_eq!(f.journal.accept_execution(&reconnected)?, receipt);
     assert_eq!(f.journal.list_execution_observations()?.len(), 1);
     Ok(())

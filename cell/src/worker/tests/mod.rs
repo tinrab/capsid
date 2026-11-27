@@ -7,11 +7,14 @@ use std::{num::NonZeroU64, process::Command, slice, thread, time::Duration};
 use cell_model::job::Outcome;
 use cell_model::{
     Category, DesiredState, EgressPolicy, InstanceId, InstanceSpec, JobGroupId, NetworkId,
-    ObservedState, OperationState, Runtime as InstanceRuntime, SecretReference, StartupStage,
-    private_network::Attachment,
+    ObservedState, OperationKind, OperationState, ProcessIdentity, RequestId, Resources,
+    Runtime as InstanceRuntime, SecretReference, StartupStage, private_network::Attachment,
 };
 
-use super::*;
+use super::{
+    admission::{Reservations, host_memory, reserved_memory_mib},
+    *,
+};
 use crate::{
     cluster,
     host::StateLayout,

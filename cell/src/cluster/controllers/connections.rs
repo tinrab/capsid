@@ -22,11 +22,11 @@ use tokio_rustls::TlsConnector;
 use super::{BODY_LIMIT, controller_address, peer_info};
 use crate::{
     cluster::{
-        Identity, now, pki, private_read,
+        Identity, now, pki,
         transport::{self, HttpError, Route, Traffic},
     },
     error::{Error, Result},
-    host::{self, StateLayout},
+    host,
 };
 
 type Sender = SendRequest<Full<Bytes>>;

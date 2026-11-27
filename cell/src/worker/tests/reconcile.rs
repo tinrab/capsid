@@ -5,8 +5,8 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
     let mut isolated_spec = instance.spec.clone();
     isolated_spec.egress = EgressPolicy::None;
-    let isolated = admission::reserved_memory_mib(&isolated_spec)?;
-    let public = admission::reserved_memory_mib(&instance.spec)?;
+    let isolated = reserved_memory_mib(&isolated_spec)?;
+    let public = reserved_memory_mib(&instance.spec)?;
     assert_eq!(public - isolated, 768);
     let mut private = isolated_spec.clone();
     private.private_network = Some(Attachment {
@@ -14,9 +14,9 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
         provide: vec![],
         allow: vec![],
     });
-    assert_eq!(admission::reserved_memory_mib(&private)? - isolated, 832);
+    assert_eq!(reserved_memory_mib(&private)? - isolated, 832);
     private.egress = EgressPolicy::Public;
-    assert_eq!(admission::reserved_memory_mib(&private)? - public, 64);
+    assert_eq!(reserved_memory_mib(&private)? - public, 64);
 
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
     let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
@@ -128,7 +128,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
             if terminated {
                 0
             } else {
-                admission::reserved_memory_mib(&retained.spec)?
+                reserved_memory_mib(&retained.spec)?
             }
         );
         assert_eq!(retained.attempt, instance.attempt);

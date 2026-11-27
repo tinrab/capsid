@@ -44,6 +44,7 @@ impl<'a> NewInstance<'a> {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn on(mut self, worker: NodeId) -> Self {
         self.placement = Placement::Worker(worker);
         self

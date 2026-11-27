@@ -1,6 +1,6 @@
 use std::{
     io::{self, BufRead as _, Write as _},
-    net::{Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -21,6 +21,8 @@ use cell_model::{
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
 use tokio_util::sync::CancellationToken;
+
+const DNS_PORT: u16 = 53;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -232,11 +234,9 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
         loss: Mutex::new(ReplyLoss::Idle),
     });
     let resolver = cell::egress::resolver::Resolver::create(
-        &NetworkOptions {
-            dns_upstream: config.dns_upstream,
-            protected_addresses: config.protected.clone(),
-        },
-        &config.protected,
+        SocketAddrV4::new(config.dns_upstream, DNS_PORT),
+        cell::netns::blocked_networks()?,
+        config.protected.iter().copied().collect(),
     )?;
     let stop = CancellationToken::new();
     let serving: std::pin::Pin<Box<dyn Future<Output = io::Result<()>>>> = if let Some(socket) =

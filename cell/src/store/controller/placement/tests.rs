@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, fs, num::NonZeroU64, slice};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, num::NonZeroU64, slice};
 
 use cell_model::{
     DesiredState, EgressPolicy, Isolation, NamedCreation, NetworkId, OperationKind, PreparationId,
@@ -17,6 +19,7 @@ use crate::{
     store::{ControllerStore, NewInstance, Resource},
     testing::{self, Result, valid_name},
     versions,
+    worker::admission::Reservations,
 };
 
 #[test]
@@ -613,7 +616,8 @@ fn candidate(cpu: usize) -> Candidate {
             diagnostic_unjailed: true,
             minimum_isolation: Default::default(),
             scheduling: Some(Scheduling {
-                labels: Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))?,
+                labels: Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))
+                    .unwrap_or_else(|error| panic!("invalid test labels: {error}")),
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,

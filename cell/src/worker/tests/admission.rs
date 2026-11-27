@@ -1,4 +1,7 @@
+use std::os::unix::fs::PermissionsExt;
+
 use super::*;
+use crate::error::find;
 
 #[test]
 fn test_transient_admission_preserves_attempt_without_allocation_and_allows_cancellation() -> Result
@@ -195,7 +198,7 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
     let queued = [first.clone(), second.clone()];
     assert_eq!(worker.reservations(&queued, None)?, Reservations::default());
     worker.admission_mut().auxiliary = Some(Reservations {
-        memory_mib: admission::host_memory()?.total_mib,
+        memory_mib: host_memory()?.total_mib,
         disk_bytes: 0,
     });
     for instance in &queued {
@@ -215,14 +218,14 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
     ));
     assert_eq!(
         worker.reservations(&queued, None)?.memory_mib,
-        admission::reserved_memory_mib(&first.spec)?
+        reserved_memory_mib(&first.spec)?
     );
     let state = worker.root.clone();
     drop(worker);
     let worker = crate::testing::worker(&state)?;
     assert_eq!(
         worker.reservations(&queued, None)?.memory_mib,
-        admission::reserved_memory_mib(&first.spec)?
+        reserved_memory_mib(&first.spec)?
     );
     assert!(worker.journal.get(second.attempt)?.is_none());
     assert!(worker.children.is_empty());
@@ -270,7 +273,7 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
         worker
             .reservations(slice::from_ref(&failed), None)?
             .memory_mib,
-        admission::reserved_memory_mib(&failed.spec)?
+        reserved_memory_mib(&failed.spec)?
     );
     Ok(())
 }
@@ -348,7 +351,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result {
     );
     worker.admission_mut().auxiliary = Some(Reservations::default());
     let full = Reservations {
-        memory_mib: admission::host_memory()?.total_mib + 1,
+        memory_mib: host_memory()?.total_mib + 1,
         disk_bytes: 0,
     };
     let error = worker
@@ -422,7 +425,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     let store = ControllerStore::open(&worker.root.controller_db())?;
     let all = store.list_instances()?;
     let mut full = all.clone();
-    let total = admission::host_memory()?.total_mib;
+    let total = host_memory()?.total_mib;
     full[0].spec.resources.memory_mib = u32::try_from(total.saturating_sub(640))?;
     let mut config = cell_p2p::Config {
         network: "controller-memory".into(),
@@ -471,7 +474,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
 fn test_peer_networking_is_charged_to_local_admission_and_reported_as_a_host_reservation() -> Result
 {
     let (_root, mut worker, _spec, _path) = admission_fixture()?;
-    let total = admission::host_memory()?.total_mib;
+    let total = host_memory()?.total_mib;
     let full = Reservations {
         memory_mib: total.saturating_sub(512),
         disk_bytes: 0,
@@ -561,7 +564,6 @@ fn test_stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key() -
     let instance = store.find_instance(instance.id)?;
     // The stub records that cleanup process creation was reached. Resolving
     // this unconfigured secret first would fail before any child was spawned.
-    use std::os::unix::fs::PermissionsExt;
     worker.drivers.executable = root.path().join("cleanup-probe");
     fs::write(&worker.drivers.executable, "#!/bin/sh\nexit 0\n")?;
     fs::set_permissions(
@@ -574,10 +576,6 @@ fn test_stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key() -
     Ok(())
 }
 
-use cell_model::{OperationKind, ProcessIdentity, RequestId, Resources};
-
-use crate::{error::find, testing::Result};
-
 fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathBuf)> {
     let (root, worker, instance, _) = uncreated_attempt(EgressPolicy::None)?;
     let mut spec = instance.spec;
@@ -586,7 +584,7 @@ fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathB
         "kind":"http", "port":8080, "path":"/ready", "interval_ms":100,
         "timeout_ms":100, "success_threshold":1, "failure_threshold":1
     }))?);
-    let path = &worker.root.image(&spec.image).manifest();
+    let path = worker.root.image(&spec.image).manifest();
     fs::create_dir_all(path.parent().ok_or("missing manifest directory")?)?;
     fs::write(
         &path,

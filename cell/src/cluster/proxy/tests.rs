@@ -6,10 +6,10 @@ use cell_model::{
 };
 use rcgen::KeyPair;
 
-use super::*;
 use crate::{
     cluster::{
-        self, Certificate, ControlTransport, Enrollment, Renewal, Service, digest, now, pki,
+        self, Certificate, ControlTransport, Enrollment, Identity, MemberInfo, Renewal, Service,
+        digest, membership, now, pki,
         pki::Credentials, private_read, registry::Registry, transport, transport::Route,
     },
     host::{self, StateLayout},
@@ -34,7 +34,7 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
     let state = root.path().join("proxy");
     let wrong = root.path().join("wrong");
     assert!(
-        crate::cluster::join(&wrong, &file, None, Role::Worker)
+        cluster::join(&wrong, &file, None, Role::Worker)
             .await
             .is_err()
     );
@@ -48,8 +48,8 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
         first.certificate_sha256
     );
     assert_eq!(cluster::probe(&state, Role::Proxy).await?.node, first.node);
-    assert!(crate::cluster::probe(&state, Role::Worker).await.is_err());
-    assert!(crate::cluster::renew(&state, Role::Worker).await.is_err());
+    assert!(cluster::probe(&state, Role::Worker).await.is_err());
+    assert!(cluster::renew(&state, Role::Worker).await.is_err());
     let before = membership::load_membership(&state, Role::Proxy)?;
     let der = pki::certificates(&before.certificate.certificate)?;
     let (_, parsed) =
@@ -193,21 +193,21 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     let mut member: serde_json::Value = private_read(&state.membership())?;
     member["certificate"]["member"]["role"] = serde_json::json!("worker");
     host::atomic_json(&state.membership(), &member)?;
-    assert!(crate::cluster::probe(&state, Role::Worker).await.is_err());
+    assert!(cluster::probe(&state, Role::Worker).await.is_err());
     fs::remove_file(state.membership())?;
     assert!(
-        crate::cluster::join(&state, &worker_file, None, Role::Worker)
+        cluster::join(&state, &worker_file, None, Role::Worker)
             .await
             .is_err()
     );
     assert!(
-        join(&root.path().join("wrong"), &worker_file, None)
+        cluster::join(&root.path().join("wrong"), &worker_file, None, Role::Worker)
             .await
             .is_err()
     );
     assert!(!root.path().join("wrong").exists());
     let worker_member =
-        crate::cluster::join(&root.path().join("worker"), &worker_file, None).await?;
+        cluster::join(&root.path().join("worker"), &worker_file, None, Role::Worker).await?;
     assert_ne!(worker_member.node, first.node);
     assert_eq!(worker_member.role, Role::Worker);
     let identity = Identity::load(root.path())?;

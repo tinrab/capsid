@@ -34,7 +34,7 @@ async fn test_a_peer_cannot_substitute_a_source_basename_to_overwrite_another_ho
             &mut stream,
             &Response::Complete {
                 receipt: Receipt {
-                    request_id: request.request_id.to_string(),
+                    request_id: request.request_id,
                     identity: snapshot.tree().identity()?,
                     entries: snapshot.tree().entries.len(),
                     bytes: snapshot.size_bytes(),
@@ -79,14 +79,14 @@ async fn test_upload_sender_runs_outside_runtime_threads_and_receives_a_confirme
             matches!(&request.action, Action::Upload { identity: requested, .. } if *requested == identity)
         );
         let receipt = Receipt {
-            request_id: request.request_id.to_string(),
+            request_id: request.request_id,
             identity: snapshot.tree().identity()?,
             entries: snapshot.tree().entries.len(),
             bytes: snapshot.size_bytes(),
         };
         write_frame(&mut stream, &Response::Complete { receipt })?;
         let ack: Ack = read_frame(&mut stream)?;
-        assert_eq!(ack.request_id, request.request_id.to_string());
+        assert_eq!(ack.request_id, request.request_id);
         Ok(())
     });
     let receipt = Client::new(socket)

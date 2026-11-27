@@ -42,11 +42,16 @@ pub(crate) fn configure_socket(socket: &TcpStream) -> io::Result<()> {
 // Resolves once the peer of a connected socket shuts down its write half or
 // the connection fails. It waits on its own descriptor, so another task can
 // keep reading and writing the socket.
+#[expect(
+    unsafe_code,
+    reason = "AsyncFd registers an OwnedFd that it owns until deregistration"
+)]
 pub(crate) async fn peer_closed(socket: &impl AsFd) -> io::Result<()> {
-    let descriptor = AsyncFd::with_interest(
-        socket.as_fd().try_clone_to_owned()?,
-        Interest::READABLE | Interest::ERROR,
-    )?;
+    let owned = socket.as_fd().try_clone_to_owned()?;
+    // SAFETY: the OwnedFd moves into AsyncFd, so the descriptor stays open and
+    // unreplaced until AsyncFd deregisters and drops it.
+    let descriptor =
+        unsafe { AsyncFd::register_with_interest(owned, Interest::READABLE | Interest::ERROR) }?;
     loop {
         let mut ready = descriptor
             .ready(Interest::READABLE | Interest::ERROR)

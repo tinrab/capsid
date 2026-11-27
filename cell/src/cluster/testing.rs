@@ -79,11 +79,10 @@ pub(crate) struct Cluster {
     pub(crate) identity: Identity,
 }
 
-// An enrolled node and the certificate the controller issued to it.
+// An enrolled node and the digest of the certificate the controller issued to it.
 pub(crate) struct Member {
     pub(crate) node: NodeId,
     pub(crate) peer: PeerDigest,
-    pub(crate) certificate: Certificate,
 }
 
 // An enrolled worker with an open session and one accepted heartbeat.
@@ -132,8 +131,7 @@ impl Cluster {
         let certificate = registry.enroll(&enrollment(&grant, node, role)?, current)?;
         Ok(Member {
             node,
-            peer: certificate.member.certificate_sha256.clone(),
-            certificate,
+            peer: certificate.member.certificate_sha256,
         })
     }
 

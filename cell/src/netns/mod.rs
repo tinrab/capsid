@@ -17,7 +17,8 @@ pub(crate) use daemons::{limit_resources, owned_lease};
 pub(crate) use lease::PROXY_STOP;
 pub use lease::{NetworkLease, NetworkPlan, Uplink};
 pub use options::{DEFAULT_DNS_UPSTREAM, NetworkOptions};
-pub(crate) use policy::{Budget, blocked_networks};
+pub(crate) use policy::Budget;
+pub use policy::blocked_networks;
 pub use preflight::{preflight, preflight_private};
 
 use crate::{error::Result, fault};

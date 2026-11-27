@@ -1,6 +1,6 @@
 use std::sync::atomic::AtomicUsize;
 
-use cell_model::{EgressPolicy, InstanceSpec, NodeId, Resources};
+use cell_model::{EgressPolicy, InstanceSpec, NodeId};
 
 use super::{
     Action, Arc, AtomicBool, Authority, Duration, Grant, Instant, Mutex, Ordering, Pending,

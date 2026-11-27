@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs, io,
     num::NonZeroU64,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -17,9 +17,10 @@ use cell_protocol::ContentDigest;
 
 use super::{
     AttemptId, CancellationToken, Coordinator, Duration, Intent, Session, Worker, WorkerJournal,
-    host, image, io, management, protocol,
+    host, image, management, protocol,
 };
 use crate::{
+    error::{self, Error},
     execution::Delivery,
     host::StateLayout,
     image::PreparedImage,
@@ -223,7 +224,7 @@ fn begin(
         action,
         runtime_image: Some(image.clone()),
         temporary_bytes: cell_files::MAX_BYTES + 160 * 1024 * 1024,
-        now_ms: UnixMillis::now(),
+        now: UnixMillis::now(),
     };
     let lease = source.begin_management(&request, &report)?;
     sync(source, journal, delivery)?;
@@ -488,12 +489,12 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         management::transfer::run(wire, staging, request, &session, cancel)
     });
     let receiving =
-        async_runtime.spawn_blocking(move || -> io::Result<cell_protocol::copy::Receipt> {
+        async_runtime.spawn_blocking(move || -> error::Result<cell_protocol::copy::Receipt> {
             let mut client = tokio_util::io::SyncIoBridge::new(client);
             input.send(&mut client)?;
             let reply: cell_protocol::copy::Response = cell_protocol::read_frame(&mut client)?;
             let cell_protocol::copy::Response::Complete { receipt } = reply else {
-                return Err(io::Error::other(format!("copy failed: {reply:?}")));
+                return Err(Error::internal(format!("copy failed: {reply:?}")));
             };
             cell_protocol::write_frame(
                 &mut client,

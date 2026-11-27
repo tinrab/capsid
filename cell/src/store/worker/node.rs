@@ -180,6 +180,8 @@ pub(crate) fn check_enrollment_state(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::{
         store::{

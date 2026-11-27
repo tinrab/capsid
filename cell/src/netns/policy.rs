@@ -85,7 +85,7 @@ fn elements(addresses: &BTreeSet<Ipv4Addr>) -> String {
         .join(", ")
 }
 
-pub(crate) fn blocked_networks() -> Result<Vec<Ipv4Net>> {
+pub fn blocked_networks() -> Result<Vec<Ipv4Net>> {
     let invalid = || Error::internal("invalid embedded destination policy");
     let value = BLOCKED
         .split_once("= {")

@@ -252,10 +252,10 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
     })
     .await?;
     let removed = identity(&c)?.node;
-    let leader = identity(&a)?;
+    let leader = Arc::new(identity(&a)?);
     let directory = a.root.path().to_owned();
     assert_eq!(
-        Registry::open(&directory, leader.clone())?
+        Registry::open(&directory, Arc::clone(&leader))?
             .controller_endpoints()?
             .len(),
         3
@@ -266,7 +266,7 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
     remove(a.root.path(), a.store()?, 3)?;
     assert_eq!(a.store()?.controllers().voters, [1, 2]);
     assert_eq!(
-        Registry::open(&directory, leader.clone())?
+        Registry::open(&directory, Arc::clone(&leader))?
             .controller_endpoints()?
             .len(),
         2

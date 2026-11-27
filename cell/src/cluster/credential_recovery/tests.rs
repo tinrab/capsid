@@ -3,9 +3,10 @@ use std::{fs, path::PathBuf};
 use super::*;
 use crate::{
     cluster::{
-        self, CERT_SECONDS, Enrollment, Service,
+        self, CERT_SECONDS, Enrollment, Identity, Service, digest,
         membership::{Membership, load_membership, verify},
-        now, transport,
+        now,
+        registry::Registry,
     },
     host::{self, StateLayout},
     store::WorkerJournal,
@@ -52,7 +53,7 @@ async fn fixture_transport(
     let key = KeyPair::generate()?;
     let past = now()? - age;
     let mut registry = Registry::open(root.path(), identity.clone())?;
-    let token = registry.token(900, past)?;
+    let token = registry.token(role, 900, past)?;
     let certificate = registry.enroll(
         &Enrollment {
             cluster: info.id,
@@ -134,7 +135,7 @@ fn configure_peers(controller: &Path, worker: &Path) -> Result<()> {
 async fn test_expired_peer_credentials_rebind_before_installation_and_replay_without_changing_identity()
 -> Result {
     for role in [Role::Worker, Role::Proxy] {
-        let (root, service, worker) = fixture_transport(2 * CERT_SECONDS, role, true).await?;
+        let (_root, service, worker) = fixture_transport(2 * CERT_SECONDS, role, true).await?;
         let original = fs::read(worker.membership())?;
         let journal = fs::read(worker.worker_db())?;
         let peer = cell_p2p::Identity::load(&worker.peer_directory())?.peer_id();
@@ -167,7 +168,7 @@ async fn test_expired_peer_credentials_rebind_before_installation_and_replay_wit
 
 #[tokio::test]
 async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publication() -> Result {
-    let (root, service, worker) = fixture_transport(2 * CERT_SECONDS, Role::Worker, true).await?;
+    let (_root, service, worker) = fixture_transport(2 * CERT_SECONDS, Role::Worker, true).await?;
     let original = fs::read(worker.membership())?;
     let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
     let response = service.recover_credentials(request).await?;
@@ -200,7 +201,7 @@ async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publi
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_worker_history()
 -> Result {
-    let (root, service, worker) = fixture(2 * CERT_SECONDS).await?;
+    let (_root, service, worker) = fixture(2 * CERT_SECONDS).await?;
     let before = load_membership(&worker, Role::Worker)?;
     let journal = fs::read(worker.worker_db())?;
     assert!(cluster::probe(&worker, Role::Worker).await.is_err());
@@ -237,7 +238,7 @@ async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_w
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_superseded_recovery_receipts_never_reactivate_old_credentials_and_changed_requests_fail()
 -> Result {
-    let (root, service, worker) = fixture(0).await?;
+    let (_root, service, worker) = fixture(0).await?;
     let old = load_membership(&worker, Role::Worker)?;
     let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
     let first = service.recover_credentials(request.clone()).await?;
@@ -290,7 +291,7 @@ async fn test_failed_recovery_transaction_preserves_the_original_credential_and_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_foreign_requests_wrong_response_keys_and_revoked_workers_cannot_change_membership()
 -> Result {
-    let (root, service, worker) = fixture(0).await?;
+    let (_root, service, worker) = fixture(0).await?;
     let original = fs::read(worker.membership())?;
     let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
     let mut foreign = request.clone();
@@ -315,7 +316,7 @@ async fn test_foreign_requests_wrong_response_keys_and_revoked_workers_cannot_ch
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_worker_lock_protects_preparation_and_installation_and_public_requests_contain_no_key()
 -> Result {
-    let (root, service, worker) = fixture(0).await?;
+    let (_root, service, worker) = fixture(0).await?;
     let guard = lock(&worker)?;
     assert!(recovery_request(&worker, PendingRequest::Resume, Role::Worker).is_err());
     drop(guard);
@@ -337,7 +338,7 @@ async fn test_worker_lock_protects_preparation_and_installation_and_public_reque
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files() -> Result {
-    let (root, service, proxy) = fixture_as(CERT_SECONDS + 60, Role::Proxy).await?;
+    let (_root, service, proxy) = fixture_as(CERT_SECONDS + 60, Role::Proxy).await?;
     let before = load_membership(&proxy, Role::Proxy)?;
     let journal = fs::read(proxy.worker_db())?;
     for name in [
@@ -416,7 +417,7 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_actor_locks()
 -> Result {
-    let (root, service, proxy) = fixture_as(0, Role::Proxy).await?;
+    let (_root, service, proxy) = fixture_as(0, Role::Proxy).await?;
     let original = fs::read(proxy.membership())?;
     let guard = lock(&proxy)?;
     assert!(cluster::recovery_request(&proxy, PendingRequest::Resume, Role::Proxy).is_err());
@@ -447,7 +448,7 @@ async fn test_proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_a
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_superseded_proxy_recovery_and_revocation_never_reactivate_old_keys() -> Result {
-    let (root, service, proxy) = fixture_as(0, Role::Proxy).await?;
+    let (_root, service, proxy) = fixture_as(0, Role::Proxy).await?;
     let first_request = cluster::recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)?;
     let first = service.recover_credentials(first_request.clone()).await?;
     let next = cluster::recovery_request(&proxy, PendingRequest::Replace, Role::Proxy)?;

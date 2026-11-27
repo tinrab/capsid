@@ -19,3 +19,14 @@ use crate::{
     testing::{self, Result, spec, valid_name},
     worker::{CleanupState, WorkerRecord},
 };
+
+fn named(name: &str) -> Result<NamedCreation> {
+    Ok(NamedCreation {
+        run: RunSpec {
+            name: valid_name(name),
+            auto_remove: false,
+            launch: Launch::new(Source::Image("local-name".to_owned())),
+        },
+        manifest: cell_protocol::ContentDigest::read(b"original manifest".as_slice())?,
+    })
+}

@@ -136,7 +136,7 @@ impl Fixture {
     fn another_worker(&mut self) -> Result {
         let (_, nodes) =
             cluster::worker_inventory(self.cluster.path())?.ok_or("missing inventory")?;
-        let mut report = nodes
+        let report = nodes
             .into_iter()
             .find(|node| node.id == self.session.node)
             .and_then(|node| node.report)

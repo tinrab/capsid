@@ -168,7 +168,7 @@ impl WorkerJournal {
         read(&self.connection)
     }
 
-    pub(crate) fn accept_execution(&mut self, delivery: &Delivery) -> Result<Receipt, StoreError> {
+    pub fn accept_execution(&mut self, delivery: &Delivery) -> Result<Receipt, StoreError> {
         let command = &delivery.command;
         let receipt = checked_receipt(command)?;
         let tx = self.connection.write()?;
@@ -341,7 +341,7 @@ impl WorkerJournal {
         Ok(tx.commit()?)
     }
 
-    pub(crate) fn list_execution_observations(&self) -> Result<Vec<Observation>, StoreError> {
+    pub fn list_execution_observations(&self) -> Result<Vec<Observation>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM execution_outbox ORDER BY instance",
@@ -349,7 +349,7 @@ impl WorkerJournal {
         )
     }
 
-    pub(crate) fn acknowledge_execution(
+    pub fn acknowledge_execution(
         &mut self,
         id: InstanceId,
         attempt: AttemptId,

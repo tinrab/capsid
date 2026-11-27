@@ -2,7 +2,7 @@ use cell_model::{AgentId, Category, RequestId, time::UnixMillis};
 
 use super::*;
 use crate::{
-    cluster::{self, PeerDigest, dispatch::Worker, testing::Cluster},
+    cluster::{self, PeerDigest, dispatch::Worker, private_read, testing::Cluster},
     error, host,
     host::StateLayout,
     node::NodeAddress,

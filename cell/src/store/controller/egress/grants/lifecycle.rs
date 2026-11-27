@@ -165,7 +165,7 @@ impl ControllerStore {
         Ok(grant)
     }
 
-    pub(crate) fn revoke_egress_grant(
+    pub fn revoke_egress_grant(
         &mut self,
         request: RequestId,
         id: EgressGrantId,

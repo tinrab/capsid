@@ -143,7 +143,7 @@ impl ControllerStore {
         })
     }
 
-    pub(crate) fn egress_operations(
+    pub fn egress_operations(
         &self,
         id: EgressGrantId,
         filter: OperationFilter,

@@ -314,7 +314,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub(crate) fn find_instance(
+    pub fn find_instance(
         &self,
         target: impl Into<Target<InstanceId>>,
     ) -> Result<Instance, StoreError> {
@@ -369,7 +369,7 @@ impl ControllerStore {
             .transpose()
     }
 
-    pub(crate) fn list_attempts(
+    pub fn list_attempts(
         &self,
         target: impl Into<Target<InstanceId>>,
     ) -> Result<Vec<Attempt>, StoreError> {
@@ -517,7 +517,7 @@ impl ControllerStore {
         Ok(Some(log))
     }
 
-    pub(crate) fn observe_instance(
+    pub fn observe_instance(
         &mut self,
         id: InstanceId,
         attempt: AttemptId,
