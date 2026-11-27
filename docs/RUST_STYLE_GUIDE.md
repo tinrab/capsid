@@ -18,14 +18,38 @@ These choices apply across the workspace. Where older code differs, change it to
 
 - **Platform.** Cell builds for Linux only. Do not gate individual items on `target_os`.
 - **Errors.** Each library crate has one `thiserror` `Error` enum and `pub type Result<T, E = Error>`. In `cell`, a failure that reaches the API carries an `error::Category`; subsystems with real structure define their own enum that converts into it. `io::Error` is for I/O. Do not build `io::Error::other` for validation, conflicts, or missing records, do not carry a category in an `ErrorKind`, and do not `map_err(io::Error::other)` a typed error that already converts. An error's message leaves out its source; code that turns an error into text for a person or a peer formats it with `cell_protocol::ErrorReport::report`, which appends each `source()` as `a: b: c`.
+  Error text sent across a boundary is cut with `cell_protocol::truncate` or `Report::truncated`, with the limit that boundary owns.
 - **Reader names.** `find` returns `Result<T>` and fails when the record is missing, `get` returns `Option<T>`, and `list` returns a collection. Upserts are `put_*`. Fallible constructors are `create`.
-- **Time.** Use `Duration` and `Instant` inside a process. Records and wire messages store milliseconds in fields ending in `_ms`. Pass the current time into code that needs it instead of reading the clock inside store methods.
-- **Constants.** Name durations as `Duration` constants and limits as `MAX_*` constants next to the code that owns them. Do not repeat a literal limit or timeout in function bodies.
-- **Serde.** Enums use `snake_case`. Strict control messages use `deny_unknown_fields`. Byte fields in JSON are base64 strings.
+- **Time.** Use `Duration` and `Instant` inside a process.
+  A wall-clock instant in a record, a wire message, or an SQL column is a `cell_model::time::UnixMillis`, which serializes as milliseconds since the epoch.
+  A deadline that must not outlive the host's boot is a `BootTime`, which pairs a `BootId` with milliseconds since boot; `reached_by` is false across two boots.
+  Any other millisecond value in a record or wire message is a `u64` field ending in `_ms`, and retry delays come from `Backoff { initial_ms, max_ms }`.
+  Pass the current time into code that needs it instead of reading the clock inside store methods; a controller request reads `now`, `wall`, and `boot` from its `controller::Context`.
+- **IDs and names.** Typed IDs are UUID newtypes in `cell_protocol::ids`, re-exported from `cell-model`; their SQL conversions are behind `cell-protocol`'s `sql` feature.
+  Pass an ID as its type; do not turn it into a string to look a record up or to bind it in SQL.
+  A user-chosen name is a `cell_model::Name`, which validates when it is created.
+  A prepared image is identified by its `ContentDigest`: JSON and URLs carry the `sha256:<hex>` form, and file and directory names under `images/` and `artifacts/` use the bare hex.
+  The store looks a record up by ID or name through `store::Target<Id>`.
+- **Validation.** A spec that implements `cell_model::Validate` is validated once, by the API or control handler that receives it, which wraps it in `Valid<T>`.
+  Control messages and store methods take `Valid<T>` and do not validate it again.
+  The store still validates what reaches it from outside the API: records read back from the database, worker reports, and guest input.
+- **Idempotency.** A mutation that carries a `RequestId` replays through `store::receipts::replay`, which returns the recorded result for a matching receipt, `None` for a new ID, and a conflict when the ID was used for a different request.
+- **API routes.** Each daemon API path is declared once in `cell_model::api::route`: the axum router uses its pattern constants and `cell-client` uses its builders.
+  Do not write `"/v1/…"` literals.
+- **Controller.** The control actor runs each `controller::Request` against one `controller::Context`, which holds the store, the worker, the image, pull, pruning, and management controllers, and the request's time.
+  Other tasks reach the actor only through `controller::Channel` or the `ExecutionHandle` it hands out.
+- **State paths.** Paths under the state root come from `host::StateLayout` and its directory types `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
+  Do not join literal file or directory names onto the root.
+- **Serde.** Enums use `snake_case`. Strict control messages use `deny_unknown_fields`.
+  Byte fields in JSON are base64 strings, serialized with the `cell_protocol::encoding` module.
 - **Tests.** Small modules keep `#[cfg(test)] mod tests` at the end of the file; large ones declare `#[cfg(test)] mod tests;` last and put the tests in `name/tests.rs`. Tests split across several topic files use `name/tests/mod.rs` with the topics as its children. Do not use `#[path]` for tests. Shared fixtures and the test `Result` alias live in the crate's `testing` module.
 - **Visibility.** `lib.rs` makes a module `pub` only when another crate uses it. Everything else is private or `pub(crate)`.
+  The workspace enables `unreachable_pub`, so an item that no other crate can reach is `pub(crate)` even inside a private module.
 - **Paths.** Put imports at the top of the file. Do not write `super::super::` or long inline paths in function bodies.
 - **Concurrency.** Network servers are Tokio tasks with `select!` accept loops and `CancellationToken` shutdown. The control actor and SQLite work stay synchronous. A process builds its Tokio runtime once, in its entry point.
+  In `cell`, a long-running process waits for SIGTERM or SIGINT with `host::Shutdown`, an await whose timeout is an error goes through `host::with_deadline`, and an exclusive lock file is taken with `host::try_lock_file`.
+- **Mutex poisoning.** `cell` locks through `host::lock` and `cell-raft` recovers its SQLite connection guards: both continue with the guarded value after a holder panicked.
+  `cell-guest` and `cell-p2p` return a `Poisoned` error from operations instead, and recover only in `Drop` to release a resource.
 
 ## Contents
 
@@ -85,6 +109,7 @@ Use [justfile](../justfile) recipes as the entry points for development checks:
 The root [Cargo.toml](../Cargo.toml) defines the workspace baseline:
 
 - `unsafe_code = "deny"`.
+- `unreachable_pub = "warn"`.
 - `clippy::unwrap_used = "warn"`.
 - `clippy::expect_used = "warn"`.
 
@@ -99,10 +124,11 @@ Keep responsibilities in the existing workspace packages:
 | Package          | Responsibility                                                                                                      |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `cell-cli`       | CLI parsing, output, executable entry points, and startup wiring.                                                   |
+| `cell-client`    | The daemon API client over the Unix socket or SSH; the CLI talks to the daemon only through it.                     |
 | `cell`           | Host control API, persistence, reconciliation, workers, supervision, storage, networking, and cluster coordination. |
-| `cell-model`     | Identities, instance specs, lifecycle types, error categories, and their validation, shared by the CLI and host.    |
-| `cell-protocol`  | Bounded, versioned messages shared by the host and guests.                                                          |
-| `cell-relay`     | Thread-based relays for forwarded TCP streams, shared by the host and the guest agent.                              |
+| `cell-model`     | Instance specs, lifecycle types, API types and routes, time types, error categories, and their validation.          |
+| `cell-protocol`  | Bounded, versioned messages shared by the host and guests, typed IDs, content digests, and base64 byte fields.      |
+| `cell-relay`     | Thread-based relays for forwarded TCP streams in the guest agent; the host uses them only in tests.                 |
 | `cell-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                |
 | `cell-guest`     | Support shared by the guest programs: boot configuration, host channels, accept loops, atomic files, and errors.    |
 | `cell-builder`   | Guest-side OCI materialization.                                                                                     |
@@ -260,7 +286,7 @@ Use the existing module layout. These paths show how responsibilities are divide
 | Path                           | Responsibility                                      |
 | ------------------------------ | --------------------------------------------------- |
 | `cell/src/lib.rs`              | Host crate module declarations                      |
-| `cell-model/src/lib.rs`        | Identities, launch specs, and lifecycle types       |
+| `cell-model/src/lib.rs`        | Launch specs, lifecycle types, and re-exported IDs  |
 | `cell/src/worker/mod.rs`       | Worker implementation and child-module declarations |
 | `cell/src/worker/retention.rs` | Retention behavior owned by the worker module       |
 | `cell-cli/src/main.rs`         | CLI entry point and startup coordination            |

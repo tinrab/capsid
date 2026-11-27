@@ -45,16 +45,16 @@ Run Python through `uv`; the justfile does this for every script.
 ## Repository layout
 
 - `cell`: the host service: the HTTP API on a Unix socket, controllers, workers, admission, networking and egress, volumes, images, and the Firecracker and Docker runtimes.
-- `cell-cli`: the `cell` binary, which holds the CLI, the daemon, and the VM supervisor.
+- `cell-cli`: the `cell` binary: the CLI and the entry points of the daemon, the VM supervisor, and the internal helper tasks, which call into `cell`.
 - `cell-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
   The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `cell::cluster::Delegator` implements.
 - `cell-agent`: the guest init and supervisor, PID 1 in every guest.
 - `cell-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `cell-workspace`: the guest service behind shared workspaces.
 - `cell-guest`: what the guest programs share: boot configuration, the vsock or Unix host channel and its accept loop, atomic files, and the guest error type.
-- `cell-model`: the identities, instance specs, lifecycle types, and error categories that the CLI, the host, and manifests share, with their validation.
-- `cell-protocol`: versioned, size-bounded messages between the host and the guest, with the vsock ports, frame codec, and SHA-256 content digests they share.
-- `cell-relay`: the thread-based relay and connection pool that carry forwarded TCP streams over guest channels, used by both the host and the guest agent.
+- `cell-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and error categories that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `cell-protocol`.
+- `cell-protocol`: versioned, size-bounded messages between the host and the guest, with the typed IDs, vsock ports, frame codec, base64 byte encoding, and SHA-256 content digests they share.
+- `cell-relay`: the thread-based relay and connection pool that carry forwarded TCP streams over guest channels in the guest agent; the host uses it only in tests.
 - `cell-image`, `cell-registry`, `cell-oci-spec`: OCI image selection and validation, registry pulls, and the OCI data models.
   `cell-oci-spec` is Apache-2.0 and derives from oci-spec-rs; `PROVENANCE.md` records its sources and how to regenerate its models.
 - `cell-files`: file snapshots and publication for `cell cp`.
