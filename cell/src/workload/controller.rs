@@ -42,7 +42,7 @@ pub(crate) fn inspect(
         && !revision.spec.launch.published_ports.is_empty()
         && workload.state != Lifecycle::Removed
     {
-        Some(publishers::inspect(root, workload.id)?)
+        Some(publishers::inspect(store, root, workload.id)?)
     } else {
         None
     };
@@ -241,7 +241,7 @@ fn execution_lifecycle(
 }
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
-    if let Some((epoch, nodes)) = cluster::worker_inventory(context.root)? {
+    if let Some((epoch, nodes)) = cluster::worker_inventory(context.store, context.root)? {
         let workers: Vec<_> = nodes
             .iter()
             .filter_map(cluster::Node::worker_presence)
@@ -281,7 +281,7 @@ fn finish_removal(context: &mut Context<'_>, id: WorkloadId) -> Result<()> {
     }
 
     let revision = context.store.find_workload_revision(current.revision)?;
-    if publisher_stopped(context.root, &current, &revision)? {
+    if publisher_stopped(context.store, context.root, &current, &revision)? {
         context.store.finish_workload_removal(current.id)?;
     }
     Ok(())
@@ -363,7 +363,7 @@ fn launch_blocker(
 
     if workload.managed_publications()
         && !revision.spec.launch.published_ports.is_empty()
-        && !publishers::inspect(context.root, workload.id)?.bound
+        && !publishers::inspect(context.store, context.root, workload.id)?.bound
     {
         return Ok(Some(
             "waiting for a bound publisher with the required routing capabilities",
@@ -455,7 +455,9 @@ fn retire(
                 .iter()
                 .map(|instance| instance.id)
                 .collect::<Vec<_>>();
-            let Some(publication) = publishers::withdrawn(context.root, workload.id, &ids)? else {
+            let Some(publication) =
+                publishers::withdrawn(context.store, context.root, workload.id, &ids)?
+            else {
                 return Ok(());
             };
             Some(publication)
@@ -502,9 +504,14 @@ fn retire(
     Ok(())
 }
 
-fn publisher_stopped(root: &Path, workload: &Workload, revision: &Revision) -> Result<bool> {
+fn publisher_stopped(
+    store: &ControllerStore,
+    root: &Path,
+    workload: &Workload,
+    revision: &Revision,
+) -> Result<bool> {
     if workload.managed_publications() && !revision.spec.launch.published_ports.is_empty() {
-        publishers::stopped(root, workload.id)
+        publishers::stopped(store, root, workload.id)
     } else {
         Ok(true)
     }

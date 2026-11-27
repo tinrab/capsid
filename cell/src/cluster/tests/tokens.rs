@@ -10,11 +10,15 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
     let root = tempfile::tempdir()?;
     let identity = initialize(
         root.path(),
+        &Authority::isolated(&root.path().controller_db())?,
         NodeId::new(),
         endpoint()?,
         ControlTransport::Tcp,
     )?;
-    let mut registry = Registry::open(root.path(), identity.clone())?;
+    let mut registry = Registry::open(
+        &Authority::isolated(&root.path().controller_db())?,
+        identity.clone(),
+    )?;
     let current = UnixMillis::now();
     let grant = registry.token(Role::Worker, 60, current)?;
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
@@ -70,12 +74,16 @@ fn test_rejected_certificates_do_not_consume_tokens_or_leave_partial_node_owners
     let root = tempfile::tempdir()?;
     let identity = initialize(
         root.path(),
+        &Authority::isolated(&root.path().controller_db())?,
         NodeId::new(),
         endpoint()?,
         ControlTransport::Tcp,
     )?;
     let directory = root.path().to_owned();
-    let mut registry = Registry::open(&directory, identity.clone())?;
+    let mut registry = Registry::open(
+        &Authority::isolated(&directory.controller_db())?,
+        identity.clone(),
+    )?;
     let current = UnixMillis::now();
     let grant = registry.token(Role::Worker, 60, current)?;
     let request = enrollment(&grant, NodeId::new(), Role::Worker)?;
@@ -109,11 +117,15 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
     let root = tempfile::tempdir()?;
     let identity = initialize(
         root.path(),
+        &Authority::isolated(&root.path().controller_db())?,
         NodeId::new(),
         endpoint()?,
         ControlTransport::Tcp,
     )?;
-    let mut registry = Registry::open(root.path(), identity.clone())?;
+    let mut registry = Registry::open(
+        &Authority::isolated(&root.path().controller_db())?,
+        identity.clone(),
+    )?;
     let current = UnixMillis::now();
     let grant = registry.token(Role::Worker, 60, current)?;
     let request = enrollment(&grant, NodeId::new(), Role::Worker)?;

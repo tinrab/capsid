@@ -56,7 +56,8 @@ fn named(run: &RunSpec) -> Result<NamedCreation, std::io::Error> {
 fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_capacity() -> Result
 {
     let temporary = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&temporary.path().controller_db())?;
+    let mut store =
+        ControllerStore::open(&Authority::isolated(&temporary.path().controller_db())?)?;
     let first = RequestId::new();
     store.begin_run(first, input("first"), source())?;
     for index in 1..128 {
@@ -84,7 +85,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     let path = temporary.path().controller_db();
     let request = RequestId::new();
     let run = input("pending");
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let original = store.begin_run(request, run.clone(), source())?;
     assert_eq!(store.begin_run(request, run.clone(), source())?, original);
     assert!(
@@ -114,7 +115,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
             .is_err()
     );
     drop(store);
-    let mut reopened = ControllerStore::open(&path)?;
+    let mut reopened = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(reopened.list_pending_runs()?, vec![original]);
     let created =
         reopened.create_instance(NewInstance::new(request, spec(&run)).run(named(&run)?))?;
@@ -149,7 +150,8 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
 #[test]
 fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result {
     let temporary = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&temporary.path().controller_db())?;
+    let mut store =
+        ControllerStore::open(&Authority::isolated(&temporary.path().controller_db())?)?;
     let request = RequestId::new();
     let run = input("cancelled");
     store.begin_run(request, run.clone(), source())?;
@@ -180,7 +182,8 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result 
 #[test]
 fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name() -> Result {
     let temporary = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&temporary.path().controller_db())?;
+    let mut store =
+        ControllerStore::open(&Authority::isolated(&temporary.path().controller_db())?)?;
     let request = RequestId::new();
     let run = input("failed");
     store.begin_run(request, run.clone(), source())?;

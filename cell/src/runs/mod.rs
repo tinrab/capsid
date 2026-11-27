@@ -7,7 +7,7 @@ use cell_model::{
     run::{RunIntent, RunResponse, RunSource, RunStage, State},
 };
 use cell_protocol::reason;
-use cell_store::{ControllerStore, NewInstance, PullJournal, StoreError, reservation::Footprint};
+use cell_store::{ControllerStore, NewInstance, StoreError, reservation::Footprint};
 
 use crate::{
     acquisition::{self, Progress, Selection},
@@ -15,7 +15,7 @@ use crate::{
     controller::Context,
     error::{Error, Result},
     fault, image, netns, preparation, pull,
-    storage::{ArtifactCache, Roots},
+    storage::ArtifactCache,
     template::files,
     worker::Worker,
 };
@@ -69,7 +69,7 @@ fn try_create(
 ) -> Result<Option<Creation>, Error> {
     if let Some(node) = target {
         worker.validate_image(&spec)?;
-        let candidates = match cluster::placement_candidates(root, &Default::default()) {
+        let candidates = match cluster::placement_candidates(store, root, &Default::default()) {
             Ok(candidates) => candidates,
             Err(error) if error.category() == Category::Busy => return Ok(None),
             Err(error) => return Err(error),
@@ -203,7 +203,7 @@ fn admit(
     if run.launch.private_network.is_some()
         && let Some(node) = target
     {
-        private_services::require(root, node)?;
+        private_services::require(store, root, node)?;
     }
 
     let mounts = store.resolve_mounts(&run.launch.mounts)?;
@@ -310,19 +310,6 @@ fn advance(
         intent.worker,
     )?;
     Ok(created.is_none().then_some(RunStage::Capacity))
-}
-
-pub(crate) fn cache_roots(
-    root: &Path,
-    intents: &[RunIntent],
-    images: &preparation::Controller,
-    roots: &mut Roots,
-) -> Result<()> {
-    let journal = PullJournal::open_existing(root)?;
-    for intent in intents {
-        acquisition::protect(journal.as_ref(), images, &intent.source, roots)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

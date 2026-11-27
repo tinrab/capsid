@@ -3,7 +3,7 @@ use cell_model::{Instance, InstanceSpec, restart::Policy};
 
 use super::*;
 use crate::{
-    NewInstance,
+    Authority, NewInstance,
     testing::{Result, spec},
 };
 
@@ -49,7 +49,7 @@ fn complete_capture(
 fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let instance = running(&mut store, "session")?;
     let create = CreateRequest {
         request_id: RequestId::new(),
@@ -84,7 +84,7 @@ fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
     })?;
     assert_ne!(second.id, first.id);
     drop(store);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.create_checkpoint(&create)?.id, first.id);
     assert_eq!(store.remove_checkpoint("parked", remove)?.id, first.id);
     assert_eq!(store.find_checkpoint("parked")?.id, second.id);
@@ -99,7 +99,7 @@ fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
 #[test]
 fn test_restore_replay_allocates_once_and_failure_suppresses_cold_retry() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let instance = running(&mut store, "session")?;
     let created = store.create_checkpoint(&CreateRequest {
         request_id: RequestId::new(),

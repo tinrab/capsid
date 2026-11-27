@@ -354,7 +354,9 @@ fn traffic_moved(
         return Ok(true);
     }
 
-    let Some(publication) = publishers::acknowledged(context.root, update.workload.id)? else {
+    let Some(publication) =
+        publishers::acknowledged(context.store, context.root, update.workload.id)?
+    else {
         return Ok(false);
     };
     let promoted = publication.targets.iter().any(|target| {

@@ -6,7 +6,7 @@ use cell_model::{
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
-use cell_store::{NewInstance, testing::valid_name};
+use cell_store::{Authority, NewInstance, testing::valid_name};
 use cell_vmm::Channel;
 
 use super::*;
@@ -14,7 +14,7 @@ use crate::testing::Result;
 
 pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let volume = store.create_volume(
         RequestId::new(),
         Valid::create(volume::Spec {

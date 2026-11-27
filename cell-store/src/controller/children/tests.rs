@@ -4,10 +4,13 @@ use cell_host::StateLayout;
 use cell_model::{ChildBudget, Isolation, OperationKind, Runtime, Source, ledger::Binding};
 
 use super::*;
-use crate::testing::{
-    Result,
-    children::{bind, budget, child, parent, parent_on},
-    valid_name,
+use crate::{
+    Authority,
+    testing::{
+        Result,
+        children::{bind, budget, child, parent, parent_on},
+        valid_name,
+    },
 };
 
 fn denied(result: std::result::Result<Child, StoreError>) -> bool {
@@ -17,7 +20,7 @@ fn denied(result: std::result::Result<Child, StoreError>) -> bool {
 #[test]
 fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     store.create_ledger(
         RequestId::new(),
         Valid::create(cell_model::ledger::Spec {
@@ -96,7 +99,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
 #[test]
 fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     store.create_ledger(
         RequestId::new(),
         Valid::create(cell_model::ledger::Spec {
@@ -122,7 +125,7 @@ fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
 #[test]
 fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     store.create_ledger(
         RequestId::new(),
         Valid::create(cell_model::ledger::Spec {
@@ -142,7 +145,7 @@ fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
 #[test]
 fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     store.create_ledger(
         RequestId::new(),
         Valid::create(cell_model::ledger::Spec {
@@ -180,7 +183,7 @@ fn lead(name: &str, children: ChildBudget) -> std::result::Result<Spec, serde_js
 #[test]
 fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     store.create_ledger(
         RequestId::new(),
         Valid::create(cell_model::ledger::Spec {
@@ -229,7 +232,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
 #[test]
 fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     store.create_ledger(
         RequestId::new(),
         Valid::create(cell_model::ledger::Spec {

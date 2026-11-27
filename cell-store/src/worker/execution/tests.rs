@@ -7,7 +7,7 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    ControllerStore, NewInstance, check_controller_binding,
+    Authority, ControllerStore, NewInstance, check_controller_binding,
     testing::{Result, enrolled_journal, small_spec},
 };
 
@@ -84,7 +84,8 @@ impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         fs::create_dir(root.path().join("worker"))?;
-        let mut source = ControllerStore::open(&root.path().join("source.db"))?;
+        let mut source =
+            ControllerStore::open(&Authority::isolated(&root.path().join("source.db"))?)?;
         let instance = source
             .create_instance(NewInstance::new(RequestId::new(), small_spec("accepted")))?
             .instance;

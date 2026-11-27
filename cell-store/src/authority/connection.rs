@@ -2,7 +2,6 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ops::Deref,
-    path::Path,
     sync::{
         Arc, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -19,8 +18,8 @@ use rusqlite::{
 };
 
 use super::{
-    AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY, Replica,
-    StoreError, replica,
+    Authority, AuthorityEpoch, CONTROLLER, ControllerStatus, HISTORY_TABLE, Leadership, REGISTRY,
+    Replica, StoreError,
 };
 use crate::{Clock, Commits, authority::group::Proposal, schema};
 
@@ -72,8 +71,8 @@ impl ReplicatedConnection {
         }
     }
 
-    pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let mut connection = Self::open_named(path, CONTROLLER)?;
+    pub fn open(authority: &Authority) -> Result<Self, StoreError> {
+        let mut connection = Self::open_named(authority, CONTROLLER)?;
         if history(&connection.projection)?.is_none() && connection.leader() {
             let epoch = connection.replica.epoch.0.to_string();
             let tx = connection.write()?;
@@ -105,6 +104,10 @@ impl ReplicatedConnection {
 
     pub fn leadership(&self) -> Leadership {
         Leadership(Arc::clone(&self.replica))
+    }
+
+    pub fn authority(&self) -> Authority {
+        Authority(Arc::clone(&self.replica))
     }
 
     fn change(&self, change: ChangeMembers<NodeId, BasicNode>) -> Result<(), StoreError> {
@@ -190,16 +193,16 @@ impl ReplicatedConnection {
         self.change(ChangeMembers::RemoveNodes(BTreeSet::from([member])))
     }
 
-    pub fn open_registry(controller: &Path) -> Result<Self, StoreError> {
-        Self::open_named(controller, REGISTRY)
+    pub fn open_registry(authority: &Authority) -> Result<Self, StoreError> {
+        Self::open_named(authority, REGISTRY)
     }
 
-    pub fn open_controller(controller: &Path) -> Result<Self, StoreError> {
-        Self::open_named(controller, CONTROLLER)
+    pub fn open_controller(authority: &Authority) -> Result<Self, StoreError> {
+        Self::open_named(authority, CONTROLLER)
     }
 
-    fn open_named(path: &Path, database: &'static str) -> Result<Self, StoreError> {
-        let replica = replica(path)?;
+    fn open_named(authority: &Authority, database: &'static str) -> Result<Self, StoreError> {
+        let replica = Arc::clone(&authority.0);
         let projection = schema::connect(&replica.paths[database])?;
         let permit = Arc::new(AtomicBool::new(false));
         let allowed = Arc::clone(&permit);

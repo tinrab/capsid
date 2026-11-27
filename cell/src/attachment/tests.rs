@@ -6,7 +6,7 @@ use cell_model::{
     management::{Observation, State},
     time::UnixMillis,
 };
-use cell_store::{NewInstance, testing::management::Fixture};
+use cell_store::{Authority, NewInstance, testing::management::Fixture};
 
 use super::*;
 use crate::{cluster::testing::reporting, error, testing::Result};
@@ -58,10 +58,10 @@ async fn test_unclaimed_tickets_fail_as_capacity_and_only_claimed_ones_become_un
     let target = target();
     let selected = session(target.node);
     let unclaimed = queued(&broker, target.clone()).await;
-    let tickets: Vec<Ticket> = serde_json::from_slice(&broker.poll(
+    let tickets = broker.poll(
         selected,
         &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData]),
-    )?)?;
+    )?;
     tokio::time::advance(PENDING_TTL + Duration::from_millis(1)).await;
     let error = unclaimed.await?.err().ok_or("expected capacity failure")?;
     assert_eq!(error.category(), Category::Busy);
@@ -75,10 +75,10 @@ async fn test_unclaimed_tickets_fail_as_capacity_and_only_claimed_ones_become_un
             .is_err()
     );
     let claimed = queued(&broker, target).await;
-    let tickets: Vec<Ticket> = serde_json::from_slice(&broker.poll(
+    let tickets = broker.poll(
         selected,
         &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData]),
-    )?)?;
+    )?;
     let held = broker.claim(Claim {
         session: selected,
         ticket: tickets[0].id,
@@ -148,17 +148,17 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
     }
     assert_eq!(broker.usage()?.workspace_data, workspace::data::NODE_LIMIT);
     assert_eq!(broker.usage()?.pending, MAX_STREAMS_PER_NODE);
-    let control: Vec<Ticket> = serde_json::from_slice(&broker.poll(
+    let control = broker.poll(
         selected,
         &reporting(&[
             Capability::RemoteCopy,
             Capability::Management,
             Capability::WorkspaceStorage,
         ]),
-    )?)?;
+    )?;
     assert_eq!(control.len(), MAX_STREAMS_PER_NODE);
     assert!(control.iter().all(|ticket| !ticket.operation.is_data()));
-    let bytes = broker.poll(
+    let tickets = broker.poll(
         selected,
         &reporting(&[
             Capability::RemoteCopy,
@@ -167,8 +167,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
             Capability::WorkspaceData,
         ]),
     )?;
-    assert!(bytes.len() <= MAX_TICKET_BYTES);
-    let tickets: Vec<Ticket> = serde_json::from_slice(&bytes)?;
+    assert!(serde_json::to_vec(&tickets)?.len() <= MAX_TICKET_BYTES);
     assert!(tickets.iter().any(|ticket| ticket.operation.is_data()));
     assert_eq!(
         tickets
@@ -209,17 +208,17 @@ async fn test_workspace_control_is_offered_only_to_a_capable_session() -> Result
             .await
     });
     let logs = queued(&broker, target).await;
-    let old: Vec<Ticket> = serde_json::from_slice(&broker.poll(
+    let old = broker.poll(
         limited,
         &reporting(&[
             Capability::RemoteCopy,
             Capability::Management,
             Capability::WorkspaceData,
         ]),
-    )?)?;
+    )?;
     assert_eq!(old.len(), 1);
     assert!(matches!(old[0].operation, Operation::Logs { .. }));
-    let current: Vec<Ticket> = serde_json::from_slice(&broker.poll(
+    let current = broker.poll(
         modern,
         &reporting(&[
             Capability::RemoteCopy,
@@ -227,7 +226,7 @@ async fn test_workspace_control_is_offered_only_to_a_capable_session() -> Result
             Capability::WorkspaceStorage,
             Capability::WorkspaceData,
         ]),
-    )?)?;
+    )?;
     assert_eq!(current.len(), 1);
     assert!(matches!(
         current[0].operation,
@@ -247,17 +246,18 @@ async fn test_tickets_are_node_session_and_expiry_bound_and_claimed_once() -> Re
     let target = target();
     let selected = session(target.node);
     let task = queued(&broker, target.clone()).await;
-    assert_eq!(
-        broker.poll(
-            session(NodeId::new()),
-            &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData])
-        )?,
-        b"[]"
+    assert!(
+        broker
+            .poll(
+                session(NodeId::new()),
+                &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData])
+            )?
+            .is_empty()
     );
-    let tickets: Vec<Ticket> = serde_json::from_slice(&broker.poll(
+    let tickets = broker.poll(
         selected,
         &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData]),
-    )?)?;
+    )?;
     assert_eq!(tickets.len(), 1);
     let id = tickets[0].id;
     assert!(
@@ -268,12 +268,13 @@ async fn test_tickets_are_node_session_and_expiry_bound_and_claimed_once() -> Re
             })
             .is_err()
     );
-    assert_eq!(
-        broker.poll(
-            session(target.node),
-            &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData])
-        )?,
-        b"[]"
+    assert!(
+        broker
+            .poll(
+                session(target.node),
+                &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData])
+            )?
+            .is_empty()
     );
     let claimed = broker.claim(Claim {
         session: selected,
@@ -293,21 +294,22 @@ async fn test_tickets_are_node_session_and_expiry_bound_and_claimed_once() -> Re
         .send(Ok(stream))
         .map_err(|_| "receiver disappeared")?;
     let channel = task.await??;
-    assert_eq!(
-        broker.poll(
-            selected,
-            &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData])
-        )?,
-        b"[]"
+    assert!(
+        broker
+            .poll(
+                selected,
+                &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData])
+            )?
+            .is_empty()
     );
     drop(channel);
     assert!(broker.entries.lock().map_err(|_| "lock")?.is_empty());
     assert!(claimed.cancel.is_cancelled());
     let expired = queued(&broker, target).await;
-    let tickets: Vec<Ticket> = serde_json::from_slice(&broker.poll(
+    let tickets = broker.poll(
         selected,
         &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData]),
-    )?)?;
+    )?;
     broker
         .entries
         .lock()
@@ -355,10 +357,10 @@ async fn test_pending_and_active_limits_release_on_cancellation_and_failure_with
     );
     let other = queued(&broker, target()).await;
     let selected = session(one.node);
-    let tickets: Vec<Ticket> = serde_json::from_slice(&broker.poll(
+    let tickets = broker.poll(
         selected,
         &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData]),
-    )?)?;
+    )?;
     let claimed = broker.claim(Claim {
         session: selected,
         ticket: tickets[0].id,
@@ -394,7 +396,8 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
 -> Result {
     use cell_model::{InstanceSpec, ObservedState, OperationKind, RequestId};
     let directory = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&directory.path().controller_db())?;
+    let mut store =
+        ControllerStore::open(&Authority::isolated(&directory.path().controller_db())?)?;
     let node = NodeId::new();
     let spec: InstanceSpec = cell_store::testing::small_spec("remote");
     let instance = store
@@ -447,7 +450,8 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
     use cell_model::{ObservedState, RequestId, StartupStage};
 
     let directory = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&directory.path().controller_db())?;
+    let mut store =
+        ControllerStore::open(&Authority::isolated(&directory.path().controller_db())?)?;
     let node = NodeId::new();
     let spec = cell_store::testing::small_spec("booting");
     let instance = store
@@ -545,14 +549,13 @@ async fn test_copy_tickets_are_offered_only_to_workers_that_can_serve_them() -> 
             .await
     });
     let logs = queued(&broker, target).await;
-    let old: Vec<Ticket> =
-        serde_json::from_slice(&broker.poll(limited, &reporting(&[Capability::WorkspaceData]))?)?;
+    let old = broker.poll(limited, &reporting(&[Capability::WorkspaceData]))?;
     assert_eq!(old.len(), 1);
     assert!(matches!(old[0].operation, Operation::Logs { .. }));
-    let new: Vec<Ticket> = serde_json::from_slice(&broker.poll(
+    let new = broker.poll(
         modern,
         &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData]),
-    )?)?;
+    )?;
     assert_eq!(new.len(), 1);
     assert!(matches!(new[0].operation, Operation::Copy { .. }));
     assert!(
@@ -591,21 +594,22 @@ async fn test_managed_copy_requires_its_own_capability_before_a_ticket_is_offere
             .await
     });
     tokio::task::yield_now().await;
-    assert_eq!(
-        broker.poll(
-            selected,
-            &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData])
-        )?,
-        b"[]"
+    assert!(
+        broker
+            .poll(
+                selected,
+                &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData])
+            )?
+            .is_empty()
     );
-    let tickets: Vec<Ticket> = serde_json::from_slice(&broker.poll(
+    let tickets = broker.poll(
         selected,
         &reporting(&[
             Capability::RemoteCopy,
             Capability::Management,
             Capability::WorkspaceData,
         ]),
-    )?)?;
+    )?;
     assert_eq!(tickets.len(), 1);
     assert!(matches!(
         tickets[0].operation,
@@ -623,10 +627,10 @@ async fn test_authorization_loss_cancels_a_half_open_relay_and_reclaims_its_slot
     let target = target();
     let selected = session(target.node);
     let pending = queued(&broker, target).await;
-    let tickets: Vec<Ticket> = serde_json::from_slice(&broker.poll(
+    let tickets = broker.poll(
         selected,
         &reporting(&[Capability::RemoteCopy, Capability::WorkspaceData]),
-    )?)?;
+    )?;
     let claimed = broker.claim(Claim {
         session: selected,
         ticket: tickets[0].id,

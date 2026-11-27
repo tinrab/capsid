@@ -258,6 +258,7 @@ fn route(context: &Context<'_>, instance: &Instance) -> Result<Route> {
     };
     attachment::check(context.store, &target, Access::WorkspaceClient)?;
     cluster::require_online_worker(
+        context.store,
         context.root,
         node,
         &[Capability::Attachments, Capability::WorkspaceData],

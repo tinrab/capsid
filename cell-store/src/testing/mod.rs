@@ -13,7 +13,7 @@ use cell_model::{
 };
 use cell_protocol::ContentDigest;
 
-use crate::{ControllerStore, StoreError, WorkerJournal};
+use crate::{Authority, ControllerStore, StoreError, WorkerJournal};
 
 pub type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 
@@ -73,7 +73,7 @@ pub fn fix_clock(store: &ControllerStore, boot: BootTime, wall: UnixMillis) {
 
 // A controller store in its own temporary directory, for tests that never reopen it.
 pub fn store() -> Result<ControllerStore, StoreError> {
-    ControllerStore::open(Path::new(":memory:"))
+    ControllerStore::open(&Authority::ephemeral()?)
 }
 
 // Opens the worker journal at `path` as a worker enrolled in a new cluster

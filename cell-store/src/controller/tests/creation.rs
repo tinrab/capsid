@@ -4,7 +4,7 @@ use super::*;
 fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> Result {
     let directory = tempfile::tempdir()?;
     let path = directory.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let request = RequestId::new();
     let input = named("original")?;
     let original =
@@ -25,7 +25,7 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> R
         ObservedState::Removed,
     )?;
     drop(store);
-    let mut reopened = ControllerStore::open(&path)?;
+    let mut reopened = ControllerStore::open(&Authority::isolated(&path)?)?;
     let retry = reopened
         .replay_create_run(request, &input.run)?
         .ok_or("missing creation")?;
@@ -62,9 +62,9 @@ fn test_creation_retry_survives_database_reopen_without_allocating_another_attem
     let dir = tempfile::tempdir()?;
     let path = dir.path().controller_db();
     let request = RequestId::new();
-    let first =
-        ControllerStore::open(&path)?.create_instance(NewInstance::new(request, spec("hello")))?;
-    let mut reopened = ControllerStore::open(&path)?;
+    let first = ControllerStore::open(&Authority::isolated(&path)?)?
+        .create_instance(NewInstance::new(request, spec("hello")))?;
+    let mut reopened = ControllerStore::open(&Authority::isolated(&path)?)?;
     let retry = reopened.create_instance(NewInstance::new(request, spec("hello")))?;
     assert_eq!(
         (

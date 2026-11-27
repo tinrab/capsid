@@ -8,7 +8,10 @@ use super::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certificates() -> Result {
     let root = tempfile::tempdir()?;
-    let service = Service::new(root.path().to_owned());
+    let service = Service::new(
+        root.path().to_owned(),
+        Authority::isolated(&root.path().controller_db())?,
+    );
     let info = service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
@@ -83,7 +86,10 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_copied_credentials_cannot_replace_another_workers_journal_identity() -> Result {
     let root = tempfile::tempdir()?;
-    let service = Service::new(root.path().to_owned());
+    let service = Service::new(
+        root.path().to_owned(),
+        Authority::isolated(&root.path().controller_db())?,
+    );
     service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
@@ -119,7 +125,9 @@ fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_bec
     journal.join_cluster(cluster, &ca, Role::Worker)?;
     journal.join_cluster(cluster, &ca, Role::Worker)?;
     let controller_root = tempfile::tempdir()?;
-    let controller = ControllerStore::open(&controller_root.path().controller_db())?;
+    let controller = ControllerStore::open(&Authority::isolated(
+        &controller_root.path().controller_db(),
+    )?)?;
     assert!(
         journal
             .bind_authority(&controller.authority_epoch()?)
@@ -151,7 +159,10 @@ fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_bec
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -> Result {
     let root = tempfile::tempdir()?;
-    let service = Service::new(root.path().to_owned());
+    let service = Service::new(
+        root.path().to_owned(),
+        Authority::isolated(&root.path().controller_db())?,
+    );
     let controller = NodeId::new();
     let address = endpoint()?;
     let info = service
@@ -185,7 +196,7 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
     assert_eq!(rotated.node, member.node);
     assert_ne!(rotated.certificate_sha256, member.certificate_sha256);
     service.shutdown().await;
-    let restarted = Service::new(root.path().to_owned());
+    let restarted = Service::new(root.path().to_owned(), service.authority().clone());
     restarted.resume(controller).await?;
     assert_eq!(
         probe(&state, Role::Worker).await?.certificate_sha256,

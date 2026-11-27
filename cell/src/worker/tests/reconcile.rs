@@ -18,7 +18,9 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
     private.egress = EgressPolicy::Public;
     assert_eq!(reserved_memory_mib(&private)? - public, 64);
 
-    let mut store = ControllerStore::open(&worker.root.controller_db())?;
+    let mut store = ControllerStore::open(&cell_store::Authority::isolated(
+        &worker.root.controller_db(),
+    )?)?;
     let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
     snapshot.supervisor = cell_host::process_identity(process.0.id())?;
     snapshot.runtime = ProcessState::Running {
@@ -84,7 +86,9 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         snapshot.observed = ObservedState::Unknown {
             reason: "network owner interrupted application execution".into(),
         };
-        let mut store = ControllerStore::open(&worker.root.controller_db())?;
+        let mut store = ControllerStore::open(&cell_store::Authority::isolated(
+            &worker.root.controller_db(),
+        )?)?;
         store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;
         let directory = worker.root.attempt(instance.attempt);
         if let Some(vmm) = vmm {
@@ -156,7 +160,9 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
         application_ready: true,
         readiness: None,
     };
-    let mut store = ControllerStore::open(&worker.root.controller_db())?;
+    let mut store = ControllerStore::open(&cell_store::Authority::isolated(
+        &worker.root.controller_db(),
+    )?)?;
     store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;
     let directory = worker.root.attempt(instance.attempt);
     cell_host::atomic_json(&directory.status(), &snapshot)?;
@@ -250,7 +256,9 @@ fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal(
         outcome: Some(cell_protocol::ExitOutcome::Code(7)),
     };
     cell_host::atomic_json(&worker.root.attempt(instance.attempt).status(), &snapshot)?;
-    let mut store = ControllerStore::open(&worker.root.controller_db())?;
+    let mut store = ControllerStore::open(&cell_store::Authority::isolated(
+        &worker.root.controller_db(),
+    )?)?;
     store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;
     worker.reconcile(&mut store)?;
     assert_eq!(
@@ -273,7 +281,9 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
     for action in [OperationKind::Stop, OperationKind::Remove] {
         let (_files, mut worker, instance, _snapshot) = uncreated_attempt(EgressPolicy::None)?;
         let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
-        let mut store = ControllerStore::open(&worker.root.controller_db())?;
+        let mut store = ControllerStore::open(&cell_store::Authority::isolated(
+            &worker.root.controller_db(),
+        )?)?;
         let directory = worker.root.attempt(instance.attempt);
         fs::remove_file(directory.launch_intent())?;
         let private = worker.root.join("instances").join(instance.id.to_string());
@@ -329,7 +339,8 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
     let mut worker = crate::testing::worker(&root)?;
-    let mut store = ControllerStore::open(&root.controller_db())?;
+    let mut store =
+        ControllerStore::open(&cell_store::Authority::isolated(&root.controller_db())?)?;
     let instance = store
         .create_instance(NewInstance::new(
             RequestId::new(),

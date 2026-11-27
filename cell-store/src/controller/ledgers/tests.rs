@@ -7,7 +7,7 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    ControllerStore, NewInstance, StoreError,
+    Authority, ControllerStore, NewInstance, StoreError,
     testing::{Result, valid_name},
 };
 
@@ -30,7 +30,7 @@ fn append(data: Value) -> AppendRequest {
 #[test]
 fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let request = RequestId::new();
     let ledger = store.create_ledger(request, Valid::create(spec("tasks"))?)?;
     assert_eq!(
@@ -71,7 +71,7 @@ fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
 #[test]
 fn test_appends_are_dense_ordered_and_replay_their_original_index() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let ledger = store
         .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
         .id;
@@ -125,7 +125,7 @@ fn test_appends_are_dense_ordered_and_replay_their_original_index() -> Result {
 #[test]
 fn test_conditional_append_admits_exactly_one_writer_at_a_position() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let ledger = store
         .create_ledger(RequestId::new(), Valid::create(spec("claims"))?)?
         .id;
@@ -153,7 +153,7 @@ fn test_conditional_append_admits_exactly_one_writer_at_a_position() -> Result {
 #[test]
 fn test_full_ledgers_reject_appends_without_partial_commits() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let ledger = store
         .create_ledger(
             RequestId::new(),
@@ -197,7 +197,7 @@ fn test_full_ledgers_reject_appends_without_partial_commits() -> Result {
 #[test]
 fn test_reads_are_bounded_and_resume_without_gaps() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let ledger = store
         .create_ledger(RequestId::new(), Valid::create(spec("bulk"))?)?
         .id;
@@ -258,7 +258,7 @@ fn binding(name: &str, access: Access) -> Binding {
 #[test]
 fn test_bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     store.create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?;
     assert!(matches!(
         store.create_instance(NewInstance::new(
@@ -290,7 +290,7 @@ fn snapshot_request(index: u64, data: Value) -> SnapshotRequest {
 #[test]
 fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let ledger = store
         .create_ledger(RequestId::new(), Valid::create(spec("events"))?)?
         .id;
@@ -365,7 +365,7 @@ fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Res
 #[test]
 fn test_accepted_appends_signal_their_ledger_including_controller_events() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let tasks = store
         .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
         .id;

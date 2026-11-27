@@ -42,7 +42,8 @@ fn uncreated_attempt(
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
     let worker = crate::testing::worker(&root)?;
-    let mut store = ControllerStore::open(&root.controller_db())?;
+    let mut store =
+        ControllerStore::open(&cell_store::Authority::isolated(&root.controller_db())?)?;
     let instance = store
         .create_instance(NewInstance::new(
             RequestId::new(),

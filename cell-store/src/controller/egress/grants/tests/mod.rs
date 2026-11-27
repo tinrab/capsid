@@ -1,6 +1,6 @@
 mod inspection;
 
-use std::{fs, path::Path};
+use std::fs;
 
 use cell_egress::{
     access::{Destination, Operation},
@@ -11,7 +11,7 @@ use cell_model::{EgressPolicy, InstanceSpec, NodeId, Valid};
 
 use super::*;
 use crate::{
-    NewInstance,
+    Authority, NewInstance,
     testing::{
         self, Result,
         egress::{Fixture, fixture, fixture_with_requests},
@@ -34,7 +34,7 @@ fn test_revoked_grant_accepts_cleanup_without_restoring_allowances() -> Result {
         grant,
         handle,
         ..
-    } = fixture(Path::new(":memory:"))?;
+    } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
     let target = target()?;
     store.reserve_egress_operation(id, &handle, target.clone(), 1000)?;
@@ -67,7 +67,7 @@ fn test_revoked_grant_accepts_cleanup_without_restoring_allowances() -> Result {
 fn test_exhausted_allowance_is_distinct_from_pending_cleanup_and_does_not_add_charges() -> Result {
     let Fixture {
         mut store, handle, ..
-    } = fixture(Path::new(":memory:"))?;
+    } = fixture(&Authority::ephemeral()?)?;
     let first = RequestId::new();
     store.reserve_egress_operation(first, &handle, target()?, 1000)?;
     store.reserve_egress_operation(RequestId::new(), &handle, target()?, 1000)?;
@@ -96,7 +96,7 @@ fn test_confirmed_termination_before_issuance_survives_reopen_and_fences_late_la
     let path = root.path().controller_db();
     let Fixture {
         mut store, grant, ..
-    } = fixture(&path)?;
+    } = fixture(&Authority::isolated(&path)?)?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],
         egress: EgressPolicy::Restricted(grant.policy),
@@ -112,7 +112,7 @@ fn test_confirmed_termination_before_issuance_survives_reopen_and_fences_late_la
     };
     store.confirm_egress_termination(&owner, 1000)?;
     drop(store);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     store.confirm_egress_termination(&owner, 1100)?;
     assert!(store.ensure_egress_grant(owner.clone(), 1100).is_err());
     assert!(
@@ -137,7 +137,7 @@ fn test_recovering_an_attempt_preserves_allowances_and_checks_its_actual_owner()
         grant,
         handle,
         ..
-    } = fixture(Path::new(":memory:"))?;
+    } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     store.reserve_egress_bytes(id, &handle, 7, 1100)?;
@@ -156,7 +156,7 @@ fn test_recovering_an_attempt_preserves_allowances_and_checks_its_actual_owner()
 fn test_termination_proof_fences_late_work_and_preserves_uncertain_dispatch() -> Result {
     let Fixture {
         mut store, handle, ..
-    } = fixture(Path::new(":memory:"))?;
+    } = fixture(&Authority::ephemeral()?)?;
     let admitted = RequestId::new();
     let dispatched = RequestId::new();
     store.reserve_egress_operation(admitted, &handle, target()?, 1000)?;
@@ -220,7 +220,7 @@ fn test_issuance_and_renewal_replays_return_present_authority_without_replenishi
         grant,
         handle,
         issue,
-    } = fixture(Path::new(":memory:"))?;
+    } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     store.reserve_egress_bytes(id, &handle, 7, 1100)?;
@@ -268,7 +268,7 @@ fn test_request_and_byte_admission_are_atomic_and_only_cleanup_releases_concurre
         grant,
         handle,
         ..
-    } = fixture(Path::new(":memory:"))?;
+    } = fixture(&Authority::ephemeral()?)?;
     let a = RequestId::new();
     let b = RequestId::new();
     let c = RequestId::new();
@@ -317,7 +317,7 @@ fn test_partial_credit_replays_preserve_the_last_available_bytes_without_resetti
         grant,
         handle,
         ..
-    } = fixture(Path::new(":memory:"))?;
+    } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     let partial = store.reserve_available_egress_bytes(id, &handle, 4096, 1100)?;
@@ -347,7 +347,7 @@ fn test_cancelled_admission_fences_late_delivery_and_tombstones_cannot_grow_past
         grant,
         handle,
         ..
-    } = fixture(Path::new(":memory:"))?;
+    } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
     let cancelled = store.cancel_egress_operation(id, &handle, target()?)?;
     assert_eq!(
@@ -384,7 +384,7 @@ fn test_cancelled_admission_fences_late_delivery_and_tombstones_cannot_grow_past
 fn test_cancellation_after_dispatch_retains_uncertainty_instead_of_claiming_no_effect() -> Result {
     let Fixture {
         mut store, handle, ..
-    } = fixture(Path::new(":memory:"))?;
+    } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     store.dispatch_egress_operation(id, &handle, 1000)?;
@@ -411,14 +411,14 @@ fn test_reconstruction_retains_dispatch_uncertainty_byte_credit_and_cleanup_owne
         grant,
         handle,
         ..
-    } = fixture(&path)?;
+    } = fixture(&Authority::isolated(&path)?)?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     store.reserve_egress_bytes(id, &handle, 15, 1100)?;
     store.dispatch_egress_operation(id, &handle, 1200)?;
     drop(store);
     fs::remove_file(&path)?;
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let recovered = store.reserve_egress_operation(id, &handle, target()?, 1300)?;
     assert_eq!(recovered.state, OperationState::Dispatched);
     assert_eq!(recovered.bytes, 15);
@@ -454,7 +454,7 @@ fn test_foreign_scope_cannot_spend_or_release_current_capacity() -> Result {
         grant,
         handle,
         ..
-    } = fixture(Path::new(":memory:"))?;
+    } = fixture(&Authority::ephemeral()?)?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     let mut foreign = handle.clone();
@@ -479,7 +479,7 @@ fn test_denied_targets_clock_regression_and_expiry_do_not_admit_or_spend() -> Re
         grant,
         handle,
         ..
-    } = fixture(Path::new(":memory:"))?;
+    } = fixture(&Authority::ephemeral()?)?;
     let denied = Target::Proxy {
         destination: Destination::authority("other.example.com:443", None)?,
         operation: Operation::Connect,
@@ -519,7 +519,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..
-    } = fixture(&root.path().controller_db())?;
+    } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
     let key_path = root.path().join("host.key");
     HostKey::create(&key_path)?;
     let key = HostKey::load(&key_path)?;

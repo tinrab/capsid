@@ -9,7 +9,7 @@ use std::{
 
 use cell_host::StateLayout;
 use cell_model::RuntimeMode;
-use cell_store::ControllerStore;
+use cell_store::{Authority, ControllerStore};
 use cell_vmm::{Drivers, Firecracker};
 
 use crate::{
@@ -105,7 +105,7 @@ pub(crate) fn core(state: &Path) -> crate::error::Result<Core> {
         None,
         Disposal::Release,
     )?;
-    let store = ControllerStore::open(&state.controller_db())?;
+    let store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     ArtifactCache::configure(state, None)?;
     Ok(Core {
         root: state.to_owned(),
@@ -125,8 +125,8 @@ pub(crate) fn core(state: &Path) -> crate::error::Result<Core> {
 pub(crate) fn reopen_store(core: &mut Core) -> crate::error::Result<()> {
     drop(mem::replace(
         &mut core.store,
-        ControllerStore::open(Path::new(":memory:"))?,
+        ControllerStore::open(&Authority::ephemeral()?)?,
     ));
-    core.store = ControllerStore::open(&core.root.controller_db())?;
+    core.store = ControllerStore::open(&Authority::isolated(&core.root.controller_db())?)?;
     Ok(())
 }

@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use cell_egress::{
     access::Destination,
     grants::{Allowance, Authorization, OperationFilter},
@@ -11,7 +9,9 @@ use super::{
     ControllerStore, Definition, EgressGrantId, Fixture, Handle, Issue, Limits, OperationState,
     Outcome, RequestId, Result, Scope, Usage, fixture, fixture_with_requests, params, target,
 };
-use crate::{NewInstance, controller::egress::grants::inspection::operation_query, testing};
+use crate::{
+    Authority, NewInstance, controller::egress::grants::inspection::operation_query, testing,
+};
 
 #[test]
 fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocation() -> Result {
@@ -22,7 +22,7 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
         handle,
         grant,
         ..
-    } = fixture(&path)?;
+    } = fixture(&Authority::isolated(&path)?)?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     store.reserve_egress_bytes(id, &handle, 7, 1100)?;
@@ -81,7 +81,7 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
     assert_eq!(revoked.remaining, inspection.remaining);
     store.close_egress_operation(id, &handle, Outcome::Uncertain)?;
     drop(store);
-    let store = ControllerStore::open(&path)?;
+    let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let closed = store.inspect_egress_grant(grant.id, 2200)?;
     assert!(closed.open_operations.is_empty());
     assert_eq!(
@@ -107,7 +107,7 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
         handle,
         grant,
         ..
-    } = fixture_with_requests(Path::new(":memory:"), 100)?;
+    } = fixture_with_requests(&Authority::ephemeral()?, 100)?;
     let mut ids = Vec::new();
     for index in 0..70 {
         let id = RequestId::new();
@@ -229,7 +229,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..
-    } = fixture(&root.path().controller_db())?;
+    } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
     let key_path = root.path().join("host.key");
     HostKey::create(&key_path)?;
     let key = HostKey::load(&key_path)?;

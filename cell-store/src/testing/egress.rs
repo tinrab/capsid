@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use cell_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
     grants::{Grant, Handle, Issue, Scope},
@@ -7,7 +5,7 @@ use cell_egress::{
 use cell_model::{EgressPolicy, InstanceSpec, NodeId, RequestId, Valid};
 
 use super::{Result, spec};
-use crate::{ControllerStore, NewInstance};
+use crate::{Authority, ControllerStore, NewInstance};
 
 pub struct Fixture {
     pub store: ControllerStore,
@@ -16,12 +14,12 @@ pub struct Fixture {
     pub issue: Issue,
 }
 
-pub fn fixture(path: &Path) -> Result<Fixture> {
-    fixture_with_requests(path, 3)
+pub fn fixture(authority: &Authority) -> Result<Fixture> {
+    fixture_with_requests(authority, 3)
 }
 
-pub fn fixture_with_requests(path: &Path, requests: u64) -> Result<Fixture> {
-    let mut store = ControllerStore::open(path)?;
+pub fn fixture_with_requests(authority: &Authority, requests: u64) -> Result<Fixture> {
+    let mut store = ControllerStore::open(authority)?;
     let policy = store.put_egress(
         RequestId::new(),
         "agent",

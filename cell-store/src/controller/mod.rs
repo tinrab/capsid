@@ -27,7 +27,7 @@ mod workload_sources;
 pub mod workloads;
 mod workspaces;
 
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use cell_model::{Instance, InstanceId, VolumeId, volume::Volume};
 pub use dispatch::{recovery_ownership, referenced_images};
@@ -44,7 +44,8 @@ pub use runs::{NewInstance, Placement, has_local_instances};
 pub use workspaces::GrantReport;
 
 use super::{
-    AuthorityEpoch, ControllerStatus, Resource, StoreError, Target, authority, receipts, records,
+    Authority, AuthorityEpoch, ControllerStatus, Resource, StoreError, Target, authority, receipts,
+    records,
 };
 use crate::Commits;
 
@@ -93,9 +94,13 @@ impl ControllerStore {
         self.connection.status()
     }
 
-    pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let connection = authority::ReplicatedConnection::open(path)?;
+    pub fn open(authority: &Authority) -> Result<Self, StoreError> {
+        let connection = authority::ReplicatedConnection::open(authority)?;
         Ok(Self { connection })
+    }
+
+    pub fn authority(&self) -> Authority {
+        self.connection.authority()
     }
 
     pub fn ledger_commits(&self) -> Arc<Commits> {

@@ -57,17 +57,17 @@ pub(crate) async fn serve(
         }
         (claim.session, Some(claim))
     };
-    let (root, identity, certificate, broker) = (
-        Arc::clone(&context.root),
+    let (authority, identity, certificate, broker) = (
+        context.authority.clone(),
         Arc::clone(&context.identity),
         peer.clone(),
         Arc::clone(&context.attachments),
     );
     let epoch = context.epoch;
-    let (bytes, claimed) = context
+    let (tickets, claimed) = context
         .operations
         .run(move || {
-            Registry::open(&root, identity)?.with_execution(
+            Registry::open(&authority, identity)?.with_execution(
                 &certificate,
                 session,
                 epoch,
@@ -79,7 +79,9 @@ pub(crate) async fn serve(
         })
         .await?;
     let Some(claimed) = claimed else {
-        return Ok(Response::new(Full::new(Bytes::from(bytes))));
+        return Ok(Response::new(Full::new(Bytes::from(serde_json::to_vec(
+            &tickets,
+        )?))));
     };
     let attachment = Attachment {
         context,
@@ -171,8 +173,8 @@ impl Attachment {
     async fn monitor(&self, target: &Target, access: Access) -> Result<()> {
         loop {
             let context = &self.context;
-            let (root, identity, certificate, owner, target) = (
-                Arc::clone(&context.root),
+            let (authority, identity, certificate, owner, target) = (
+                context.authority.clone(),
                 Arc::clone(&context.identity),
                 self.peer.clone(),
                 Arc::clone(&context.execution),
@@ -182,7 +184,7 @@ impl Attachment {
             context
                 .operations
                 .run(move || {
-                    Registry::open(&root, identity)?.with_execution(
+                    Registry::open(&authority, identity)?.with_execution(
                         &certificate,
                         session,
                         epoch,

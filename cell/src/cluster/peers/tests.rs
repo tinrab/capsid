@@ -3,6 +3,7 @@ use std::time::Duration;
 use cell_host::StateLayout;
 use cell_identity::SigningRequest;
 use cell_model::{RequestId, cluster::Role, time::UnixMillis};
+use cell_store::Authority;
 
 use super::{BindRequest, PeerIdentity};
 use crate::{
@@ -19,8 +20,9 @@ fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> R
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().to_owned();
     let authority = authority()?;
-    Registry::initialize(&directory, &authority)?;
-    let mut registry = Registry::open(&directory, authority.clone())?;
+    let controller = Authority::isolated(&directory.controller_db())?;
+    Registry::initialize(&controller, &authority)?;
+    let mut registry = Registry::open(&controller, authority.clone())?;
     let current = UnixMillis::now();
     let first = enroll(&mut registry, Role::Worker, current)?;
     let second = enroll(&mut registry, Role::Worker, current)?;
@@ -80,8 +82,9 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().to_owned();
     let authority = authority()?;
-    Registry::initialize(&directory, &authority)?;
-    let mut registry = Registry::open(&directory, authority.clone())?;
+    let controller = Authority::isolated(&directory.controller_db())?;
+    Registry::initialize(&controller, &authority)?;
+    let mut registry = Registry::open(&controller, authority.clone())?;
     let current = UnixMillis::now();
     let member = enroll(&mut registry, Role::Worker, current)?;
     let identity = PeerIdentity::create(&temporary.path().peer_directory())?;
@@ -147,8 +150,9 @@ fn test_peer_key_replacement_requires_explicit_expected_identity_and_retires_old
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().to_owned();
     let authority = authority()?;
-    Registry::initialize(&directory, &authority)?;
-    let mut registry = Registry::open(&directory, authority.clone())?;
+    let controller = Authority::isolated(&directory.controller_db())?;
+    Registry::initialize(&controller, &authority)?;
+    let mut registry = Registry::open(&controller, authority.clone())?;
     let current = UnixMillis::now();
     let member = enroll(&mut registry, Role::Worker, current)?;
     let old = PeerIdentity::create(&temporary.path().join("old"))?;

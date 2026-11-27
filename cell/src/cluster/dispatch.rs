@@ -185,7 +185,7 @@ impl Request for WorkerRequest {
     type Reply = Reply;
 
     fn run(self, context: Context<'_>) -> Result<Reply> {
-        let mut registry = Registry::load(context.root)?;
+        let mut registry = Registry::load(context.store, context.root)?;
         let worker = Worker {
             root: context.root,
             registry: &mut registry,
@@ -208,7 +208,7 @@ impl Request for WorkspaceDataCheck {
     type Reply = ();
 
     fn run(self, context: Context<'_>) -> Result<()> {
-        let registry = Registry::load(context.root)?;
+        let registry = Registry::load(context.store, context.root)?;
         if registry
             .authenticate(&self.peer, UnixMillis::now(), Role::Worker)?
             .node
@@ -276,31 +276,44 @@ fn management_grant(
 }
 
 // The capability gate for work aimed at one worker; it may be offline.
-pub(crate) fn require_worker(root: &Path, node: NodeId, required: &[Capability]) -> Result<Report> {
-    Registry::load(root)?.require_worker(node, required)
-}
-
-// The capability gate for work that needs the worker online now.
-pub(crate) fn require_online_worker(
+pub(crate) fn require_worker(
+    store: &ControllerStore,
     root: &Path,
     node: NodeId,
     required: &[Capability],
 ) -> Result<Report> {
-    Registry::load(root)?.require_online_worker(node, required)
+    Registry::load(store, root)?.require_worker(node, required)
 }
 
-pub(crate) fn worker_inventory(root: &Path) -> Result<Option<(u64, Vec<super::Node>)>> {
+// The capability gate for work that needs the worker online now.
+pub(crate) fn require_online_worker(
+    store: &ControllerStore,
+    root: &Path,
+    node: NodeId,
+    required: &[Capability],
+) -> Result<Report> {
+    Registry::load(store, root)?.require_online_worker(node, required)
+}
+
+pub(crate) fn worker_inventory(
+    store: &ControllerStore,
+    root: &Path,
+) -> Result<Option<(u64, Vec<super::Node>)>> {
     let Some(identity) = Identity::load_if_present(root)? else {
         return Ok(None);
     };
-    let registry = Registry::open(root, identity)?;
+    let registry = Registry::open(&store.authority(), identity)?;
     let epoch = registry::accepted_epoch(&registry.connection)?;
     let nodes = registry.nodes(epoch, cell_host::boot_time()?.ms)?;
     Ok(Some((epoch.get(), nodes)))
 }
 
-pub(crate) fn placement_candidates(root: &Path, labels: &Labels) -> Result<Vec<Candidate>> {
-    let (_, nodes) = worker_inventory(root)?.ok_or_else(|| {
+pub(crate) fn placement_candidates(
+    store: &ControllerStore,
+    root: &Path,
+    labels: &Labels,
+) -> Result<Vec<Candidate>> {
+    let (_, nodes) = worker_inventory(store, root)?.ok_or_else(|| {
         Error::busy("cluster placement requires cell cluster init and an enrolled online worker")
     })?;
     Ok(nodes

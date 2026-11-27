@@ -5,7 +5,7 @@ use std::{
 
 use cell_host::StateLayout;
 use cell_model::{Category, InstanceSpec, ObservedState, Runtime, RuntimeMode, TransferId};
-use cell_store::{NewInstance, testing::valid_name};
+use cell_store::{Authority, NewInstance, testing::valid_name};
 use cell_vmm::{Firecracker, Purpose, RuntimeConfig};
 
 use super::*;
@@ -61,7 +61,7 @@ fn catalog(root: &Path) -> Result<preparation::Controller> {
 fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> Result {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let created = store.create_instance(NewInstance::new(
         RequestId::new(),
         InstanceSpec {
@@ -262,7 +262,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
 fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> Result {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
-    let store = ControllerStore::open(&root.path().controller_db())?;
+    let store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let mut images = catalog(root.path())?;
     let pruner = Controller::open(root.path())?;
     let prepared = prepare(

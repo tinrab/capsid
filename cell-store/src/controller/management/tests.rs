@@ -10,7 +10,7 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    WorkerJournal,
+    Authority, WorkerJournal,
     controller::placement,
     node::Capability,
     placement::Candidate,
@@ -130,7 +130,7 @@ fn test_source_reconstruction_and_worker_reopen_preserve_close_and_unproven_owne
     let controller = f.root.path().controller_db();
     drop(f.source);
     fs::remove_file(&controller)?;
-    f.source = ControllerStore::open(&controller)?;
+    f.source = ControllerStore::open(&Authority::isolated(&controller)?)?;
     drop(f.worker);
     f.worker = WorkerJournal::open(&f.root.path().worker_db())?;
     assert_eq!(

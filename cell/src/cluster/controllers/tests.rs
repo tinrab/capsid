@@ -24,69 +24,81 @@ fn address() -> Result<SocketAddr> {
     Ok(free_address()?)
 }
 
-struct Controller {
-    root: tempfile::TempDir,
-    store: Option<ControllerStore>,
-    authority: Option<Authority>,
-    connections: Arc<ControllerConnections>,
+// A controller's running parts; `stop` drops them all so the state directory
+// can start again.
+struct Running {
     service: Service,
+    store: ControllerStore,
+    connections: Arc<ControllerConnections>,
 }
 
-fn start(root: &Path) -> Result<(Authority, Arc<ControllerConnections>)> {
-    let connections = Arc::new(ControllerConnections::new(root));
-    let authority = Authority::start(&root.controller_db(), RaftPeers(Arc::clone(&connections)))?;
-    Ok((authority, connections))
+struct Controller {
+    running: Option<Running>,
+    root: tempfile::TempDir,
 }
 
 impl Controller {
+    fn start(root: tempfile::TempDir) -> Result<Self> {
+        let connections = Arc::new(ControllerConnections::new(root.path()));
+        let authority = Authority::start(
+            &root.path().controller_db(),
+            RaftPeers(Arc::clone(&connections)),
+        )?;
+        let running = Running {
+            service: Service::new(root.path().to_owned(), authority.clone()),
+            store: ControllerStore::open(&authority)?,
+            connections,
+        };
+        Ok(Self {
+            running: Some(running),
+            root,
+        })
+    }
+
+    fn running(&self) -> Result<&Running> {
+        Ok(self.running.as_ref().ok_or("controller is stopped")?)
+    }
+
     fn store(&self) -> Result<&ControllerStore> {
-        Ok(self.store.as_ref().ok_or("controller is stopped")?)
+        Ok(&self.running()?.store)
+    }
+
+    fn store_mut(&mut self) -> Result<&mut ControllerStore> {
+        Ok(&mut self.running.as_mut().ok_or("controller is stopped")?.store)
+    }
+
+    fn service(&self) -> Result<&Service> {
+        Ok(&self.running()?.service)
     }
 
     async fn stop(&mut self) {
-        self.service.shutdown().await;
-        self.store = None;
-        self.authority = None;
+        if let Some(running) = self.running.take() {
+            running.service.shutdown().await;
+        }
     }
 }
 
 async fn first() -> Result<Controller> {
-    let root = tempfile::tempdir()?;
-    let (authority, connections) = start(root.path())?;
-    let store = ControllerStore::open(&root.path().controller_db())?;
-    let service = Service::new(root.path().to_owned());
-    service
+    let controller = Controller::start(tempfile::tempdir()?)?;
+    controller
+        .service()?
         .initialize(
             NodeId::new(),
             Endpoint::try_from(address()?)?,
             ControlTransport::Tcp,
         )
         .await?;
-    Ok(Controller {
-        root,
-        store: Some(store),
-        authority: Some(authority),
-        connections,
-        service,
-    })
+    Ok(controller)
 }
 
 async fn join(leader: &Controller) -> Result<Controller> {
-    let grant = leader.service.token(Role::Controller, 600).await?;
+    let grant = leader.service()?.token(Role::Controller, 600).await?;
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
     join_cluster(root.path(), &grant, node, address()?).await?;
-    let (authority, connections) = start(root.path())?;
-    let store = ControllerStore::open(&root.path().controller_db())?;
-    let service = Service::new(root.path().to_owned());
-    service.resume(node).await?;
-    Ok(Controller {
-        root,
-        store: Some(store),
-        authority: Some(authority),
-        connections,
-        service,
-    })
+    let controller = Controller::start(root)?;
+    controller.service()?.resume(node).await?;
+    Ok(controller)
 }
 
 async fn wait(mut probe: impl FnMut() -> Result<bool>) -> Result {
@@ -147,7 +159,7 @@ fn entries(store: &ControllerStore) -> Result<Vec<serde_json::Value>> {
 async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_leader_stops() -> Result
 {
     let mut a = first().await?;
-    a.store.as_mut().ok_or("stopped")?.create_ledger(
+    a.store_mut()?.create_ledger(
         RequestId::new(),
         Valid::create(Spec {
             name: valid_name("tasks"),
@@ -163,8 +175,8 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     })
     .await?;
     // The leader keeps one connection per follower instead of one per message.
-    wait(|| Ok(a.connections.idle() == 2)).await?;
-    assert_eq!(append(a.store.as_mut().ok_or("stopped")?, json!("one"))?, 1);
+    wait(|| Ok(a.running()?.connections.idle() == 2)).await?;
+    assert_eq!(append(a.store_mut()?, json!("one"))?, 1);
     for follower in [&b, &c] {
         wait(|| Ok(entries(follower.store()?).is_ok_and(|e| e == [json!("one")]))).await?;
         // Followers refuse changes instead of diverging.
@@ -172,7 +184,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     }
 
     // An append whose reply is lost when the leader stops, under a lease.
-    let store = a.store.as_mut().ok_or("stopped")?;
+    let store = a.store_mut()?;
     let ledger = store.find_ledger("tasks")?.id;
     let lease = store
         .lease_ledger(
@@ -199,7 +211,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
         (&mut c, &b)
     };
     assert!(leader.store()?.controllers().term > 1);
-    let store = leader.store.as_mut().ok_or("stopped")?;
+    let store = leader.store_mut()?;
     // The retry returns the original index, and the lease still fences others.
     assert_eq!(
         append_leased(store, uncertain, json!("two"), Some(lease.token))?,
@@ -214,19 +226,16 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     wait(|| Ok(entries(follower.store()?).is_ok_and(|e| e == expected))).await?;
 
     // The old leader restarts from its own state and rejoins as a follower.
-    let (authority, connections) = start(a.root.path())?;
-    a.authority = Some(authority);
-    a.connections = connections;
-    a.store = Some(ControllerStore::open(&a.root.path().controller_db())?);
+    let mut a = Controller::start(a.root)?;
     let node = Identity::clone(&private_read::<Identity>(
         &a.root.path().cluster_identity(),
     )?)
     .node;
-    a.service.resume(node).await?;
+    a.service()?.resume(node).await?;
     // Whether it still claims its old term or already follows, it refuses
     // writes with a certain answer and never leads from its stale state.
     let refused = append_leased(
-        a.store.as_mut().ok_or("stopped")?,
+        a.store_mut()?,
         RequestId::new(),
         json!("stale"),
         Some(lease.token),
@@ -256,9 +265,9 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
     .await?;
     let removed = identity(&c)?.node;
     let leader = Arc::new(identity(&a)?);
-    let directory = a.root.path().to_owned();
+    let authority = a.store()?.authority();
     assert_eq!(
-        Registry::open(&directory, Arc::clone(&leader))?
+        Registry::open(&authority, Arc::clone(&leader))?
             .controller_endpoints()?
             .len(),
         3
@@ -269,14 +278,15 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
     remove(a.root.path(), a.store()?, 3)?;
     assert_eq!(a.store()?.controllers().voters, [1, 2]);
     assert_eq!(
-        Registry::open(&directory, Arc::clone(&leader))?
+        Registry::open(&authority, Arc::clone(&leader))?
             .controller_endpoints()?
             .len(),
         2
     );
-    assert!(check_removed(a.root.path(), &leader, removed).is_err());
+    assert!(check_removed(&authority, &leader, removed).is_err());
     let kept = identity(&b)?.node;
-    assert!(check_removed(a.root.path(), &leader, kept).is_ok());
+    assert!(check_removed(&authority, &leader, kept).is_ok());
+    drop(authority);
     for controller in [&mut a, &mut b, &mut c] {
         controller.stop().await;
     }
@@ -294,9 +304,7 @@ fn local_spec() -> Result<InstanceSpec> {
 async fn test_local_execution_and_more_controllers_exclude_each_other() -> Result {
     let mut a = first().await?;
     // A local instance runs on this host, which another leader cannot reach.
-    a.store
-        .as_mut()
-        .ok_or("stopped")?
+    a.store_mut()?
         .create_instance(NewInstance::new(RequestId::new(), local_spec()?))?;
     assert!(join(&a).await.is_err());
     a.stop().await;
@@ -304,9 +312,7 @@ async fn test_local_execution_and_more_controllers_exclude_each_other() -> Resul
     let mut a = first().await?;
     let mut b = join(&a).await?;
     let refused = a
-        .store
-        .as_mut()
-        .ok_or("stopped")?
+        .store_mut()?
         .create_instance(NewInstance::new(RequestId::new(), local_spec()?));
     assert!(matches!(refused, Err(StoreError::Conflict(_))));
     for controller in [&mut a, &mut b] {
@@ -315,13 +321,13 @@ async fn test_local_execution_and_more_controllers_exclude_each_other() -> Resul
     Ok(())
 }
 
-fn load(path: &Path, writers: usize, each: usize) -> Result<(Duration, Duration)> {
+fn load(authority: &Authority, writers: usize, each: usize) -> Result<(Duration, Duration)> {
     let started = Instant::now();
     let threads: Vec<_> = (0..writers)
         .map(|_| {
-            let path = path.to_owned();
+            let authority = authority.clone();
             thread::spawn(move || -> std::result::Result<Duration, StoreError> {
-                let mut store = ControllerStore::open(&path)?;
+                let mut store = ControllerStore::open(&authority)?;
                 let mut slowest = Duration::ZERO;
                 for index in 0..each {
                     let started = Instant::now();
@@ -344,15 +350,15 @@ fn load(path: &Path, writers: usize, each: usize) -> Result<(Duration, Duration)
 async fn test_commit_latency_with_one_and_three_controllers() -> Result {
     let (writers, each) = (8, 50);
     let mut a = first().await?;
-    a.store.as_mut().ok_or("stopped")?.create_ledger(
+    a.store_mut()?.create_ledger(
         RequestId::new(),
         Valid::create(Spec {
             name: valid_name("tasks"),
             limits: Default::default(),
         })?,
     )?;
-    let path = a.root.path().controller_db();
-    let (total, slowest) = load(&path, writers, each)?;
+    let authority = a.store()?.authority();
+    let (total, slowest) = load(&authority, writers, each)?;
     println!(
         "one controller: {} appends in {total:?} ({:?} each), slowest {slowest:?}",
         writers * each,
@@ -365,12 +371,13 @@ async fn test_commit_latency_with_one_and_three_controllers() -> Result {
         Ok(a.store()?.controllers().voters == [1, 2, 3])
     })
     .await?;
-    let (total, slowest) = load(&path, writers, each)?;
+    let (total, slowest) = load(&authority, writers, each)?;
     println!(
         "three controllers: {} appends in {total:?} ({:?} each), slowest {slowest:?}",
         writers * each,
         total / (writers * each) as u32
     );
+    drop(authority);
     for controller in [&mut a, &mut b, &mut c] {
         controller.stop().await;
     }

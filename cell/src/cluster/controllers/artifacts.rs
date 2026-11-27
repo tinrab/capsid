@@ -10,7 +10,7 @@ use cell_host::{StateLayout, diagnostic};
 use cell_identity::Identity;
 use cell_model::TransferId;
 use cell_protocol::{ContentDigest, ErrorReport};
-use cell_store::{ReplicatedConnection, referenced_images};
+use cell_store::{Authority, ReplicatedConnection, referenced_images};
 use serde::{Deserialize, Serialize};
 
 use super::ControllerConnections;
@@ -62,10 +62,14 @@ pub(crate) fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) async fn run(root: PathBuf, connections: Arc<ControllerConnections>) {
+pub(crate) async fn run(
+    root: PathBuf,
+    authority: Authority,
+    connections: Arc<ControllerConnections>,
+) {
     let mut last = None;
     loop {
-        let error = replicate(&root, &connections)
+        let error = replicate(&root, &authority, &connections)
             .await
             .err()
             .map(|error| error.report().to_string());
@@ -81,11 +85,15 @@ pub(crate) async fn run(root: PathBuf, connections: Arc<ControllerConnections>) 
     }
 }
 
-async fn replicate(root: &Path, connections: &ControllerConnections) -> Result<()> {
+async fn replicate(
+    root: &Path,
+    authority: &Authority,
+    connections: &ControllerConnections,
+) -> Result<()> {
     let (missing, peers) = {
-        let root = root.to_owned();
+        let (root, authority) = (root.to_owned(), authority.clone());
         tokio::task::spawn_blocking(move || -> Result<_> {
-            let controller = ReplicatedConnection::open_controller(&root.controller_db())?;
+            let controller = ReplicatedConnection::open_controller(&authority)?;
             let missing: Vec<_> = referenced_images(&controller)?
                 .into_iter()
                 .filter(|id| !root.image(id).manifest().exists())

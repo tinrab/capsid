@@ -36,6 +36,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_protocol::ContentDigest;
+use cell_store::Authority;
 pub(crate) use control_addresses::protected_addresses;
 pub use controllers::join_controller;
 pub use credential_recovery::{
@@ -130,6 +131,7 @@ pub(crate) fn check_standalone(root: &Path) -> Result<()> {
 
 fn initialize(
     root: &Path,
+    authority: &Authority,
     node: NodeId,
     endpoint: Endpoint,
     control_transport: ControlTransport,
@@ -163,7 +165,7 @@ fn initialize(
         }
 
         // A joining controller has no registry until the leader sends it.
-        registry::Registry::initialize(root, &identity)?;
+        registry::Registry::initialize(authority, &identity)?;
         return Ok(identity);
     }
 
@@ -196,7 +198,7 @@ fn initialize(
         ));
     }
 
-    registry::Registry::initialize(root, &identity)?;
+    registry::Registry::initialize(authority, &identity)?;
     cell_host::atomic_json(&committed, &identity)?;
     fs::remove_file(pending)?;
     cell_host::sync_directory(directory)?;

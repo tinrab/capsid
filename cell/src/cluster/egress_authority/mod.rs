@@ -19,12 +19,17 @@ mod worker;
 
 pub(crate) use worker::{Authority, Source};
 
-pub(crate) fn require(root: &Path, node: NodeId, policy: EgressPolicy) -> Result<()> {
+pub(crate) fn require(
+    store: &ControllerStore,
+    root: &Path,
+    node: NodeId,
+    policy: EgressPolicy,
+) -> Result<()> {
     if policy.policy().is_none() {
         return Ok(());
     }
 
-    super::require_online_worker(root, node, &[Capability::RestrictedEgress])
+    super::require_online_worker(store, root, node, &[Capability::RestrictedEgress])
         .map(drop)
         .map_err(|error| {
             Error::denied("selected worker does not support restricted network authority")

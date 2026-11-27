@@ -112,7 +112,7 @@ fn select_logs(
     }
 
     if let Some(node) = instance.worker {
-        cluster::require_online_worker(root, node, &[Capability::Attachments])?;
+        cluster::require_online_worker(store, root, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote {
             target: Target {
                 node,
@@ -153,7 +153,7 @@ fn select_command(
             attempt: instance.attempt,
         };
         attachment::check(store, &target, Access::Application)?;
-        cluster::require_online_worker(root, node, &[Capability::Attachments])?;
+        cluster::require_online_worker(store, root, node, &[Capability::Attachments])?;
         return Ok(Selection::Remote { target });
     }
 

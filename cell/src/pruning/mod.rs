@@ -15,14 +15,13 @@ use cell_vmm::docker;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    acquisition,
     controller::Context,
     error::{Error, Result},
     fault, image,
     preparation::{self, PreparedRecord},
-    runs,
     storage::{ArtifactCache, CacheLock, Roots},
     supervisor::SupervisorConfig,
-    workload::sources,
 };
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
@@ -311,8 +310,7 @@ fn roots(
         roots.images.insert(instance.spec.image);
     }
 
-    runs::cache_roots(root, &store.list_pending_runs()?, images, &mut roots)?;
-    sources::cache_roots(root, store, images, &mut roots)?;
+    acquisition::cache_roots(root, store, images, &mut roots)?;
     Ok(roots)
 }
 

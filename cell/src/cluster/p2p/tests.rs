@@ -4,7 +4,10 @@ use cell_host::{StateLayout, net};
 use cell_identity::{ControlTransport, MemberInfo};
 use cell_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis, versions};
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
-use cell_store::node::{Ingress, NodeAddress};
+use cell_store::{
+    Authority,
+    node::{Ingress, NodeAddress},
+};
 
 use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, install_peer_profile};
 use crate::{
@@ -82,7 +85,10 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                 )],
             ),
         )?;
-        let service = Service::new(controller.clone());
+        let service = Service::new(
+            controller.clone(),
+            Authority::isolated(&controller.controller_db())?,
+        );
         let endpoint = free_address()?;
         let info = service
             .initialize(NodeId::new(), endpoint.try_into()?, control)
@@ -456,7 +462,10 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
                 )],
             ),
         )?;
-        let service = Service::new(controller.clone());
+        let service = Service::new(
+            controller.clone(),
+            Authority::isolated(&controller.controller_db())?,
+        );
         let endpoint = free_address()?.try_into()?;
         let info = service
             .initialize(NodeId::new(), endpoint, ControlTransport::Libp2p)
@@ -538,7 +547,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             cell_identity::private_read(&controller.peer_config())?;
         controller_profile.limits.connections += 1;
         peers::configure_profile(&controller, &controller_profile)?;
-        let restarted = Service::new(controller.clone());
+        let restarted = Service::new(controller.clone(), service.authority().clone());
         let retained = restarted
             .initialize(
                 cell_identity::Identity::load(&controller)?.node,
@@ -624,7 +633,10 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
             ),
         )?;
     }
-    let service = Service::new(controller.clone());
+    let service = Service::new(
+        controller.clone(),
+        Authority::isolated(&controller.controller_db())?,
+    );
     let endpoint = free_address()?.try_into()?;
     service
         .initialize(NodeId::new(), endpoint, ControlTransport::Libp2p)
@@ -750,7 +762,10 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
         ),
     )?;
     let endpoint = free_address()?.try_into()?;
-    let service = Service::new(controller.clone());
+    let service = Service::new(
+        controller.clone(),
+        Authority::isolated(&controller.controller_db())?,
+    );
     service
         .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;

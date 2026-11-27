@@ -47,14 +47,14 @@ impl Peer {
             let Some(binding) = self.binding.get() else {
                 continue;
             };
-            let (root, identity) = (Arc::clone(&context.root), Arc::clone(&context.identity));
+            let (authority, identity) = (context.authority.clone(), Arc::clone(&context.identity));
             let peer = self.id;
             let certificate = binding.certificate_sha256.clone();
             let current = cell_host::with_deadline(
                 AUTHORITY_INTERVAL,
                 "management peer authority check",
                 context.operations.run(move || {
-                    Registry::open(&root, identity)?.authorize_transport_peer(
+                    Registry::open(&authority, identity)?.authorize_transport_peer(
                         peer,
                         &certificate,
                         UnixMillis::now(),

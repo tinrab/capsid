@@ -6,6 +6,7 @@ use std::{
 use cell_host::StateLayout;
 use cell_identity::{Certificate, Credentials, SigningRequest};
 use cell_model::{Category, NodeId, RequestId, cluster::Role, time::UnixMillis};
+use cell_store::Authority;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     sync::oneshot,
@@ -30,8 +31,9 @@ fn fixture() -> Result<(tempfile::TempDir, Context, Certificate, String)> {
     let directory = root.path().join("controller");
     cell_host::private_directory(&directory)?;
     let identity = authority()?;
-    Registry::initialize(&directory, &identity)?;
-    let mut registry = Registry::open(&directory, identity.clone())?;
+    let controller = Authority::isolated(&directory.controller_db())?;
+    Registry::initialize(&controller, &identity)?;
+    let mut registry = Registry::open(&controller, identity.clone())?;
     let current = UnixMillis::now();
     let grant = registry.token(Role::Worker, 900, current)?;
     let key = SigningRequest::generate()?;
@@ -50,6 +52,7 @@ fn fixture() -> Result<(tempfile::TempDir, Context, Certificate, String)> {
     drop(registry);
     let context = Context {
         root: Arc::new(directory),
+        authority: controller,
         identity: Arc::new(identity),
         operations: Operations::default(),
         epoch,
@@ -98,7 +101,7 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
             }
         })
         .await?;
-        Registry::open(&context.root, Arc::clone(&context.identity))?
+        Registry::open(&context.authority, Arc::clone(&context.identity))?
             .revoke(certificate.member.node)?;
         let mut byte = [0];
         let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
@@ -122,7 +125,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
         .as_ref()
         .ok_or("missing test transport")?;
     peer.arm(
-        Registry::open(&context.root, Arc::clone(&context.identity))?
+        Registry::open(&context.authority, Arc::clone(&context.identity))?
             .binding_for_peer(peer.id, UnixMillis::now())?,
     );
     let replacement = cell_p2p::Identity::create(&root.path().join("replacement"))?;
@@ -142,7 +145,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
         // Retain an upgrade without polling its reads or writes. Fencing must
         // still close the actual peer, rather than wait for this handler.
         let mut held = receiver.await?;
-        Registry::open(&context.root, Arc::clone(&context.identity))?.replace_peer(
+        Registry::open(&context.authority, Arc::clone(&context.identity))?.replace_peer(
             peer.id,
             &proof,
             UnixMillis::now(),

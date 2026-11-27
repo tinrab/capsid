@@ -1,7 +1,7 @@
 use cell_host::StateLayout;
 use cell_model::{AttemptId, Category, RequestId, Valid, time::UnixMillis};
 use cell_store::{
-    ControllerStore,
+    Authority, ControllerStore,
     testing::{
         Result,
         children::{bind, budget, child, parent},
@@ -14,7 +14,7 @@ use super::*;
 #[test]
 fn test_commands_reach_only_a_parents_own_running_children_in_their_current_attempt() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     store.create_ledger(
         RequestId::new(),
         Valid::create(cell_model::ledger::Spec {

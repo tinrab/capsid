@@ -8,7 +8,7 @@ use cell_model::{
 };
 
 use super::{Result, spec, valid_name};
-use crate::{ControllerStore, GrantReport, NewInstance};
+use crate::{Authority, ControllerStore, GrantReport, NewInstance};
 
 pub struct Fixture {
     pub root: tempfile::TempDir,
@@ -21,7 +21,7 @@ pub struct Fixture {
 impl Fixture {
     pub fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&root.path().controller_db())?;
+        let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
         let volume = store.create_volume(
             RequestId::new(),
             Valid::create(volume::Spec {

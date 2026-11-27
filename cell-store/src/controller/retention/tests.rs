@@ -3,7 +3,7 @@ use cell_model::{InstanceSpec, ObservedState, OperationKind, RequestId, restart:
 
 use super::*;
 use crate::{
-    NewInstance,
+    Authority, NewInstance,
     controller::request_in_transaction,
     testing::{self, Result},
 };
@@ -11,7 +11,8 @@ use crate::{
 #[test]
 fn test_collection_batches_rotate_between_owners_with_large_histories() -> Result {
     let directory = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&directory.path().controller_db())?;
+    let mut store =
+        ControllerStore::open(&Authority::isolated(&directory.path().controller_db())?)?;
     for name in ["one", "two"] {
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":name, "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/false"], "environment":{},
@@ -50,7 +51,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
 -> Result {
     let directory = tempfile::tempdir()?;
     let path = directory.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"history", "image":format!("sha256:{}", "a".repeat(64)), "argv":["/bin/false"], "environment":{},
         "resources":cell_model::Resources::default(), "restart":"on_failure"
@@ -111,7 +112,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     assert_eq!(old.id, requests[1].attempt.ok_or("missing attempt")?);
     store.prune_attempt(&old)?;
     drop(store);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.find_instance("history")?.pruned_attempts, 3);
     assert!(store.find_operation(requests[0].id).is_ok());
     assert!(store.find_operation(requests[1].id).is_err());

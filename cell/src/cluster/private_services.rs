@@ -17,7 +17,7 @@ use cell_model::{
 };
 use cell_protocol::forwarding;
 use cell_store::{
-    Backends, WorkerJournal,
+    Backends, ControllerStore, WorkerJournal,
     node::{Capability, Ingress, Report},
 };
 use serde::{Deserialize, Serialize};
@@ -67,13 +67,13 @@ pub(crate) enum PrivateServiceRequest {
     },
 }
 
-pub(crate) fn require(root: &Path, node: NodeId) -> Result<()> {
+pub(crate) fn require(store: &ControllerStore, root: &Path, node: NodeId) -> Result<()> {
     let denied = || {
         Error::denied(
             "private worker requires online private-service capability and direct ingress",
         )
     };
-    let report = super::require_online_worker(root, node, &[Capability::PrivateNetworks])
+    let report = super::require_online_worker(store, root, node, &[Capability::PrivateNetworks])
         .map_err(|error| denied().with_source(error))?;
     if !report.serves_private_networks() {
         return Err(denied());

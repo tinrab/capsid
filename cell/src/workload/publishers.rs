@@ -120,7 +120,7 @@ impl Publishers {
         revision: &Revision,
     ) -> Result<Vec<PublicationTarget>> {
         let nodes = if matches!(revision.spec.placement, Placement::Cluster { .. }) {
-            cluster::placement_candidates(&self.root, &Default::default())?
+            cluster::placement_candidates(store, &self.root, &Default::default())?
         } else {
             Vec::new()
         };
@@ -194,21 +194,25 @@ fn serving_target(store: &ControllerStore, replica: &Replica) -> Result<Option<P
 }
 
 // The local publisher's state merged with the cluster proxies that serve the workload.
-pub(crate) fn inspect(root: &Path, id: WorkloadId) -> Result<Publication> {
+pub(crate) fn inspect(store: &ControllerStore, root: &Path, id: WorkloadId) -> Result<Publication> {
     let mut publication = publication::inspect(root, id)?;
-    routes::merge(root, id, &mut publication)?;
+    routes::merge(store, root, id, &mut publication)?;
     Ok(publication)
 }
 
-pub(crate) fn stopped(root: &Path, id: WorkloadId) -> Result<bool> {
-    Ok(publication::stopped(root, id)? && routes::stopped(root, id)?)
+pub(crate) fn stopped(store: &ControllerStore, root: &Path, id: WorkloadId) -> Result<bool> {
+    Ok(publication::stopped(root, id)? && routes::stopped(store, root, id)?)
 }
 
-pub(crate) fn acknowledged(root: &Path, id: WorkloadId) -> Result<Option<Publication>> {
+pub(crate) fn acknowledged(
+    store: &ControllerStore,
+    root: &Path,
+    id: WorkloadId,
+) -> Result<Option<Publication>> {
     let Some(route) = publication::read_route(root, id)? else {
         return Ok(None);
     };
-    let publication = inspect(root, id)?;
+    let publication = inspect(store, root, id)?;
     Ok((publication.bound
         && publication.error.is_none()
         && publication.generation == Some(route.generation)
@@ -217,6 +221,7 @@ pub(crate) fn acknowledged(root: &Path, id: WorkloadId) -> Result<Option<Publica
 }
 
 pub(crate) fn withdrawn(
+    store: &ControllerStore,
     root: &Path,
     id: WorkloadId,
     instances: &[InstanceId],
@@ -233,13 +238,13 @@ pub(crate) fn withdrawn(
         return Ok(None);
     }
 
-    let publication = inspect(root, id)?;
+    let publication = inspect(store, root, id)?;
     if publication.process.is_some() {
         return Ok((publication.generation == Some(route.generation)
             && publication.targets == route.targets)
             .then_some(publication));
     }
-    Ok(stopped(root, id)?.then_some(publication))
+    Ok(stopped(store, root, id)?.then_some(publication))
 }
 
 #[cfg(test)]
@@ -284,6 +289,7 @@ mod tests {
     fn test_acknowledgement_requires_current_generation_complete_membership_and_no_error() -> Result
     {
         let root = tempfile::tempdir()?;
+        let store = cell_store::testing::store()?;
         let id = WorkloadId::new();
         cell_host::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, vec![target(), target()])?;
@@ -303,7 +309,7 @@ mod tests {
         };
         let path = root.path().publisher(id).status();
         cell_host::atomic_json(&path, &snapshot)?;
-        assert!(acknowledged(root.path(), id)?.is_some());
+        assert!(acknowledged(&store, root.path(), id)?.is_some());
         cell_host::atomic_json(
             &path,
             &Snapshot {
@@ -311,7 +317,7 @@ mod tests {
                 ..snapshot.clone()
             },
         )?;
-        assert!(acknowledged(root.path(), id)?.is_none());
+        assert!(acknowledged(&store, root.path(), id)?.is_none());
         cell_host::atomic_json(
             &path,
             &Snapshot {
@@ -319,7 +325,7 @@ mod tests {
                 ..snapshot.clone()
             },
         )?;
-        assert!(acknowledged(root.path(), id)?.is_none());
+        assert!(acknowledged(&store, root.path(), id)?.is_none());
         cell_host::atomic_json(
             &path,
             &Snapshot {
@@ -327,13 +333,14 @@ mod tests {
                 ..snapshot
             },
         )?;
-        assert!(acknowledged(root.path(), id)?.is_none());
+        assert!(acknowledged(&store, root.path(), id)?.is_none());
         Ok(())
     }
 
     #[test]
     fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> Result {
         let root = tempfile::tempdir()?;
+        let store = cell_store::testing::store()?;
         let id = WorkloadId::new();
         let removed = target();
         cell_host::private_directory(&root.path().publisher(id))?;
@@ -355,26 +362,27 @@ mod tests {
         };
         cell_host::atomic_json(&path, &snapshot)?;
         assert_eq!(
-            withdrawn(root.path(), id, &[removed.instance])?
+            withdrawn(&store, root.path(), id, &[removed.instance])?
                 .ok_or_else(|| io::Error::other("missing withdrawal"))?
                 .connections
                 .get(&removed.attempt),
             Some(&2)
         );
-        assert!(acknowledged(root.path(), id)?.is_none());
+        assert!(acknowledged(&store, root.path(), id)?.is_none());
         desired_route(root.path(), id, vec![removed.clone()])?;
-        assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
+        assert!(withdrawn(&store, root.path(), id, &[removed.instance])?.is_none());
         Ok(())
     }
 
     #[test]
     fn test_dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner() -> Result {
         let root = tempfile::tempdir()?;
+        let store = cell_store::testing::store()?;
         let id = WorkloadId::new();
         let removed = target();
         cell_host::private_directory(&root.path().publisher(id))?;
         desired_route(root.path(), id, vec![removed.clone()])?;
-        assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
+        assert!(withdrawn(&store, root.path(), id, &[removed.instance])?.is_none());
         desired_route(root.path(), id, Vec::new())?;
         let lock = OpenOptions::new()
             .read(true)
@@ -382,9 +390,9 @@ mod tests {
             .create_new(true)
             .open(root.path().publisher(id).lock())?;
         lock.lock()?;
-        assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
+        assert!(withdrawn(&store, root.path(), id, &[removed.instance])?.is_none());
         drop(lock);
-        assert!(withdrawn(root.path(), id, &[removed.instance])?.is_some());
+        assert!(withdrawn(&store, root.path(), id, &[removed.instance])?.is_some());
         Ok(())
     }
 }

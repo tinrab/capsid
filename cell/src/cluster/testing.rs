@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU64, path::Path};
 
+use cell_host::StateLayout;
 use cell_identity::{Certificate, ControlTransport, Identity, PeerDigest, SigningRequest};
 use cell_model::{
     AgentId, AgentTag, NodeId, Runtime,
@@ -7,7 +8,10 @@ use cell_model::{
     time::UnixMillis,
     versions,
 };
-use cell_store::node::{Capability, Capacity, Report};
+use cell_store::{
+    Authority, ControllerStore,
+    node::{Capability, Capacity, Report},
+};
 
 use super::{
     Enrollment, Grant, initialize,
@@ -77,6 +81,7 @@ pub(crate) fn reporting(capabilities: &[Capability]) -> Report {
 
 // A bootstrapped controller over a fresh state directory.
 pub(crate) struct Cluster {
+    pub(crate) authority: Authority,
     pub(crate) root: tempfile::TempDir,
     pub(crate) identity: Identity,
 }
@@ -105,8 +110,19 @@ impl Cluster {
 
     pub(crate) fn at(endpoint: Endpoint) -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let identity = initialize(root.path(), NodeId::new(), endpoint, ControlTransport::Tcp)?;
-        Ok(Self { root, identity })
+        let authority = Authority::isolated(&root.path().controller_db())?;
+        let identity = initialize(
+            root.path(),
+            &authority,
+            NodeId::new(),
+            endpoint,
+            ControlTransport::Tcp,
+        )?;
+        Ok(Self {
+            authority,
+            root,
+            identity,
+        })
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -114,7 +130,11 @@ impl Cluster {
     }
 
     pub(crate) fn registry(&self) -> Result<Registry> {
-        Registry::open(self.root.path(), self.identity.clone())
+        Registry::open(&self.authority, self.identity.clone())
+    }
+
+    pub(crate) fn store(&self) -> Result<ControllerStore> {
+        Ok(ControllerStore::open(&self.authority)?)
     }
 
     pub(crate) fn worker(&self) -> Result<Member> {

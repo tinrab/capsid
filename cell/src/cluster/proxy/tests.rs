@@ -11,7 +11,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_protocol::encoding;
-use cell_store::WorkerJournal;
+use cell_store::{Authority, WorkerJournal};
 
 use crate::{
     cluster::{
@@ -29,7 +29,10 @@ fn endpoint() -> Result<Endpoint> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privileges() -> Result {
     let root = tempfile::tempdir()?;
-    let service = Service::new(root.path().to_owned());
+    let service = Service::new(
+        root.path().to_owned(),
+        Authority::isolated(&root.path().controller_db())?,
+    );
     let info = service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
@@ -98,7 +101,10 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
 async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys_and_receipts()
 -> Result {
     let root = tempfile::tempdir()?;
-    let service = Service::new(root.path().to_owned());
+    let service = Service::new(
+        root.path().to_owned(),
+        Authority::isolated(&root.path().controller_db())?,
+    );
     let info = service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
@@ -178,7 +184,10 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
 async fn test_proxy_role_survives_missing_and_forged_membership_without_consuming_worker_credentials()
 -> Result {
     let root = tempfile::tempdir()?;
-    let service = Service::new(root.path().to_owned());
+    let service = Service::new(
+        root.path().to_owned(),
+        Authority::isolated(&root.path().controller_db())?,
+    );
     service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
@@ -217,7 +226,7 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     assert_eq!(worker_member.role, Role::Worker);
     let identity = Identity::load(root.path())?;
     assert_eq!(
-        Registry::open(root.path(), identity.clone())?
+        Registry::open(service.authority(), identity.clone())?
             .authenticate(
                 &worker_member.certificate_sha256,
                 UnixMillis::now(),

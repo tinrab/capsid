@@ -12,7 +12,7 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    ControllerStore, NewInstance,
+    Authority, ControllerStore, NewInstance,
     testing::{Result, image_id},
 };
 
@@ -25,7 +25,8 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&directory.path().controller_db())?;
+        let mut store =
+            ControllerStore::open(&Authority::isolated(&directory.path().controller_db())?)?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":"source","image":image_id('a'),"argv":["/bin/sleep","infinity"],"environment":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -340,7 +341,7 @@ fn test_pool_claim_recovery_preserves_captured_attempt_and_deadline() -> Result 
         .activate_pool_claim(reserved.request.request_id)?;
     let path = fixture._directory.path().controller_db();
     drop(fixture.store);
-    let mut recovered = ControllerStore::open(&path)?;
+    let mut recovered = ControllerStore::open(&Authority::isolated(&path)?)?;
     recovered.recover_pool_waiters()?;
     let replay = recovered.claim_pool(
         "agents",
@@ -408,7 +409,7 @@ fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Resu
     store.observe_pool(&fixture.pool, &failed)?;
     let path = fixture._directory.path().controller_db();
     drop(store);
-    let mut recovered = ControllerStore::open(&path)?;
+    let mut recovered = ControllerStore::open(&Authority::isolated(&path)?)?;
     let later = cell_host::boot_time()?.after(60_000);
     assert!(recovered.allocate_pool_member(failed.id, &later)?.is_none());
     assert!(recovered.list_pool_members(failed.id)?.is_empty());

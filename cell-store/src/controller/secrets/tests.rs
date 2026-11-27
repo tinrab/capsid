@@ -4,7 +4,7 @@ use cell_host::{StateLayout, secret::MAX_SECRET_BYTES};
 use cell_model::SecretReference;
 
 use super::*;
-use crate::testing::Result;
+use crate::{Authority, testing::Result};
 
 fn key(root: &Path, byte: u8) -> std::io::Result<HostKey> {
     let path = root.join(format!("key-{byte}"));
@@ -22,7 +22,7 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let key = key(root.path(), 7)?;
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let create = RequestId::new();
     let first = store.put_secret(create, &key, "database", None, b"first-credential")?;
     let update = RequestId::new();
@@ -45,14 +45,14 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
         b"first-credential"
     );
     drop(store);
-    let store = ControllerStore::open(&path)?;
+    let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         store.resolve_secret(&key, second.reference)?.expose(),
         b"second-credential"
     );
     drop(store);
     fs::remove_file(&path)?;
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.get_secret("database")?, Some(second.clone()));
     assert_eq!(
         store.put_secret(create, &key, "database", None, b"first-credential")?,
@@ -79,7 +79,7 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
 fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue() -> Result {
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let request = RequestId::new();
     let first = store.put_secret(request, &key, "credential", None, b"original-value")?;
     for (name, expected, value) in [
@@ -153,7 +153,7 @@ fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result 
     let root = tempfile::tempdir()?;
     let correct = key(root.path(), 7)?;
     let wrong = key(root.path(), 8)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let request = RequestId::new();
     let first = store.put_secret(request, &correct, "credential", None, b"value")?;
     assert!(
@@ -189,7 +189,7 @@ fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_host_key() 
     let database = root.path().join("state");
     fs::create_dir(&database)?;
     let key = key(root.path(), 0xa7)?;
-    let mut store = ControllerStore::open(&database.controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&database.controller_db())?)?;
     let marker = b"CELL-PRIVATE-SENTINEL-670f367d-6c6e-45b3-8319-27401403d2f8";
     let item = store.put_secret(RequestId::new(), &key, "credential", None, marker)?;
     assert_eq!(store.resolve_secret(&key, item.reference)?.expose(), marker);
@@ -220,7 +220,7 @@ fn test_accepted_history_and_sqlite_files_never_contain_plaintext_or_host_key() 
 fn test_tampered_ciphertext_and_missing_key_binding_fail_closed() -> Result {
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let item = store.put_secret(RequestId::new(), &key, "credential", None, b"value")?;
     store.connection.execute_unreplicated(
         "UPDATE managed_secret_revisions SET envelope=zeroblob(41)",
@@ -244,7 +244,7 @@ fn test_tampered_ciphertext_and_missing_key_binding_fail_closed() -> Result {
 fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_key_binding() -> Result {
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     for name in [
         "",
         "../credential",
@@ -285,7 +285,7 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_key_binding() -
 fn test_failed_database_write_rolls_back_key_binding_revision_and_receipt() -> Result {
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     // Failure after the key binding and catalogue INSERTs exercises atomic rollback.
     store.connection.execute_batch_unreplicated(
         "CREATE TRIGGER reject_secret_receipt BEFORE INSERT ON requests WHEN
@@ -324,7 +324,7 @@ fn test_failed_database_write_rolls_back_key_binding_revision_and_receipt() -> R
 fn test_metadata_listing_is_sorted_keyless_and_has_only_current_revisions() -> Result {
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     store.check_secret_key(&key)?;
     assert!(store.list_secrets()?.is_empty());
     let last = store.put_secret(RequestId::new(), &key, "z-last", None, b"last-value")?;
@@ -349,7 +349,7 @@ fn test_launch_environment_keeps_pinned_values_after_update_and_does_not_change_
     let state = root.path().join("state");
     fs::create_dir(&state)?;
     let key = key(root.path(), 7)?;
-    let mut store = ControllerStore::open(&state.controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
     let marker = b"PRIVATE-LAUNCH-SENTINEL-3559c623-268a-4502-873f-29b9a5df2bc4";
     let first = store.put_secret(RequestId::new(), &key, "credential", None, marker)?;
     let second = store.put_secret(
@@ -391,7 +391,7 @@ fn test_launch_environment_needs_a_key_only_when_secret_bindings_exist() -> Resu
     use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let argv = vec!["/bin/true".to_owned()];
     let ordinary = BTreeMap::from([("LANG".to_owned(), "C".to_owned())]);
     assert_eq!(
@@ -432,7 +432,7 @@ fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revision
     use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let item = store.put_secret(RequestId::new(), &key, "credential", None, b"value")?;
     let argv = vec!["/bin/true".to_owned()];
     let ordinary = BTreeMap::from([("TOKEN".to_owned(), "ordinary-value".to_owned())]);
@@ -490,7 +490,7 @@ fn test_launch_environment_refuses_binary_nul_and_oversize_values_without_echoin
     use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let argv = vec!["/bin/true".to_owned()];
     for (name, value) in [
         ("binary", vec![0xff; 32]),
@@ -525,7 +525,7 @@ fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits()
     use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
     let key = key(root.path(), 7)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let argv = vec!["/bin/true".to_owned()];
     let item = store.put_secret(
         RequestId::new(),
@@ -585,7 +585,7 @@ fn test_combined_launch_environment_and_json_expansion_obey_guest_frame_limits()
 fn test_launch_environment_rejects_invalid_complete_command_and_process_settings() -> Result {
     use std::collections::BTreeMap;
     let root = tempfile::tempdir()?;
-    let store = ControllerStore::open(&root.path().controller_db())?;
+    let store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     for argv in [vec![], vec![String::new()], vec!["bad\0command".to_owned()]] {
         assert!(
             store

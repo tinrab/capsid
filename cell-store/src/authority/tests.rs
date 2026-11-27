@@ -34,8 +34,8 @@ fn restore_database(saved: &Path, path: &Path) -> Result {
 #[test]
 fn test_worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Result {
     let root = tempfile::tempdir()?;
-    let first = ControllerStore::open(&root.path().join("first.db"))?;
-    let second = ControllerStore::open(&root.path().join("second.db"))?;
+    let first = ControllerStore::open(&Authority::isolated(&root.path().join("first.db"))?)?;
+    let second = ControllerStore::open(&Authority::isolated(&root.path().join("second.db"))?)?;
     let path = root.path().worker_db();
     let mut worker = WorkerJournal::open(&path)?;
     worker.bind_authority(&first.authority_epoch()?)?;
@@ -55,13 +55,13 @@ fn test_worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Re
 fn test_another_roots_history_is_rejected_before_controller_open() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let store = ControllerStore::open(&path)?;
+    let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let mut worker = WorkerJournal::open(&root.path().worker_db())?;
     worker.bind_authority(&store.authority_epoch()?)?;
     drop(store);
     drop(worker);
     let other = root.path().join("other.db");
-    drop(ControllerStore::open(&other)?);
+    drop(ControllerStore::open(&Authority::isolated(&other)?)?);
     fs::copy(log_path(&other), log_path(&path))?;
     assert!(matches!(
         check_controller_binding(root.path()),
@@ -88,7 +88,7 @@ fn test_missing_worker_binding_is_not_treated_as_a_fresh_initialization() -> Res
         "DROP TABLE controller_authority",
     ] {
         let root = tempfile::tempdir()?;
-        let store = ControllerStore::open(&root.path().controller_db())?;
+        let store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
         let mut worker = WorkerJournal::open(&root.path().worker_db())?;
         worker.bind_authority(&store.authority_epoch()?)?;
         worker.connection.execute_batch(mutation)?;
@@ -106,7 +106,7 @@ fn test_a_restored_old_database_replays_every_committed_change() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let saved = root.path().join("old.db");
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let create = RequestId::new();
     let created = store.create_instance(NewInstance::new(create, spec("recovery")))?;
     save_database(&store.connection, &saved)?;
@@ -121,7 +121,7 @@ fn test_a_restored_old_database_replays_every_committed_change() -> Result {
     let started = store.request_operation(created.instance.id, start, OperationKind::Start)?;
     drop(store);
     restore_database(&saved, &path)?;
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         store.find_instance("recovery")?.desired,
         DesiredState::Running
@@ -149,16 +149,16 @@ fn test_a_restored_old_database_replays_every_committed_change() -> Result {
 fn test_missing_database_is_rebuilt_but_a_missing_log_is_not_replaced() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let created = store.create_instance(NewInstance::new(RequestId::new(), spec("retained")))?;
     drop(store);
     fs::remove_file(&path)?;
-    let store = ControllerStore::open(&path)?;
+    let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.find_instance("retained")?.id, created.instance.id);
     drop(store);
     fs::remove_file(log_path(&path))?;
     assert!(matches!(
-        ControllerStore::open(&path),
+        Authority::isolated(&path),
         Err(StoreError::Authority(_))
     ));
     assert!(!log_path(&path).exists());
@@ -170,10 +170,10 @@ fn test_another_controllers_log_is_rejected() -> Result {
     let root = tempfile::tempdir()?;
     let first = root.path().join("first.db");
     let second = root.path().join("second.db");
-    drop(ControllerStore::open(&first)?);
-    drop(ControllerStore::open(&second)?);
+    drop(ControllerStore::open(&Authority::isolated(&first)?)?);
+    drop(ControllerStore::open(&Authority::isolated(&second)?)?);
     fs::copy(log_path(&first), log_path(&second))?;
-    let opened = ControllerStore::open(&second);
+    let opened = Authority::isolated(&second);
     assert!(
         matches!(opened, Err(StoreError::Authority(_))),
         "{:?}",
@@ -186,7 +186,7 @@ fn test_another_controllers_log_is_rejected() -> Result {
 fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     store.connection.execute_batch_unreplicated(
         "CREATE TRIGGER deny_apply BEFORE UPDATE ON raft_applied
          BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
@@ -202,7 +202,7 @@ fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result
     let raw = Sqlite::open(&path)?;
     raw.execute_batch("DROP TRIGGER deny_apply")?;
     drop(raw);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         store
             .create_instance(NewInstance::new(request, spec("accepted")))?
@@ -220,7 +220,7 @@ fn probe(path: &Path) -> std::result::Result<ReplicatedConnection, StoreError> {
     )?;
     raw.pragma_update(None, "user_version", cell_model::versions::STORE_SCHEMA)?;
     drop(raw);
-    ReplicatedConnection::open(path)
+    ReplicatedConnection::open(&Authority::isolated(path)?)
 }
 
 fn rows(connection: &ReplicatedConnection) -> std::result::Result<i64, StoreError> {
@@ -358,7 +358,7 @@ fn test_second_owner_child() -> Result {
     let Some(path) = std::env::var_os("CELL_OWNER_TEST_PATH") else {
         return Ok(());
     };
-    match ControllerStore::open(Path::new(&path)) {
+    match Authority::isolated(Path::new(&path)) {
         Err(StoreError::Authority(_)) => Ok(()),
         Err(error) => Err(error.into()),
         Ok(_) => Err("a second process opened controller state".into()),
@@ -366,11 +366,15 @@ fn test_second_owner_child() -> Result {
 }
 
 #[test]
-fn test_one_process_shares_the_group_and_another_process_is_refused() -> Result {
+fn test_stores_share_one_authority_and_another_owner_is_refused() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let mut first = ControllerStore::open(&path)?;
-    let second = ControllerStore::open(&path)?;
+    let mut first = ControllerStore::open(&Authority::isolated(&path)?)?;
+    let second = ControllerStore::open(&first.authority())?;
+    assert!(matches!(
+        Authority::isolated(&path),
+        Err(StoreError::Authority(_))
+    ));
     assert_eq!(first.authority_epoch()?, second.authority_epoch()?);
     first.create_instance(NewInstance::new(RequestId::new(), spec("shared")))?;
     assert_eq!(second.find_instance("shared")?.spec.name, "shared");

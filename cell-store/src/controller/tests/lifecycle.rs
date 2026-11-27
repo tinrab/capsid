@@ -56,7 +56,7 @@ fn test_known_startup_failure_keeps_its_diagnostic_during_termination_recovery()
 fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let request = RequestId::new();
     let mut input = spec("ephemeral");
     input.auto_remove = true;
@@ -81,7 +81,7 @@ fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting(
     );
     assert!(!store.begin_auto_remove(id, attempt, &Default::default(), &Default::default())?);
     drop(store);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         store
             .get_completion_log(id, LogStream::Application)?
@@ -291,7 +291,7 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> R
 fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let original = store
         .create_instance(NewInstance::new(RequestId::new(), spec("restart")))?
         .instance;
@@ -328,7 +328,7 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
     };
     store.observe_instance(second.id, second.attempt, second_result.clone())?;
     drop(store);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let third_start =
         store.request_operation(original.id, RequestId::new(), OperationKind::Start)?;
     let third = store.find_instance("restart")?;
@@ -378,14 +378,14 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
 fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_execution() -> Result {
     let dir = tempfile::tempdir()?;
     let path = dir.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec("hello")))?
         .instance;
     let request = RequestId::new();
     let stop = store.request_operation(instance.id, request, OperationKind::Stop)?;
     drop(store);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.find_instance("hello")?.desired, DesiredState::Stopped);
     assert_eq!(
         store
@@ -424,7 +424,7 @@ fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_exec
 #[test]
 fn test_removal_preserves_request_tombstone_while_allowing_name_reuse() -> Result {
     let dir = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&dir.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&dir.path().controller_db())?)?;
     let request = RequestId::new();
     let creation = store.create_instance(NewInstance::new(request, spec("hello")))?;
     let old = creation.instance;
@@ -481,7 +481,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result {
 #[test]
 fn test_repeated_stop_requests_all_complete_and_do_not_leave_creation_pending() -> Result {
     let dir = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&dir.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&dir.path().controller_db())?)?;
     let creation = store.create_instance(NewInstance::new(RequestId::new(), spec("hello")))?;
     let instance = creation.instance;
     let first = store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;

@@ -41,7 +41,7 @@ impl Request for Create {
         }
 
         if let Some(node) = request.worker {
-            let candidate = cluster::placement_candidates(root, &Default::default())?
+            let candidate = cluster::placement_candidates(store, root, &Default::default())?
                 .into_iter()
                 .find(|candidate| {
                     candidate.node == node && candidate.report.has(Capability::RemoteVolumes)

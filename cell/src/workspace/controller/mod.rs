@@ -216,6 +216,7 @@ fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> Re
         };
         attachment::check(store, &target, Access::WorkspaceStorage)?;
         cluster::require_online_worker(
+            store,
             root,
             node,
             &[Capability::Attachments, Capability::WorkspaceStorage],

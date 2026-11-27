@@ -3,7 +3,7 @@ use std::{fs, path::PathBuf, time::Duration};
 use cell_host::StateLayout;
 use cell_identity::{CERT_TTL, ControlTransport, Identity, SigningRequest, SubjectName};
 use cell_model::time::UnixMillis;
-use cell_store::WorkerJournal;
+use cell_store::{Authority, WorkerJournal};
 
 use super::*;
 use crate::{
@@ -30,7 +30,10 @@ async fn fixture_transport(
 ) -> Result<(tempfile::TempDir, Service, PathBuf)> {
     let root = tempfile::tempdir()?;
     let endpoint = free_address()?.try_into()?;
-    let service = Service::new(root.path().to_owned());
+    let service = Service::new(
+        root.path().to_owned(),
+        Authority::isolated(&root.path().controller_db())?,
+    );
     let worker = root.path().join("worker");
     cell_host::private_directory(&worker)?;
     if peer {
@@ -54,7 +57,7 @@ async fn fixture_transport(
     drop(journal);
     let key = SigningRequest::generate()?;
     let past = UnixMillis::now() - age;
-    let mut registry = Registry::open(root.path(), identity.clone())?;
+    let mut registry = Registry::open(service.authority(), identity.clone())?;
     let token = registry.token(role, 900, past)?;
     let certificate = registry.enroll(
         &Enrollment {
@@ -265,7 +268,7 @@ async fn test_failed_recovery_transaction_preserves_the_original_credential_and_
     let old = load_membership(&worker, Role::Worker)?;
     let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
     let identity = Identity::load(root.path())?;
-    let registry = Registry::open(root.path(), identity.clone())?;
+    let registry = Registry::open(service.authority(), identity.clone())?;
     registry.connection.execute_batch_unreplicated(
         "CREATE TRIGGER deny_recovery BEFORE INSERT ON certificates BEGIN SELECT
         RAISE(ABORT,'injected credential publication failure'); END;",

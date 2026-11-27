@@ -468,7 +468,7 @@ fn retry(
     }
 
     let candidates = if instance.worker.is_some() {
-        match cluster::placement_candidates(context.root, &Labels::default()) {
+        match cluster::placement_candidates(context.store, context.root, &Labels::default()) {
             Ok(candidates) => candidates,
             Err(error) => return step.block(context.store, plan, &reason::of(&error)),
         }
@@ -514,7 +514,8 @@ fn retry_blocker(
     }
 
     let restart = if let Some(node) = instance.worker {
-        cluster::require_worker(context.root, node, &[Capability::Execution]).map(|_| true)
+        cluster::require_worker(context.store, context.root, node, &[Capability::Execution])
+            .map(|_| true)
     } else {
         context.worker.restart_ready(instance)
     };

@@ -2,7 +2,7 @@ mod zero;
 
 use cell_host::StateLayout;
 use cell_model::{Name, ProcessIdentity, Valid, WorkloadId, autoscale::Policy};
-use cell_store::NewInstance;
+use cell_store::{Authority, NewInstance};
 
 use super::*;
 use crate::testing::Result;
@@ -126,7 +126,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     };
 
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let specification: Spec = serde_json::from_value(serde_json::json!({
         "name":"workers","kind":"service","image":"fixture","egress":"none","replicas":2,
         "autoscale":{"scale_up_window_ms":1000,"scale_down_window_ms":4000,"cooldown_ms":1000,

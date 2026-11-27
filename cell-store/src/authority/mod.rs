@@ -5,7 +5,7 @@ mod status;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -132,18 +132,6 @@ pub fn prepare_join(
     Ok(())
 }
 
-pub async fn serve_raft(controller: &Path, request: Request) -> std::io::Result<Response> {
-    let raft = {
-        let replicas = cell_host::lock(&REPLICAS);
-        replicas
-            .get(controller)
-            .and_then(|slot| slot.try_lock().ok().and_then(|replica| replica.upgrade()))
-            .map(|replica| replica.group.raft.clone())
-    }
-    .ok_or_else(|| StoreError::authority("controller group is not running"))?;
-    Ok(cell_raft::serve(&raft, request).await)
-}
-
 pub(crate) const CONTROLLER: &str = "controller";
 
 pub(crate) const REGISTRY: &str = "registry";
@@ -167,14 +155,8 @@ pub struct Replica {
     _ephemeral: Option<tempfile::TempDir>,
 }
 
-type Slot = Arc<Mutex<Weak<Replica>>>;
-
-// Per-request handles open the controller by path and join the replica that the
-// daemon's `Authority` started for it.
-static REPLICAS: Mutex<BTreeMap<PathBuf, Slot>> = Mutex::new(BTreeMap::new());
-
-// The transport of a replica no `Authority` started: an in-memory test store or an
-// offline tool. It has no peers to reach.
+// The transport of a replica with no controller peers: a test store or an offline
+// tool.
 #[derive(Clone, Copy)]
 struct Isolated;
 
@@ -189,25 +171,32 @@ impl Transport for Isolated {
     }
 }
 
+// The running replica of one controller's databases. The daemon starts it once and
+// every store and registry connection opens through a clone of it.
+#[derive(Clone)]
 pub struct Authority(Arc<Replica>);
 
 impl Authority {
     pub fn start(path: &Path, transport: impl Transport) -> Result<Self, StoreError> {
-        let slot = slot(path);
-        let mut slot = cell_host::lock(&slot);
-        if slot.upgrade().is_some() {
-            return Err(StoreError::authority(
-                "controller group is already running in this process",
-            ));
-        }
+        Ok(Self(Arc::new(start(path, None, transport)?)))
+    }
 
-        let replica = Arc::new(start(path, None, transport)?);
-        *slot = Arc::downgrade(&replica);
-        Ok(Self(replica))
+    pub fn isolated(path: &Path) -> Result<Self, StoreError> {
+        Self::start(path, Isolated)
+    }
+
+    pub fn ephemeral() -> Result<Self, StoreError> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().controller_db();
+        Ok(Self(Arc::new(start(&path, Some(directory), Isolated)?)))
     }
 
     pub fn leadership(&self) -> Leadership {
         Leadership(Arc::clone(&self.0))
+    }
+
+    pub async fn serve_raft(&self, request: Request) -> Response {
+        cell_raft::serve(&self.0.group.raft, request).await
     }
 }
 
@@ -259,36 +248,6 @@ impl Leadership {
     pub fn follows(&self) -> bool {
         self.0.group.claimed_term(self.0.member).is_none()
     }
-}
-
-fn slot(path: &Path) -> Slot {
-    let mut replicas = cell_host::lock(&REPLICAS);
-    replicas.retain(|_, slot| {
-        // Keep slots another thread holds or that still name a live replica.
-        Arc::strong_count(slot) > 1
-            || slot
-                .try_lock()
-                .map_or(true, |replica| replica.strong_count() > 0)
-    });
-    Arc::clone(replicas.entry(path.to_owned()).or_default())
-}
-
-fn replica(path: &Path) -> Result<Arc<Replica>, StoreError> {
-    if path == Path::new(":memory:") {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().controller_db();
-        return start(&path, Some(directory), Isolated).map(Arc::new);
-    }
-
-    let slot = slot(path);
-    let mut slot = cell_host::lock(&slot);
-    if let Some(replica) = slot.upgrade() {
-        return Ok(replica);
-    }
-
-    let replica = Arc::new(start(path, None, Isolated)?);
-    *slot = Arc::downgrade(&replica);
-    Ok(replica)
 }
 
 fn prepare(path: &Path, fresh: bool, database: Database) -> Result<Sqlite, StoreError> {

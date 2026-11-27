@@ -22,17 +22,17 @@ use cell_model::{
     worker::CleanupState,
 };
 use cell_protocol::{ErrorReport, read_bounded};
-use cell_store::OfflineDatabase;
+use cell_store::{Authority, ControllerStore, OfflineDatabase};
 pub use remote::{RemoteInstance, RemoteVolume};
 use serde::Serialize;
 
 use crate::{
+    cluster::proxy::routes,
     disk::{self, Disk, RecoveryInventory},
     error::{Error, Result},
     management,
     preparation::{self, Preparation},
-    volume,
-    workload::publishers,
+    publication, volume,
 };
 
 const MAX_CMDLINE_BYTES: u64 = 8 * 1024 * 1024;
@@ -315,13 +315,31 @@ fn preparation_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> 
 }
 
 fn publisher_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
+    let mut store = None;
     for directory in entries(&root.publishers())? {
         let workload = directory
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| Error::internal("invalid publisher directory"))?
             .parse::<WorkloadId>()?;
-        if !publishers::stopped(root, workload)? {
+        if !publication::stopped(root, workload)? {
+            blockers.push(Blocker::Publisher { workload });
+            continue;
+        }
+
+        // Cluster proxies may still serve the workload; their routes are in the
+        // controller registry, which is opened only when one has to be checked.
+        if !root.cluster_identity().try_exists()? {
+            continue;
+        }
+
+        let store = match &store {
+            Some(store) => store,
+            None => store.insert(ControllerStore::open(&Authority::isolated(
+                &root.controller_db(),
+            )?)?),
+        };
+        if !routes::stopped(store, root, workload)? {
             blockers.push(Blocker::Publisher { workload });
         }
     }

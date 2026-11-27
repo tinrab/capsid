@@ -10,7 +10,7 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    NewInstance,
+    Authority, NewInstance,
     testing::{self, Result, small_spec},
 };
 
@@ -28,7 +28,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
 -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let first = store
         .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
@@ -131,7 +131,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     );
     drop(store);
     fs::remove_file(&path)?;
-    let store = ControllerStore::open(&path)?;
+    let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         store
             .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?

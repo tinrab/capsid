@@ -155,7 +155,8 @@ mod tests {
         let state = directory.path().join("state");
         cell_host::private_directory(&state)?;
         let root = state.as_path();
-        let mut store = ControllerStore::open(&root.controller_db())?;
+        let mut store =
+            ControllerStore::open(&cell_store::Authority::isolated(&root.controller_db())?)?;
         let mut worker = Worker::open(WorkerConfig::new(
             root.to_owned(),
             RuntimeMode::DiagnosticUnjailed,

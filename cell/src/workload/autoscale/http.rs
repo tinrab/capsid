@@ -130,7 +130,9 @@ mod tests {
     fn test_http_activation_requires_current_fresh_policy_samples_and_reuses_pending_launch()
     -> Result {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&root.path().controller_db())?;
+        let mut store = ControllerStore::open(&cell_store::Authority::isolated(
+            &root.path().controller_db(),
+        )?)?;
         let spec: Spec = serde_json::from_value(
             serde_json::json!({"name":"api","kind":"service","image":"fixture","replicas":0,
             "http":{},"published_ports":["8080:80"],"egress":"none",
@@ -176,7 +178,9 @@ mod tests {
             .ok_or("missing decision")?;
         assert_eq!(decision.reason, "HTTP activation from zero");
         drop(store);
-        let mut store = ControllerStore::open(&root.path().controller_db())?;
+        let mut store = ControllerStore::open(&cell_store::Authority::isolated(
+            &root.path().controller_db(),
+        )?)?;
         let restarted = Controller::new();
         for elapsed in [2002, 3002, 4002] {
             snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(elapsed))?;

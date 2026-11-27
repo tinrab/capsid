@@ -8,7 +8,7 @@ use cell_model::{
     worker::{CleanupState, WorkerRecord},
 };
 use cell_store::{
-    ControllerStore, NewInstance,
+    Authority, ControllerStore, NewInstance,
     testing::{small_spec, valid_name},
 };
 
@@ -23,7 +23,7 @@ use crate::{
 fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dependency() -> Result
 {
     let root = tests::node()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let node = NodeId::new();
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
@@ -76,7 +76,7 @@ fn test_rolled_back_projection_cannot_hide_new_remote_execution() -> Result {
     let path = root.path().controller_db();
     let old = fs::read(&path)?;
     {
-        let mut store = ControllerStore::open(&path)?;
+        let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
         store.create_instance(
             NewInstance::new(RequestId::new(), small_spec("remote")).on(NodeId::new()),
         )?;
@@ -87,7 +87,7 @@ fn test_rolled_back_projection_cannot_hide_new_remote_execution() -> Result {
         .ok_or("stale projection granted quiescence")?;
     assert!(error.to_string().contains("accepted history"), "{error}");
     assert_eq!(fs::read(&path)?, old);
-    drop(ControllerStore::open(&path)?);
+    drop(ControllerStore::open(&Authority::isolated(&path)?)?);
     assert!(!recovery::inspect(root.path())?.quiescent);
     Ok(())
 }
@@ -95,7 +95,7 @@ fn test_rolled_back_projection_cannot_hide_new_remote_execution() -> Result {
 #[test]
 fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_dependency() -> Result {
     let root = tests::node()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let node = NodeId::new();
     let volume = store.create_volume_on(
         RequestId::new(),
@@ -135,7 +135,7 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
 #[test]
 fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_available() -> Result {
     let root = tests::node()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let volume = store.create_volume_on(
         RequestId::new(),
         Valid::create(Spec {
@@ -172,7 +172,7 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
 #[test]
 fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> Result {
     let root = tests::node()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let volume = store.create_volume_on(
         RequestId::new(),
         Valid::create(Spec {

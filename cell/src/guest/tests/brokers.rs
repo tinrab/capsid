@@ -5,7 +5,7 @@ use cell_egress::{
 use cell_host::{StateLayout, secret::HostKey};
 use cell_model::{EgressPolicy, InstanceSpec, RequestId, Valid, time::UnixMillis};
 use cell_store::{
-    NewInstance,
+    Authority, NewInstance,
     testing::{
         Result,
         egress::{Fixture, fixture},
@@ -20,7 +20,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..
-    } = fixture(&root.path().controller_db())?;
+    } = fixture(&Authority::isolated(&root.path().controller_db())?)?;
     let key_path = root.path().join("host.key");
     HostKey::create(&key_path)?;
     let key = HostKey::load(&key_path)?;

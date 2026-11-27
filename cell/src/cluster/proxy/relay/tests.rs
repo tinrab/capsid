@@ -6,7 +6,10 @@ use cell_model::{
     time::{BootId, UnixMillis},
     versions,
 };
-use cell_store::node::{Capability, Capacity, Ingress, NodeAddress};
+use cell_store::{
+    Authority,
+    node::{Capability, Capacity, Ingress, NodeAddress},
+};
 
 use super::*;
 use crate::{
@@ -94,6 +97,7 @@ impl Fixture {
             &self.proxy_peer,
             self.epoch,
             poll.clone(),
+            UnixMillis::now(),
         )?)
     }
 }
@@ -165,7 +169,16 @@ fn test_relay_assignment_fences_incarnations_sequences_addresses_and_controller_
     f.epoch = registry.next_controller_epoch()?;
     assert!(select(&registry, f.worker).is_err());
     assert!(check(&registry.connection, &plan).is_err());
-    assert!(execute(&mut registry, &f.proxy_peer, plan.epoch, poll.clone()).is_err());
+    assert!(
+        execute(
+            &mut registry,
+            &f.proxy_peer,
+            plan.epoch,
+            poll.clone(),
+            UnixMillis::now()
+        )
+        .is_err()
+    );
     // A retained exact request may reconnect to the newer controller, but its
     // cached worker report must reconnect before another ticket is issued.
     f.send(&poll)?;
@@ -224,7 +237,16 @@ fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_r
             .with_attachment_execution(&f.worker_peer, f.session, f.epoch, Some(&plan), |_| Ok(()))
             .is_ok()
     );
-    assert!(execute(&mut registry, &f.worker_peer, f.epoch, poll.clone()).is_err());
+    assert!(
+        execute(
+            &mut registry,
+            &f.worker_peer,
+            f.epoch,
+            poll.clone(),
+            UnixMillis::now()
+        )
+        .is_err()
+    );
     registry.connection.execute_unreplicated(
         "UPDATE proxy_relays SET record=json_set(record,'$.seen',0)",
         [],
@@ -295,12 +317,15 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
 -> Result {
     let root = tempfile::tempdir()?;
     let endpoint = free_address()?.try_into()?;
-    let service = cluster::Service::new(root.path().to_owned());
+    let service = cluster::Service::new(
+        root.path().to_owned(),
+        Authority::isolated(&root.path().controller_db())?,
+    );
     let info = service
         .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;
     let identity: Identity = cell_identity::private_read(&root.path().cluster_identity())?;
-    let mut registry = Registry::open(root.path(), identity.clone())?;
+    let mut registry = Registry::open(service.authority(), identity.clone())?;
     let token = registry.token(Role::Proxy, 900, UnixMillis::now())?;
     let node = NodeId::new();
     let key = SigningRequest::generate()?;

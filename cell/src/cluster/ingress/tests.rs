@@ -9,7 +9,7 @@ use cell_model::{
     time::UnixMillis,
     versions,
 };
-use cell_store::node::Ingress;
+use cell_store::{Authority, node::Ingress};
 
 use super::{
     credentials::{IngressGrant, path},
@@ -51,7 +51,13 @@ fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
     let root = tempfile::tempdir()?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint: Endpoint = listener.local_addr()?.try_into()?;
-    let identity = initialize(root.path(), NodeId::new(), endpoint, ControlTransport::Tcp)?;
+    let identity = initialize(
+        root.path(),
+        &Authority::isolated(&root.path().controller_db())?,
+        NodeId::new(),
+        endpoint,
+        ControlTransport::Tcp,
+    )?;
     let workload = WorkloadId::new();
     let target = PublicationTarget {
         revision: RevisionId::new(),

@@ -182,7 +182,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        ControllerStore, check_controller_binding,
+        Authority, ControllerStore, check_controller_binding,
         testing::Result,
         worker::agent::{self, AgentState},
     };
@@ -191,7 +191,8 @@ mod tests {
     fn test_worker_identity_survives_reopen_and_controller_rebuild() -> Result {
         let root = tempfile::tempdir()?;
         let path = root.path().worker_db();
-        let mut controller = ControllerStore::open(&root.path().controller_db())?;
+        let mut controller =
+            ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
         let mut journal = WorkerJournal::open(&path)?;
         let id = journal.node_id()?;
         journal.bind_authority(&controller.authority_epoch()?)?;
@@ -199,7 +200,7 @@ mod tests {
         let expected_epoch = controller.authority_epoch()?;
         drop(controller);
         fs::remove_file(root.path().controller_db())?;
-        controller = ControllerStore::open(&root.path().controller_db())?;
+        controller = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
         assert_eq!(controller.authority_epoch()?, expected_epoch);
         assert_eq!(WorkerJournal::open(&path)?.node_id()?, id);
         assert_ne!(

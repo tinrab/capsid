@@ -15,7 +15,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_p2p::PeerId;
-use cell_store::node::NodeAddress;
+use cell_store::{Authority, node::NodeAddress};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use tokio::{
@@ -48,6 +48,7 @@ static PEER_ERRORS: ErrorLog = ErrorLog::new("peer attachment");
 
 pub struct Service {
     root: PathBuf,
+    authority: Authority,
     identity: OnceLock<Arc<Identity>>,
     pub(crate) attachments: Arc<Broker>,
     listener: Mutex<Option<Listener>>,
@@ -58,9 +59,10 @@ pub struct Service {
 }
 
 impl Service {
-    pub(crate) fn new(root: PathBuf) -> Self {
+    pub(crate) fn new(root: PathBuf, authority: Authority) -> Self {
         Self {
             root,
+            authority,
             identity: OnceLock::new(),
             attachments: Arc::default(),
             listener: Mutex::new(None),
@@ -69,6 +71,11 @@ impl Service {
             peer_streams: Mutex::new(JoinSet::new()),
             peer_stop: CancellationToken::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn authority(&self) -> &Authority {
+        &self.authority
     }
 
     // The committed identity never changes, so it is read once and kept.
@@ -86,9 +93,9 @@ impl Service {
         operation: impl FnOnce(&mut Registry) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let identity = self.identity()?;
-        let root = self.root.clone();
+        let authority = self.authority.clone();
         self.operations
-            .run(move || operation(&mut Registry::open(&root, identity)?))
+            .run(move || operation(&mut Registry::open(&authority, identity)?))
             .await
     }
 
@@ -99,11 +106,11 @@ impl Service {
         upgrade: OnUpgrade,
         permit: OwnedSemaphorePermit,
     ) -> Result<()> {
-        let (root, identity) = (self.root.clone(), self.identity()?);
+        let (authority, identity) = (self.authority.clone(), self.identity()?);
         let lookup = move || {
-            let (root, identity) = (root.clone(), Arc::clone(&identity));
+            let (authority, identity) = (authority.clone(), Arc::clone(&identity));
             move || {
-                let registry = Registry::open(&root, identity)?;
+                let registry = Registry::open(&authority, identity)?;
                 let binding = registry.binding_for_peer(peer, UnixMillis::now())?;
                 if binding.role != Role::Proxy || binding.node != proxy {
                     return Err(Error::denied(
@@ -218,10 +225,10 @@ impl Service {
         control_transport: ControlTransport,
     ) -> Result<Info> {
         let mut guard = self.listener.lock().await;
-        let root = self.root.clone();
+        let (root, authority) = (self.root.clone(), self.authority.clone());
         let identity = self
             .operations
-            .run(move || initialize(&root, node, endpoint, control_transport))
+            .run(move || initialize(&root, &authority, node, endpoint, control_transport))
             .await?;
         let identity = Arc::clone(self.identity.get_or_init(|| Arc::new(identity)));
         let info = identity.info.clone();
@@ -229,6 +236,7 @@ impl Service {
             *guard = Some(
                 Listener::start(
                     self.root.clone(),
+                    self.authority.clone(),
                     identity,
                     self.operations.clone(),
                     Arc::clone(&self.execution),
@@ -328,7 +336,10 @@ mod tests {
     -> testing::Result {
         let root = tempfile::tempdir()?;
         let endpoint = Endpoint::try_from(free_address()?)?;
-        let service = Arc::new(Service::new(root.path().to_owned()));
+        let service = Arc::new(Service::new(
+            root.path().to_owned(),
+            Authority::isolated(&root.path().controller_db())?,
+        ));
         service
             .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
             .await?;

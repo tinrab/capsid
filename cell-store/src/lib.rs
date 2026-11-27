@@ -22,7 +22,7 @@ use std::{borrow::Cow, error::Error as StdError, fmt, io, path::Path, str::FromS
 
 pub use authority::{
     Authority, ControllerRole, ControllerStatus, FIRST_MEMBER, Leadership, ReplicatedConnection,
-    check_recovery_projection, prepare_join, registry_path, serve_raft,
+    check_recovery_projection, prepare_join, registry_path,
 };
 use cell_host::{FileKind, StateLayout, file_kind};
 use cell_model::{Category, api::NOT_LEADER, versions};

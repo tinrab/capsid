@@ -11,7 +11,7 @@ use cell_model::{
     time::UnixMillis,
 };
 use cell_store::{
-    ControllerStore, NewInstance, StoreError,
+    Authority, ControllerStore, NewInstance, StoreError,
     testing::{Result, valid_name},
 };
 use serde_json::{Value, json};
@@ -100,7 +100,7 @@ fn execute(
 #[test]
 fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let tasks = store
         .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
         .id;
@@ -209,7 +209,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
 #[test]
 fn test_stale_and_stopped_attempts_cannot_append() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let ledger = store
         .create_ledger(RequestId::new(), Valid::create(spec("tasks"))?)?
         .id;
@@ -244,7 +244,7 @@ fn test_stale_and_stopped_attempts_cannot_append() -> Result {
 #[test]
 fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let ledger = store
         .create_ledger(RequestId::new(), Valid::create(spec("leader"))?)?
         .id;

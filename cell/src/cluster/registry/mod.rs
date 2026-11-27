@@ -10,7 +10,7 @@ pub(crate) use bindings::authorize_peer;
 use cell_host::StateLayout;
 use cell_identity::Identity;
 use cell_model::{NodeId, cluster::Endpoint};
-use cell_store::{FIRST_MEMBER, ReplicatedConnection, registry_path};
+use cell_store::{Authority, ControllerStore, FIRST_MEMBER, ReplicatedConnection, registry_path};
 pub(crate) use certificates::authorize;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 pub(crate) use sessions::check_epoch;
@@ -64,8 +64,8 @@ fn ensure_capacity(
 }
 
 impl Registry {
-    pub(crate) fn initialize(root: &Path, identity: &Identity) -> Result<()> {
-        let mut connection = ReplicatedConnection::open_registry(&root.controller_db())?;
+    pub(crate) fn initialize(authority: &Authority, identity: &Identity) -> Result<()> {
+        let mut connection = ReplicatedConnection::open_registry(authority)?;
         let existing = |connection: &ReplicatedConnection| -> Result<bool> {
             Ok(connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM identity WHERE id=1)",
@@ -104,7 +104,7 @@ impl Registry {
             )?;
             tx.commit()?;
         }
-        Self::open(root, identity.clone()).map(|_| ())
+        Self::open(authority, identity.clone()).map(|_| ())
     }
 
     pub(crate) fn initialized(root: &Path) -> Result<bool> {
@@ -124,9 +124,9 @@ impl Registry {
             && connection.query_row("SELECT EXISTS(SELECT 1 FROM identity)", [], |r| r.get(0))?)
     }
 
-    pub(crate) fn open(root: &Path, identity: impl Into<Arc<Identity>>) -> Result<Self> {
+    pub(crate) fn open(authority: &Authority, identity: impl Into<Arc<Identity>>) -> Result<Self> {
         let identity = identity.into();
-        let connection = ReplicatedConnection::open_registry(&root.controller_db())?;
+        let connection = ReplicatedConnection::open_registry(authority)?;
         let (cluster, ca): (String, String) = connection
             .query_row("SELECT cluster,ca FROM identity WHERE id=1", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
@@ -148,8 +148,8 @@ impl Registry {
         })
     }
 
-    pub(crate) fn load(root: &Path) -> Result<Self> {
-        Self::open(root, Identity::load(root)?)
+    pub(crate) fn load(store: &ControllerStore, root: &Path) -> Result<Self> {
+        Self::open(&store.authority(), Identity::load(root)?)
     }
 
     pub(crate) fn controller_endpoints(&self) -> Result<Vec<Endpoint>> {

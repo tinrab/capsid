@@ -9,7 +9,7 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    WorkerJournal,
+    Authority, WorkerJournal,
     testing::{Result, enrolled_journal, valid_name},
 };
 
@@ -25,7 +25,8 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let mut source = ControllerStore::open(&root.path().controller_db())?;
+        let mut source =
+            ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
         let (worker, session) = enrolled_journal(&root.path().worker_db())?;
         let cluster = session.cluster;
         let volume = source.create_volume_on(

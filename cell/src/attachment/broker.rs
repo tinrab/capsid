@@ -213,7 +213,7 @@ impl Broker {
         Ok(Channel::new(stream, &cancel, registration))
     }
 
-    pub(crate) fn poll(&self, session: WorkerSession, worker: &Report) -> Result<Vec<u8>> {
+    pub(crate) fn poll(&self, session: WorkerSession, worker: &Report) -> Result<Vec<Ticket>> {
         let mut entries = cell_host::lock(&self.entries);
         let now = Instant::now();
         let mut tickets = Vec::new();
@@ -246,7 +246,7 @@ impl Broker {
                 tickets.push(entry.ticket.clone());
             }
         }
-        Ok(serde_json::to_vec(&tickets)?)
+        Ok(tickets)
     }
 
     fn claimed(&self, id: Uuid) -> Result<bool> {

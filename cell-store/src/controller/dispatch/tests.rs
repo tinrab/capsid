@@ -10,7 +10,7 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    Database, NewInstance, schema,
+    Authority, Database, NewInstance, schema,
     testing::{self, Result, small_spec, valid_name},
 };
 
@@ -191,7 +191,7 @@ fn observation(
 fn test_command_retries_and_controller_recovery_preserve_the_original_pending_payload() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let node = NodeId::new();
     let request = RequestId::new();
     let created =
@@ -211,7 +211,7 @@ fn test_command_retries_and_controller_recovery_preserve_the_original_pending_pa
     );
     drop(store);
     fs::remove_file(&path)?;
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         serde_json::to_vec(&store.worker_command(node, None)?.ok_or("lost pending")?)?,
         bytes

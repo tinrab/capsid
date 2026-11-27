@@ -2,7 +2,7 @@ use cell_host::StateLayout;
 use cell_model::{NamedCreation, Valid, workload::Spec};
 
 use super::*;
-use crate::{NewInstance, testing::Result};
+use crate::{Authority, NewInstance, testing::Result};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(
@@ -25,7 +25,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
 -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let receipt = RequestId::new();
     let mut workload = store.deploy_workload(receipt, Valid::create(definition()?)?)?;
     let revision = store.find_workload_revision(workload.revision)?;
@@ -40,7 +40,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     workloads::save(&tx, &workload)?;
     tx.commit()?;
     drop(store);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let selected = store.request_revision_source(revision.id)?;
     assert_eq!(selected.request_id, source.request_id);
     assert_eq!(selected.state, pin);
@@ -66,7 +66,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
 fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_transaction() -> Result
 {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let workload = store.deploy_workload(RequestId::new(), Valid::create(definition()?)?)?;
     let revision = store.find_workload_revision(workload.revision)?;
     let source = store.request_revision_source(revision.id)?;
@@ -100,7 +100,7 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
 #[test]
 fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let workload = store.deploy_workload(RequestId::new(), Valid::create(definition()?)?)?;
     let revision = store.find_workload_revision(workload.revision)?;
     let first = store.request_revision_source(revision.id)?;

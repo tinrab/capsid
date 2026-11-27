@@ -1,10 +1,13 @@
+use std::path::Path;
+
 use cell_host::IgnoreNotFound;
 use cell_model::{
     Category, PreparationId, PullPolicy, RequestId, Runtime,
     run::{RunSource, RunStage},
+    workload::AcquisitionState,
 };
 use cell_protocol::image::FailureCategory;
-use cell_store::PullJournal;
+use cell_store::{ControllerStore, PullJournal};
 
 use crate::{
     error::{Error, Result},
@@ -137,8 +140,28 @@ fn failed(category: FailureCategory, stage: &str, reason: &str) -> Error {
     )
 }
 
-// Keeps the preparation behind a pending source and its image out of pruning.
-pub(crate) fn protect(
+// Keeps the preparations and images that pending runs and acquiring workload
+// revisions wait for out of pruning.
+pub(crate) fn cache_roots(
+    root: &Path,
+    store: &ControllerStore,
+    images: &preparation::Controller,
+    roots: &mut Roots,
+) -> Result<()> {
+    let journal = PullJournal::open_existing(root)?;
+    for intent in store.list_pending_runs()? {
+        protect(journal.as_ref(), images, &intent.source, roots)?;
+    }
+
+    for source in store.list_revision_sources()? {
+        if let AcquisitionState::Acquiring { source, .. } = source.state {
+            protect(journal.as_ref(), images, &source, roots)?;
+        }
+    }
+    Ok(())
+}
+
+fn protect(
     journal: Option<&PullJournal>,
     images: &preparation::Controller,
     source: &RunSource,

@@ -16,7 +16,7 @@ use std::{
 use cell_client::Attachment;
 use cell_identity::{ControlTransport, Identity, Info};
 use cell_model::{Category, cluster::Endpoint};
-use cell_store::node::NodeAddress;
+use cell_store::{Authority, node::NodeAddress};
 pub(crate) use client::{
     any_controller, attachment_connect, connect_worker, request, request_bytes,
 };
@@ -126,6 +126,7 @@ impl Operations {
 #[derive(Clone)]
 struct Context {
     root: Arc<PathBuf>,
+    authority: Authority,
     identity: Arc<Identity>,
     operations: Operations,
     epoch: NonZeroU64,

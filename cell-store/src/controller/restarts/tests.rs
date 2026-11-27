@@ -8,7 +8,7 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    NewInstance,
+    Authority, NewInstance,
     testing::{self, Result, image_id, spec},
 };
 
@@ -51,7 +51,7 @@ fn schedule(store: &mut ControllerStore, instance: &Instance) -> Result<Plan, St
 fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attempt() -> Result {
     let directory = tempfile::tempdir()?;
     let path = directory.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let first = instance(&mut store, Policy::OnFailure)?;
     store.observe_instance(
         first.id,
@@ -63,7 +63,7 @@ fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attemp
     let current = store.find_instance("retry")?;
     let plan = schedule(&mut store, &current)?;
     drop(store);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert!(!store.start_restart(
         first.id,
         &plan,
@@ -88,7 +88,7 @@ fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_l
 -> Result {
     let directory = tempfile::tempdir()?;
     let path = directory.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let first = instance(&mut store, Policy::UnlessStopped)?;
     store.observe_instance(
         first.id,
@@ -102,7 +102,7 @@ fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_l
     let stop = RequestId::new();
     store.request_operation(first.id, stop, OperationKind::Stop)?;
     drop(store);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         store.find_instance("retry")?.restart.phase,
         Phase::Suspended
@@ -119,7 +119,8 @@ fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_l
 #[test]
 fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -> Result {
     let directory = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&directory.path().controller_db())?;
+    let mut store =
+        ControllerStore::open(&Authority::isolated(&directory.path().controller_db())?)?;
     let first = instance(&mut store, Policy::UnlessStopped)?;
     let unknown = ObservedState::Unknown {
         reason: "lost supervisor".into(),

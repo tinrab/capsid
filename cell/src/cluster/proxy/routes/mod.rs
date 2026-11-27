@@ -24,6 +24,7 @@ use crate::{
         registry::{self, Registry, controllers},
     },
     error::{Error, Result},
+    publication::wire::load_route,
 };
 
 const MAX_SERVICE_BYTES: usize = 128;
@@ -115,18 +116,19 @@ fn records(registry: &Registry, workload: WorkloadId) -> Result<Vec<Record>> {
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
 }
 
-fn open(root: &Path) -> Result<Option<Registry>> {
+fn open(store: &ControllerStore, root: &Path) -> Result<Option<Registry>> {
     Identity::load_if_present(root)?
-        .map(|identity| Registry::open(root, identity))
+        .map(|identity| Registry::open(&store.authority(), identity))
         .transpose()
 }
 
 pub(crate) fn merge(
+    store: &ControllerStore,
     root: &Path,
     workload: WorkloadId,
     publication: &mut Publication,
 ) -> Result<()> {
-    let Some(registry) = open(root)? else {
+    let Some(registry) = open(store, root)? else {
         return Ok(());
     };
     let rows = records(&registry, workload)?;
@@ -136,7 +138,7 @@ pub(crate) fn merge(
 
     let epoch = registry::controller_epoch(&registry.connection)?;
     let path = root.publisher(workload).route();
-    let route = crate::publication::wire::load_route(&path).ignore_not_found()?;
+    let route = load_route(&path).ignore_not_found()?;
     for row in rows.into_iter().filter(|r| !r.closed) {
         let matches = match (&row.observation, &route) {
             (
@@ -169,8 +171,8 @@ pub(crate) fn merge(
     Ok(())
 }
 
-pub(crate) fn stopped(root: &Path, workload: WorkloadId) -> Result<bool> {
-    let Some(registry) = open(root)? else {
+pub(crate) fn stopped(store: &ControllerStore, root: &Path, workload: WorkloadId) -> Result<bool> {
+    let Some(registry) = open(store, root)? else {
         return Ok(true);
     };
     Ok(records(&registry, workload)?.iter().all(|r| r.closed))
@@ -376,7 +378,7 @@ fn current_route(root: &Path, workload: WorkloadId, stop: bool) -> Result<Route>
             targets: Vec::new(),
         }
     } else {
-        crate::publication::wire::load_route(&root.publisher(workload).route())?
+        load_route(&root.publisher(workload).route())?
     };
     if !route.valid() {
         return Err(Error::internal(

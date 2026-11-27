@@ -33,7 +33,9 @@ impl Fixture {
         let worker = testing::worker(&root.path().join("worker"))?;
         let (journal, session) = enrolled_journal(&root.path().join("worker/worker.db"))?;
         let node = session.node;
-        let mut source = ControllerStore::open(&root.path().join("source.db"))?;
+        let mut source = ControllerStore::open(&cell_store::Authority::isolated(
+            &root.path().join("source.db"),
+        )?)?;
         let spec = InstanceSpec {
             image: image_id('a'),
             argv: vec!["/bin/true".to_owned()],
@@ -171,7 +173,9 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
     let old = mem::replace(&mut f.source, cell_store::testing::store()?);
     drop(old);
     fs::remove_file(f.root.path().join("source.db"))?;
-    f.source = ControllerStore::open(&f.root.path().join("source.db"))?;
+    f.source = ControllerStore::open(&cell_store::Authority::isolated(
+        &f.root.path().join("source.db"),
+    )?)?;
     f.source.worker_observation(f.node, &proof)?;
     assert_eq!(f.source.find_instance("retained")?.pruned_attempts, 1);
     f.journal

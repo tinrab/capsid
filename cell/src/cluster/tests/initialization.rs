@@ -28,21 +28,57 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
     let address = endpoint()?;
-    let first = initialize(root.path(), node, address, ControlTransport::Tcp)?;
-    let second = initialize(root.path(), node, address, ControlTransport::Tcp)?;
+    let first = initialize(
+        root.path(),
+        &Authority::isolated(&root.path().controller_db())?,
+        node,
+        address,
+        ControlTransport::Tcp,
+    )?;
+    let second = initialize(
+        root.path(),
+        &Authority::isolated(&root.path().controller_db())?,
+        node,
+        address,
+        ControlTransport::Tcp,
+    )?;
     assert_eq!(first.info.id, second.info.id);
     assert_eq!(
         digest(first.ca_key.as_bytes()),
         digest(second.ca_key.as_bytes())
     );
-    assert!(initialize(root.path(), NodeId::new(), address, ControlTransport::Tcp).is_err());
-    assert!(initialize(root.path(), node, endpoint()?, ControlTransport::Tcp).is_err());
+    assert!(
+        initialize(
+            root.path(),
+            &Authority::isolated(&root.path().controller_db())?,
+            NodeId::new(),
+            address,
+            ControlTransport::Tcp
+        )
+        .is_err()
+    );
+    assert!(
+        initialize(
+            root.path(),
+            &Authority::isolated(&root.path().controller_db())?,
+            node,
+            endpoint()?,
+            ControlTransport::Tcp
+        )
+        .is_err()
+    );
     // The registry is replicated through the controller log, so a lost copy
     // is rebuilt rather than refused.
     for suffix in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(root.path().join(format!("controller.db.registry{suffix}")));
     }
-    let rebuilt = initialize(root.path(), node, address, ControlTransport::Tcp)?;
+    let rebuilt = initialize(
+        root.path(),
+        &Authority::isolated(&root.path().controller_db())?,
+        node,
+        address,
+        ControlTransport::Tcp,
+    )?;
     assert_eq!(rebuilt.info.id, first.info.id);
     Ok(())
 }
@@ -57,6 +93,7 @@ fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Resul
     File::create(directory.join("registry.db"))?;
     let resumed = initialize(
         root.path(),
+        &Authority::isolated(&root.path().controller_db())?,
         initial.node,
         initial.endpoint,
         ControlTransport::Tcp,
@@ -67,7 +104,10 @@ fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Resul
         digest(initial.ca_key.as_bytes())
     );
     assert!(!root.path().cluster_bootstrap().exists());
-    Registry::open(root.path(), resumed.clone())?;
+    Registry::open(
+        &Authority::isolated(&root.path().controller_db())?,
+        resumed.clone(),
+    )?;
     Ok(())
 }
 
@@ -76,6 +116,7 @@ fn test_libp2p_control_without_a_profile_rejects_before_bootstrap_persistence() 
     let root = tempfile::tempdir()?;
     let result = initialize(
         root.path(),
+        &Authority::isolated(&root.path().controller_db())?,
         NodeId::new(),
         endpoint()?,
         ControlTransport::Libp2p,

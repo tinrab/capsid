@@ -43,7 +43,8 @@ fn test_dangling_fence_cannot_bypass_recovery() -> Result {
 pub(crate) fn node() -> io::Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("daemon.lock"), b"")?;
-    cell_store::ControllerStore::open(&root.path().controller_db()).map_err(io::Error::other)?;
+    ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)
+        .map_err(io::Error::other)?;
     cell_store::WorkerJournal::open(&root.path().worker_db()).map_err(io::Error::other)?;
     let images = Connection::open(root.path().join("images.db")).map_err(io::Error::other)?;
     images
@@ -153,7 +154,8 @@ fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> Result {
 #[test]
 fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
     let root = node()?;
-    let mut controller = cell_store::ControllerStore::open(&root.path().controller_db())?;
+    let mut controller =
+        ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let spec: cell_model::InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"example","image":cell_store::testing::image_id('0'),"argv":["/app"],"environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -179,7 +181,7 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
 #[test]
 fn test_a_new_node_does_not_require_an_existing_worker_database() -> Result {
     let root = tempfile::tempdir()?;
-    cell_store::ControllerStore::open(&root.path().controller_db())?;
+    ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     check_worker_history(root.path())?;
     assert!(!root.path().worker_db().exists());
     Ok(())

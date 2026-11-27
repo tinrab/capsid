@@ -7,7 +7,7 @@ use cell_model::{
     workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision, Spec},
 };
 use cell_protocol::reason;
-use cell_store::{ControllerStore, NewInstance, PullJournal, reservation::Footprint};
+use cell_store::{ControllerStore, NewInstance, reservation::Footprint};
 
 use super::infrastructure;
 use crate::{
@@ -18,7 +18,7 @@ use crate::{
     fault, image,
     preparation::{self, PreparedRecord},
     pull,
-    storage::{ArtifactCache, Roots},
+    storage::ArtifactCache,
     template::files,
     worker::Worker,
 };
@@ -239,7 +239,7 @@ pub(crate) fn launch(
         }
         Placement::Cluster { labels } => {
             worker.validate_image(&spec)?;
-            let candidates = cluster::placement_candidates(root, labels)?;
+            let candidates = cluster::placement_candidates(store, root, labels)?;
             Ok(Some(
                 store.create_instance(
                     NewInstance::new(request, spec)
@@ -249,21 +249,6 @@ pub(crate) fn launch(
             ))
         }
     }
-}
-
-pub(crate) fn cache_roots(
-    root: &Path,
-    store: &ControllerStore,
-    images: &preparation::Controller,
-    roots: &mut Roots,
-) -> Result<()> {
-    let journal = PullJournal::open_existing(root)?;
-    for source in store.list_revision_sources()? {
-        if let AcquisitionState::Acquiring { source, .. } = source.state {
-            acquisition::protect(journal.as_ref(), images, &source, roots)?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -330,7 +315,7 @@ mod tests {
                 Ok(_) => return Err("capacity wait unexpectedly accepted a launch".into()),
             }
             drop(core.store);
-            core.store = ControllerStore::open(&path)?;
+            core.store = ControllerStore::open(&cell_store::Authority::isolated(&path)?)?;
         }
         let store = &core.store;
         assert!(store.get_creation(run_request)?.is_none());

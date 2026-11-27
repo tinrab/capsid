@@ -10,9 +10,9 @@ use cell_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use cell_raft::Request;
 use cell_store::{
-    ControllerStore, ReplicatedConnection, WorkerJournal, has_local_instances, prepare_join,
+    Authority, ControllerStore, ReplicatedConnection, WorkerJournal, has_local_instances,
+    prepare_join,
 };
 pub(crate) use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
@@ -59,8 +59,12 @@ pub(crate) fn authorize(identity: &Identity, der: &[u8]) -> Result<NodeId> {
         .map_err(|_| Error::denied("not a controller of this cluster"))
 }
 
-pub(crate) fn check_removed(root: &Path, identity: &Arc<Identity>, node: NodeId) -> Result<()> {
-    let Ok(registry) = Registry::open(root, Arc::clone(identity)) else {
+pub(crate) fn check_removed(
+    authority: &Authority,
+    identity: &Arc<Identity>,
+    node: NodeId,
+) -> Result<()> {
+    let Ok(registry) = Registry::open(authority, Arc::clone(identity)) else {
         return Ok(());
     };
     if registry.controller_revoked(node)? {
@@ -71,21 +75,16 @@ pub(crate) fn check_removed(root: &Path, identity: &Arc<Identity>, node: NodeId)
 
 pub(crate) fn remove(root: &Path, store: &ControllerStore, member: u64) -> Result<()> {
     store.remove_controller(member)?;
-    Registry::load(root)?.remove_controller(member)
+    Registry::load(store, root)?.remove_controller(member)
 }
 
-pub(crate) async fn serve(root: &Path, body: &[u8]) -> Result<Vec<u8>> {
-    let request: Request =
-        serde_json::from_slice(body).map_err(|_| Error::invalid("invalid raft request"))?;
-    let response = cell_store::serve_raft(&root.controller_db(), request).await?;
-    Ok(serde_json::to_vec(&response)?)
-}
-
-pub(crate) fn join(root: &Path, identity: &Arc<Identity>, body: &[u8]) -> Result<Vec<u8>> {
-    let request: JoinRequest =
-        serde_json::from_slice(body).map_err(|_| Error::invalid("invalid join request"))?;
+pub(crate) fn join(
+    authority: &Authority,
+    identity: &Arc<Identity>,
+    request: &JoinRequest,
+) -> Result<JoinReply> {
     Endpoint::try_from(request.address)?;
-    let controller = ReplicatedConnection::open_registry(&root.controller_db())?;
+    let controller = ReplicatedConnection::open_registry(authority)?;
     if !controller.leader() {
         return Err(Error::not_leader(None));
     }
@@ -98,14 +97,14 @@ pub(crate) fn join(root: &Path, identity: &Arc<Identity>, body: &[u8]) -> Result
     }
 
     // Another leader could not reach instances on this controller's host.
-    let state = ReplicatedConnection::open_controller(&root.controller_db())?;
+    let state = ReplicatedConnection::open_controller(authority)?;
     if has_local_instances(&state)? {
         return Err(Error::invalid(
             "remove local instances before adding a controller; run them on enrolled workers",
         ));
     }
 
-    let mut registry = Registry::open(root, Arc::clone(identity))?;
+    let mut registry = Registry::open(authority, Arc::clone(identity))?;
     let member = registry.join_controller(
         &request.token,
         request.node,
@@ -118,11 +117,11 @@ pub(crate) fn join(root: &Path, identity: &Arc<Identity>, body: &[u8]) -> Result
     let mut joined = Identity::clone(identity);
     joined.node = request.node;
     joined.endpoint = Endpoint::try_from(request.address)?;
-    Ok(serde_json::to_vec(&JoinReply {
+    Ok(JoinReply {
         member,
         epoch: registry.connection.epoch()?.to_string(),
         identity: joined,
-    })?)
+    })
 }
 
 pub async fn join_controller(

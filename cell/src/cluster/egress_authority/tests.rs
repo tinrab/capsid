@@ -1,7 +1,5 @@
-use std::mem;
-
 use cell_egress::access;
-use cell_host::StateLayout;
+
 use cell_identity::PeerDigest;
 use cell_model::{
     AgentId, AgentTag, Category, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState,
@@ -53,7 +51,7 @@ impl Fixture {
         };
         let worker = cluster.connected_worker(report)?;
         let node = worker.member.node;
-        let mut store = ControllerStore::open(&cluster.path().controller_db())?;
+        let mut store = cluster.store()?;
         let policy = store.put_egress(
             RequestId::new(),
             "agent",
@@ -138,8 +136,8 @@ impl Fixture {
     }
 
     fn another_worker(&mut self) -> Result {
-        let (_, nodes) =
-            cluster::worker_inventory(self.cluster.path())?.ok_or("missing inventory")?;
+        let (_, nodes) = cluster::worker_inventory(&self.store, self.cluster.path())?
+            .ok_or("missing inventory")?;
         let report = nodes
             .into_iter()
             .find(|node| node.id == self.session.node)
@@ -227,13 +225,8 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     );
     fixture.peer = owner_peer;
     fixture.session = owner_session;
-    // Reopen from disk; the previous owner must close the state first.
-    let path = fixture.cluster.path().controller_db();
-    drop(mem::replace(
-        &mut fixture.store,
-        cell_store::testing::store()?,
-    ));
-    fixture.store = ControllerStore::open(&path)?;
+    // Reopen the store over the running authority.
+    fixture.store = fixture.cluster.store()?;
     for _ in 0..2 {
         fixture.request(terminated(handle.scope.clone()))?;
     }
@@ -438,8 +431,8 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let previous = fixture.epoch;
-    let (_, nodes) =
-        cluster::worker_inventory(fixture.cluster.path())?.ok_or("missing inventory")?;
+    let (_, nodes) = cluster::worker_inventory(&fixture.store, fixture.cluster.path())?
+        .ok_or("missing inventory")?;
     let report = nodes
         .into_iter()
         .find(|node| node.id == fixture.session.node)

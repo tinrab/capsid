@@ -110,6 +110,7 @@ pub(crate) fn select(
     let (attachment, storage) = authorize(store, source, node, true)?;
     let destination = if let Some(node) = storage.worker {
         cluster::require_online_worker(
+            store,
             root,
             node,
             &[Capability::Attachments, Capability::WorkspaceData],

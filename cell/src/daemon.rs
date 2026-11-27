@@ -88,7 +88,7 @@ pub async fn serve(config: Config) -> Result<()> {
         &root.controller_db(),
         RaftPeers(Arc::new(ControllerConnections::new(&root))),
     )?;
-    let store = ControllerStore::open(&root.controller_db())?;
+    let store = ControllerStore::open(&authority)?;
     let leadership = authority.leadership();
     let key_checked = match &secret_key {
         Some(key) => store.check_secret_key(key)?,
@@ -118,7 +118,7 @@ pub async fn serve(config: Config) -> Result<()> {
     })?;
     worker.bind_controller(&store)?;
     worker.admission_mut().publication_memory_mib = store.publication_memory_mib()?;
-    let cluster = Arc::new(Service::new(root.clone()));
+    let cluster = Arc::new(Service::new(root.clone(), authority.clone()));
     recovery::check_worker_history(&root)?;
     let cache = ArtifactCache::configure(&root, cache_limit_bytes)?;
     let mut controllers = Controllers::open(

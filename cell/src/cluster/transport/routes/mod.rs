@@ -101,12 +101,12 @@ pub(crate) async fn handle(
     if let Some(transport) = &context.transport_peer
         && !route.binds_peer()
     {
-        let (root, identity) = (Arc::clone(&context.root), Arc::clone(&context.identity));
+        let (authority, identity) = (context.authority.clone(), Arc::clone(&context.identity));
         let (certificate, transport_peer) = (peer.clone(), transport.id);
         let authorized = context
             .operations
             .run(move || {
-                Registry::open(&root, identity)?.authorize_transport_peer(
+                Registry::open(&authority, identity)?.authorize_transport_peer(
                     transport_peer,
                     &certificate,
                     UnixMillis::now(),
@@ -251,12 +251,12 @@ async fn owner<R: controller::Request>(context: &Context, request: R) -> Result<
 
 async fn enroll(request: Request<Incoming>, context: &Context) -> Result<Vec<u8>> {
     let body = body(request, Route::Enroll).await?;
-    let (root, identity) = (Arc::clone(&context.root), Arc::clone(&context.identity));
+    let (authority, identity) = (context.authority.clone(), Arc::clone(&context.identity));
     context
         .operations
         .run(move || {
             let request: Enrollment = parse(&body, "invalid enrollment request")?;
-            json(&Registry::open(&root, identity)?.enroll(&request, UnixMillis::now())?)
+            json(&Registry::open(&authority, identity)?.enroll(&request, UnixMillis::now())?)
         })
         .await
 }
@@ -273,18 +273,24 @@ async fn registry(
     peer: PeerDigest,
     context: &Context,
 ) -> Result<Vec<u8>> {
-    let (root, identity) = (Arc::clone(&context.root), Arc::clone(&context.identity));
+    let (authority, identity) = (context.authority.clone(), Arc::clone(&context.identity));
     let (epoch, transport_peer) = (context.epoch, context.transport_peer.clone());
     let body = body.to_vec();
     context
         .operations
         .run(move || {
-            let mut registry = Registry::open(&root, identity)?;
+            let mut registry = Registry::open(&authority, identity)?;
             let current = UnixMillis::now();
             match route {
                 Route::ProxyRelay => {
                     let request = parse(&body, "invalid proxy relay poll")?;
-                    json(&relay::execute(&mut registry, &peer, epoch, request)?)
+                    json(&relay::execute(
+                        &mut registry,
+                        &peer,
+                        epoch,
+                        request,
+                        current,
+                    )?)
                 }
                 Route::PeerAuthority(role) => {
                     registry.authenticate(&peer, current, role)?;
@@ -373,10 +379,14 @@ async fn controller(
     let root = Arc::clone(&context.root);
     let identity = Arc::clone(&context.identity);
     if route == Route::JoinController {
-        return context
-            .operations
-            .run(move || controllers::join(&root, &identity, &body))
-            .await;
+        let request = parse(&body, "invalid join request")?;
+        let authority = context.authority.clone();
+        return json(
+            &context
+                .operations
+                .run(move || controllers::join(&authority, &identity, &request))
+                .await?,
+        );
     }
 
     let certificate = context
@@ -385,10 +395,10 @@ async fn controller(
         .ok_or_else(|| Error::denied("controller client certificate is required"))?;
     let node = controllers::authorize(&identity, &certificate)?;
     {
-        let (root, identity) = (Arc::clone(&root), Arc::clone(&identity));
+        let (authority, identity) = (context.authority.clone(), Arc::clone(&identity));
         context
             .operations
-            .run(move || controllers::check_removed(&root, &identity, node))
+            .run(move || controllers::check_removed(&authority, &identity, node))
             .await?;
     }
 
@@ -398,7 +408,12 @@ async fn controller(
             .run(move || artifacts::serve(&root, &body))
             .await;
     }
-    controllers::serve(&root, &body).await
+    json(
+        &context
+            .authority
+            .serve_raft(parse(&body, "invalid raft request")?)
+            .await,
+    )
 }
 
 async fn guest(request: Request<Incoming>, peer: PeerDigest, context: &Context) -> Result<Vec<u8>> {

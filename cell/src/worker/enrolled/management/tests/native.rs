@@ -18,7 +18,7 @@ use cell_model::{
     worker::CleanupState,
 };
 use cell_protocol::ContentDigest;
-use cell_store::{ControllerStore, NewInstance, StoreError, node::Capability};
+use cell_store::{Authority, ControllerStore, NewInstance, StoreError, node::Capability};
 use cell_vmm::{Channel, Drivers, Firecracker};
 
 use super::{
@@ -375,7 +375,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     )?;
     let image = install(&worker_root, &original)?;
     let management_image = variant(&worker_root, &original, &assets)?;
-    let mut source = ControllerStore::open(&root.join("source.db"))?;
+    let mut source = ControllerStore::open(&Authority::isolated(&root.join("source.db"))?)?;
     let mut journal = WorkerJournal::open(&worker_root.worker_db())?;
     let node = journal.node_id()?;
     let cluster = ClusterId::new();

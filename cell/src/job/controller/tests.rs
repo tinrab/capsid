@@ -8,7 +8,7 @@ use cell_model::{
     job::RetryPolicy,
     time::{BootTime, UnixMillis},
 };
-use cell_store::{NewInstance, Placement, controller::failure::WorkerPresence};
+use cell_store::{Authority, NewInstance, Placement, controller::failure::WorkerPresence};
 
 use super::*;
 use crate::controller::Core;
@@ -240,7 +240,7 @@ fn test_preparation_survives_controller_reopen_without_spending_attempts_or_time
     );
     let path = fixture.state.controller_db();
     drop(fixture.core.store);
-    fixture.core.store = ControllerStore::open(&path)?;
+    fixture.core.store = ControllerStore::open(&Authority::isolated(&path)?)?;
     fixture.poll(121000)?;
     assert_eq!(fixture.run()?, before);
     fixture.observe(ObservedState::Pending {

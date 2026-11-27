@@ -9,7 +9,7 @@ use cell_model::{
 
 use super::*;
 use crate::{
-    NewInstance,
+    Authority, NewInstance,
     testing::{self, Result},
 };
 
@@ -34,7 +34,7 @@ fn policy(host: &str) -> std::io::Result<Definition> {
 fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let create = RequestId::new();
     let first = store.put_egress(
         create,
@@ -74,12 +74,12 @@ fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> 
     assert_eq!(store.find_egress_revision(first.reference)?, first);
     assert_eq!(store.get_named_egress("agent")?, Some(replacement.clone()));
     drop(store);
-    let store = ControllerStore::open(&path)?;
+    let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.find_egress_revision(second.reference)?, second);
     drop(store);
     // Rebuild the projection from accepted history, not merely from SQLite WAL.
     fs::remove_file(&path)?;
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.get_named_egress("agent")?, Some(replacement));
     assert_eq!(
         store.put_egress(
@@ -171,7 +171,7 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
     let key_path = root.path().join("host.key");
     HostKey::create(&key_path)?;
     let key = HostKey::load(&key_path)?;
-    let mut store = ControllerStore::open(&root.path().controller_db())?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     let Definition::Policy(policy) = policy("api.example.com:443")? else {
         unreachable!()
     };
@@ -216,7 +216,7 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
         b"second-value",
     )?;
     drop(store);
-    let store = ControllerStore::open(&root.path().controller_db())?;
+    let store = ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
     assert_eq!(store.find_egress_revision(published.reference)?, published);
     let json = serde_json::to_string(&published)?;
     assert!(!json.contains("first-value") && !json.contains("second-value"));

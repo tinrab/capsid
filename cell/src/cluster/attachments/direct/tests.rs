@@ -241,16 +241,17 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
     request.session.agent = agent;
     assert!(broker.direct_apply(&request, false).is_err());
     assert!(broker.direct_apply(&request, true)?.ready);
-    assert_eq!(
-        broker.poll(
-            request.session,
-            &reporting(&[
-                Capability::RemoteCopy,
-                Capability::Management,
-                Capability::WorkspaceData,
-            ]),
-        )?,
-        b"[]"
+    assert!(
+        broker
+            .poll(
+                request.session,
+                &reporting(&[
+                    Capability::RemoteCopy,
+                    Capability::Management,
+                    Capability::WorkspaceData,
+                ]),
+            )?
+            .is_empty()
     );
     let usage = serde_json::to_value(broker.usage()?)?;
     assert_eq!(usage["delegated_streams"], 1);

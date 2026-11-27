@@ -8,7 +8,7 @@ use cell_model::{
     AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId,
     execution::Delivery,
 };
-use cell_store::{ControllerStore, NewInstance, WorkerJournal};
+use cell_store::{Authority, ControllerStore, NewInstance, WorkerJournal};
 use cell_vmm::Channel;
 use serde::Deserialize;
 
@@ -60,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "source" | "step" => {
             std::fs::create_dir_all(&root)?;
-            let mut source = ControllerStore::open(&root.controller_db())?;
+            let mut source = ControllerStore::open(&Authority::isolated(&root.controller_db())?)?;
             let instance = if action == "source" {
                 let request: Source = serde_json::from_slice(&input)?;
                 source

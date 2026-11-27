@@ -11,7 +11,7 @@ use cell_model::{
 
 use super::{Result, enrolled_journal, image_id, small_spec};
 use crate::{
-    ControllerStore, ManagementLease, NewInstance, WorkerJournal,
+    Authority, ControllerStore, ManagementLease, NewInstance, WorkerJournal,
     node::{Capability, Capacity, Report, Scheduling},
 };
 
@@ -26,7 +26,8 @@ pub struct Fixture {
 impl Fixture {
     pub fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let mut source = ControllerStore::open(&root.path().controller_db())?;
+        let mut source =
+            ControllerStore::open(&Authority::isolated(&root.path().controller_db())?)?;
         let (mut worker, session) = enrolled_journal(&root.path().worker_db())?;
         let node = session.node;
         let spec = InstanceSpec {

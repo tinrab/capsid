@@ -60,8 +60,8 @@ fn admit(
 ) -> Result<Vec<Candidate>> {
     match instance.worker {
         Some(node) => {
-            require_worker(root, node, &[Capability::Execution])?;
-            let candidates = placement_candidates(root, &Labels::default())?;
+            require_worker(store, root, node, &[Capability::Execution])?;
+            let candidates = placement_candidates(store, root, &Labels::default())?;
             if !candidates.iter().any(|candidate| candidate.node == node) {
                 return Err(Error::busy("the instance's worker is not available"));
             }

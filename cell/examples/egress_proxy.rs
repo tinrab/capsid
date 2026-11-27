@@ -101,7 +101,6 @@ fn main() -> io::Result<()> {
 struct Fixture {
     store: Mutex<ControllerStore>,
     handle: Handle,
-    database: PathBuf,
     loss: Mutex<ReplyLoss>,
 }
 
@@ -173,8 +172,9 @@ fn print(grant: &Grant, event: &str) -> io::Result<()> {
 async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     let config: Config = serde_json::from_slice(&std::fs::read(path)?)?;
     std::fs::create_dir_all(&config.root)?;
-    let mut store =
-        ControllerStore::open(&config.root.controller_db()).map_err(io::Error::other)?;
+    let replica =
+        cell_store::Authority::isolated(&config.root.controller_db()).map_err(io::Error::other)?;
+    let mut store = ControllerStore::open(&replica).map_err(io::Error::other)?;
     let mut permissions = Vec::new();
     for (authority, operation) in [
         ("page.fixture.test:80", Operation::Http),
@@ -231,7 +231,6 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     let authority = Arc::new(Fixture {
         store: Mutex::new(store),
         handle,
-        database: config.root.controller_db(),
         loss: Mutex::new(ReplyLoss::Idle),
     });
     let resolver = cell_egress::resolver::Resolver::create(
@@ -300,7 +299,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
                     }
                     Some("reopen") => {
                         let mut store = authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?;
-                        *store = ControllerStore::open(&authority.database).map_err(io::Error::other)?;
+                        *store = ControllerStore::open(&store.authority()).map_err(io::Error::other)?;
                         print(&store.find_egress_grant(id).map_err(io::Error::other)?, "reopened")?;
                     }
                     Some("operations") => {

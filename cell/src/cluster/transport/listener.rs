@@ -3,7 +3,7 @@ use std::{
     future,
     net::SocketAddr,
     num::NonZeroU64,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -17,7 +17,7 @@ use cell_identity::{ControlTransport, Identity, PeerDigest};
 use cell_model::time::UnixMillis;
 use cell_p2p::Incoming;
 use cell_protocol::reason;
-use cell_store::{Leadership, ReplicatedConnection};
+use cell_store::{Authority, Leadership, ReplicatedConnection};
 use hyper::{http::StatusCode, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
@@ -49,10 +49,6 @@ const LEADERSHIP_RETRY: Duration = Duration::from_millis(250);
 const CONTROLLER_IDLE: Duration = Duration::from_secs(30);
 
 pub(crate) struct Listener {
-    // Keeps the controller group running for as long as the cluster listens,
-    // so per-request registry handles join it instead of starting their own.
-    _registry: ReplicatedConnection,
-
     artifacts: ServiceTask<Error>,
     task: ServiceTask<Error>,
 }
@@ -69,6 +65,7 @@ struct Accepting {
 impl Listener {
     pub(crate) async fn start(
         root: PathBuf,
+        authority: Authority,
         identity: Arc<Identity>,
         operations: Operations,
         execution: Arc<OnceLock<ExecutionHandle>>,
@@ -82,10 +79,6 @@ impl Listener {
             ));
         }
 
-        let controller = root.controller_db();
-        let registry = operations
-            .run(move || Ok(ReplicatedConnection::open_registry(&controller)?))
-            .await?;
         protection::publish(&root, [], None)?;
         let network = Network::start(&root, &identity.info, PeerTraffic::Control)?;
         let acceptor = TlsAcceptor::from(Arc::new(cell_identity::server(
@@ -99,17 +92,17 @@ impl Listener {
         };
         let root = Arc::new(root);
         let epoch = {
-            let (root, identity) = (Arc::clone(&root), Arc::clone(&identity));
+            let (authority, identity) = (authority.clone(), Arc::clone(&identity));
             operations
-                .run(move || initial_epoch(&root, &identity))
+                .run(move || initial_epoch(&authority, &identity))
                 .await?
         };
-        let leadership = registry.leadership();
+        let leadership = authority.leadership();
         let artifacts = {
-            let root = root.as_ref().clone();
+            let (root, authority) = (root.as_ref().clone(), authority.clone());
             let connections = Arc::new(controllers::ControllerConnections::new(&root));
             ServiceTask::spawn("controller artifact replication", move |_| async move {
-                artifacts::run(root, connections).await;
+                artifacts::run(root, authority, connections).await;
                 Ok(())
             })
         };
@@ -117,6 +110,7 @@ impl Listener {
             leading: AtomicBool::new(leadership.is_leader()),
             context: Context {
                 root,
+                authority,
                 identity,
                 operations,
                 epoch,
@@ -136,11 +130,7 @@ impl Listener {
         let task = ServiceTask::spawn("cluster listener", move |stop| {
             accepting.run(tcp, network, stop)
         });
-        Ok(Self {
-            _registry: registry,
-            artifacts,
-            task,
-        })
+        Ok(Self { artifacts, task })
     }
 
     pub(crate) async fn shutdown(self) {
@@ -152,21 +142,21 @@ impl Listener {
     }
 }
 
-fn initial_epoch(root: &Path, identity: &Arc<Identity>) -> Result<NonZeroU64> {
-    let controller = ReplicatedConnection::open_registry(&root.controller_db())?;
+fn initial_epoch(authority: &Authority, identity: &Arc<Identity>) -> Result<NonZeroU64> {
+    let controller = ReplicatedConnection::open_registry(authority)?;
     if !controller.leader() {
         // Followers serve only controller traffic until they lead.
         return Ok(NonZeroU64::MIN);
     }
-    match take_leadership(root, identity) {
+    match take_leadership(authority, identity) {
         // A restarted controller can briefly believe it still leads.
         Err(error) if error::leader(&error).is_some() => Ok(NonZeroU64::MIN),
         result => result,
     }
 }
 
-fn take_leadership(root: &Path, identity: &Arc<Identity>) -> Result<NonZeroU64> {
-    let mut registry = Registry::open(root, Arc::clone(identity))?;
+fn take_leadership(authority: &Authority, identity: &Arc<Identity>) -> Result<NonZeroU64> {
+    let mut registry = Registry::open(authority, Arc::clone(identity))?;
     registry
         .connection
         .set_address(&SocketAddr::from(identity.endpoint).to_string())?;
@@ -226,14 +216,14 @@ impl Accepting {
     }
 
     async fn lead(&self) {
-        let (root, identity) = (
-            Arc::clone(&self.context.root),
+        let (authority, identity) = (
+            self.context.authority.clone(),
             Arc::clone(&self.context.identity),
         );
         match self
             .context
             .operations
-            .run(move || take_leadership(&root, &identity))
+            .run(move || take_leadership(&authority, &identity))
             .await
         {
             Ok(epoch) => {

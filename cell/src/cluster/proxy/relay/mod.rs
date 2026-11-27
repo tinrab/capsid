@@ -89,8 +89,12 @@ fn current(connection: &rusqlite::Connection) -> Result<NonZeroU64> {
     registry::accepted_epoch(connection)
 }
 
-fn authorize_proxy(connection: &rusqlite::Connection, peer: &PeerDigest) -> Result<MemberInfo> {
-    authorize(connection, peer, UnixMillis::now(), Role::Proxy)
+fn authorize_proxy(
+    connection: &rusqlite::Connection,
+    peer: &PeerDigest,
+    now: UnixMillis,
+) -> Result<MemberInfo> {
+    authorize(connection, peer, now, Role::Proxy)
 }
 
 fn fresh(record: &Record, epoch: NonZeroU64, millis: u64) -> bool {
@@ -105,21 +109,16 @@ pub(crate) fn execute(
     peer: &PeerDigest,
     epoch: NonZeroU64,
     request: RelayPoll,
+    now: UnixMillis,
 ) -> Result<Snapshot> {
     validate(&request, epoch)?;
     let tx = registry.connection.write()?;
-    let member = authorize_proxy(&tx, peer)?;
+    let member = authorize_proxy(&tx, peer, now)?;
     if let NodeAddress::Libp2p {
         peer: transport_peer,
     } = request.destination
     {
-        let binding = authorize_peer(
-            &tx,
-            registry.identity.info.id,
-            transport_peer,
-            peer,
-            UnixMillis::now(),
-        )?;
+        let binding = authorize_peer(&tx, registry.identity.info.id, transport_peer, peer, now)?;
         if binding.node != member.node || binding.role != Role::Proxy {
             return Err(Error::conflict(
                 "relay peer destination belongs to another node",
@@ -267,11 +266,12 @@ fn direct_workers(registry: &Registry, epoch: NonZeroU64) -> Result<BTreeMap<Nod
 pub(crate) fn inspect(registry: &Registry) -> Result<Vec<Inspection>> {
     let epoch = current(&registry.connection)?;
     let millis = cell_host::boot_time()?.ms;
+    let now = UnixMillis::now();
     records(&registry.connection)?
         .into_iter()
         .map(|r| {
-            let online =
-                fresh(&r, epoch, millis) && authorize_proxy(&registry.connection, &r.peer).is_ok();
+            let online = fresh(&r, epoch, millis)
+                && authorize_proxy(&registry.connection, &r.peer, now).is_ok();
             Ok(Inspection {
                 node: r.node,
                 agent: r.request.agent,
@@ -292,6 +292,7 @@ pub(crate) fn select(registry: &Registry, worker: NodeId) -> Result<Option<Plan>
 
     let epoch = current(&registry.connection)?;
     let millis = cell_host::boot_time()?.ms;
+    let now = UnixMillis::now();
     let worker_endpoint = registry.nodes(epoch, millis)?.into_iter().find_map(|node| {
         if node.id != worker || !node.serves(&[Capability::DirectAttachments]) {
             return None;
@@ -313,7 +314,7 @@ pub(crate) fn select(registry: &Registry, worker: NodeId) -> Result<Option<Plan>
     for r in rows {
         if fresh(&r, epoch, millis)
             && r.request.workers.get(&worker).copied() == worker_endpoint
-            && authorize_proxy(&registry.connection, &r.peer).is_ok()
+            && authorize_proxy(&registry.connection, &r.peer, now).is_ok()
         {
             return Ok(Some(Plan {
                 proxy: r.node,
@@ -331,7 +332,7 @@ pub(crate) fn select(registry: &Registry, worker: NodeId) -> Result<Option<Plan>
 }
 
 pub(crate) fn check(connection: &rusqlite::Connection, plan: &Plan) -> Result<()> {
-    authorize_proxy(connection, &plan.peer)?;
+    authorize_proxy(connection, &plan.peer, UnixMillis::now())?;
     if current(connection)? != plan.epoch {
         return Err(Error::conflict("attachment controller incarnation changed"));
     }
@@ -370,7 +371,7 @@ pub(crate) fn peer_actor(
     if record.node != node
         || record.request.destination != (NodeAddress::Libp2p { peer })
         || !fresh(&record, current(connection)?, cell_host::boot_time()?.ms)
-        || authorize_proxy(connection, &record.peer)?.node != node
+        || authorize_proxy(connection, &record.peer, UnixMillis::now())?.node != node
     {
         return Err(Error::busy(
             "proxy peer destination or process lease is unavailable",

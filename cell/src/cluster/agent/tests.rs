@@ -7,7 +7,7 @@ use cell_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use cell_store::node::Capacity;
+use cell_store::{ControllerStore, node::Capacity};
 
 use super::*;
 use crate::{
@@ -24,7 +24,10 @@ use crate::{
 async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, Report)> {
     let root = tempfile::tempdir()?;
     let endpoint = free_address()?.try_into()?;
-    let service = Service::new(root.path().to_owned());
+    let service = Service::new(
+        root.path().to_owned(),
+        cell_store::Authority::isolated(&root.path().controller_db())?,
+    );
     let info = service
         .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;
@@ -41,7 +44,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, PathBuf, 
     drop(journal);
     let key = SigningRequest::generate()?;
     let past = UnixMillis::now() - age;
-    let mut registry = Registry::open(root.path(), identity.clone())?;
+    let mut registry = Registry::open(service.authority(), identity.clone())?;
     let grant = registry.token(Role::Worker, 900, past)?;
     let certificate = registry.enroll(
         &Enrollment {
@@ -97,10 +100,11 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
     });
     let mut client = ClientState::open(&worker)?;
     client.tick(report.clone()).await?;
-    require_worker(root.path(), report.id, &[Capability::Execution])?;
+    let store = ControllerStore::open(service.authority())?;
+    require_worker(&store, root.path(), report.id, &[Capability::Execution])?;
     report.capabilities.remove(&Capability::Execution);
     client.tick(report.clone()).await?;
-    assert!(require_worker(root.path(), report.id, &[Capability::Execution]).is_err());
+    assert!(require_worker(&store, root.path(), report.id, &[Capability::Execution]).is_err());
     service.shutdown().await;
     Ok(())
 }
@@ -111,7 +115,7 @@ async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enroll
     let identity = Identity::load(root.path())?;
     let joined: SocketAddr = "127.0.0.1:9".parse()?;
     {
-        let mut registry = Registry::open(root.path(), identity.clone())?;
+        let mut registry = Registry::open(service.authority(), identity.clone())?;
         let grant = registry.token(Role::Controller, 900, UnixMillis::now())?;
         registry.join_controller(&grant.token, NodeId::new(), joined, UnixMillis::now())?;
     }
@@ -145,7 +149,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     assert!(!worker.renewal_pending().exists());
     assert_eq!(service.nodes().await?[0].availability, Availability::Online);
     service.shutdown().await;
-    let restarted = Service::new(root.path().to_owned());
+    let restarted = Service::new(root.path().to_owned(), service.authority().clone());
     restarted.resume(Identity::load(root.path())?.node).await?;
     assert!(client.tick(report.clone()).await.is_err());
     let second = client.tick(report.clone()).await?;

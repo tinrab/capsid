@@ -323,7 +323,9 @@ mod tests {
     #[test]
     fn test_remote_storage_does_not_reserve_or_inspect_controller_disk_paths() -> Result {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&root.path().controller_db())?;
+        let mut store = ControllerStore::open(&cell_store::Authority::isolated(
+            &root.path().controller_db(),
+        )?)?;
         let volume = store.create_volume_on(
             RequestId::new(),
             Valid::create(Spec {

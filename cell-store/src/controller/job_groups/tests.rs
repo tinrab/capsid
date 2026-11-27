@@ -3,7 +3,7 @@ use cell_model::{Valid, workload::Kind};
 
 use super::*;
 use crate::{
-    NewInstance,
+    Authority, NewInstance,
     testing::{self, Result, valid_name},
 };
 
@@ -204,7 +204,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
 fn test_replay_and_reopen_keep_membership_and_launch_denied_without_a_slot() -> Result {
     let directory = tempfile::tempdir()?;
     let path = directory.path().controller_db();
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     let create = RequestId::new();
     let group = store.create_job_group(create, Valid::create(spec("batch")?)?)?;
     assert_eq!(
@@ -233,7 +233,7 @@ fn test_replay_and_reopen_keep_membership_and_launch_denied_without_a_slot() -> 
         .run_request;
     assert!(!workloads::launch_allowed(&store.connection, launch)?);
     drop(store);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
         store.create_job_group(create, Valid::create(spec("batch")?)?)?,
         group

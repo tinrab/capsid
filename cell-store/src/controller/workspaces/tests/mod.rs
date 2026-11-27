@@ -9,7 +9,7 @@ use cell_model::workspace::{
 
 use super::*;
 use crate::{
-    NewInstance,
+    Authority, NewInstance,
     testing::{Result, spec, valid_name, workspace::Fixture},
 };
 
@@ -217,7 +217,7 @@ fn test_create_and_remove_replay_survive_reopen_and_name_reuse() -> Result {
     assert_ne!(replacement.uid, f.workspace.uid);
     let path = f.root.path().controller_db();
     drop(f.store);
-    let mut store = ControllerStore::open(&path)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.create_workspace(input)?.id, f.workspace.id);
     assert_eq!(
         store.remove_workspace("shared", request)?.id,
@@ -355,7 +355,7 @@ fn test_authority_recovers_workspace_and_writer_ownership_after_database_loss() 
     let path = f.root.path().controller_db();
     drop(f.store);
     fs::remove_file(&path)?;
-    let store = ControllerStore::open(&path)?;
+    let store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.find_workspace("shared")?.id, f.workspace.id);
     assert_eq!(store.find_workspace_attachment(binding.id)?, binding);
     Ok(())
