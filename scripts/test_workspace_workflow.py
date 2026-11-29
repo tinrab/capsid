@@ -21,7 +21,7 @@ from cli_session import CliSession
 from guest_images import digest
 from node_observer import NodeObserver
 from smoke import prerequisites
-from test_workspace_service import constant
+from test_workspace_service import VERSION, constant
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -74,13 +74,12 @@ class Budget:
                                     .rstrip("\0")
                                     .split("\0")
                                 )
-                                config = json.loads(
-                                    Path(
-                                        argv[argv.index("--config-file") + 1]
-                                    ).read_text()
-                                )["machine-config"]
-                                assert config["vcpu_count"] == 1, (
-                                    "one-vCPU fixture ceiling exceeded"
+                                path = Path(argv[argv.index("--config-file") + 1])
+                                config = json.loads(path.read_text())["machine-config"]
+                                # Image builders run with two vCPUs; fixture guests with one.
+                                ceiling = 2 if "preparations" in path.parts else 1
+                                assert config["vcpu_count"] <= ceiling, (
+                                    "fixture vCPU ceiling exceeded"
                                 )
                                 self.vmm_configs[key] = config["mem_size_mib"]
                             guest_mib += self.vmm_configs[key]
@@ -373,12 +372,12 @@ def main():
                     / "attempts"
                     / parent_attempt
                     / "vm"
-                    / f"vsock.sock_{constant('CLIENT_PORT')}"
+                    / f"vsock.sock_{constant('ports.rs', 'WORKSPACE_CLIENT')}"
                 )
             )
             packet = json.dumps(
                 {
-                    "version": constant("MOUNT_VERSION"),
+                    "version": VERSION,
                     "attachment": reader["id"],
                     "grant": reader["execution"]["id"],
                 }

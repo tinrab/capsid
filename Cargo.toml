@@ -124,6 +124,10 @@ x509-parser = "0.18"
 yamux = "0.14.1"
 zeroize = "1.9.1"
 
+# Debug builds verify the digests of large guest images on every import.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 unreachable_pub = "warn"

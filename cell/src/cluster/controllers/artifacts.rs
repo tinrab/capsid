@@ -110,17 +110,24 @@ async fn replicate(
     let mut failure = None;
     for image in missing {
         let mut fetched = false;
+        let mut reports = Vec::new();
         for peer in &peers {
             match fetch(root, connections, &identity, peer, &image).await {
                 Ok(()) => {
                     fetched = true;
                     break;
                 }
-                Err(error) => failure = Some(error),
+                Err(error) => {
+                    reports.push(format!("{peer}: {}", error.report()));
+                    failure = Some(error);
+                }
             }
         }
         if !fetched && let Some(error) = failure.take() {
-            return Err(error.context(format!("image {image} is unavailable from every peer")));
+            return Err(error.context(format!(
+                "image {image} is unavailable from every peer ({})",
+                reports.join("; ")
+            )));
         }
     }
     Ok(())

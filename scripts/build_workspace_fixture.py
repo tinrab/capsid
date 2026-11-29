@@ -192,7 +192,7 @@ def main():
                 inputs[name] = digest(source)
             (runtime / "sbin/workspace-sshfs").symlink_to(sshfs / "bin/sshfs")
             (runtime / "bin/sh").symlink_to("busybox")
-            make_disk(args.output / "runtime.ext4", runtime, size_mib=192)
+            make_disk(args.output / "runtime.ext4", runtime, size_mib=256)
             shutil.rmtree(runtime)
             manifest[key].update(
                 path="runtime.ext4",
@@ -222,14 +222,19 @@ def main():
     (args.output / "prepared.json").write_text(json.dumps(manifest, indent=2) + "\n")
     if args.builder_assets:
         bundle = json.loads(args.builder_assets.read_text())
-        builder = bundle["artifacts"]["builder.ext4"]
-        source = (args.builder_assets.parent / builder["path"]).resolve(strict=True)
-        assert (
-            source.stat().st_size == builder["size_bytes"]
-            and f"sha256:{digest(source)}" == builder["digest"]
-        )
-        shutil.copyfile(source, args.output / "builder.ext4")
-        bundle["artifacts"] = {"builder.ext4": {**builder, "path": "builder.ext4"}}
+        copied = {}
+        for name in ("builder.ext4", "cell-agent"):
+            artifact = bundle["artifacts"][name]
+            source = (args.builder_assets.parent / artifact["path"]).resolve(
+                strict=True
+            )
+            assert (
+                source.stat().st_size == artifact["size_bytes"]
+                and f"sha256:{digest(source)}" == artifact["digest"]
+            )
+            shutil.copyfile(source, args.output / name)
+            copied[name] = {**artifact, "path": name}
+        bundle["artifacts"] = copied
         for name, key in (("vmlinux", "kernel"), ("runtime.ext4", "runtime")):
             value = manifest[key]
             bundle["artifacts"][name] = value.copy()

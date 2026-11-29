@@ -259,6 +259,15 @@ def main():
         current = leader()
         # Warm the worker's image cache so the paused run below is the only one.
         current.command("deploy", definition("job", COUNTER), timeout=300)
+        # A paused leader stops serving artifacts, so followers must hold the
+        # image before the pause or the new leader has nothing to dispatch.
+        current.wait(
+            lambda: all(
+                any((controller.root / "images").glob("*/prepared.json"))
+                for controller in controllers
+            ),
+            120,
+        )
         pause("workload_created")
         current.command("deploy", "-d", definition("dispatch", COUNTER + "sleep 5"))
         old, current = fail_over("workload_created")

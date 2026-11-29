@@ -23,7 +23,7 @@ from acceptance_http import unused_port
 from acceptance_network import command
 from acceptance_process import process
 from cli_session import CliSession
-from guest_images import digest
+from guest_images import PROTOCOL_VERSION, digest
 from node_observer import NodeObserver
 from test_private_network import POSTGRES
 
@@ -256,7 +256,14 @@ def lab(args):
             while not line.endswith(b"\n"):
                 line.extend(exact(stream, 1))
             assert line.startswith(b"OK "), line
-            frame(stream, {"version": 1, "attempt": instance["attempt"], "port": 8080})
+            frame(
+                stream,
+                {
+                    "version": PROTOCOL_VERSION,
+                    "attempt": instance["attempt"],
+                    "port": 8080,
+                },
+            )
             assert receive(stream)["accepted"]
             request = b"GET /query HTTP/1.1\r\nHost: api\r\nConnection: close\r\n\r\n"
             stream.sendall(

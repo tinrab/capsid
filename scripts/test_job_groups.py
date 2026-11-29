@@ -16,8 +16,8 @@ from types import SimpleNamespace
 
 import scratch
 from acceptance_http import unused_port
-from acceptance_network import command
-from acceptance_process import process, resources
+from acceptance_network import command, stop
+from acceptance_process import process, resources, terminate_owned
 from cli_session import CliSession
 from guest_images import digest
 from job_group_cases import (
@@ -30,10 +30,47 @@ from job_group_cases import (
 from job_group_observer import GroupObserver
 from node_observer import NodeObserver
 from outbound_network import OutboundNetwork
-from qualify_outbound import source_identity
-from test_outbound_network import cleanup_fixture
+from source_identity import source_identity
 
 REPO = Path(__file__).resolve().parent.parent
+
+
+def cleanup_fixture(session, instances, processes, observers):
+    """Finish owned work before its network disappears, including assertion failures."""
+    errors = []
+    if session and session.daemon and session.daemon.poll() is None:
+        for name in instances:
+            try:
+                session.command("stop", name)
+                session.command("rm", name)
+            except Exception as error:
+                errors.append(f"stopping {name}: {error}")
+    for child in reversed(processes):
+        try:
+            stop(child)
+        except Exception as error:
+            errors.append(f"stopping fixture process {child.pid}: {error}")
+        finally:
+            for pipe in (child.stdout, child.stderr):
+                if pipe:
+                    pipe.close()
+    if session:
+        try:
+            session.stop_daemon()
+        except Exception as error:
+            errors.append(f"stopping controller: {error}")
+    identities = []
+    for observer in observers:
+        try:
+            identities.extend(observer.stop())
+        except Exception as error:
+            errors.append(f"joining process observer: {error}")
+    # A failing run must not leave its fixture VMs running. A pidfd pins the
+    # process after a start-time check, so PID reuse cannot target another job.
+    forced, live = terminate_owned(identities)
+    if live:
+        errors.append("owned processes survived fixture cleanup")
+    return {"errors": errors, "forced_processes": forced, "processes": identities}
 
 
 class Lab:

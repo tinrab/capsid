@@ -149,6 +149,8 @@ def lab(args):
                 "256",
                 "--writable-mib",
                 "64",
+                "--egress",
+                "public",
                 "-p",
                 f"{port}:8080",
                 "--entrypoint",
@@ -257,8 +259,7 @@ def lab(args):
             assert json.loads(lease_path.read_bytes()) == lease
             session.command(*launch)
             assert session.inspect("net")["attempt"] == instance["attempt"]
-            changed = list(launch)
-            changed[1:1] = ["--egress", "none"]
+            changed = ["none" if value == "public" else value for value in launch]
             assert "different" in session.execute(*changed, expected=1).stderr
             checks.append(
                 "daemon_restart_and_retry_preserve_original_network_and_policy"
@@ -352,6 +353,8 @@ def lab(args):
                 "128",
                 "--writable-mib",
                 "64",
+                "--egress",
+                "public",
                 "--entrypoint",
                 "/bin/busybox",
                 "hello",

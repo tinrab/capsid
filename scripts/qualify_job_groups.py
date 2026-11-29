@@ -9,7 +9,7 @@ import traceback
 from pathlib import Path
 
 from guest_images import digest
-from qualify_outbound import source_identity
+from source_identity import source_identity
 
 REPO = Path(__file__).resolve().parent.parent
 

@@ -46,9 +46,7 @@ def main():
         return 77
     assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
-    root = Path(
-        scratch.mkdtemp(prefix="cell-workspace-catalogue-", default_dir="/var/tmp")
-    )
+    root = Path(scratch.mkdtemp(prefix="cell-catalogue-", default_dir="/var/tmp"))
     session = CliSession(
         args.cell, root, args.report_dir, args.diagnostic_unjailed, args.assets
     )

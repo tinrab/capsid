@@ -47,7 +47,9 @@ class ClientRoute:
         self.stop = threading.Event()
         self.errors = []
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.listener.bind(str(client.root / f"vsock.sock_{constant('CLIENT_PORT')}"))
+        self.listener.bind(
+            str(client.root / f"vsock.sock_{constant('ports.rs', 'WORKSPACE_CLIENT')}")
+        )
         self.listener.listen(4)
         self.listener.settimeout(0.1)
         self.thread = threading.Thread(target=self.run)
@@ -71,7 +73,7 @@ class ClientRoute:
                         value = self.allowed.get(request.get("grant"))
                     assert value is not None, request
                     assert request == {
-                        "version": constant("MOUNT_VERSION"),
+                        "version": VERSION,
                         "grant": value["id"],
                         "attachment": value["attachment"],
                     }, request
@@ -207,7 +209,7 @@ def main():
         for client, name in [(parent, "parent"), (child, "child")]:
             launch(client, name)
             capability = client.request({"kind": "capabilities"})
-            assert capability["workspace_mount_version"] == constant("MOUNT_VERSION"), (
+            assert capability == {"kind": "capabilities", "workspace_mounts": True}, (
                 capability
             )
             execute(client, "test ! -e /bin/sshfs && test ! -e /nix/store")
