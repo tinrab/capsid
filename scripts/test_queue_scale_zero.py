@@ -298,7 +298,7 @@ def main():
             "POST",
             "/v1/workloads",
             {"request_id": str(uuid.uuid4()), "spec": invalid},
-            expected=422,
+            expected=400,
         )
         queue.submit(
             {**queue.last_report, "sequence": queue.sequence + 1, "active": 1},

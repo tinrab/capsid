@@ -14,6 +14,7 @@ from pathlib import Path
 
 from acceptance_process import process, terminate_owned
 from cli_session import CliSession, UnixHTTP
+from guest_images import STATE_RECORD_VERSION
 from node_observer import NodeObserver
 from smoke import prerequisites
 
@@ -652,7 +653,10 @@ class Fixture:
     def timing(self, instance, label, started):
         path = self.session.root / "attempts" / instance["attempt"] / "startup.json"
         timeline = json.loads(path.read_text())
-        assert timeline["version"] == 1 and timeline["attempt"] == instance["attempt"]
+        assert (
+            timeline["version"] == STATE_RECORD_VERSION
+            and timeline["attempt"] == instance["attempt"]
+        )
         names = [
             "preparation_started",
             "files_ready",

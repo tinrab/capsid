@@ -14,7 +14,7 @@ from pathlib import Path
 
 import scratch
 
-CONTROLLER_SCHEMA_VERSION = int(
+STATE_RECORD_VERSION = int(
     re.search(
         r"pub const STATE_RECORD: u32 = (\d+);",
         (

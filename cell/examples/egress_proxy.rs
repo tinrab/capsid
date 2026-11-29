@@ -26,6 +26,9 @@ use tokio_util::sync::CancellationToken;
 
 const DNS_PORT: u16 = 53;
 
+const FIXTURE_IMAGE: &str =
+    "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
@@ -208,7 +211,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
         )
         .map_err(io::Error::other)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"host-proxy-fixture", "image":"fixture", "argv":["/fixture"], "environment":{},
+        "name":"host-proxy-fixture", "image":FIXTURE_IMAGE, "argv":["/fixture"], "environment":{},
         "resources":Resources::default(), "egress":EgressPolicy::Restricted(policy.reference)
     }))?;
     let instance = store

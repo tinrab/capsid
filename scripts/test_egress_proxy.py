@@ -610,7 +610,6 @@ def inside(report):
                     for key in (
                         "id",
                         "grant",
-                        "generation",
                         "deadline_ms",
                         "target",
                     ):

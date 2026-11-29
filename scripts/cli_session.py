@@ -59,9 +59,11 @@ class CliSession:
     def command(self, *argv, expected=0, timeout=60):
         return self.execute(*argv, expected=expected, timeout=timeout).stdout
 
-    def json(self, *argv, timeout=60):
+    def json(self, *argv, expected=0, timeout=60):
         """Runs a command with --json and parses its output."""
-        return self.json(*argv, timeout=timeout)
+        return json.loads(
+            self.command("--json", *argv, expected=expected, timeout=timeout)
+        )
 
     def execute(self, *argv, expected=0, timeout=60):
         """Retain both output streams when the diagnostic itself is under test."""

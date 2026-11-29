@@ -23,6 +23,7 @@ import restricted_workloads
 import test_egress_proxy as fixture
 from acceptance_process import process as process_alive
 from cli_session import CliSession
+from guest_images import STATE_RECORD_VERSION
 from registry_fixture import RegistryFixture
 from restricted_peer_path import PeerPath
 
@@ -1400,7 +1401,6 @@ def inside(report, options):
                                 "handle": {
                                     "grant": grant["id"],
                                     "scope": grant["scope"],
-                                    "generation": grant["generation"],
                                 },
                             },
                         }
@@ -1413,7 +1413,10 @@ def inside(report, options):
                     state / "attempts" / grant["scope"]["attempt"] / "network.json"
                 )
                 lease = json.loads(lease_path.read_text())
-                assert lease["schema_version"] == 4 and "restricted" in lease["uplink"]
+                assert (
+                    lease["schema_version"] == STATE_RECORD_VERSION
+                    and "restricted" in lease["uplink"]
+                )
                 client = start(
                     ["unshare", "--net", sys.executable, __file__, "--guest"]
                 )

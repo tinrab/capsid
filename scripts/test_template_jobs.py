@@ -417,7 +417,22 @@ def main():
                 if member["instance"] and member["attempt"] not in released:
                     instance = session.inspect(member["instance"])
                     if instance["observed"]["kind"] == "running":
-                        lab.exec(instance, "/bin/touch", "/work/release")
+                        # The job exits within one poll of the release file, and the
+                        # guest can stop before the exec status is read back.
+                        result = session.execute(
+                            "exec",
+                            instance["id"],
+                            "--attempt",
+                            instance["attempt"],
+                            "--",
+                            "/bin/touch",
+                            "/work/release",
+                            expected=None,
+                        )
+                        assert (
+                            result.returncode == 0
+                            or "outcome is unknown" in result.stderr
+                        ), result.stderr
                         released.add(member["attempt"])
             time.sleep(0.05)
         else:
