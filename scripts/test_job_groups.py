@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import scratch
 from acceptance_http import unused_port
-from acceptance_network import command, stop
+from acceptance_network import stop
 from acceptance_process import process, resources, terminate_owned
 from cli_session import CliSession
 from guest_images import digest
@@ -87,10 +87,9 @@ class Lab:
             SimpleNamespace(root=self.root / f"worker{i}", daemon=None)
             for i in range(2)
         ]
-        self.relay = SimpleNamespace(root=self.root / "relay", daemon=None)
         self.children = []
         self.observers = [
-            NodeObserver(owner) for owner in [self.session, self.relay, *self.workers]
+            NodeObserver(owner) for owner in [self.session, *self.workers]
         ]
         self.network = None
         self.monitor = None
@@ -162,45 +161,10 @@ class Lab:
         self.children.append(owner.daemon)
 
     def start(self):
-        control, relay_port = unused_port(), unused_port()
-        assert control != relay_port
-        self.network = OutboundNetwork(control, relay_port)
+        control = unused_port()
+        self.network = OutboundNetwork(control)
         self.session.start()
         self.session.initialize_cluster(f"{self.network.controller}:{control}")
-        grant = self.root / "relay-grant.json"
-        self.session.command("cluster", "token", "--role", "proxy", "--output", grant)
-        joined = json.loads(
-            command(
-                self.session.cell,
-                "--json",
-                "proxy",
-                "join",
-                "--state-dir",
-                self.relay.root,
-                "--enrollment-file",
-                grant,
-            )
-        )
-        self.relay.node = joined["node"]
-        self.relay_target = f"{joined['node']}@{self.network.relay}:{relay_port}"
-        with (self.output / "relay.log").open("wb") as log:
-            self.relay.daemon = subprocess.Popen(
-                [
-                    str(self.session.cell),
-                    "proxy",
-                    "relay",
-                    "--state-dir",
-                    str(self.relay.root),
-                    "--listen",
-                    f"{self.network.relay}:{relay_port}",
-                    "--advertise",
-                    f"{self.network.relay}:{relay_port}",
-                ],
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                env=self.session.environment,
-            )
-        self.children.append(self.relay.daemon)
         for index, owner in enumerate(self.workers):
             grant = self.root / f"worker-{index}-grant.json"
             self.session.command("cluster", "token", "--output", grant)
@@ -239,8 +203,9 @@ class Lab:
         )
         try:
             response = rejected.getresponse()
-            assert response.status == 422
-            assert json.loads(response.read())["code"] == "invalid_input"
+            body = response.read()
+            assert response.status == 400, (response.status, body)
+            assert json.loads(body)["code"] == "invalid_input", body
         finally:
             rejected.close()
         assert self.session.json("job-group", "ls") == []
@@ -256,33 +221,10 @@ class Lab:
                 for node in nodes
                 if node["id"] in {worker.node for worker in self.workers}
                 and node["availability"] == "online"
-                and node["report"].get("ingress", {}).get("connected")
             ]
             return online if len(online) == 2 else None
 
-        nodes = self.wait(ready, timeout=30)
-
-        def routes():
-            relay = self.relay.root / "relay-status.json"
-            if not relay.exists():
-                return False
-            actor = json.loads(relay.read_bytes())["agent"]
-            for worker in self.workers:
-                path = worker.root / "outbound-status.json"
-                if not path.exists():
-                    return False
-                status = json.loads(path.read_bytes())
-                if not status["connected"] or status.get("relay_agent") != actor:
-                    return False
-            return any(
-                row["node"] == self.relay.node
-                and row["online"]
-                and row["acknowledged_workers"] == 2
-                for row in self.session.json("cluster", "relays")
-            )
-
-        self.wait(routes, timeout=30)
-        return nodes
+        return self.wait(ready, timeout=30)
 
     def create(self, name, concurrency=4, request=None):
         result = self.session.json(

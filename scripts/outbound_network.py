@@ -1,4 +1,4 @@
-"""Two workers with stateful outbound-only access to controller and relay ports."""
+"""Two workers with stateful outbound-only access to the controller port."""
 
 import json
 import os
@@ -11,9 +11,8 @@ class OutboundNetwork:
     """Own disposable worker namespaces inside an already isolated router namespace."""
 
     controller = "10.46.0.1"
-    relay = "10.46.0.2"
 
-    def __init__(self, control_port, relay_port):
+    def __init__(self, control_port):
         original = os.environ.get("CELL_OUTBOUND_HOST_NETNS")
         if not original or original == os.readlink("/proc/self/ns/net"):
             raise RuntimeError(
@@ -21,14 +20,13 @@ class OutboundNetwork:
             )
         if self.links() != {"lo"}:
             raise RuntimeError("outbound router must initially contain only loopback")
-        if not all(1024 <= port <= 65535 for port in (control_port, relay_port)):
+        if not 1024 <= control_port <= 65535:
             raise ValueError("fixture ports must be unprivileged TCP ports")
-        self.control_port, self.relay_port = control_port, relay_port
+        self.control_port = control_port
         self.workers = []
         try:
             command("ip", "link", "set", "lo", "up")
-            for address in (self.controller, self.relay):
-                command("ip", "address", "add", f"{address}/32", "dev", "lo")
+            command("ip", "address", "add", f"{self.controller}/32", "dev", "lo")
             command("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
             for index in range(2):
                 worker = Namespace()
@@ -89,7 +87,6 @@ class OutboundNetwork:
             chain output {{
                 type filter hook output priority filter; policy accept;
                 oifname "uplink" ip daddr {self.controller} tcp dport {self.control_port} accept
-                oifname "uplink" ip daddr {self.relay} tcp dport {self.relay_port} accept
                 oifname "uplink" counter name outbound_denied drop
             }}
         }}"""
@@ -104,7 +101,6 @@ class OutboundNetwork:
                 iifname "outbound0" ip saddr != 10.45.1.2 drop
                 iifname "outbound1" ip saddr != 10.45.2.2 drop
                 iifname {{ "outbound0", "outbound1" }} ip daddr {self.controller} tcp dport {self.control_port} accept
-                iifname {{ "outbound0", "outbound1" }} ip daddr {self.relay} tcp dport {self.relay_port} accept
                 iifname {{ "outbound0", "outbound1" }} counter name inbound_denied drop
             }}
             chain forward {{
@@ -122,7 +118,6 @@ class OutboundNetwork:
         return {
             "router_namespace": os.readlink("/proc/self/ns/net"),
             "controller": f"{self.controller}:{self.control_port}",
-            "relay": f"{self.relay}:{self.relay_port}",
             "workers": [
                 {
                     "namespace": os.readlink(worker.path),

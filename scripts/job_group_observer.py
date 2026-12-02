@@ -99,9 +99,9 @@ class GroupObserver:
                     raise AssertionError(
                         f"live VMM has neither an application record nor a management grant: {attempt}"
                     ) from None
-                assert (
-                    job["version"] == 1 and job["config"]["purpose"]["kind"] == "files"
-                )
+                # cell-model/src/versions.rs: STATE_RECORD
+                assert job["version"] == 3, job["version"]
+                assert job["config"]["purpose"]["kind"] == "files", job["config"]
                 assert job["config"]["attempt"] == attempt
                 assert (
                     job["instance"]
