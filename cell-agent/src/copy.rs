@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cell_files::{Owner, Root, Snapshot};
+use cell_files::{Durability, Owner, Root, Snapshot};
 use cell_guest::{Error, Result, Server, files::TEMPORARY_PREFIX, transport::Transport};
 use cell_protocol::{
     AttemptId, ContentDigest, ErrorReport, RequestId,
@@ -360,13 +360,22 @@ fn transfer(
     let scratch = PathBuf::from(format!("/proc/self/fd/{}", disk.scratch.as_raw_fd()));
     match &request.action {
         Action::Download { path } => download(&mut wire, &root, path, &scratch, request.request_id),
-        Action::Upload { path, identity } => {
+        Action::Upload {
+            path,
+            identity,
+            durable,
+        } => {
             let Some(record) = admit_upload(&mut wire, &request, disk, &live)? else {
                 return Ok(());
             };
             let upload = Upload {
                 id: request.request_id,
                 identity,
+                durability: if *durable {
+                    Durability::Synced
+                } else {
+                    Durability::Unsynced
+                },
                 scratch: &scratch,
                 disk,
             };
@@ -458,6 +467,7 @@ fn admit_upload(
 struct Upload<'a> {
     id: RequestId,
     identity: &'a ContentDigest,
+    durability: Durability,
     scratch: &'a Path,
     disk: &'a Disk,
 }
@@ -485,7 +495,7 @@ impl Upload<'_> {
 
         record.state = State::Publishing;
         self.disk.save(self.id, &record)?;
-        let publication = match snapshot.publish(root, path, owner) {
+        let publication = match snapshot.publish(root, path, owner, self.durability) {
             Ok(publication) => publication,
             Err(error) => {
                 let message = cell_guest::diagnostic(&error);

@@ -55,6 +55,11 @@ def where():
     return {"cwd": os.getcwd(), "instance": cell.identity()["name"]}
 
 
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256, warm=2)
+def warm_add(left, right):
+    return {"sum": left + right, "instance": cell.identity()["instance"]}
+
+
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256, timeout=15)
 def slow():
     time.sleep(120)
@@ -122,6 +127,7 @@ if __name__ == "__main__":
             tasks.slow.remote()
         except TimeoutError as error:
             seen["timeout"] = str(error)
+        seen["warm"] = [timed(tasks.warm_add.remote, n, n) for n in range(4)]
     with tasks.app.run():
         seen["code_again"] = tasks.app._code
     print(json.dumps(seen))
@@ -223,8 +229,19 @@ def main():
                 "longer than 15" in seen["timeout"],
             )
             check("unchanged code keeps its bundle", seen["code"] == seen["code_again"])
-            instances = session.json("ps")
-            check("no sandbox outlives its call", instances == [])
+            warm = seen["warm"]
+            check(
+                "warm calls return their values from distinct sandboxes",
+                [value["sum"] for value, _ in warm] == [0, 2, 4, 6]
+                and len({value["instance"] for value, _ in warm}) == 4,
+            )
+            pools = session.json("pool", "ls")
+            check(
+                "the warm pool is removed when app.run() ends",
+                all(pool["state"] != "active" for pool in pools),
+            )
+            session.wait(lambda: session.json("ps") == [], 120)
+            check("no sandbox outlives its call")
         session.wait(lambda: terminal(root), 60)
         report["ok"] = True
     finally:

@@ -97,9 +97,12 @@ pub(crate) fn deliver(
         version: cell_protocol::VERSION,
         attempt_id: attempt,
         request_id: RequestId::new(),
+        // The sandbox's writable disk ends with the sandbox, so syncing
+        // each delivered file would only slow its start.
         action: Action::Upload {
             path: mount.target.clone().into_bytes(),
             identity: mount.bundle.clone(),
+            durable: false,
         },
     };
     let mut guest = channel.connect(ports::COPY, copy::DEADLINE)?;

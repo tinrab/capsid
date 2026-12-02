@@ -1,4 +1,4 @@
-"""Remote Python functions over Cell runs, templates, and bundles.
+"""Remote Python functions over Cell runs, templates, pools, and bundles.
 
     import cell
 
@@ -13,36 +13,50 @@
         with app.run():
             print(norm.remote([3, 4]))
 
-Each call is one Cell run: a fresh sandbox from the function's image, or from a
-template that holds its packages, with the caller's code delivered as a bundle.
+Each call gets a fresh sandbox: a new run from the function's image, or from a
+template that holds its packages, with the caller's code delivered as a
+bundle. With `warm=N`, `app.run()` keeps N sandboxes booted in a pool, and a
+call claims one, runs in it, and releases it for destruction.
 """
 
 import base64
 import contextlib
 import functools
-import hashlib
 import io
 import json
 import pickle
 import re
-import subprocess
 import sys
-import tempfile
-import time
+import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
 from pathlib import Path
 
-from cell import bundle
 from cell.host import Cli, CliError
+
+# The sandbox imports this module too, whenever the caller's module creates
+# its `App`, and each standard module costs several times more there than on
+# the host. Modules only the host needs are imported where they are used.
 
 PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
 DEFAULT_IMAGE = f"docker.io/library/python:{PYTHON}-slim"
 CODE = "/srv/cell"
 ARGUMENTS = "/srv/cell-call"
+RUNNER = ["python3", "-m", "cell.runner"]
+# A fresh VM reads every module from disk; the idle process of a warm sandbox
+# imports what a call will need, so the call finds them in the page cache.
+IDLE = [
+    "python3",
+    "-c",
+    "import base64, contextlib, functools, http.client, io, json, pathlib, pickle, "
+    "re, socket, threading, time, traceback, urllib.parse, uuid\n"
+    "while True: time.sleep(3600)",
+]
 # A base64 value must fit one environment value of 4096 bytes.
 MAX_INLINE_ARGUMENTS = 4000
+# Matches `cell_model::pool`: at most 16 members, and claims wait at most 20 s.
+MAX_POOL = 16
+CLAIM_WAIT_SECONDS = 20
+LEASE_SECONDS = 3600
 STOP_TIMEOUT = 60
 
 
@@ -55,18 +69,32 @@ class RemoteError(Exception):
         self.remote_traceback = remote_traceback
 
 
-@dataclass(frozen=True)
 class Options:
-    image: str = DEFAULT_IMAGE
-    packages: tuple = ()
-    cpus: int = 1
-    memory_mib: int = 512
-    writable_mib: int = 2048
-    timeout: float | None = None
-    retries: int = 0
-    egress: str = "none"
-    environment: dict = field(default_factory=dict)
-    secrets: dict = field(default_factory=dict)
+    def __init__(
+        self,
+        image,
+        packages,
+        cpus,
+        memory_mib,
+        writable_mib,
+        timeout,
+        retries,
+        egress,
+        environment,
+        secrets,
+        warm,
+    ):
+        self.image = image
+        self.packages = packages
+        self.cpus = cpus
+        self.memory_mib = memory_mib
+        self.writable_mib = writable_mib
+        self.timeout = timeout
+        self.retries = retries
+        self.egress = egress
+        self.environment = environment
+        self.secrets = secrets
+        self.warm = warm
 
     @property
     def source(self):
@@ -81,7 +109,8 @@ class App:
         self.cli = cli or Cli()
         self.functions = {}
         self._code = None
-        self._sources = {}
+        self._templates = {}
+        self._pools = {}
 
     def function(
         self,
@@ -96,6 +125,7 @@ class App:
         egress="none",
         env=None,
         secrets=None,
+        warm=0,
     ):
         """Declare a remote function.
 
@@ -103,7 +133,12 @@ class App:
         and package list. `retries` reruns a failed call in a new sandbox, and
         `timeout` (seconds) stops a call that runs longer. `secrets` maps
         environment names to `cell secret` references (`UUID:REVISION`).
+        `warm` keeps that many sandboxes booted while `app.run()` is open.
         """
+        if not 0 <= warm <= MAX_POOL:
+            raise ValueError(f"warm takes 0 to {MAX_POOL} sandboxes")
+        if warm and secrets:
+            raise ValueError("warm sandboxes take no secrets; Cell pools have none yet")
         options = Options(
             image=image,
             packages=tuple(sorted(packages)),
@@ -115,6 +150,7 @@ class App:
             egress=egress,
             environment=dict(env or {}),
             secrets=dict(secrets or {}),
+            warm=warm,
         )
 
         def declare(function):
@@ -126,54 +162,78 @@ class App:
 
     @contextlib.contextmanager
     def run(self):
-        """Push the code, build the package templates, and allow remote calls."""
+        """Push the code, build templates, fill warm pools, and allow remote calls."""
+        from cell import bundle
+
         roots = {bundle.reference(f.function)[0] for f in self.functions.values()}
         if len(roots) > 1:
             raise bundle.BundleError(
                 "an app's functions must share one import root, found "
                 + ", ".join(sorted(map(str, roots)))
             )
-        if roots:
-            self._code = self._push(lambda target: bundle.stage(roots.pop(), target))
-        for declared in self.functions.values():
-            options = declared.options
-            if options.source not in self._sources:
-                self._sources[options.source] = self._source(options)
         try:
+            if roots:
+                root = roots.pop()
+                self._code = self._push(lambda target: bundle.stage(root, target))
+            for declared in self.functions.values():
+                options = declared.options
+                if (
+                    options.packages or options.warm
+                ) and options.source not in self._templates:
+                    self._templates[options.source] = self._template(options)
+                if options.warm:
+                    self._pools[declared.__qualname__] = self._pool(declared)
             yield self
         finally:
+            for pool in self._pools.values():
+                with contextlib.suppress(CliError):
+                    self.cli.output("pool", "rm", pool, timeout=STOP_TIMEOUT)
             self._code = None
-            self._sources = {}
+            self._templates = {}
+            self._pools = {}
 
     def _push(self, stage):
+        import tempfile
+
         with tempfile.TemporaryDirectory(prefix="cell-bundle-") as directory:
             stage(Path(directory))
             return self.cli.json("bundle", "push", directory)["id"]
 
     def _source(self, options):
-        if not options.packages:
-            return [options.image]
+        if options.source in self._templates:
+            return ["--template", self._templates[options.source]]
+        return [options.image]
+
+    def _template(self, options):
+        import hashlib
+
         key = json.dumps([options.image, PYTHON, list(options.packages)])
         name = "py-" + hashlib.sha256(key.encode()).hexdigest()[:16]
-        if not any(template["name"] == name for template in self._templates()):
+        if not self._has_template(name):
             self._build(name, options)
-        return ["--template", name]
+        return name
 
-    def _templates(self):
-        return self.cli.json("template", "ls")
+    def _has_template(self, name):
+        return any(
+            template["name"] == name for template in self.cli.json("template", "ls")
+        )
 
     def _build(self, name, options):
         builder = f"{name}-build-{uuid.uuid4().hex[:8]}"
-        install = [
-            "python3",
-            "-m",
-            "pip",
-            "install",
-            "--no-cache-dir",
-            "--disable-pip-version-check",
-            "--root-user-action=ignore",
-            *options.packages,
-        ]
+        if options.packages:
+            egress = "public"
+            command = [
+                "python3",
+                "-m",
+                "pip",
+                "install",
+                "--no-cache-dir",
+                "--disable-pip-version-check",
+                "--root-user-action=ignore",
+                *options.packages,
+            ]
+        else:
+            egress, command = "none", ["python3", "-c", "pass"]
         try:
             self.cli.output(
                 "run",
@@ -181,26 +241,61 @@ class App:
                 builder,
                 options.image,
                 "--egress",
-                "public",
+                egress,
                 "--memory-mib",
                 max(options.memory_mib, 1024),
                 "--writable-mib",
                 options.writable_mib,
                 "--",
-                *install,
+                *command,
             )
             self.cli.output("template", "create", name, "--from", builder)
         except CliError as error:
             # Another process may have built the same template meanwhile.
-            if not any(t["name"] == name for t in self._templates()):
+            if not self._has_template(name):
                 raise RemoteError(
                     "cell.TemplateBuild",
-                    f"installing {' '.join(options.packages)} into {options.image} failed: "
-                    f"{error}",
+                    f"preparing {options.image} with {list(options.packages)} failed: {error}",
                 ) from error
         finally:
             with contextlib.suppress(CliError):
                 self.cli.output("rm", builder)
+
+    def _pool(self, declared):
+        options = declared.options
+        # Pool names stay reserved after removal, so each `app.run()` takes a new one.
+        name = _name(self.name, declared.__name__)
+        definition = "\n".join(
+            [
+                f"name = {json.dumps(name)}",
+                f"template = {json.dumps(self._templates[options.source])}",
+                f"ready = {options.warm}",
+                f"max_total = {min(MAX_POOL, 2 * options.warm)}",
+                f"lease_ms = {LEASE_SECONDS * 1000}",
+                f"max_lease_ms = {LEASE_SECONDS * 1000}",
+                f"egress = {json.dumps(options.egress)}",
+                f"argv = {json.dumps(IDLE)}",
+                "[environment]",
+                *(
+                    f"{json.dumps(k)} = {json.dumps(v)}"
+                    for k, v in options.environment.items()
+                ),
+                "[resources]",
+                f"vcpus = {options.cpus}",
+                f"memory_mib = {options.memory_mib}",
+                f"writable_mib = {options.writable_mib}",
+                "",
+            ]
+        )
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(
+            "w", prefix="cell-pool-", suffix=".toml"
+        ) as file:
+            file.write(definition)
+            file.flush()
+            self.cli.output("pool", "create", file.name)
+        return name
 
 
 class Function:
@@ -216,35 +311,25 @@ class Function:
         return self.function(*args, **kwargs)
 
     def remote(self, *args, **kwargs):
-        """Run one call in a new sandbox and return its value or raise its exception."""
+        """Run one call in a fresh sandbox and return its value or raise its exception."""
         for attempt in range(self.options.retries + 1):
-            call = self._start(args, kwargs, attached=True)
             try:
-                return call.get()
+                return self.spawn(*args, **kwargs).get()
             except Exception as error:
-                if attempt == self.options.retries or getattr(error, "kind", None) in (
-                    "cell.VersionMismatch",
-                ):
+                final = getattr(error, "kind", None) == "cell.VersionMismatch"
+                if final or attempt == self.options.retries:
                     raise
         raise AssertionError("unreachable")
 
     def spawn(self, *args, **kwargs):
-        """Start one call and return a `Call` handle without waiting for it."""
-        return self._start(args, kwargs, attached=False)
+        """Start one call and return its `Call` without waiting for it."""
+        from cell import bundle
 
-    def map(self, inputs, *, concurrency=8):
-        """Call the function once per input, `concurrency` at a time, and yield results in order."""
-        with ThreadPoolExecutor(max_workers=concurrency) as calls:
-            yield from calls.map(self.remote, inputs)
-
-    def _start(self, args, kwargs, *, attached):
         app = self.app
         if app._code is None:
             raise RuntimeError("remote calls run inside `with app.run():`")
         _, reference = bundle.reference(self.function)
-        name = _name(app.name, self.function.__name__)
         environment = {
-            **self.options.environment,
             "CELL_FUNCTION": reference,
             "CELL_PYTHON": PYTHON,
             "PYTHONPATH": f"{CODE}/{bundle.SDK}:{CODE}",
@@ -264,82 +349,143 @@ class Function:
             bundles.append(f"{app._push(stage)}:{ARGUMENTS}")
             environment["CELL_ARGUMENTS_FILE"] = f"{ARGUMENTS}/arguments.pickle"
 
-        argv = ["run", "--name", name, *app._sources[self.options.source]]
-        for value in bundles:
-            argv += ["--bundle", value]
-        for key, value in environment.items():
-            argv += ["--env", f"{key}={value}"]
-        for key, value in self.options.secrets.items():
-            argv += ["--secret-env", f"{key}={value}"]
-        argv += [
-            "--egress",
-            self.options.egress,
-            "--cpus",
-            self.options.cpus,
+        pool = app._pools.get(self.__qualname__)
+        if pool is not None and (claimed := self._claim(pool)) is not None:
+            return self._warm(claimed, bundles, environment)
+        return self._cold(bundles, {**self.options.environment, **environment})
+
+    def map(self, inputs, *, concurrency=8):
+        """Call the function once per input, `concurrency` at a time, and yield results in order."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=concurrency) as calls:
+            yield from calls.map(self.remote, inputs)
+
+    def _cold(self, bundles, environment):
+        cli, options = self.app.cli, self.options
+        name = _name(self.app.name, self.__name__)
+        command = ["run", "--name", name, *self.app._source(options)]
+        command += _flags("--bundle", bundles)
+        command += _flags("--env", [f"{k}={v}" for k, v in environment.items()])
+        command += _flags(
+            "--secret-env", [f"{k}={v}" for k, v in options.secrets.items()]
+        )
+        command += ["--egress", options.egress, "--cpus", options.cpus]
+        command += [
             "--memory-mib",
-            self.options.memory_mib,
+            options.memory_mib,
             "--writable-mib",
-            self.options.writable_mib,
-            "--workdir",
-            CODE,
+            options.writable_mib,
         ]
-        command = ["--", "python3", "-m", "cell.runner"]
-        call = Call(app.cli, name, self.options.timeout)
-        if attached:
-            call._attached = argv + command
-        else:
-            app.cli.output(*argv[:1], "--detach", *argv[1:], *command)
-        return call
+        command += ["--workdir", CODE, "--", *RUNNER]
+
+        def finish(stop):
+            with contextlib.suppress(CliError):
+                if stop:
+                    cli.output("stop", name, timeout=STOP_TIMEOUT)
+                cli.output("rm", name, timeout=STOP_TIMEOUT)
+
+        return Call(cli, name, command, finish, options.timeout)
+
+    def _claim(self, pool):
+        cli, lease = self.app.cli, str(uuid.uuid4())
+        try:
+            claim = cli.json(
+                "pool",
+                "claim",
+                pool,
+                "--request-id",
+                lease,
+                "--lease-seconds",
+                LEASE_SECONDS,
+                "--wait-seconds",
+                CLAIM_WAIT_SECONDS,
+            )
+        except CliError:
+            # Every member is busy or booting; a cold run does not wait for one.
+            with contextlib.suppress(CliError):
+                cli.output("pool", "cancel", lease)
+            return None
+        return lease, claim["state"]["selection"]
+
+    def _warm(self, claimed, bundles, environment):
+        cli = self.app.cli
+        lease, selection = claimed
+        instance, attempt = selection["instance"], selection["attempt"]
+        command = ["exec", instance, "--attempt", attempt]
+        command += _flags("--bundle", bundles)
+        command += _flags("--env", [f"{k}={v}" for k, v in environment.items()])
+        command += ["--workdir", CODE, "--", *RUNNER]
+
+        def finish(_stop):
+            # Release destroys the member; the pool boots a fresh one.
+            with contextlib.suppress(CliError):
+                cli.output(
+                    "pool",
+                    "release",
+                    lease,
+                    "--expected-attempt",
+                    attempt,
+                    timeout=STOP_TIMEOUT,
+                )
+
+        return Call(cli, instance, command, finish, self.options.timeout)
 
 
 class Call:
-    """One started call; `.get()` waits for it and removes its sandbox."""
+    """One started call; `.get()` waits for it and frees its sandbox."""
 
-    def __init__(self, cli, name, timeout):
+    def __init__(self, cli, name, command, finish, timeout):
         self.cli = cli
         self.name = name
         self.timeout = timeout
-        self.started = time.monotonic()
-        self._attached = None
+        self._finish = finish
+        self._lock = threading.Lock()
         self._outcome = None
+        self._ended = None
+        self._thread = threading.Thread(target=self._run, args=(command,), daemon=True)
+        self._thread.start()
 
     def get(self):
-        """Wait for the call, stream its output here, and return its value."""
-        if self._outcome is None:
-            self._outcome = self._wait()
+        """Wait for the call, with its output streamed here, and return its value."""
+        self._thread.join()
+        with self._lock:
+            if self._outcome is None:
+                self._outcome = self._collect()
         kind, value = self._outcome
         if kind == "error":
             raise value
         return value
 
     def cancel(self):
-        """Stop the call and remove its sandbox."""
-        self._outcome = (
-            "error",
-            RemoteError("cell.Cancelled", f"{self.name} was cancelled"),
-        )
-        self._remove(stop=True)
+        """Stop the call and free its sandbox."""
+        with self._lock:
+            if self._outcome is None:
+                self._outcome = (
+                    "error",
+                    RemoteError("cell.Cancelled", f"{self.name} was cancelled"),
+                )
+                self._finish(True)
 
     def logs(self):
         """The call's output so far."""
         return self.cli.output("logs", self.name).decode(errors="replace")
 
-    def _wait(self):
-        remaining = None
-        if self.timeout is not None:
-            remaining = max(0.0, self.timeout - (time.monotonic() - self.started))
+    def _run(self, command):
+        import subprocess
+
         try:
-            if self._attached is not None:
-                status, stderr = self.cli.stream(*self._attached, timeout=remaining)
-            else:
-                status, stderr = self.cli.stream(
-                    "logs", "--follow", self.name, timeout=remaining
-                )
+            self._ended = self.cli.stream(*command, timeout=self.timeout)
         except subprocess.TimeoutExpired:
-            self._remove(stop=True)
+            self._ended = None
+
+    def _collect(self):
+        if self._ended is None:
+            self._finish(True)
             return "error", TimeoutError(
                 f"{self.name} ran longer than {self.timeout} s"
             )
+        status, stderr = self._ended
         try:
             return _decode(self.cli.output("result", self.name))
         except CliError as error:
@@ -348,13 +494,7 @@ class Call:
                 "cell.NoResult", f"{self.name} posted no result ({reason}): {error}"
             )
         finally:
-            self._remove(stop=False)
-
-    def _remove(self, *, stop):
-        with contextlib.suppress(CliError):
-            if stop:
-                self.cli.output("stop", self.name, timeout=STOP_TIMEOUT)
-            self.cli.output("rm", self.name, timeout=STOP_TIMEOUT)
+            self._finish(False)
 
 
 class _Unpickler(pickle.Unpickler):
@@ -382,6 +522,10 @@ def _decode(data):
                 error.add_note("remote traceback:\n" + remote_traceback)
             return "error", error
     return "error", RemoteError(envelope["type"], envelope["message"], remote_traceback)
+
+
+def _flags(flag, values):
+    return [part for value in values for part in (flag, value)]
 
 
 def _name(app, function):

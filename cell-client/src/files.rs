@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use cell_files::{Root, Snapshot};
+use cell_files::{Durability, Root, Snapshot};
 use cell_model::{
     AttemptId, RequestId,
     api::{CopyRequest, FILES_PROTOCOL, route},
@@ -95,6 +95,7 @@ impl Client {
             action: Action::Upload {
                 path: destination,
                 identity: identity.clone(),
+                durable: true,
             },
         };
         let connection = self.copy_connection(resource, &request).await?;
@@ -153,6 +154,7 @@ impl Client {
                 &Root::open(Path::new("/"))?,
                 destination.as_os_str().as_bytes(),
                 None,
+                Durability::Synced,
             )?;
             write_frame(
                 &mut wire,

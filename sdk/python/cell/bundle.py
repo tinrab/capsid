@@ -1,6 +1,5 @@
 """Collect a function's source tree into a directory that `cell bundle push` uploads."""
 
-import shutil
 import sys
 import warnings
 from pathlib import Path
@@ -92,6 +91,8 @@ def copy(source, destination, counted):
         raise BundleError(
             f"code is larger than {MAX_BYTES >> 20} MiB; put data in a volume"
         )
+    import shutil
+
     shutil.copyfile(source, destination)
     # Only the executable bit carries meaning in the bundle's identity.
     destination.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)

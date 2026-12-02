@@ -8,14 +8,12 @@ posts a JSON envelope through `/result` and exits 0 when the call returned.
 
 import base64
 import importlib
-import importlib.util
 import io
 import json
 import os
 import pickle
 import sys
 import time
-import traceback
 from pathlib import Path
 
 from cell import guest
@@ -42,8 +40,10 @@ def _load(reference):
     location, _, qualname = reference.partition(":")
     script = None
     if location.endswith(".py"):
-        spec = importlib.util.spec_from_file_location(SCRIPT_MODULE, Path(location))
-        module = importlib.util.module_from_spec(spec)
+        from importlib import util
+
+        spec = util.spec_from_file_location(SCRIPT_MODULE, Path(location))
+        module = util.module_from_spec(spec)
         sys.modules[SCRIPT_MODULE] = module
         spec.loader.exec_module(module)
         script = module
@@ -64,6 +64,8 @@ def _arguments():
 
 
 def _failure(error):
+    import traceback
+
     envelope = {
         "ok": False,
         "type": f"{type(error).__module__}.{type(error).__qualname__}",

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub use error::{Error, Result};
 pub use filesystem::{Owner, Root};
-pub use snapshot::{Publication, Snapshot};
+pub use snapshot::{Durability, Publication, Snapshot};
 
 pub const MAX_DEPTH: usize = 64;
 

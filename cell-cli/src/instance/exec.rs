@@ -9,6 +9,7 @@ use cell_client::Client;
 use cell_model::{
     AttemptId, Instance, InstanceId, RequestId,
     api::{ExecRequest, ExecSessionRequest, route},
+    bundle,
 };
 use cell_protocol::{ExecOverrides, ExecState, GuestResult, session};
 use clap::Args;
@@ -42,6 +43,9 @@ pub(crate) struct ExecArgs {
 
     #[arg(short = 'e', long = "env")]
     environment: Vec<String>,
+
+    #[arg(long = "bundle", conflicts_with_all = ["interactive", "tty"])]
+    bundles: Vec<bundle::Mount>,
 
     #[command(flatten)]
     request: RequestArgs,
@@ -100,7 +104,9 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, json: bool) -> Result<E
     if args.output_offset != 0 {
         return Err(Error::invalid("--output-offset requires -i or -t"));
     }
-    captured(client, selected, args.argv, overrides).await
+
+    bundle::Mount::validate_all(&args.bundles)?;
+    captured(client, selected, args.argv, overrides, args.bundles).await
 }
 
 async fn attach(
@@ -151,12 +157,14 @@ async fn captured(
     selected: Selected,
     argv: Vec<String>,
     overrides: ExecOverrides,
+    bundles: Vec<bundle::Mount>,
 ) -> Result<ExitCode> {
     let request = ExecRequest {
         expected_attempt: Some(selected.attempt),
         request_id: selected.request,
         argv,
         overrides,
+        bundles,
     };
     let first: GuestResult = client
         .post(&route::instance_exec(selected.instance), &request)

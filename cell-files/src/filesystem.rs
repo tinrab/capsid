@@ -10,7 +10,7 @@ use rustix::{
     io::Errno,
 };
 
-use crate::{Error, MAX_ENTRIES, MAX_PATH, Result, component};
+use crate::{Durability, Error, MAX_ENTRIES, MAX_PATH, Result, component};
 
 #[derive(Debug)]
 pub struct Root {
@@ -294,21 +294,32 @@ impl AtomicEntry {
             .ok_or(Error::Invalid("not a regular-file publication"))
     }
 
-    pub(crate) fn commit(mut self, name: &CString, owner: Option<Owner>, mode: u32) -> Result<()> {
+    pub(crate) fn commit(
+        mut self,
+        name: &CString,
+        owner: Option<Owner>,
+        mode: u32,
+        durability: Durability,
+    ) -> Result<()> {
+        let synced = durability == Durability::Synced;
         if let Some(file) = &self.file {
             if let Some(owner) = owner {
                 owner.apply(file)?;
             }
 
             fs::fchmod(file, Mode::from_raw_mode(mode))?;
-            fs::fsync(file)?;
+            if synced {
+                fs::fsync(file)?;
+            }
         } else if let Some(owner) = owner {
             owner.link(&self.parent, &self.temporary)?;
         }
 
         fs::renameat(&self.parent.fd, &self.temporary, &self.parent.fd, name)?;
         self.published = true;
-        fs::fsync(&self.parent.fd)?;
+        if synced {
+            fs::fsync(&self.parent.fd)?;
+        }
         Ok(())
     }
 }

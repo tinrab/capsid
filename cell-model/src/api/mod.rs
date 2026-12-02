@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Category, Instance, InstanceSpec, NodeId, Operation, RequestId, RunSpec,
-    SecretReference,
+    SecretReference, bundle,
 };
 
 pub const VERSION: u32 = 1;
@@ -91,6 +91,9 @@ pub struct ExecRequest {
 
     #[serde(default)]
     pub overrides: cell_protocol::ExecOverrides,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundles: Vec<bundle::Mount>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -7,8 +7,9 @@ as it does for the CLI.
 
 import json
 import os
-import shutil
-import subprocess
+
+# `subprocess` and `shutil` are imported where they are used: sandboxes import
+# this module through `cell.app` and never run the CLI.
 
 
 class CliError(Exception):
@@ -26,6 +27,8 @@ class Cli:
     """One `cell` binary and the daemon it reaches."""
 
     def __init__(self, binary=None, socket=None, context=None):
+        import shutil
+
         self.binary = binary or os.environ.get("CELL") or shutil.which("cell") or "cell"
         self.socket = socket
         self.context = context
@@ -40,6 +43,8 @@ class Cli:
 
     def output(self, *argv, timeout=None):
         """Run a command and return its standard output as bytes."""
+        import subprocess
+
         result = subprocess.run(
             self._argv(argv), capture_output=True, timeout=timeout, check=False
         )
@@ -61,6 +66,8 @@ class Cli:
         The application output of `cell run` and `cell logs --follow` arrives
         here; standard error is kept for the error message.
         """
+        import subprocess
+
         result = subprocess.run(
             self._argv(argv),
             stdout=None,

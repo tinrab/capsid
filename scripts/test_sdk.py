@@ -18,7 +18,9 @@ import sys
 import tempfile
 import textwrap
 import threading
+import tomllib
 import unittest
+import uuid
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -82,6 +84,17 @@ def unsent():
     os._exit(3)
 """
 
+WARM = """
+import cell
+
+app = cell.App("warm")
+
+
+@app.function(warm=2, env={"MODE": "warm"})
+def add(left, right):
+    return left + right
+"""
+
 PACKAGES = """
 import cell
 
@@ -135,11 +148,12 @@ def fake(argv):
         return 0
     if command == "run":
         return run(state, rest)
+    if command == "exec":
+        return exec_(state, rest)
+    if command == "pool":
+        return pool(state, rest)
     if command == "logs":
-        name = rest[-1]
-        sys.stdout.write((state / "runs" / name / "output").read_text())
-        if rest[0] == "--follow":
-            return int((state / "runs" / name / "status").read_text())
+        sys.stdout.write((state / "runs" / rest[-1] / "output").read_text())
         return 0
     if command == "result":
         path = state / "runs" / rest[0] / "result"
@@ -174,15 +188,12 @@ def push(state, source):
     return 0
 
 
-def run(state, argv):
-    split = argv.index("--")
-    options, command = argv[:split], argv[split + 1 :]
-    detach = "--detach" in options
+def parse(options):
     values = {"--bundle": [], "--env": [], "--secret-env": []}
     named, index = {}, 0
     while index < len(options):
         option = options[index]
-        if option == "--detach" or not option.startswith("--"):
+        if not option.startswith("--"):
             index += 1
             continue
         if option in values:
@@ -190,17 +201,27 @@ def run(state, argv):
         else:
             named[option] = options[index + 1]
         index += 2
-    name = named["--name"]
-    directory = state / "runs" / name
+    return values, named
+
+
+def run(state, argv):
+    split = argv.index("--")
+    values, named = parse(argv[:split])
+    command = argv[split + 1 :]
+    directory = state / "runs" / named["--name"]
     directory.mkdir(parents=True)
+    if command[:3] == ["python3", "-m", "pip"] or "--workdir" not in named:
+        (directory / "output").write_text("prepared\n")
+        (directory / "status").write_text("0")
+        return 0
+    return execute(state, directory, values, named["--workdir"], command)
+
+
+def execute(state, directory, values, workdir, command):
     targets = {}
     for value in values["--bundle"]:
         identity, _, target = value.partition(":/")
         targets["/" + target] = state / "bundles" / identity.removeprefix("sha256:")
-    if command[:3] == ["python3", "-m", "pip"]:
-        (directory / "output").write_text("installed\n")
-        (directory / "status").write_text("0")
-        return 0
 
     def local(value):
         for target in sorted(targets, key=len, reverse=True):
@@ -216,7 +237,7 @@ def run(state, argv):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     process = subprocess.run(
         [sys.executable, *command[1:]],
-        cwd=local(named["--workdir"]),
+        cwd=local(workdir),
         env=environment,
         capture_output=True,
         text=True,
@@ -226,11 +247,46 @@ def run(state, argv):
     output = process.stdout + process.stderr
     (directory / "output").write_text(output)
     (directory / "status").write_text(str(process.returncode))
-    if detach:
-        print(json.dumps({"name": name}))
-        return 0
     sys.stdout.write(output)
     return process.returncode
+
+
+def pool(state, argv):
+    action, rest = argv[0], argv[1:]
+    if action == "create":
+        definition = tomllib.loads(Path(rest[0]).read_text())
+        (state / "pools").mkdir(exist_ok=True)
+        (state / "pools" / definition["name"]).write_text(json.dumps(definition))
+        return 0
+    if action == "claim":
+        _, named = parse(rest)
+        if os.environ.get("FAKE_POOL_BUSY"):
+            print(
+                "cell: claim remains pending; inspect its request ID", file=sys.stderr
+            )
+            return 1
+        instance = str(uuid.uuid4())
+        (state / "members").mkdir(exist_ok=True)
+        (state / "members" / instance).write_text(rest[0])
+        selection = {"instance": instance, "attempt": str(uuid.uuid4())}
+        claim = {
+            "id": named["--request-id"],
+            "state": {"kind": "active", "selection": selection},
+        }
+        print(json.dumps(claim))
+        return 0
+    return 0
+
+
+def exec_(state, argv):
+    split = argv.index("--")
+    values, named = parse(argv[:split])
+    command = argv[split + 1 :]
+    instance = argv[0]
+    assert (state / "members" / instance).exists(), instance
+    directory = state / "runs" / instance
+    directory.mkdir(parents=True)
+    return execute(state, directory, values, named["--workdir"], command)
 
 
 class Results(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -365,6 +421,47 @@ class Sdk(unittest.TestCase):
             self.assertEqual(list(sizes), [1, 2, 3])
             point = tasks.point.remote(1, 2)
             self.assertEqual((type(point), point.x, point.y), (tasks.Point, 1, 2))
+
+    def test_warm_calls_run_in_claimed_pool_members(self):
+        tasks = self.module("tasks", WARM)
+        with tasks.app.run():
+            self.assertEqual(tasks.add.remote(1, 2), 3)
+            self.assertEqual(tasks.add.spawn(3, 4).get(), 7)
+        calls = self.calls()
+        commands = [call[0] for call in calls]
+        self.assertEqual(commands.count("exec"), 2)
+        self.assertNotIn(
+            "CELL_FUNCTION=tasks:add",
+            [part for c in calls if c[0] == "run" for part in c],
+        )
+        released = [call for call in calls if call[:2] == ["pool", "release"]]
+        self.assertEqual(len(released), 2)
+        self.assertIn(["pool", "create"], [call[:2] for call in calls])
+        self.assertIn(["pool", "rm"], [call[:2] for call in calls])
+        self.assertEqual(
+            sum(1 for call in calls if call[:2] == ["template", "create"]), 1
+        )
+
+    def test_a_busy_pool_falls_back_to_a_cold_run(self):
+        os.environ["FAKE_POOL_BUSY"] = "1"
+        tasks = self.module("tasks", WARM)
+        with tasks.app.run():
+            self.assertEqual(tasks.add.remote(1, 2), 3)
+        calls = self.calls()
+        self.assertIn(["pool", "cancel"], [call[:2] for call in calls])
+        cold = [
+            call
+            for call in calls
+            if call[0] == "run" and "CELL_FUNCTION=tasks:add" in call
+        ]
+        self.assertEqual(len(cold), 1)
+        self.assertEqual(
+            cold[0][3:5],
+            [
+                "--template",
+                calls[[c[:2] for c in calls].index(["template", "create"])][2],
+            ],
+        )
 
     def test_calls_outside_app_run_are_refused(self):
         tasks = self.module("tasks", TASKS)

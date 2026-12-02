@@ -446,6 +446,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let action = cell_protocol::copy::Action::Upload {
         path: b"/tmp/copied".to_vec(),
         identity: input.tree().identity()?,
+        durable: true,
     };
     let intent = begin(
         &mut source,

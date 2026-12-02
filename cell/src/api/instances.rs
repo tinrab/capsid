@@ -14,6 +14,7 @@ use cell_model::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
         FILES_PROTOCOL, InstanceRequest, RunRequest, VERSION, route,
     },
+    bundle::Mount,
     logs::LogStream,
     publication::MAX_ROUTED_ATTEMPTS,
     run::{RunIntent, RunResponse},
@@ -30,6 +31,7 @@ use super::{
 use crate::{
     api::attachments::{Client, Purpose, Selection},
     attachment::{self, Operation as AttachmentOperation},
+    bundle,
     error::{Error, Result},
     logs,
 };
@@ -198,6 +200,10 @@ pub(crate) async fn exec(
     let selection = state
         .attachment_target(target, request.expected_attempt, Purpose::Command)
         .await?;
+    if !request.bundles.is_empty() {
+        deliver_bundles(&state, &selection, request.bundles).await?;
+    }
+
     state
         .guest_control(
             selection,
@@ -209,6 +215,34 @@ pub(crate) async fn exec(
             attachments::accepts_proxy(&headers),
         )
         .await
+}
+
+// A retried exec delivers its bundles again; the same identity publishes the
+// same files, so the command still sees exactly what it named.
+async fn deliver_bundles(
+    state: &ApiState,
+    selection: &Selection,
+    mounts: Vec<Mount>,
+) -> Result<()> {
+    Mount::validate_all(&mounts)?;
+    let Selection::Local {
+        channel: Some(channel),
+        attempt,
+        running: true,
+    } = selection
+    else {
+        return Err(Error::unsupported(
+            "exec delivers bundles only into running instances on this host",
+        ));
+    };
+    let (root, channel, attempt) = (Arc::clone(&state.root), channel.clone(), *attempt);
+    tokio::task::spawn_blocking(move || {
+        bundle::check(&root, &mounts)?;
+        mounts
+            .iter()
+            .try_for_each(|mount| bundle::deliver(&channel, attempt, &root, mount))
+    })
+    .await?
 }
 
 pub(crate) async fn exec_session(

@@ -113,6 +113,7 @@ impl Fixture {
             action: cell_protocol::copy::Action::Upload {
                 path: "/data/result".into(),
                 identity: cell_protocol::ContentDigest::of(b"b"),
+                durable: true,
             },
             runtime_image: Some(image_id('d')),
             temporary_bytes: cell_protocol::copy::MAX_BYTES,

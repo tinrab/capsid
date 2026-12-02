@@ -136,6 +136,7 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
     let action = cell_protocol::copy::Action::Upload {
         path: b"/data".to_vec(),
         identity: cell_protocol::ContentDigest::of(b"a"),
+        durable: true,
     };
     let first = RequestId::new();
     store.bind_copy(first, original.id, &action)?;
@@ -151,6 +152,7 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
     let changed = cell_protocol::copy::Action::Upload {
         path: b"/another".to_vec(),
         identity: cell_protocol::ContentDigest::of(b"a"),
+        durable: true,
     };
     assert!(store.bind_copy(first, original.id, &changed).is_err());
     store.observe_instance(

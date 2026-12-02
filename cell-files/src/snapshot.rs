@@ -178,6 +178,7 @@ impl Snapshot {
         root: &Root,
         destination: &[u8],
         owner: Option<Owner>,
+        durability: Durability,
     ) -> Result<Publication> {
         let (parent, name) = self.destination(root, destination)?;
         self.preflight(&parent, &name)?;
@@ -186,6 +187,7 @@ impl Snapshot {
             parent,
             name,
             owner,
+            durability,
             selected: None,
             new_directories: Vec::new(),
         };
@@ -390,11 +392,21 @@ fn symlink(parent: &Root, name: &CStr) -> Result<Node> {
     Ok(Node::Symlink { target })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Durability {
+    Synced,
+
+    // For files whose filesystem does not outlive the process that reads
+    // them, such as code delivered into a disposable sandbox.
+    Unsynced,
+}
+
 struct Publisher<'a> {
     snapshot: &'a Snapshot,
     parent: Root,
     name: CString,
     owner: Option<Owner>,
+    durability: Durability,
     selected: Option<Root>,
     new_directories: Vec<(Vec<u8>, u32)>,
 }
@@ -419,7 +431,7 @@ impl Publisher<'_> {
                 digest,
             } => self.file(index, &parent, &name, *mode, *bytes, digest),
             Node::Symlink { target } => {
-                AtomicEntry::symlink(&parent, target)?.commit(&name, self.owner, 0)
+                AtomicEntry::symlink(&parent, target)?.commit(&name, self.owner, 0, self.durability)
             }
         }
     }
@@ -450,7 +462,9 @@ impl Publisher<'_> {
             self.selected = Some(directory);
         }
 
-        fs::fsync(&parent.fd)?;
+        if self.durability == Durability::Synced {
+            fs::fsync(&parent.fd)?;
+        }
         Ok(())
     }
 
@@ -471,7 +485,7 @@ impl Publisher<'_> {
             return Err(Error::Invalid("staged copy payload checksum mismatch"));
         }
 
-        output.commit(name, self.owner, mode)
+        output.commit(name, self.owner, mode, self.durability)
     }
 
     fn finish_directories(&mut self) -> Result<()> {
@@ -486,7 +500,7 @@ impl Publisher<'_> {
             .ok_or(Error::Invalid("missing copied directory root"))?;
         let mut failure = None;
         for (path, mode) in directories.into_iter().rev() {
-            if let Err(error) = finish_directory(root, &path, mode, self.owner) {
+            if let Err(error) = finish_directory(root, &path, mode, self.owner, self.durability) {
                 failure.get_or_insert(error);
             }
         }
@@ -494,14 +508,22 @@ impl Publisher<'_> {
     }
 }
 
-fn finish_directory(root: &Root, path: &[u8], mode: u32, owner: Option<Owner>) -> Result<()> {
+fn finish_directory(
+    root: &Root,
+    path: &[u8],
+    mode: u32,
+    owner: Option<Owner>,
+    durability: Durability,
+) -> Result<()> {
     let file = File::from(root.directory(path)?.fd);
     if let Some(owner) = owner {
         owner.apply(&file)?;
     }
 
     fs::fchmod(&file, Mode::from_raw_mode(mode))?;
-    fs::fsync(&file)?;
+    if durability == Durability::Synced {
+        fs::fsync(&file)?;
+    }
     Ok(())
 }
 

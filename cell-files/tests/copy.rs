@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use cell_files::{Entry, Node, Result, Root, Snapshot, Tree};
+use cell_files::{Durability, Entry, Node, Result, Root, Snapshot, Tree};
 use cell_protocol::{
     ContentDigest, VERSION,
     copy::{MAX_BYTES, MAX_ENTRIES},
@@ -47,7 +47,8 @@ fn test_directory_merge_preserves_binary_names_modes_links_and_unrelated_data() 
     let snapshot = Snapshot::capture(&Root::open(input.path())?, b"/source", scratch.path())?;
     let received = round_trip(&snapshot, scratch.path())?;
     assert_eq!(snapshot.tree().identity()?, received.tree().identity()?);
-    let published = received.publish(&Root::open(output.path())?, b"/", None)?;
+    let published =
+        received.publish(&Root::open(output.path())?, b"/", None, Durability::Synced)?;
     assert_eq!(published.entries, 6);
     assert_eq!(fs::read(output.path().join("source/file"))?, data);
     assert_eq!(
@@ -73,7 +74,7 @@ fn test_directory_merge_preserves_binary_names_modes_links_and_unrelated_data() 
     );
     assert!(output.path().join("source/empty").is_dir());
     // Repeating a completed copy converges without changing an unrelated inode.
-    received.publish(&Root::open(output.path())?, b"/", None)?;
+    received.publish(&Root::open(output.path())?, b"/", None, Durability::Synced)?;
     assert_eq!(fs::read(output.path().join("sentinel"))?, b"old inode");
     Ok(())
 }
@@ -88,7 +89,12 @@ fn test_explicit_rooted_symlinks_work_but_received_parent_symlinks_cannot_escape
     fs::write(input.path().join("source/dir/file"), b"new contents")?;
     symlink("/source/dir", input.path().join("alias"))?;
     let selected = Snapshot::capture(&Root::open(input.path())?, b"/alias/file", scratch.path())?;
-    selected.publish(&Root::open(output.path())?, b"/chosen", None)?;
+    selected.publish(
+        &Root::open(output.path())?,
+        b"/chosen",
+        None,
+        Durability::Synced,
+    )?;
     assert_eq!(fs::read(output.path().join("chosen"))?, b"new contents");
 
     fs::write(outside.path().join("file"), b"outside sentinel")?;
@@ -96,7 +102,7 @@ fn test_explicit_rooted_symlinks_work_but_received_parent_symlinks_cannot_escape
     symlink(outside.path(), output.path().join("source/dir"))?;
     let tree = Snapshot::capture(&Root::open(input.path())?, b"/source", scratch.path())?;
     assert!(
-        tree.publish(&Root::open(output.path())?, b"/", None)
+        tree.publish(&Root::open(output.path())?, b"/", None, Durability::Synced)
             .is_err()
     );
     assert_eq!(fs::read(outside.path().join("file"))?, b"outside sentinel");
@@ -110,7 +116,12 @@ fn test_explicit_rooted_symlinks_work_but_received_parent_symlinks_cannot_escape
     )?;
     assert!(
         selected
-            .publish(&Root::open(output.path())?, b"/selected-link", None)
+            .publish(
+                &Root::open(output.path())?,
+                b"/selected-link",
+                None,
+                Durability::Synced
+            )
             .is_err()
     );
     assert_eq!(fs::read(outside.path().join("file"))?, b"outside sentinel");
@@ -130,7 +141,7 @@ fn test_directory_conflicts_are_preflighted_before_replacing_an_earlier_file() -
     let snapshot = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())?;
     assert!(
         snapshot
-            .publish(&Root::open(output.path())?, b"/", None)
+            .publish(&Root::open(output.path())?, b"/", None, Durability::Synced)
             .is_err()
     );
     assert_eq!(fs::read(output.path().join("source/a-file"))?, b"original");
@@ -149,11 +160,21 @@ fn test_directory_contents_and_explicit_leaf_replacement_have_distinct_semantics
     fs::create_dir(input.path().join("source"))?;
     fs::write(input.path().join("source/file"), b"payload")?;
     let contents = Snapshot::capture(&Root::open(input.path())?, b"/source/.", scratch.path())?;
-    contents.publish(&Root::open(output.path())?, b"/", None)?;
+    contents.publish(
+        &Root::open(output.path())?,
+        b"/",
+        None,
+        Durability::Unsynced,
+    )?;
     assert_eq!(fs::read(output.path().join("file"))?, b"payload");
     assert!(!output.path().join("source").exists());
     let file = Snapshot::capture(&Root::open(input.path())?, b"/source/file", scratch.path())?;
-    file.publish(&Root::open(output.path())?, b"/renamed", None)?;
+    file.publish(
+        &Root::open(output.path())?,
+        b"/renamed",
+        None,
+        Durability::Synced,
+    )?;
     assert_eq!(fs::read(output.path().join("renamed"))?, b"payload");
     Ok(())
 }
@@ -315,7 +336,12 @@ fn test_fifo_is_neither_read_nor_replaced_by_copy() -> Result<()> {
     let snapshot = Snapshot::capture(&Root::open(source.path())?, b"input", scratch.path())?;
     assert!(
         snapshot
-            .publish(&Root::open(source.path())?, b"fifo", None)
+            .publish(
+                &Root::open(source.path())?,
+                b"fifo",
+                None,
+                Durability::Synced
+            )
             .is_err()
     );
     let stat = rustix::fs::statat(
@@ -347,7 +373,12 @@ fn test_an_explicit_destination_mount_is_a_valid_copy_root() -> Result<()> {
         name.as_encoded_bytes(),
         scratch.path(),
     )?;
-    snapshot.publish(&Root::open(std::path::Path::new("/dev"))?, b"/shm", None)?;
+    snapshot.publish(
+        &Root::open(std::path::Path::new("/dev"))?,
+        b"/shm",
+        None,
+        Durability::Synced,
+    )?;
     assert_eq!(fs::read(target.path())?, b"mounted destination");
     Ok(())
 }
@@ -387,7 +418,7 @@ fn test_a_large_directory_tree_fits_a_small_descriptor_budget() -> Result<()> {
         fs::create_dir(input.path().join(format!("source/directory-{index}")))?;
     }
     let snapshot = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())?;
-    snapshot.publish(&Root::open(output.path())?, b"/", None)?;
+    snapshot.publish(&Root::open(output.path())?, b"/", None, Durability::Synced)?;
     assert_eq!(fs::read_dir(output.path().join("source"))?.count(), 1500);
     Ok(())
 }
@@ -426,7 +457,7 @@ fn test_maximum_depth_fits_a_connection_worker_stack() -> Result<()> {
     let copy = move || -> Result<()> {
         let snapshot = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())?;
         let received = round_trip(&snapshot, scratch.path())?;
-        received.publish(&Root::open(output.path())?, b"/", None)?;
+        received.publish(&Root::open(output.path())?, b"/", None, Durability::Synced)?;
         sender
             .send(fs::read(
                 output.path().join(
