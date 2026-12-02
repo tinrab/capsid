@@ -159,6 +159,25 @@ fn test_directory_contents_and_explicit_leaf_replacement_have_distinct_semantics
 }
 
 #[test]
+fn test_directory_contents_have_one_identity_whatever_the_directory_is_named() -> Result<()> {
+    let input = tempfile::tempdir()?;
+    let scratch = tempfile::tempdir()?;
+    for name in ["first", "second"] {
+        fs::create_dir(input.path().join(name))?;
+        fs::write(input.path().join(name).join("file"), b"payload")?;
+    }
+    let root = Root::open(input.path())?;
+    let identity = |path: &[u8]| {
+        Snapshot::capture(&root, path, scratch.path())?
+            .tree()
+            .identity()
+    };
+    assert_eq!(identity(b"/first/.")?, identity(b"/second/.")?);
+    assert_ne!(identity(b"/first")?, identity(b"/second")?);
+    Ok(())
+}
+
+#[test]
 fn test_corrupt_or_truncated_streams_leave_no_received_payloads() -> Result<()> {
     let input = tempfile::tempdir()?;
     let sender_scratch = tempfile::tempdir()?;

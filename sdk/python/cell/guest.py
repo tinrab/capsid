@@ -1,8 +1,8 @@
-"""Minimal client for the local Cell socket, for code running inside a sandbox.
+"""Client for the local Cell socket, for code running inside a sandbox.
 
-Copy this single file into an image. It uses only the standard library. The
-Cell process running the sandbox attaches its identity to every call, so no
-credentials or cluster addresses are needed.
+It uses only the standard library. The Cell process running the sandbox
+attaches its identity to every call, so no credentials or cluster addresses
+are needed.
 
     import cell
 
@@ -12,6 +12,7 @@ credentials or cluster addresses are needed.
     worker = cell.spawn("crawler", image="crawler:1", argv=["python", "crawl.py"])
     print(worker.wait())
     model = cell.broker("anthropic")  # e.g. Anthropic(base_url=model, api_key="-")
+    cell.result(b"done")  # read on the host with `cell result <instance>`
 """
 
 import http.client
@@ -60,16 +61,21 @@ class Client:
             return _UnixConnection(self.socket_path, self.timeout)
         return http.client.HTTPConnection(*LOOPBACK, timeout=self.timeout)
 
-    def call(self, method, path, query=None, body=None, headers=None):
-        """Send one request and return its JSON reply, or raise `CellError`."""
+    def call(self, method, path, query=None, body=None, headers=None, raw=None):
+        """Send one request and return its JSON reply, or raise `CellError`.
+
+        `raw` sends bytes as the body instead of `body` encoded as JSON.
+        """
         target = VERSION + path
         if query:
             target += "?" + urllib.parse.urlencode(query)
         headers = dict(headers or {})
-        payload = None
+        payload = raw
         if body is not None:
             payload = json.dumps(body).encode()
             headers["content-type"] = "application/json"
+        elif raw is not None:
+            headers["content-type"] = "application/octet-stream"
         connection = self._connection()
         try:
             connection.request(method, target, body=payload, headers=headers)
@@ -102,6 +108,15 @@ def _client(client):
 def identity(client=None):
     """This sandbox's identity: instance, attempt, workload, replica, and grants."""
     return _client(client).call("GET", "/self")
+
+
+def result(data, client=None):
+    """Post this attempt's result, at most 1 MiB of bytes; a later post replaces it.
+
+    The host reads it with `cell result <instance>` after the process exits.
+    Larger output belongs in a volume or a ledger.
+    """
+    return _client(client).call("POST", "/result", raw=bytes(data))
 
 
 def brokers(client=None):

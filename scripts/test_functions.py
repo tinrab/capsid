@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Call Python functions in real sandboxes through the SDK in `sdk/python`.
+
+A project script imports the SDK, makes remote calls through a disposable
+daemon, and prints what it saw as JSON; this suite checks that output and that
+no sandbox outlives its call. `--packages` also builds a pip template, which
+needs public egress and so root; run it in the test VM.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from cli_session import CliSession
+from smoke import prerequisites
+from test_templates import terminal
+
+REPO = Path(__file__).resolve().parent.parent
+PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
+
+TASKS = """
+import os
+import time
+
+import cell
+
+# The sandbox imports this module too, where neither variable is set.
+app = cell.App("accept", cli=cell.Cli(socket=os.environ.get("TEST_CELL_SOCKET")))
+IMAGE = os.environ.get("TEST_IMAGE", "")
+
+
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256)
+def add(left, right):
+    print(f"adding {left} and {right}", flush=True)
+    return left + right
+
+
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256)
+def fail(message):
+    raise ValueError(message)
+
+
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256)
+def size(data):
+    return len(data)
+
+
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256)
+def where():
+    return {"cwd": os.getcwd(), "instance": cell.identity()["name"]}
+
+
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256, timeout=15)
+def slow():
+    time.sleep(120)
+
+
+@app.function(image=IMAGE, packages=["six==1.17.0"], memory_mib=256, writable_mib=512)
+def packaged():
+    import six
+
+    return six.__version__
+"""
+
+MAIN = """
+import json
+import os
+import sys
+import time
+
+import cell
+import tasks
+
+
+class Pair:
+    def __init__(self, left, right):
+        self.left, self.right = left, right
+
+
+@tasks.app.function(image=tasks.IMAGE, memory_mib=256, writable_mib=256)
+def swap(pair):
+    return Pair(pair.right, pair.left)
+
+
+def timed(function, *args):
+    started = time.monotonic()
+    value = function(*args)
+    return value, round(time.monotonic() - started, 3)
+
+
+if __name__ == "__main__":
+    seen = {}
+    if os.environ.get("TEST_PACKAGES"):
+        with tasks.app.run():
+            seen["packaged"] = tasks.packaged.remote()
+        print(json.dumps(seen))
+        sys.exit(0)
+    del tasks.app.functions["packaged"]
+    with tasks.app.run():
+        seen["code"] = tasks.app._code
+        seen["add"], seen["add_seconds"] = timed(tasks.add.remote, 2, 3)
+        try:
+            tasks.fail.remote("broken input")
+        except ValueError as error:
+            seen["fail"] = [str(error), "".join(getattr(error, "__notes__", []))]
+        data = os.urandom(256 * 1024)
+        seen["size"] = tasks.size.remote(data)
+        seen["where"] = tasks.where.remote()
+        swapped = swap.remote(Pair(1, 2))
+        seen["swap"] = [type(swapped).__name__, swapped.left, swapped.right]
+        call = tasks.add.spawn(4, 5)
+        seen["spawn"] = call.get()
+        started = time.monotonic()
+        seen["map"] = list(tasks.size.map([b"a" * n for n in range(1, 5)], concurrency=4))
+        seen["map_seconds"] = round(time.monotonic() - started, 3)
+        try:
+            tasks.slow.remote()
+        except TimeoutError as error:
+            seen["timeout"] = str(error)
+    with tasks.app.run():
+        seen["code_again"] = tasks.app._code
+    print(json.dumps(seen))
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cell", type=Path, required=True)
+    parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--report-dir", type=Path, required=True)
+    parser.add_argument("--image", default=f"docker.io/library/python:{PYTHON}-slim")
+    parser.add_argument("--packages", action="store_true")
+    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    args = parser.parse_args()
+    if reason := prerequisites(args.diagnostic_unjailed):
+        print("BLOCKED: " + reason, file=sys.stderr)
+        return 77
+    output = args.report_dir.resolve()
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    root = Path(tempfile.mkdtemp(prefix="cfn", dir="/var/tmp"))
+    session = CliSession(
+        args.cell.resolve(),
+        root,
+        output,
+        args.diagnostic_unjailed,
+        args.assets.resolve(),
+    )
+    checks = []
+    report = {"ok": False, "checks": checks, "image": args.image}
+
+    def check(name, condition=True):
+        assert condition, name
+        checks.append(name)
+        print("PASS", name, flush=True)
+
+    def project(packages):
+        environment = {
+            **os.environ,
+            "CELL": str(session.cell),
+            "PYTHONPATH": str(REPO / "sdk/python"),
+            "TEST_CELL_SOCKET": str(session.socket_path),
+            "TEST_IMAGE": args.image,
+        }
+        if packages:
+            environment["TEST_PACKAGES"] = "1"
+        result = subprocess.run(
+            [sys.executable, "main.py"],
+            cwd=root / "project",
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=1200,
+            check=False,
+        )
+        (output / "project.log").write_text(result.stdout + result.stderr)
+        assert result.returncode == 0, result.stderr[-4000:]
+        return json.loads(result.stdout.strip().splitlines()[-1]), result.stdout
+
+    try:
+        session.start()
+        session.command("pull", args.image, timeout=900)
+        (root / "project").mkdir()
+        (root / "project/tasks.py").write_text(TASKS)
+        (root / "project/main.py").write_text(MAIN)
+        if args.packages:
+            seen, _ = project(True)
+            report["seen"] = seen
+            check(
+                "pip packages are installed into a reusable template",
+                seen["packaged"] == "1.17.0",
+            )
+            templates = session.json("template", "ls")
+            check("the package template is kept", len(templates) == 1)
+        else:
+            seen, stdout = project(False)
+            report["seen"] = seen
+            check("a remote call returns its value", seen["add"] == 5)
+            check("the call's output reaches the caller", "adding 2 and 3" in stdout)
+            check(
+                "a remote exception is raised with its type and remote traceback",
+                seen["fail"][0] == "broken input"
+                and "raise ValueError" in seen["fail"][1],
+            )
+            check("large arguments arrive intact", seen["size"] == 256 * 1024)
+            check(
+                "the call runs in its own sandbox from the code bundle",
+                seen["where"]["cwd"] == "/srv/cell"
+                and seen["where"]["instance"].startswith("accept-where-"),
+            )
+            check(
+                "classes from the caller's script cross both ways",
+                seen["swap"] == ["Pair", 2, 1],
+            )
+            check("a spawned call is collected later", seen["spawn"] == 9)
+            check("map returns results in input order", seen["map"] == [1, 2, 3, 4])
+            check(
+                "a call past its timeout is stopped",
+                "longer than 15" in seen["timeout"],
+            )
+            check("unchanged code keeps its bundle", seen["code"] == seen["code_again"])
+            instances = session.json("ps")
+            check("no sandbox outlives its call", instances == [])
+        session.wait(lambda: terminal(root), 60)
+        report["ok"] = True
+    finally:
+        session.stop_daemon()
+        (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    if report["ok"]:
+        shutil.rmtree(root)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

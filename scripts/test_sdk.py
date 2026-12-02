@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Check the Python SDK against a fake `cell` binary that runs calls as local processes.
+
+The fake keeps its state in `FAKE_CELL_STATE`, copies pushed bundles there,
+maps bundle targets to those copies, and serves `/v1/result` on a Unix socket,
+so the real runner and the real host code run end to end without a daemon.
+"""
+
+import hashlib
+import http.server
+import json
+import os
+import shutil
+import socketserver
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import threading
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SDK = REPO / "sdk/python"
+sys.path.insert(0, str(SDK))
+
+import cell  # noqa: E402
+from cell import app as cell_app  # noqa: E402
+
+TASKS = """
+import os
+import time
+
+import cell
+
+app = cell.App("tests")
+
+
+class Point:
+    def __init__(self, x, y):
+        self.x, self.y = x, y
+
+
+@app.function()
+def add(left, right):
+    print(f"adding {left} and {right}")
+    return left + right
+
+
+@app.function()
+def fail(message):
+    raise ValueError(message)
+
+
+@app.function()
+def size(data):
+    return len(data)
+
+
+@app.function(retries=2)
+def flaky(counter, failures):
+    count = int(open(counter).read()) + 1 if os.path.exists(counter) else 1
+    open(counter, "w").write(str(count))
+    if count <= failures:
+        raise RuntimeError(f"failure {count}")
+    return count
+
+
+@app.function(timeout=0.5)
+def slow():
+    time.sleep(3)
+
+
+@app.function()
+def point(x, y):
+    return Point(x, y)
+
+
+@app.function()
+def unsent():
+    os._exit(3)
+"""
+
+PACKAGES = """
+import cell
+
+app = cell.App("packages")
+
+
+@app.function(packages=["pkg-b==2", "pkg-a==1"])
+def version():
+    return "installed"
+"""
+
+SCRIPT = """
+import cell
+
+app = cell.App("script")
+
+
+class Pair:
+    def __init__(self, left, right):
+        self.left, self.right = left, right
+
+
+@app.function()
+def swap(pair):
+    return Pair(pair.right, pair.left)
+
+
+if __name__ == "__main__":
+    with app.run():
+        swapped = swap.remote(Pair(1, 2))
+        assert type(swapped) is Pair, type(swapped)
+        print(swapped.left, swapped.right)
+"""
+
+
+def fake(argv):
+    state = Path(os.environ["FAKE_CELL_STATE"])
+    assert argv[0] == "--json", argv
+    argv = argv[1:]
+    with (state / "calls.jsonl").open("a") as calls:
+        calls.write(json.dumps(argv) + "\n")
+    command, rest = argv[0], argv[1:]
+    if command == "bundle" and rest[0] == "push":
+        return push(state, Path(rest[1]))
+    if command == "template" and rest[0] == "ls":
+        print(json.dumps(templates(state)))
+        return 0
+    if command == "template" and rest[0] == "create":
+        names = templates(state) + [{"name": rest[1]}]
+        (state / "templates.json").write_text(json.dumps(names))
+        return 0
+    if command == "run":
+        return run(state, rest)
+    if command == "logs":
+        name = rest[-1]
+        sys.stdout.write((state / "runs" / name / "output").read_text())
+        if rest[0] == "--follow":
+            return int((state / "runs" / name / "status").read_text())
+        return 0
+    if command == "result":
+        path = state / "runs" / rest[0] / "result"
+        if not path.exists():
+            print("cell: attempt has posted no result", file=sys.stderr)
+            return 1
+        sys.stdout.buffer.write(path.read_bytes())
+        return 0
+    if command in ("rm", "stop"):
+        return 0
+    print(f"cell: fake has no {command}", file=sys.stderr)
+    return 2
+
+
+def templates(state):
+    path = state / "templates.json"
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def push(state, source):
+    digest = hashlib.sha256()
+    for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source).as_posix()
+        mode = stat.S_IMODE(path.stat().st_mode)
+        content = path.read_bytes() if path.is_file() else b""
+        digest.update(f"{relative}\0{mode:o}\0{len(content)}\0".encode() + content)
+    identity = digest.hexdigest()
+    target = state / "bundles" / identity
+    if not target.exists():
+        shutil.copytree(source, target)
+    print(json.dumps({"id": f"sha256:{identity}", "size_bytes": 0}))
+    return 0
+
+
+def run(state, argv):
+    split = argv.index("--")
+    options, command = argv[:split], argv[split + 1 :]
+    detach = "--detach" in options
+    values = {"--bundle": [], "--env": [], "--secret-env": []}
+    named, index = {}, 0
+    while index < len(options):
+        option = options[index]
+        if option == "--detach" or not option.startswith("--"):
+            index += 1
+            continue
+        if option in values:
+            values[option].append(options[index + 1])
+        else:
+            named[option] = options[index + 1]
+        index += 2
+    name = named["--name"]
+    directory = state / "runs" / name
+    directory.mkdir(parents=True)
+    targets = {}
+    for value in values["--bundle"]:
+        identity, _, target = value.partition(":/")
+        targets["/" + target] = state / "bundles" / identity.removeprefix("sha256:")
+    if command[:3] == ["python3", "-m", "pip"]:
+        (directory / "output").write_text("installed\n")
+        (directory / "status").write_text("0")
+        return 0
+
+    def local(value):
+        for target in sorted(targets, key=len, reverse=True):
+            value = value.replace(target, str(targets[target]))
+        return value
+
+    environment = {"PATH": os.environ["PATH"], "CELL_SOCKET": str(directory / "s")}
+    for value in values["--env"]:
+        key, _, setting = value.partition("=")
+        environment[key] = local(setting)
+    server = Results(str(directory / "s"), Handler)
+    server.result = directory / "result"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    process = subprocess.run(
+        [sys.executable, *command[1:]],
+        cwd=local(named["--workdir"]),
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    server.shutdown()
+    output = process.stdout + process.stderr
+    (directory / "output").write_text(output)
+    (directory / "status").write_text(str(process.returncode))
+    if detach:
+        print(json.dumps({"name": name}))
+        return 0
+    sys.stdout.write(output)
+    return process.returncode
+
+
+class Results(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def address_string(self):
+        return "guest"
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        assert self.path == "/v1/result", self.path
+        body = self.rfile.read(int(self.headers["content-length"]))
+        self.server.result.write_bytes(body)
+        reply = json.dumps({"size_bytes": len(body)}).encode()
+        self.send_response(200)
+        self.send_header("content-length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
+
+class Sdk(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(tempfile.mkdtemp(prefix="cell-sdk-"))
+        self.state = self.directory / "state"
+        self.state.mkdir()
+        binary = self.directory / "cell"
+        binary.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).resolve()}" '
+            'fake-cell "$@"\n'
+        )
+        binary.chmod(0o755)
+        self.project = self.directory / "project"
+        self.project.mkdir()
+        self.environment = {**os.environ, "CELL": str(binary)}
+        self.environment["FAKE_CELL_STATE"] = str(self.state)
+        self.saved = dict(os.environ)
+        os.environ.update(self.environment)
+        sys.path.insert(0, str(self.project))
+
+    def tearDown(self):
+        sys.path.remove(str(self.project))
+        for module in ("tasks", "packages"):
+            sys.modules.pop(module, None)
+        os.environ.clear()
+        os.environ.update(self.saved)
+        shutil.rmtree(self.directory)
+
+    def module(self, name, source):
+        (self.project / f"{name}.py").write_text(textwrap.dedent(source))
+        return __import__(name)
+
+    def calls(self):
+        lines = (self.state / "calls.jsonl").read_text().splitlines()
+        return [json.loads(line) for line in lines]
+
+    def test_a_remote_call_returns_the_value_and_removes_its_sandbox(self):
+        tasks = self.module("tasks", TASKS)
+        with tasks.app.run():
+            self.assertEqual(tasks.add.remote(2, 3), 5)
+        self.assertEqual(tasks.add(2, 3), 5)
+        commands = [call[0] for call in self.calls()]
+        self.assertEqual(commands, ["bundle", "run", "result", "rm"])
+        run = self.calls()[1]
+        self.assertIn("docker.io/library/python:", " ".join(run))
+        self.assertIn("CELL_FUNCTION=tasks:add", run)
+
+    def test_a_remote_exception_is_raised_with_its_remote_traceback(self):
+        tasks = self.module("tasks", TASKS)
+        with tasks.app.run(), self.assertRaises(ValueError) as raised:
+            tasks.fail.remote("broken input")
+        self.assertEqual(str(raised.exception), "broken input")
+        notes = "".join(getattr(raised.exception, "__notes__", []))
+        self.assertIn("raise ValueError(message)", notes)
+
+    def test_large_arguments_travel_in_a_second_bundle(self):
+        tasks = self.module("tasks", TASKS)
+        data = os.urandom(64 * 1024)
+        with tasks.app.run():
+            self.assertEqual(tasks.size.remote(data), len(data))
+            self.assertEqual(tasks.size.remote(b"small"), 5)
+        runs = [call for call in self.calls() if call[0] == "run"]
+        self.assertEqual(runs[0].count("--bundle"), 2)
+        self.assertEqual(runs[1].count("--bundle"), 1)
+
+    def test_retries_rerun_a_failed_call_in_a_new_sandbox(self):
+        tasks = self.module("tasks", TASKS)
+        counter = self.directory / "counter"
+        with tasks.app.run():
+            self.assertEqual(tasks.flaky.remote(str(counter), 2), 3)
+            counter.unlink()
+            with self.assertRaises(RuntimeError):
+                tasks.flaky.remote(str(counter), 3)
+        names = [call[2] for call in self.calls() if call[0] == "run"]
+        self.assertEqual(len(set(names)), 6)
+
+    def test_a_call_past_its_timeout_is_stopped(self):
+        tasks = self.module("tasks", TASKS)
+        with tasks.app.run(), self.assertRaises(TimeoutError):
+            tasks.slow.remote()
+        self.assertIn("stop", [call[0] for call in self.calls()])
+
+    def test_a_call_that_posts_nothing_reports_its_exit(self):
+        tasks = self.module("tasks", TASKS)
+        with tasks.app.run(), self.assertRaises(cell.RemoteError) as raised:
+            tasks.unsent.remote()
+        self.assertEqual(raised.exception.kind, "cell.NoResult")
+
+    def test_a_different_python_minor_version_is_refused_without_retries(self):
+        tasks = self.module("tasks", TASKS)
+        saved = cell_app.PYTHON
+        cell_app.PYTHON = "3.0"
+        try:
+            with tasks.app.run(), self.assertRaises(cell.RemoteError) as raised:
+                tasks.flaky.remote(str(self.directory / "counter"), 0)
+        finally:
+            cell_app.PYTHON = saved
+        self.assertEqual(raised.exception.kind, "cell.VersionMismatch")
+        self.assertIn("same minor version", str(raised.exception))
+        self.assertEqual([call[0] for call in self.calls()].count("run"), 1)
+
+    def test_spawn_map_and_classes_from_the_module(self):
+        tasks = self.module("tasks", TASKS)
+        with tasks.app.run():
+            call = tasks.add.spawn(4, 5)
+            self.assertEqual(call.get(), 9)
+            self.assertEqual(call.get(), 9)
+            sizes = tasks.size.map([b"a", b"bb", b"ccc"], concurrency=2)
+            self.assertEqual(list(sizes), [1, 2, 3])
+            point = tasks.point.remote(1, 2)
+            self.assertEqual((type(point), point.x, point.y), (tasks.Point, 1, 2))
+
+    def test_calls_outside_app_run_are_refused(self):
+        tasks = self.module("tasks", TASKS)
+        with self.assertRaises(RuntimeError):
+            tasks.add.remote(1, 2)
+
+    def test_unchanged_code_keeps_its_bundle_and_skips_unwanted_files(self):
+        tasks = self.module("tasks", TASKS)
+        (self.project / ".venv").mkdir()
+        (self.project / ".venv/lib.py").write_text("x = 1\n")
+        (self.project / "data.bin").write_bytes(b"0" * (bundle_limit() + 1))
+        with self.assertWarns(UserWarning), tasks.app.run():
+            first = tasks.app._code
+        with self.assertWarns(UserWarning), tasks.app.run():
+            self.assertEqual(tasks.app._code, first)
+        stored = self.state / "bundles" / first.removeprefix("sha256:")
+        self.assertTrue((stored / "tasks.py").exists())
+        self.assertTrue((stored / ".cell-sdk/cell/runner.py").exists())
+        self.assertFalse((stored / ".venv").exists())
+        self.assertFalse((stored / "data.bin").exists())
+
+    def test_packages_build_one_template_per_image_and_package_list(self):
+        packages = self.module("packages", PACKAGES)
+        with packages.app.run():
+            self.assertEqual(packages.version.remote(), "installed")
+        with packages.app.run():
+            self.assertEqual(packages.version.remote(), "installed")
+        calls = self.calls()
+        creates = [call for call in calls if call[:2] == ["template", "create"]]
+        self.assertEqual(len(creates), 1)
+        install = next(call for call in calls if "pip" in call)
+        self.assertEqual(install[-2:], ["pkg-a==1", "pkg-b==2"])
+        runs = [call for call in calls if call[0] == "run" and "pip" not in call]
+        self.assertTrue(
+            all(call[3:5] == ["--template", creates[0][2]] for call in runs)
+        )
+
+    def test_a_script_exchanges_its_own_classes_with_remote_calls(self):
+        script = self.project / "script.py"
+        script.write_text(SCRIPT)
+        environment = {**self.environment, "PYTHONPATH": str(SDK)}
+        result = subprocess.run(
+            [sys.executable, str(script)],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "2 1")
+
+
+def bundle_limit():
+    return cell.bundle.MAX_FILE_BYTES
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["fake-cell"]:
+        sys.exit(fake(sys.argv[2:]))
+    unittest.main()

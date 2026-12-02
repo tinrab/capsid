@@ -63,15 +63,22 @@ struct Selection {
 impl Selection {
     fn of(path: &[u8]) -> Result<Self> {
         let selected = selection(path)?;
-        let name = selected
-            .rsplit(|byte| *byte == b'/')
-            .next()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(ROOT_NAME)
-            .to_vec();
+        let contents = selected.is_empty() || path.ends_with(b"/.");
+        // Contents land in the destination itself, so the source directory's
+        // name would only make the same files hash differently.
+        let name = if contents {
+            ROOT_NAME
+        } else {
+            selected
+                .rsplit(|byte| *byte == b'/')
+                .next()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(ROOT_NAME)
+        }
+        .to_vec();
         Ok(Self {
             name,
-            contents: selected.is_empty() || path.ends_with(b"/."),
+            contents,
             path: selected,
         })
     }

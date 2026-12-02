@@ -11,12 +11,12 @@ default:
 format:
     cargo fmt --all
     oxfmt .
-    {{ ruff }} format --no-cache scripts examples cell-oci-spec/tools
+    {{ ruff }} format --no-cache scripts examples sdk cell-oci-spec/tools
 
 # Check formatting without changing files.
 format-check:
     cargo fmt --all -- --check
-    {{ ruff }} format --no-cache --check scripts examples cell-oci-spec/tools
+    {{ ruff }} format --no-cache --check scripts examples sdk cell-oci-spec/tools
 
 # Check style and Clippy; defaults to every workspace target and feature.
 [arg("features", long="features")]
@@ -85,7 +85,7 @@ test *args:
     set -euo pipefail
     cargo test --workspace --all-features --locked "$@"
     if [ $# -eq 0 ]; then
-        for name in scratch acceptance_process installer_bootstrap qualification_resume ledger_client; do
+        for name in scratch acceptance_process installer_bootstrap qualification_resume ledger_client sdk; do
             {{ python }} "scripts/test_$name.py"
         done
     fi
@@ -129,6 +129,11 @@ bench-start *args:
 [positional-arguments]
 test-run-io *args:
     {{ python }} scripts/test_run_io.py "$@"
+
+# Call Python functions in real sandboxes through the SDK; --packages builds a pip template and needs root.
+[positional-arguments]
+test-functions *args:
+    {{ python }} scripts/test_functions.py "$@"
 
 # Exercise sealed Python environments and independent local filesystem clones.
 [positional-arguments]
@@ -177,11 +182,11 @@ test-ha *args:
 
 # Build the guest protocol examples as an OCI layout archive with Docker buildx.
 build-ledger-image output:
-    docker buildx build --output type=oci,dest={{ output }} examples/ledgers
+    docker buildx build --build-context sdk=sdk/python --output type=oci,dest={{ output }} examples/ledgers
 
 # Build the headless-browser crawler example as an OCI layout archive with Docker buildx.
 build-crawler-image output:
-    docker buildx build --build-context guest=examples/ledgers --output type=oci,dest={{ output }} examples/crawler
+    docker buildx build --build-context sdk=sdk/python --output type=oci,dest={{ output }} examples/crawler
 
 # Run the crawler swarm on real websites in a disposable network namespace.
 [positional-arguments]

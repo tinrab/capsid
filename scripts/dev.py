@@ -7,7 +7,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 RUFF = ["uv", "tool", "run", "ruff==0.17.0"]
-PYTHON = ["scripts", "examples", "cell-oci-spec/tools"]
+PYTHON = ["scripts", "examples", "sdk", "cell-oci-spec/tools"]
 
 
 def main():

@@ -15,6 +15,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "examples/ledgers"))
+sys.path.insert(0, str(REPO / "sdk/python"))
 
 import session  # noqa: E402
 import swarm  # noqa: E402
