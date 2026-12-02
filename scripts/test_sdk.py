@@ -98,10 +98,10 @@ def add(left, right):
 PACKAGES = """
 import cell
 
-app = cell.App("packages")
+app = cell.App("packages", packages=["pkg-b==2"])
 
 
-@app.function(packages=["pkg-b==2", "pkg-a==1"])
+@app.function(packages=["pkg-a==1"])
 def version():
     return "installed"
 """
@@ -455,13 +455,8 @@ class Sdk(unittest.TestCase):
             if call[0] == "run" and "CELL_FUNCTION=tasks:add" in call
         ]
         self.assertEqual(len(cold), 1)
-        self.assertEqual(
-            cold[0][3:5],
-            [
-                "--template",
-                calls[[c[:2] for c in calls].index(["template", "create"])][2],
-            ],
-        )
+        self.assertNotIn("--template", cold[0])
+        self.assertIn(cell_app.DEFAULT_IMAGE, cold[0])
 
     def test_calls_outside_app_run_are_refused(self):
         tasks = self.module("tasks", TASKS)

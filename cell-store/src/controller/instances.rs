@@ -520,13 +520,25 @@ impl ControllerStore {
         }
 
         let observation = observed.clone();
-        if matches!(
+        let desired = if matches!(
             observed,
             ObservedState::Stopped { .. } | ObservedState::Failed { .. }
         ) {
-            instance.desired = DesiredState::Stopped;
+            DesiredState::Stopped
+        } else {
+            instance.desired
+        };
+        // Workers report the same observation on every pass, and each write
+        // commits through the replicated log, so a repeat that settles nothing
+        // is not written.
+        if instance.observed == observation
+            && instance.desired == desired
+            && !settles_any(&self.connection, id, attempt, &observation)?
+        {
+            return Ok(true);
         }
 
+        instance.desired = desired;
         instance.observed = observed;
         let tx = self.connection.write()?;
         if observation == ObservedState::Removed {
@@ -561,6 +573,19 @@ fn settle_operations(
         }
     }
     Ok(())
+}
+
+fn settles_any(
+    connection: &Connection,
+    id: InstanceId,
+    attempt: AttemptId,
+    observation: &ObservedState,
+) -> Result<bool, StoreError> {
+    let pending: Vec<Operation> = records::list(connection, PENDING_OPERATIONS, [id])?;
+    Ok(pending.into_iter().any(|operation| {
+        operation.attempt.is_none_or(|selected| selected == attempt)
+            && settled_state(operation.action, observation).is_some()
+    }))
 }
 
 fn settled_state(action: OperationKind, observation: &ObservedState) -> Option<OperationState> {

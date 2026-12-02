@@ -60,6 +60,17 @@ def warm_add(left, right):
     return {"sum": left + right, "instance": cell.identity()["instance"]}
 
 
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256, retries=1)
+def crash():
+    os._exit(3)
+
+
+@app.function(image=IMAGE, memory_mib=256, writable_mib=256)
+def read_data():
+    with open("data.txt") as data:
+        return data.read()
+
+
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256, timeout=15)
 def slow():
     time.sleep(120)
@@ -128,8 +139,28 @@ if __name__ == "__main__":
         except TimeoutError as error:
             seen["timeout"] = str(error)
         seen["warm"] = [timed(tasks.warm_add.remote, n, n) for n in range(4)]
+        streams = []
+        stream = tasks.app.cli.stream
+        tasks.app.cli.stream = lambda *argv, **options: (
+            streams.append(argv[0]) or stream(*argv, **options)
+        )
+        try:
+            tasks.crash.remote()
+        except cell.RemoteError as error:
+            seen["crash"] = [error.kind, streams.count("run")]
+        tasks.app.cli.stream = stream
+        seen["data"] = tasks.read_data.remote()
+        started = time.monotonic()
+        items = [b"a" * n for n in range(1, 101)]
+        seen["map100"] = list(tasks.size.map(items, concurrency=8)) == list(range(1, 101))
+        seen["map100_seconds"] = round(time.monotonic() - started, 3)
     with tasks.app.run():
         seen["code_again"] = tasks.app._code
+    with open("data.txt", "w") as data:
+        data.write("two")
+    with tasks.app.run():
+        seen["code_changed"] = tasks.app._code
+        seen["data_changed"] = tasks.read_data.remote()
     print(json.dumps(seen))
 """
 
@@ -193,6 +224,7 @@ def main():
         (root / "project").mkdir()
         (root / "project/tasks.py").write_text(TASKS)
         (root / "project/main.py").write_text(MAIN)
+        (root / "project/data.txt").write_text("one")
         if args.packages:
             seen, _ = project(True)
             report["seen"] = seen
@@ -229,6 +261,16 @@ def main():
                 "longer than 15" in seen["timeout"],
             )
             check("unchanged code keeps its bundle", seen["code"] == seen["code_again"])
+            check(
+                "a changed file gets a new bundle that the next call reads",
+                seen["code_changed"] != seen["code"]
+                and (seen["data"], seen["data_changed"]) == ("one", "two"),
+            )
+            check(
+                "a crashed call is retried in a new sandbox, then reported",
+                seen["crash"] == ["cell.NoResult", 2],
+            )
+            check("map runs 100 calls in input order", seen["map100"])
             warm = seen["warm"]
             check(
                 "warm calls return their values from distinct sandboxes",

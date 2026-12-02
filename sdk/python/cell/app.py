@@ -104,18 +104,21 @@ class Options:
 class App:
     """A set of functions whose calls run in Cell sandboxes."""
 
-    def __init__(self, name="app", *, cli=None):
+    def __init__(self, name="app", *, image=DEFAULT_IMAGE, packages=(), cli=None):
         self.name = name
+        self.image = image
+        self.packages = tuple(packages)
         self.cli = cli or Cli()
         self.functions = {}
         self._code = None
         self._templates = {}
         self._pools = {}
+        self._removals = []
 
     def function(
         self,
         *,
-        image=DEFAULT_IMAGE,
+        image=None,
         packages=(),
         cpus=1,
         memory_mib=512,
@@ -129,7 +132,8 @@ class App:
     ):
         """Declare a remote function.
 
-        `packages` are installed with pip into a template built once per image
+        `image` replaces the app's image, and `packages` add to the app's.
+        Packages are installed with pip into a template built once per image
         and package list. `retries` reruns a failed call in a new sandbox, and
         `timeout` (seconds) stops a call that runs longer. `secrets` maps
         environment names to `cell secret` references (`UUID:REVISION`).
@@ -140,8 +144,8 @@ class App:
         if warm and secrets:
             raise ValueError("warm sandboxes take no secrets; Cell pools have none yet")
         options = Options(
-            image=image,
-            packages=tuple(sorted(packages)),
+            image=image or self.image,
+            packages=tuple(sorted({*self.packages, *packages})),
             cpus=cpus,
             memory_mib=memory_mib,
             writable_mib=writable_mib,
@@ -185,9 +189,12 @@ class App:
                     self._pools[declared.__qualname__] = self._pool(declared)
             yield self
         finally:
+            for removal in self._removals:
+                removal.join()
             for pool in self._pools.values():
                 with contextlib.suppress(CliError):
                     self.cli.output("pool", "rm", pool, timeout=STOP_TIMEOUT)
+            self._removals = []
             self._code = None
             self._templates = {}
             self._pools = {}
@@ -200,7 +207,9 @@ class App:
             return self.cli.json("bundle", "push", directory)["id"]
 
     def _source(self, options):
-        if options.source in self._templates:
+        # Without packages the template exists only to back a warm pool, and
+        # a cold call starts faster from the image.
+        if options.packages and options.source in self._templates:
             return ["--template", self._templates[options.source]]
         return [options.image]
 
@@ -385,7 +394,7 @@ class Function:
                     cli.output("stop", name, timeout=STOP_TIMEOUT)
                 cli.output("rm", name, timeout=STOP_TIMEOUT)
 
-        return Call(cli, name, command, finish, options.timeout)
+        return Call(cli, name, command, finish, options.timeout, self.app._removals)
 
     def _claim(self, pool):
         cli, lease = self.app.cli, str(uuid.uuid4())
@@ -429,17 +438,20 @@ class Function:
                     timeout=STOP_TIMEOUT,
                 )
 
-        return Call(cli, instance, command, finish, self.options.timeout)
+        return Call(
+            cli, instance, command, finish, self.options.timeout, self.app._removals
+        )
 
 
 class Call:
     """One started call; `.get()` waits for it and frees its sandbox."""
 
-    def __init__(self, cli, name, command, finish, timeout):
+    def __init__(self, cli, name, command, finish, timeout, removals):
         self.cli = cli
         self.name = name
         self.timeout = timeout
         self._finish = finish
+        self._removals = removals
         self._lock = threading.Lock()
         self._outcome = None
         self._ended = None
@@ -494,7 +506,11 @@ class Call:
                 "cell.NoResult", f"{self.name} posted no result ({reason}): {error}"
             )
         finally:
-            self._finish(False)
+            # Removal takes up to a second under load and the caller needs only
+            # the result, so it runs on; `app.run()` waits for it on exit.
+            removal = threading.Thread(target=self._finish, args=(False,))
+            removal.start()
+            self._removals.append(removal)
 
 
 class _Unpickler(pickle.Unpickler):

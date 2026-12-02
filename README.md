@@ -63,6 +63,48 @@ cell workload inspect hello-job
 Remove the ordinary `web` instance before deploying the service example, which
 uses the same port.
 
+## Call Python functions
+
+The Python SDK in `sdk/python` runs each call of a decorated function in a new microVM.
+It drives the `cell` CLI with `--json`; `cell.App(name, cli=cell.Cli(context="vps"))` passes a saved context, though only the local daemon has been tested.
+
+```python
+import cell
+
+app = cell.App("primes")
+
+
+@app.function(memory_mib=256)
+def count(bound):
+    sieve = bytearray([1]) * bound
+    sieve[:2] = b"\0\0"
+    for number in range(2, int(bound**0.5) + 1):
+        if sieve[number]:
+            sieve[number * number :: number] = bytes(len(range(number * number, bound, number)))
+    return sum(sieve)
+
+
+if __name__ == "__main__":
+    with app.run():
+        print(count.remote(1_000_000))
+        print(list(count.map([10, 100, 1000], concurrency=3)))
+```
+
+`app.run()` pushes the directory that holds the functions as a content-addressed bundle, which each call receives at `/srv/cell` before its process starts.
+Arguments and return values travel as pickles, so the image must run the caller's Python minor version; the default image is `python:<major>.<minor>-slim`.
+A remote exception is raised again in the caller with the remote traceback attached.
+
+| Keyword                                                          | Effect                                                                                                                   |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `image`, `packages`                                              | The image, and pip packages installed once into a template that later calls start from; the install needs public egress. |
+| `cpus`, `memory_mib`, `writable_mib`, `egress`, `env`, `secrets` | The sandbox's resources, network access, and environment.                                                                |
+| `timeout`, `retries`                                             | Stop a call after that many seconds; rerun a failed call in a new sandbox.                                               |
+| `warm`                                                           | Keep that many sandboxes booted while `app.run()` is open; a call claims one and destroys it after use.                  |
+
+`.spawn()` starts a call and returns a handle with `.get()`, `.cancel()`, and `.logs()`.
+The examples in `examples/functions` run with `PYTHONPATH=sdk/python`.
+Inside a sandbox, the same package reaches the sandbox API: `cell.identity()`, ledgers, child workloads, and `cell.result()`, whose bytes the host reads with `cell result <instance>`.
+
 ## Control an owned server
 
 Install Cell on the server, then save its SSH target. Select the socket used by
