@@ -34,6 +34,7 @@ fn spec(run: &RunSpec) -> InstanceSpec {
         restart: Default::default(),
         auto_remove: false,
         mounts: Vec::new(),
+        bundles: Vec::new(),
         egress: Default::default(),
         published_ports: Vec::new(),
         name: run.name.clone(),

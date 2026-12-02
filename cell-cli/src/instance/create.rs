@@ -16,6 +16,7 @@ use cell_model::{
     ObservedState, PublishedPort, PullPolicy, RequestId, Resources, RunSpec, Runtime,
     SecretBindings, Source, VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
     api::{CreateRequest, Creation, RunRequest, route},
+    bundle,
     ledger::Binding,
     private_network::{Attachment, ServicePort},
     restart::Policy,
@@ -84,6 +85,9 @@ pub(crate) struct RunArgs {
 
     #[arg(long = "mount")]
     mounts: Vec<VolumeMountRequest>,
+
+    #[arg(long = "bundle")]
+    bundles: Vec<bundle::Mount>,
 
     #[arg(long = "workspace")]
     workspaces: Vec<WorkspaceMountRequest>,
@@ -162,6 +166,7 @@ struct Settings {
     restart: Policy,
     workspaces: Vec<WorkspaceMountRequest>,
     mounts: Vec<VolumeMountRequest>,
+    bundles: Vec<bundle::Mount>,
     published_ports: Vec<PublishedPort>,
     private_network: Option<Attachment>,
     egress: EgressPolicy,
@@ -271,6 +276,7 @@ fn origin(args: &RunArgs) -> Result<Origin> {
 async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Result<Settings> {
     VolumeMountRequest::validate_all(&args.mounts)?;
     WorkspaceMountRequest::validate_all(&args.workspaces)?;
+    bundle::Mount::validate_all(&args.bundles)?;
     let egress = match args.egress_policy {
         Some(selector) => egress::selection(client, &selector).await?,
         None => args.egress,
@@ -313,6 +319,7 @@ async fn settings(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         restart: args.restart,
         workspaces: args.workspaces,
         mounts: args.mounts,
+        bundles: args.bundles,
         published_ports: args.published_ports,
         private_network,
         egress,
@@ -351,6 +358,7 @@ fn run_spec(
             restart: settings.restart,
             workspaces: settings.workspaces,
             mounts: settings.mounts,
+            bundles: settings.bundles,
             published_ports: settings.published_ports,
             private_network: settings.private_network,
             egress: settings.egress,
@@ -390,6 +398,7 @@ async fn prepared(client: &Client, path: &Path, settings: Settings) -> Result<In
     Ok(InstanceSpec {
         workspaces: resolve_workspaces(client, &settings.workspaces).await?,
         mounts: resolve_mounts(client, &settings.mounts).await?,
+        bundles: settings.bundles,
         private_network: settings.private_network,
         secret_environment: settings.secret_environment,
         ledgers: settings.ledgers,

@@ -115,6 +115,21 @@ run *args:
 build-template-fixture output:
     {{ python }} scripts/build_builder.py --output "$1"
 
+# Pull the pinned Python image through a disposable daemon and keep its prepared disks.
+[positional-arguments]
+build-python-fixture output *args:
+    {{ python }} scripts/build_python_fixture.py --output "$@"
+
+# Time cold, template, and pool starts of a prepared image.
+[positional-arguments]
+bench-start *args:
+    {{ python }} scripts/bench_start.py "$@"
+
+# Push code bundles into runs and read the results they post.
+[positional-arguments]
+test-run-io *args:
+    {{ python }} scripts/test_run_io.py "$@"
+
 # Exercise sealed Python environments and independent local filesystem clones.
 [positional-arguments]
 test-templates *args:

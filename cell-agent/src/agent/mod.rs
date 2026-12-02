@@ -130,6 +130,8 @@ pub(crate) struct Agent {
     volumes: Option<volumes::Mounted>,
     mount_failure: Option<Arc<Error>>,
     boot: BootMode,
+    // Owns files the host uploads after StageFiles and before launch.
+    staging: Option<cell_files::Owner>,
     root: ApplicationRoot,
     attempt: AttemptId,
     main: MainProcess,
@@ -158,6 +160,7 @@ impl Agent {
                 Purpose::Files => BootMode::Management { owner: None },
                 Purpose::Application => BootMode::Application { launch: None },
             },
+            staging: None,
             root,
             attempt: boot.attempt,
             main: MainProcess::Ready,
@@ -193,6 +196,11 @@ impl Agent {
         if self.boot.is_management() && self.stop_deadline.is_none() {
             return Ok(self.boot.file_owner().map(|record| record.owner));
         }
+
+        if self.boot.launch().is_none() && self.stop_deadline.is_none() {
+            return Ok(self.staging);
+        }
+
         match &self.main {
             MainProcess::Started { context, .. } if self.forwarding_active() => {
                 Ok(Some(cell_files::Owner::create(
@@ -314,6 +322,7 @@ impl Agent {
                 workspace_mounts: self.workspaces.is_some(),
             }),
             GuestAction::ManageFiles { user } => self.manage_files(user),
+            GuestAction::StageFiles { user } => self.stage_files(user),
             GuestAction::MountVolumes { mounts } => self.mount_volumes(mounts),
             GuestAction::Launch {
                 workspaces,

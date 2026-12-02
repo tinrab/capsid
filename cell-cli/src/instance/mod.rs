@@ -44,6 +44,13 @@ pub(crate) enum Command {
 
     Logs(logs::LogsArgs),
 
+    Result {
+        target: String,
+
+        #[arg(long)]
+        attempt: Option<AttemptId>,
+    },
+
     Exec(exec::ExecArgs),
 
     Cp(copy::CopyArgs),
@@ -102,6 +109,15 @@ pub(crate) async fn run(command: Command, client: &Client, json: bool) -> Result
     match command {
         Command::Run(args) => return create::run(*args, client, json).await,
         Command::Logs(args) => return logs::run(args, client).await,
+        Command::Result { target, attempt } => {
+            let mut path = route::instance_result(route::selector(&target)?);
+            if let Some(attempt) = attempt {
+                path = format!("{path}?attempt={attempt}");
+            }
+
+            let bytes = client.get_bytes(&path).await?;
+            std::io::stdout().lock().write_all(&bytes)?;
+        }
         Command::Exec(args) => return exec::run(args, client, json).await,
         Command::Cp(args) => copy::run(args, client, json).await?,
         Command::Forward(args) => forward::run(args, client).await?,

@@ -58,6 +58,7 @@ fn uncreated_attempt(
                 restart: Default::default(),
                 auto_remove: false,
                 mounts: Vec::new(),
+                bundles: Vec::new(),
                 egress,
                 published_ports: Vec::new(),
                 name: valid_name("pre-spawn"),

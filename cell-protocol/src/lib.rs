@@ -80,6 +80,10 @@ pub enum GuestAction {
         user: String,
     },
 
+    StageFiles {
+        user: String,
+    },
+
     MountVolumes {
         mounts: Vec<volume::Mount>,
     },

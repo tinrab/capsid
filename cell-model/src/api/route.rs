@@ -46,6 +46,8 @@ pub const IMAGE_PREPARATIONS: &str = "/v1/image-preparations";
 
 pub const ARTIFACTS: &str = "/v1/artifacts";
 
+pub const BUNDLES: &str = "/v1/bundles";
+
 pub const PREPARED_IMAGES: &str = "/v1/images";
 
 pub const CACHE: &str = "/v1/cache";
@@ -124,6 +126,7 @@ routes! {
     INSTANCE_FILES, instance_files = "/v1/instances/{target}/files" (target);
     INSTANCE_TCP, instance_tcp = "/v1/instances/{target}/tcp/{port}" (target, port);
     INSTANCE_LOGS, instance_logs = "/v1/instances/{target}/logs" (target);
+    INSTANCE_RESULT, instance_result = "/v1/instances/{target}/result" (target);
     INSTANCE_EGRESS, instance_egress = "/v1/instances/{target}/egress" (target);
 
     VOLUME, volume = "/v1/volumes/{target}" (target);
@@ -136,6 +139,8 @@ routes! {
     IMAGE_PULL, image_pull = "/v1/image-pulls/{id}" (id);
     IMAGE_PREPARATION, image_preparation = "/v1/image-preparations/{id}" (id);
     ARTIFACT, artifact = "/v1/artifacts/{id}" (id);
+    BUNDLE, bundle = "/v1/bundles/{id}" (id);
+    BUNDLE_REMOVE, bundle_remove = "/v1/bundles/{id}/remove" (id);
     PREPARED_IMAGE, prepared_image = "/v1/images/{id}" (id);
     CACHE_PRUNE, cache_prune = "/v1/cache/prunes/{id}" (id);
     TRANSFER_RELEASE, transfer_release = "/v1/transfers/{id}/release" (id);

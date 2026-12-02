@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     EgressPolicy, Isolation, Name, PublishedPort, Resources, Runtime, SELECTOR, SecretBindings,
-    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest,
+    VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest, bundle,
     error::{Error, Result},
     is_default,
     ledger::Binding,
@@ -213,6 +213,9 @@ pub struct Launch {
     pub mounts: Vec<VolumeMountRequest>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundles: Vec<bundle::Mount>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published_ports: Vec<PublishedPort>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -253,6 +256,7 @@ impl Launch {
             restart: Policy::default(),
             workspaces: Vec::new(),
             mounts: Vec::new(),
+            bundles: Vec::new(),
             published_ports: Vec::new(),
             private_network: None,
             egress: EgressPolicy::default(),
@@ -293,6 +297,14 @@ impl Launch {
         validate_disjoint(
             self.workspaces.iter().map(|mount| mount.target.as_str()),
             self.mounts.iter().map(|mount| mount.target.as_str()),
+        )?;
+        bundle::Mount::validate_all(&self.bundles)?;
+        bundle::validate_disjoint(
+            &self.bundles,
+            self.workspaces
+                .iter()
+                .map(|mount| mount.target.as_str())
+                .chain(self.mounts.iter().map(|mount| mount.target.as_str())),
         )?;
         PublishedPort::validate_all(&self.published_ports)?;
         tcp_ports(&self.published_ports, self.private_network.as_ref())?;
@@ -364,6 +376,9 @@ pub struct InstanceSpec {
     pub mounts: Vec<VolumeMount>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundles: Vec<bundle::Mount>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published_ports: Vec<PublishedPort>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -399,6 +414,14 @@ impl InstanceSpec {
         validate_disjoint(
             self.workspaces.iter().map(|mount| mount.target.as_str()),
             self.mounts.iter().map(|mount| mount.target.as_str()),
+        )?;
+        bundle::Mount::validate_all(&self.bundles)?;
+        bundle::validate_disjoint(
+            &self.bundles,
+            self.workspaces
+                .iter()
+                .map(|mount| mount.target.as_str())
+                .chain(self.mounts.iter().map(|mount| mount.target.as_str())),
         )?;
         PublishedPort::validate_all(&self.published_ports)?;
         if let Some(attachment) = &self.private_network {

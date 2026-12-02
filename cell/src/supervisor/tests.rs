@@ -37,6 +37,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> Result {
             restart: Default::default(),
             auto_remove: false,
             mounts: Vec::new(),
+            bundles: Vec::new(),
             egress: Default::default(),
             published_ports: Vec::new(),
             name: valid_name("cancelled"),

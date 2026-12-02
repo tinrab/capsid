@@ -5,6 +5,9 @@ use crate::{
     TemplateId, VolumeMount, WorkspaceMount, api::Creation,
 };
 
+// Larger outputs belong in a volume or a ledger.
+pub const MAX_RESULT_BYTES: usize = 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunSource {

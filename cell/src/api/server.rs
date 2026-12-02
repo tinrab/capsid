@@ -23,8 +23,8 @@ use serde::Serialize;
 use tokio::{net::UnixListener, sync::Semaphore};
 
 use super::{
-    ApiState, PeerSocket, cache, checkpoints, cluster, egress, groups, images, instances, ledgers,
-    networks, pools, registry_logins, secrets, templates, volumes, workloads, workspaces,
+    ApiState, PeerSocket, bundles, cache, checkpoints, cluster, egress, groups, images, instances,
+    ledgers, networks, pools, registry_logins, secrets, templates, volumes, workloads, workspaces,
 };
 use crate::{
     cluster::Service,
@@ -129,6 +129,7 @@ fn router(state: ApiState, leadership: Leadership) -> Router {
         .merge(groups::routes())
         .merge(volumes::routes())
         .merge(images::routes())
+        .merge(bundles::routes())
         .merge(instances::routes())
         .merge(cache::routes())
         .merge(checkpoints::routes())

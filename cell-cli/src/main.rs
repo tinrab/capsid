@@ -1,3 +1,4 @@
+mod bundle;
 mod checkpoint;
 mod cli;
 mod cluster;
@@ -105,6 +106,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }),
         Commands::Volume(command) => connected(context, socket, async |client| {
             volume::run(command, client, json).await
+        }),
+        Commands::Bundle(command) => connected(context, socket, async |client| {
+            bundle::run(command, client, json).await
         }),
         Commands::Network(command) => connected(context, socket, async |client| {
             private_network::run(command, client, json).await

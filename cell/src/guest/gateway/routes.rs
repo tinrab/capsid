@@ -1,4 +1,4 @@
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{future::Future, io::Write, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -7,6 +7,7 @@ use axum::{
     http::HeaderMap,
     routing::{get, post},
 };
+use cell_host::StateLayout;
 use cell_model::{
     AttemptId, ChildBudget, EgressPolicy, InstanceId, NodeId, RequestId, Resources,
     ledger::{
@@ -15,10 +16,11 @@ use cell_model::{
         Query as LedgerQuery, SnapshotRequest,
     },
     logs::LogStream,
+    run::MAX_RESULT_BYTES,
     workload::Spec,
 };
 use cell_protocol::{
-    ErrorReport,
+    ContentDigest, ErrorReport,
     guest::{REQUEST_HEADER, VERSION},
 };
 use cell_store::MAX_READ_WAIT;
@@ -100,6 +102,7 @@ struct CommandStatus {
 pub(crate) fn router(context: Arc<Context>) -> Router {
     let routes = Router::new()
         .route("/self", get(identity))
+        .route("/result", post(result))
         .route("/brokers", get(brokers))
         .route("/ledgers", get(ledgers))
         .route("/ledgers/{name}/entries", post(append).get(read))
@@ -160,6 +163,34 @@ async fn identity(State(context): State<Arc<Context>>) -> Json<Identity> {
         ledgers: bindings(&context),
         children: instance.spec.children.clone(),
     })
+}
+
+#[derive(Serialize)]
+struct Posted {
+    size_bytes: usize,
+
+    digest: ContentDigest,
+}
+
+// The last result an attempt posts is the one its caller reads.
+async fn result(State(context): State<Arc<Context>>, body: Body) -> Reply<Posted> {
+    let bytes = axum::body::to_bytes(body, MAX_RESULT_BYTES)
+        .await
+        .map_err(|_| {
+            Error::invalid(
+                "a result holds at most 1 MiB; put larger output in a volume or a ledger",
+            )
+        })?;
+    let path = context.root.attempt(context.instance.attempt).result();
+    let posted = Posted {
+        size_bytes: bytes.len(),
+        digest: ContentDigest::of(&bytes),
+    };
+    tokio::task::spawn_blocking(move || {
+        cell_host::atomic_write(&path, |file| file.write_all(&bytes))
+    })
+    .await??;
+    Ok(Json(posted))
 }
 
 async fn brokers(State(context): State<Arc<Context>>) -> Reply<Vec<Broker>> {

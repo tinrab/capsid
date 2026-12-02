@@ -355,6 +355,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
                 restart: Default::default(),
                 auto_remove: false,
                 mounts: Vec::new(),
+                bundles: Vec::new(),
                 egress: Default::default(),
                 published_ports: Vec::new(),
                 name: valid_name("cleanup"),

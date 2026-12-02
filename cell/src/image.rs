@@ -440,6 +440,7 @@ pub fn resolve_run(
         auto_remove: input.auto_remove,
         workspaces: Vec::new(),
         mounts: Vec::new(),
+        bundles: launch.bundles.clone(),
         published_ports: launch.published_ports.clone(),
         private_network: launch.private_network.clone(),
         egress: launch.egress,

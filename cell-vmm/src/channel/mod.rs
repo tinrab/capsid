@@ -47,6 +47,8 @@ pub mod label {
 
     pub const VOLUME_MOUNTS: &str = "volume-mounts";
 
+    pub const BUNDLE_STAGING: &str = "bundle-staging";
+
     pub const CHECKPOINT_BARRIER: &str = "checkpoint-barrier";
 
     pub const EXEC_STATUS: &str = "exec-status";

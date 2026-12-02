@@ -453,6 +453,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         restart: Default::default(),
         auto_remove: false,
         mounts: vec![],
+        bundles: Vec::new(),
         egress: Default::default(),
         published_ports: vec![],
         name: valid_name("db"),

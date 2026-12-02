@@ -1,5 +1,6 @@
 pub mod api;
 pub mod autoscale;
+pub mod bundle;
 pub mod checkpoint;
 pub mod cluster;
 pub mod drain;

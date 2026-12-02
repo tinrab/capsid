@@ -393,6 +393,13 @@ impl Client {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
+    pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
+        let body = Full::new(Bytes::new())
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        self.send(Method::GET, path, body, 0).await
+    }
+
     pub async fn post<T: Serialize, R: DeserializeOwned>(
         &self,
         path: &str,

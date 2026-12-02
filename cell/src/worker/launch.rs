@@ -21,6 +21,7 @@ use cell_vmm::{Channel, Purpose};
 
 use super::Worker;
 use crate::{
+    bundle,
     error::{Error, Result},
     fault, image,
     internal::{Invocation, Task},
@@ -121,6 +122,7 @@ impl Worker {
 
         spec.process.validate()?;
         image::check_prepared(&self.root, &spec.image, spec.runtime)?;
+        bundle::check(&self.root, &spec.bundles)?;
         let request = cell_protocol::GuestRequest {
             version: cell_protocol::VERSION,
             attempt_id: AttemptId::new(),

@@ -31,6 +31,10 @@ pub trait StateLayout {
 
     fn imports(&self) -> PathBuf;
 
+    fn bundles(&self) -> PathBuf;
+
+    fn bundle(&self, digest: &ContentDigest) -> PathBuf;
+
     fn images(&self) -> PathBuf;
 
     fn image(&self, id: &ContentDigest) -> ImageDir;
@@ -115,6 +119,14 @@ impl StateLayout for Path {
 
     fn imports(&self) -> PathBuf {
         self.join("imports")
+    }
+
+    fn bundles(&self) -> PathBuf {
+        self.join("bundles")
+    }
+
+    fn bundle(&self, digest: &ContentDigest) -> PathBuf {
+        self.bundles().join(digest.hex())
     }
 
     fn images(&self) -> PathBuf {
@@ -240,6 +252,10 @@ impl AttemptDir {
 
     pub fn network(&self) -> PathBuf {
         self.0.join("network.json")
+    }
+
+    pub fn result(&self) -> PathBuf {
+        self.0.join("result")
     }
 
     pub fn into_path_buf(self) -> PathBuf {

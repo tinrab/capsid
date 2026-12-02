@@ -1,4 +1,5 @@
 mod attachments;
+mod bundles;
 mod cache;
 mod checkpoints;
 mod cluster;

@@ -13,13 +13,14 @@ use std::{
 use cell_files::{Root, Snapshot};
 use cell_model::{
     AttemptId, RequestId,
-    api::{CopyRequest, FILES_PROTOCOL},
+    api::{CopyRequest, FILES_PROTOCOL, route},
+    bundle::Bundle,
 };
 use cell_protocol::{
     copy::{Ack, Action, Receipt, Response},
     read_frame, write_frame,
 };
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::{
     Method, StatusCode,
     body::Bytes,
@@ -42,6 +43,32 @@ enum Connection {
 }
 
 impl Client {
+    // Pushes a directory's contents, so a bundle publishes into its target
+    // instead of nesting below it.
+    pub async fn push_bundle(&self, source: &Path) -> Result<Bundle> {
+        let source = fs::canonicalize(source)?.join(".");
+        let stream = tokio::task::spawn_blocking(move || -> Result<_> {
+            let snapshot = Snapshot::capture(
+                &Root::open(Path::new("/"))?,
+                source.as_os_str().as_bytes(),
+                &env::temp_dir(),
+            )?;
+            let mut stream = Vec::new();
+            snapshot.send(&mut stream)?;
+            Ok((snapshot.tree().identity()?, stream))
+        })
+        .await??;
+        let (identity, stream) = stream;
+        let length = stream.len() as u64;
+        let body = Full::new(Bytes::from(stream))
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        let reply = self
+            .send(Method::PUT, &route::bundle(&identity), body, length)
+            .await?;
+        Ok(serde_json::from_slice(&reply)?)
+    }
+
     pub async fn copy_into(
         &self,
         resource: &str,

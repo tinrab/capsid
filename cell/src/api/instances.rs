@@ -1,12 +1,13 @@
-use std::{sync::Arc, time::Duration};
+use std::{fs, io, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
     extract::{ConnectInfo, Path, Query, Request, State},
-    http::HeaderMap,
+    http::{HeaderMap, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use cell_host::StateLayout;
 use cell_model::{
     Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
     api::{
@@ -421,6 +422,36 @@ pub(crate) async fn logs(
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ResultQuery {
+    attempt: Option<AttemptId>,
+}
+
+pub(crate) async fn result(
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+    Query(query): Query<ResultQuery>,
+) -> Result<Response> {
+    let Selection::Local { attempt, .. } = state
+        .attachment_target(target, query.attempt, Purpose::Result)
+        .await?
+    else {
+        return Err(Error::internal("a result selection is always local"));
+    };
+    let root = Arc::clone(&state.root);
+    let bytes = tokio::task::spawn_blocking(move || {
+        fs::read(root.attempt(attempt).result()).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                Error::not_found(format!("attempt {attempt} has posted no result"))
+            } else {
+                error.into()
+            }
+        })
+    })
+    .await??;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route(route::HEALTH, get(health))
@@ -441,5 +472,6 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route(route::INSTANCE_EXEC_SESSION_ATTACH, get(session_attach))
         .route(route::INSTANCE_EXEC_STATUS, get(exec_status))
         .route(route::INSTANCE_LOGS, get(logs))
+        .route(route::INSTANCE_RESULT, get(result))
         .route(route::OPERATION, get(operation))
 }

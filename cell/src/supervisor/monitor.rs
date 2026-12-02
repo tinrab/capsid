@@ -26,6 +26,7 @@ use super::{
     startup,
 };
 use crate::{
+    bundle,
     error::{Error, Result},
     fault,
     netns::NetworkLease,
@@ -558,7 +559,9 @@ impl<'a, 'b> Monitor<'a, 'b> {
             config.attempt,
             startup::Boundary::ManagementReady,
         )?;
-        if let Err(error) = configure_volumes(&self.channel, config) {
+        if let Err(error) = configure_volumes(&self.channel, config)
+            .and_then(|()| stage_bundles(&self.channel, config, self.attempt.state))
+        {
             return self.kill(ObservedState::Failed {
                 code: None,
                 stage: StartupStage::Application,
@@ -800,6 +803,36 @@ pub(crate) fn pipe(
             }
         }
     })
+}
+
+// Bundles arrive before launch, so the application starts with its code.
+fn stage_bundles(channel: &Channel, config: &SupervisorConfig, state: &Path) -> Result<()> {
+    if config.spec.bundles.is_empty() {
+        return Ok(());
+    }
+
+    match channel.request(
+        config.attempt,
+        label::BUNDLE_STAGING,
+        GuestAction::StageFiles {
+            user: config.spec.process.user.clone(),
+        },
+    )? {
+        GuestResult::State {
+            state: GuestState::Ready,
+        } => {}
+        GuestResult::Error { message } => return Err(Error::internal(message)),
+        _ => {
+            return Err(Error::internal(
+                "unexpected guest file staging acknowledgement",
+            ));
+        }
+    }
+
+    for mount in &config.spec.bundles {
+        bundle::deliver(channel, config.attempt, state, mount)?;
+    }
+    Ok(())
 }
 
 fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> Result<()> {

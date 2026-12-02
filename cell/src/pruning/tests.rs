@@ -75,6 +75,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             restart: Default::default(),
             auto_remove: false,
             mounts: Vec::new(),
+            bundles: Vec::new(),
             egress: Default::default(),
             published_ports: Vec::new(),
             name: valid_name("stopped"),

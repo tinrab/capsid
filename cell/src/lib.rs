@@ -4,6 +4,7 @@ compile_error!("Cell builds for Linux only");
 mod acquisition;
 pub mod api;
 mod attachment;
+mod bundle;
 pub mod checkpoint;
 pub mod cluster;
 mod controller;

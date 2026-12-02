@@ -5,17 +5,17 @@ use cell_model::RequestId;
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
-    checkpoint, cluster, context, daemon, doctor, egress, image, instance, job_group, ledger, node,
-    output, peer, pool, private_network, proxy, recovery, registry, secret, service, ssh, template,
-    volume, workload, workspace,
+    bundle, checkpoint, cluster, context, daemon, doctor, egress, image, instance, job_group,
+    ledger, node, output, peer, pool, private_network, proxy, recovery, registry, secret, service,
+    ssh, template, volume, workload, workspace,
 };
 
 const CONCEPTS: &str = "\
 Commands are listed by concept:
-  Sandboxes            run ps inspect attempts logs exec cp forward start stop cancel rm
-                       checkpoint restore
+  Sandboxes            run ps inspect attempts logs result exec cp forward start stop
+                       cancel rm checkpoint restore
   Jobs and services    deploy workload scale job-group
-  Templates            template pool image pull
+  Templates            template pool image pull bundle
   Resources            volume network secret egress workspace ledger
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        doctor version";
@@ -66,6 +66,9 @@ pub(crate) enum Commands {
 
     #[command(subcommand)]
     Volume(volume::Command),
+
+    #[command(subcommand)]
+    Bundle(bundle::Command),
 
     #[command(subcommand)]
     Network(private_network::Command),
@@ -160,6 +163,7 @@ impl Commands {
             | Self::Pool(_)
             | Self::Image(_)
             | Self::Volume(_)
+            | Self::Bundle(_)
             | Self::Network(_)
             | Self::Ledger(_)
             | Self::Registry(_)

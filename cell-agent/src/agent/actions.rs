@@ -108,6 +108,26 @@ impl Agent {
         })
     }
 
+    pub(crate) fn stage_files(&mut self, user: String) -> Result<GuestResult> {
+        if let Some(failure) = &self.mount_failure {
+            return Err(Error::Mount(Arc::clone(failure)));
+        }
+
+        if self.boot.is_management() || self.boot.launch().is_some() || self.stop_deadline.is_some()
+        {
+            return Err(Error::Conflict(
+                "staging files requires an application boot before launch",
+            ));
+        }
+
+        let identity = self.root.resolve(&user)?;
+        self.staging = Some(cell_files::Owner::create(
+            identity.uid.as_raw(),
+            identity.gid.as_raw(),
+        )?);
+        Ok(self.state_result())
+    }
+
     pub(crate) fn mount_volumes(&mut self, mounts: Vec<volume::Mount>) -> Result<GuestResult> {
         if self.workspaces.is_some()
             && mounts
