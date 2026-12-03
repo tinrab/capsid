@@ -6,6 +6,7 @@ use std::{
 
 use cell_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState,
+    checkpoint::{Checkpoint, RestoreSource},
     execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
     logs::LogStream,
     management::Intent,
@@ -82,11 +83,17 @@ struct Collection {
     attempts: Vec<AttemptId>,
 }
 
+struct Extras<'a> {
+    management: &'a [Intent],
+    checkpoints: &'a [Checkpoint],
+    restore: Option<&'a RestoreSource>,
+}
+
 fn fingerprint(
     instance: &Instance,
     attempts: &[Attempt],
     collect: &[AttemptId],
-    management: &[Intent],
+    extras: &Extras<'_>,
 ) -> io::Result<String> {
     let mut ids = attempts.iter().map(|a| a.id).collect::<Vec<_>>();
     ids.sort_unstable();
@@ -104,12 +111,17 @@ fn fingerprint(
     ))?)
     .hex()
     .to_owned();
-    if management.is_empty() {
+    if extras.management.is_empty() && extras.checkpoints.is_empty() && extras.restore.is_none() {
         Ok(base)
     } else {
-        Ok(ContentDigest::of(&serde_json::to_vec(&(base, management))?)
-            .hex()
-            .to_owned())
+        Ok(ContentDigest::of(&serde_json::to_vec(&(
+            base,
+            extras.management,
+            extras.checkpoints,
+            extras.restore,
+        ))?)
+        .hex()
+        .to_owned())
     }
 }
 
@@ -331,6 +343,7 @@ impl ControllerStore {
         });
         let tx = self.connection.write()?;
         super::management::apply_observations(&tx, &management)?;
+        super::checkpoints::observe_worker(&tx, id, &observation.checkpoints)?;
         tx.execute(
             "UPDATE execution_assignments SET record = ?1 WHERE instance = ?2",
             params![records::encode(&assigned)?, id],
@@ -460,7 +473,18 @@ fn next_command(
         None => Vec::new(),
     };
     let management = super::management::intents(tx, instance.id)?;
-    let hash = fingerprint(&instance, &attempts, &collect, &management)?;
+    let checkpoints = super::checkpoints::worker_work(tx, instance.id)?;
+    let restore = super::checkpoints::restore_source(tx, instance.id, instance.attempt)?;
+    let hash = fingerprint(
+        &instance,
+        &attempts,
+        &collect,
+        &Extras {
+            management: &management,
+            checkpoints: &checkpoints,
+            restore: restore.as_ref(),
+        },
+    )?;
     if old.as_ref().is_some_and(|a| a.fingerprint == hash) {
         return Ok(None);
     }
@@ -494,6 +518,8 @@ fn next_command(
     super::management::publish(tx, instance.id, sequence)?;
     let command = Command {
         management,
+        checkpoints,
+        restore,
         collect,
         protocol: versions::CLUSTER_PROTOCOL,
         sequence,

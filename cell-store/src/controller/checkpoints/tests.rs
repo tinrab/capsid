@@ -171,13 +171,18 @@ fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -
         fork.id
     );
 
-    // An observer that read the record before the fork keeps the fork's restore.
+    // A second fork does not wait for the first to start.
+    let second = store
+        .create_instance(NewInstance::new(RequestId::new(), spec("second")).fork(record.id))?
+        .instance;
+
+    // An observer that read the record before the forks keeps their restores.
     let mut observed = stale;
     observed.state = State::Ready;
     store.observe_checkpoint(&observed)?;
     assert_eq!(
         store.find_checkpoint("parked")?.restores,
-        vec![fork.attempt]
+        vec![fork.attempt, second.attempt]
     );
 
     let removing = store.remove_checkpoint("parked", RequestId::new())?;

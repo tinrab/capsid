@@ -94,6 +94,8 @@ impl Fixture {
         let delivery = Delivery {
             session,
             command: Command {
+                checkpoints: Vec::new(),
+                restore: None,
                 management: Vec::new(),
                 collect: Vec::new(),
                 protocol: versions::CLUSTER_PROTOCOL,

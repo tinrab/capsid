@@ -24,6 +24,8 @@ STOP_TIMEOUT = 60
 
 CHECKPOINT_TIMEOUT = 300
 
+MAX_PARALLEL_FORKS = 8
+
 POLL_SECONDS = 0.2
 
 # How long a timed-out command has to exit after SIGTERM before the CLI is killed.
@@ -119,15 +121,18 @@ class Checkpoint:
         )
         if len(names) != n:
             raise ValueError("pass one name per fork")
-        forks = []
-        for name in names:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def start(name):
             self.cli.json(
                 "checkpoint", "fork", self.id, "--name", name, timeout=START_TIMEOUT
             )
-            forks.append(Sandbox(self.cli, name, self.source.workdir))
-        for sandbox in forks:
+            sandbox = Sandbox(self.cli, name, self.source.workdir)
             sandbox._wait_running()
-        return forks
+            return sandbox
+
+        with ThreadPoolExecutor(min(len(names), MAX_PARALLEL_FORKS)) as pool:
+            return list(pool.map(start, names))
 
     def restore(self):
         """Roll the source sandbox back to this checkpoint and run it from there."""

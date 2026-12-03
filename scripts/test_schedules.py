@@ -5,6 +5,7 @@ The suite writes a small project that imports the SDK from `sdk/python`,
 deploys it with `app.deploy()` against a disposable daemon, and watches the
 controller start runs: a job due every few seconds runs again and again, a
 slow job with `concurrency = "skip"` drops the slots that come while it runs,
+an endless one with `replace` is stopped at each slot,
 `cell workload retry` starts a run at once, and a redeploy replaces the job
 and runs the new code.
 """
@@ -47,6 +48,17 @@ def tick():
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256, schedule="*/2 * * * * *")
 def slow():
     time.sleep(12)
+
+
+@app.function(
+    image=IMAGE,
+    memory_mib=256,
+    writable_mib=256,
+    schedule="*/6 * * * * *",
+    concurrency="replace",
+)
+def endless():
+    time.sleep(600)
 """
 
 DEPLOY = """
@@ -155,6 +167,22 @@ def main():
         )
 
         session.command("workload", "rm", "timer-slow", timeout=120)
+
+        session.wait(
+            lambda: (schedule("timer-endless") or {}).get("started", 0) >= 2, 180
+        )
+        endless = runs("timer-endless")
+        report["endless"] = [run["state"] for run in endless]
+        check(
+            "replace stops a run that is still going when the next slot comes",
+            len(endless) >= 3
+            and all(finished(run) for run in endless[:-1])
+            and not any(
+                finished(run) and run["state"]["result"]["kind"] == "exited"
+                for run in endless
+            ),
+        )
+        session.command("workload", "rm", "timer-endless", timeout=120)
         session.wait(lambda: finished(runs("timer-tick")[-1]), 60)
         before = len(runs("timer-tick"))
         session.command("workload", "retry", "timer-tick", "--detach", timeout=60)
@@ -167,9 +195,10 @@ def main():
         session.wait(lambda: "tick v2" in logs("timer-tick"), 120)
         check("a redeploy replaces the job and runs the new code")
 
-        # The v2 deploy declared `slow` again.
+        # The v2 deploy declared `slow` and `endless` again.
         session.command("workload", "rm", "timer-tick", timeout=120)
         session.command("workload", "rm", "timer-slow", timeout=120)
+        session.command("workload", "rm", "timer-endless", timeout=120)
 
         def gone():
             report["remaining"] = session.json("ps")

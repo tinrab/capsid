@@ -33,6 +33,16 @@ SERVER_PROBE = (
 )
 
 
+def ticking(sandbox):
+    first = sandbox.read("/root/tick")
+    time.sleep(1)
+    return sandbox.read("/root/tick") != first
+
+
+def machine(sandbox):
+    return sandbox.exec("sh", "-c", "cat /etc/machine-id 2>/dev/null").text.strip()
+
+
 def cluster(cli, nodes, image, check, report):
     """Run a sandbox on a worker: commands, files, background processes, and its lifetime."""
     box = cell.Sandbox.create(
@@ -73,7 +83,39 @@ def cluster(cli, nodes, image, check, report):
         "files copy in and out of a sandbox on a worker",
         box.read("served.txt") == b"served\n",
     )
+
+    box.write("before.txt", "written before the fork\n")
+    ticker = box.spawn(
+        "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
+    )
+    started = time.monotonic()
+    forks = box.fork(2)
+    report["cluster_fork_seconds"] = round(time.monotonic() - started, 3)
+    check(
+        "forks of a sandbox on a worker start on the same worker",
+        all(fork.inspect()["worker"] == nodes[0] for fork in forks),
+    )
+    check(
+        "a process started before the fork runs in every fork on the worker",
+        all(ticking(fork) for fork in [box, *forks]),
+    )
+    check(
+        "a file written before the fork is in every fork on the worker",
+        all(fork.read("before.txt") == b"written before the fork\n" for fork in forks),
+    )
+    machines = {machine(fork) for fork in forks}
+    check(
+        "each fork on the worker has its own machine identity",
+        len(machines) == 2 and "" not in machines,
+    )
+    ticker.kill()
     box.remove()
+    check(
+        "forks on the worker keep working after the source is removed",
+        all(fork.exec("cat", "before.txt").returncode == 0 for fork in forks),
+    )
+    for fork in forks:
+        fork.remove()
 
     short = cell.Sandbox.create(
         image,
@@ -105,7 +147,7 @@ def main():
     parser.add_argument(
         "--cluster",
         action="store_true",
-        help="make the daemon a controller with two workers and run sandboxes on one",
+        help="make the daemon a controller with two workers and run and fork sandboxes on them",
     )
     args = parser.parse_args()
     if reason := prerequisites(args.diagnostic_unjailed):
@@ -269,16 +311,6 @@ def main():
         ticker = box.spawn(
             "sh", "-c", "while :; do date +%s%N > /root/tick; sleep 0.2; done"
         )
-
-        def ticking(sandbox):
-            first = sandbox.read("/root/tick")
-            time.sleep(1)
-            return sandbox.read("/root/tick") != first
-
-        def machine(sandbox):
-            return sandbox.exec(
-                "sh", "-c", "cat /etc/machine-id 2>/dev/null"
-            ).text.strip()
 
         started = time.monotonic()
         forks = box.fork(2)

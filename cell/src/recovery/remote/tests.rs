@@ -43,6 +43,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
     store.worker_observation(
         node,
         &Observation {
+            checkpoints: Vec::new(),
             sequence: NonZeroU64::MIN,
             command_sequence: command.sequence,
             ownership: Some(WorkerRecord {

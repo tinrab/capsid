@@ -42,6 +42,13 @@ const CATALOG_BUSY: &str = "
         WHERE state IN ('creating', 'captured', 'restoring', 'deleting')
     )";
 
+const ALL: &str = "SELECT record FROM checkpoints ORDER BY rowid";
+
+const WORKER_WORK: &str = "
+    SELECT record FROM checkpoints
+    WHERE instance = ?1 AND state IN ('creating', 'deleting')
+    ORDER BY rowid";
+
 const PINS_INSTANCE: &str = "
     SELECT EXISTS(
         SELECT 1 FROM checkpoints
@@ -121,13 +128,12 @@ fn validate_name(name: Option<&str>) -> Result<(), StoreError> {
 }
 
 fn check_source(connection: &Connection, instance: &Instance) -> Result<(), StoreError> {
-    if instance.worker.is_some()
-        || workloads::owner(connection, instance.id)?.is_some()
+    if workloads::owner(connection, instance.id)?.is_some()
         || instance.job_group.is_some()
         || instance.publisher.is_some()
     {
         return Err(StoreError::conflict(
-            "checkpoints require a standalone local instance",
+            "checkpoints require a standalone instance",
         ));
     }
 
@@ -233,6 +239,78 @@ pub(crate) fn admit_fork(
     save(connection, &record)
 }
 
+pub(crate) fn restore_source(
+    connection: &Connection,
+    instance: InstanceId,
+    attempt: AttemptId,
+) -> Result<Option<RestoreSource>, StoreError> {
+    let all: Vec<Checkpoint> = records::list(connection, ALL, [])?;
+    Ok(all
+        .into_iter()
+        .find(|record| record.restores.contains(&attempt))
+        .map(|record| RestoreSource {
+            fork: record.instance != instance,
+            checkpoint: record.id,
+            source_attempt: record.source_attempt,
+        }))
+}
+
+// The work a worker does for checkpoints of an instance it runs: capture
+// while creating, delete the files while deleting. The worker needs only
+// the identity and the state.
+pub(crate) fn worker_work(
+    connection: &Connection,
+    instance: InstanceId,
+) -> Result<Vec<Checkpoint>, StoreError> {
+    let records: Vec<Checkpoint> = records::list(connection, WORKER_WORK, [instance])?;
+    Ok(records
+        .into_iter()
+        .map(|mut record| {
+            record.last_error = None;
+            record.manifest = None;
+            record.restores.clear();
+            record
+        })
+        .collect())
+}
+
+// Applies a worker's progress on that work to the accepted records.
+pub(crate) fn observe_worker(
+    connection: &Connection,
+    instance: InstanceId,
+    reported: &[Checkpoint],
+) -> Result<(), StoreError> {
+    for report in reported {
+        let mut record = find(connection, report.id)?;
+        if record.instance != instance || record.source_attempt != report.source_attempt {
+            return Err(StoreError::conflict(
+                "worker checkpoint progress belongs to another instance",
+            ));
+        }
+
+        let state = match (&record.state, &report.state) {
+            (State::Creating, State::Captured) => {
+                record.manifest.clone_from(&report.manifest);
+                State::Captured
+            }
+            (State::Creating, State::Failed { .. } | State::Creating) => report.state.clone(),
+            (State::Deleting, State::Deleted) => {
+                record.manifest = None;
+                State::Deleted
+            }
+            _ => continue,
+        };
+        if state == record.state && record.last_error == report.last_error {
+            continue;
+        }
+
+        record.state = state;
+        record.last_error.clone_from(&report.last_error);
+        observe(connection, &record)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn pins_instance(
     connection: &Connection,
     instance: InstanceId,
@@ -318,15 +396,7 @@ impl ControllerStore {
         instance: InstanceId,
         attempt: AttemptId,
     ) -> Result<Option<RestoreSource>, StoreError> {
-        Ok(self
-            .list_checkpoints()?
-            .into_iter()
-            .find(|record| record.restores.contains(&attempt))
-            .map(|record| RestoreSource {
-                fork: record.instance != instance,
-                checkpoint: record.id,
-                source_attempt: record.source_attempt,
-            }))
+        restore_source(&self.connection, instance, attempt)
     }
 
     pub fn create_checkpoint(&mut self, request: &CreateRequest) -> Result<Checkpoint, StoreError> {
@@ -502,69 +572,72 @@ impl ControllerStore {
 
     pub fn observe_checkpoint(&mut self, record: &Checkpoint) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
-        let old = find(&tx, record.id)?;
-        // A fork may have added a restore since the observer read the record.
-        if old.instance != record.instance
-            || old.source_attempt != record.source_attempt
-            || old.create_request != record.create_request
-            || !old.restores.starts_with(&record.restores)
-        {
-            return Err(StoreError::conflict(
-                "checkpoint observation changed its accepted owner",
-            ));
-        }
-
-        let mut record = record.clone();
-        record.restores = old.restores;
-        save(&tx, &record)?;
-        if let State::Failed { error, .. } = &record.state {
-            fail_operation(&tx, record.create_request, error.clone())?;
-        }
-
-        if let State::Failed {
-            source_running: true,
-            ..
-        } = record.state
-        {
-            let mut instance = find_instance(&tx, record.instance)?;
-            if instance.attempt == record.source_attempt
-                && instance.desired == DesiredState::Stopped
-            {
-                instance.desired = DesiredState::Running;
-                instance.restart.phase = if instance.spec.restart.is_never() {
-                    Phase::Disabled
-                } else {
-                    Phase::Watching {
-                        running_since: None,
-                    }
-                };
-                put_instance(&tx, &instance)?;
-            }
-        }
-
-        if let State::Restoring {
-            attempt,
-            request_id,
-        } = old.state
-            && matches!(record.state, State::Ready)
-            && record.last_error.is_some()
-        {
-            let mut instance = find_instance(&tx, record.instance)?;
-            if instance.attempt == attempt {
-                instance.desired = DesiredState::Stopped;
-                instance.restart.phase = Phase::Suspended;
-                put_instance(&tx, &instance)?;
-                fail_operation(
-                    &tx,
-                    request_id,
-                    record.last_error.clone().unwrap_or_default(),
-                )?;
-            }
-        }
-
+        observe(&tx, record)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+fn observe(tx: &Connection, record: &Checkpoint) -> Result<(), StoreError> {
+    let old = find(tx, record.id)?;
+    // A fork may have added a restore since the observer read the record.
+    if old.instance != record.instance
+        || old.source_attempt != record.source_attempt
+        || old.create_request != record.create_request
+        || !old.restores.starts_with(&record.restores)
+    {
+        return Err(StoreError::conflict(
+            "checkpoint observation changed its accepted owner",
+        ));
+    }
+
+    let mut record = record.clone();
+    record.restores = old.restores;
+    save(tx, &record)?;
+    if let State::Failed { error, .. } = &record.state {
+        fail_operation(tx, record.create_request, error.clone())?;
+    }
+
+    if let State::Failed {
+        source_running: true,
+        ..
+    } = record.state
+    {
+        let mut instance = find_instance(tx, record.instance)?;
+        if instance.attempt == record.source_attempt && instance.desired == DesiredState::Stopped {
+            instance.desired = DesiredState::Running;
+            instance.restart.phase = if instance.spec.restart.is_never() {
+                Phase::Disabled
+            } else {
+                Phase::Watching {
+                    running_since: None,
+                }
+            };
+            put_instance(tx, &instance)?;
+        }
+    }
+
+    if let State::Restoring {
+        attempt,
+        request_id,
+    } = old.state
+        && matches!(record.state, State::Ready)
+        && record.last_error.is_some()
+    {
+        let mut instance = find_instance(tx, record.instance)?;
+        if instance.attempt == attempt {
+            instance.desired = DesiredState::Stopped;
+            instance.restart.phase = Phase::Suspended;
+            put_instance(tx, &instance)?;
+            fail_operation(
+                tx,
+                request_id,
+                record.last_error.clone().unwrap_or_default(),
+            )?;
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

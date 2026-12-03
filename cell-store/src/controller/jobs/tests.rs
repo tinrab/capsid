@@ -47,6 +47,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         store.worker_observation(
             node,
             &cell_model::execution::Observation {
+                checkpoints: Vec::new(),
                 management: Vec::new(),
                 collected: Vec::new(),
                 sequence: std::num::NonZeroU64::MIN,

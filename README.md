@@ -100,6 +100,7 @@ A remote exception is raised again in the caller with the remote traceback attac
 | `cpus`, `memory_mib`, `writable_mib`, `egress`, `env`, `secrets` | The sandbox's resources, network access, and environment.                                                                |
 | `timeout`, `retries`                                             | Stop a call after that many seconds; rerun a failed call in a new sandbox.                                               |
 | `warm`                                                           | Keep that many sandboxes booted while `app.run()` is open; a call claims one and destroys it after use.                  |
+| `schedule`, `timezone`, `concurrency`                            | `app.deploy()` deploys the function as a job that the controller runs at each cron slot; see below.                      |
 
 `.spawn()` starts a call and returns a handle with `.get()`, `.cancel()`, and `.logs()`.
 `.map(inputs, concurrency=N, order=False)` yields results as calls finish instead of in input order.
@@ -107,6 +108,49 @@ A remote exception is raised again in the caller with the remote traceback attac
 A cluster function's `packages` template is built on the controller's host, and each worker fetches it the first time it runs one of its calls; cluster functions take no `warm` pools or `secrets` yet.
 The examples in `examples/functions` run with `PYTHONPATH=sdk/python`.
 Inside a sandbox, the same package reaches the sandbox API: `cell.identity()`, ledgers, child workloads, and `cell.result()`, whose bytes the host reads with `cell result <instance>`.
+
+### Sandboxes
+
+`cell.Sandbox` is a long-lived microVM that takes many commands and files:
+
+```python
+with cell.Sandbox.create("docker.io/library/python:3.13-slim", lifetime=600) as box:
+    box.write("job.py", "print(6 * 7)")
+    print(box.exec("python3", "job.py").text)
+    server = box.spawn("python3", "-m", "http.server", "8000")
+    forks = box.fork(3)
+```
+
+`exec` returns a `Process` with `stdout`, `stderr`, and `returncode`; `spawn` starts a command in the background and returns the same object, whose `wait()` collects its output.
+`lifetime` stops the sandbox after that many seconds even if the caller dies, and `node=` places it on a cluster worker.
+`Sandbox.attach(name)` reopens a sandbox from another process.
+`fork(n)` captures the sandbox's memory, processes, and disk and starts `n` new sandboxes from that state, each with its own name and machine ID, while the source keeps running.
+A fork keeps processes and files but not open network connections.
+Checkpoints and forks work only for sandboxes on the local host.
+
+### Web endpoints
+
+```python
+@app.web(port=8000, path="/health", replicas=2)
+def serve():
+    http.server.ThreadingHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()
+```
+
+`app.run()` deploys the function as a service with HTTP readiness on `path`, sets `serve.url`, and removes the service when the block exits.
+`app.deploy()` keeps it running after the script ends and returns the URLs, and `cell.App.lookup("site")` finds them from another process.
+Endpoints publish a port on the local host.
+
+### Scheduled jobs
+
+```python
+@app.function(schedule="0 * * * *", timezone="Europe/Ljubljana", concurrency="skip")
+def hourly():
+    ...
+```
+
+`app.deploy()` deploys the function as a job that runs once at deploy and then at every slot; a leading seconds field is allowed.
+`concurrency` decides what a slot does while the last run is still going: `skip` it, `queue` one run after it, or `replace` the running one.
+Slots missed while no controller ran start one run, not one per slot, and `cell workload retry <name>` starts a run at once.
 
 ## Control an owned server
 

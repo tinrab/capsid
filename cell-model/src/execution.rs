@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Attempt, AttemptId, Instance,
+    checkpoint::{Checkpoint, RestoreSource},
     cluster::WorkerSession,
     error::Result,
     logs::RetainedLog,
@@ -30,6 +31,14 @@ pub fn command_receipt(command: &Command) -> Result<Receipt> {
 pub struct Command {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub management: Vec<Intent>,
+
+    // Captures and removals of this instance's checkpoints, which live on
+    // the worker that ran it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checkpoints: Vec<Checkpoint>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<RestoreSource>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collect: Vec<AttemptId>,
@@ -72,6 +81,9 @@ pub struct Completion {
 pub struct Observation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub management: Vec<management::Observation>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checkpoints: Vec<Checkpoint>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collected: Vec<WorkerRecord>,

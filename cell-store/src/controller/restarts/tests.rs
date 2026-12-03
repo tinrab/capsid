@@ -224,6 +224,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
     store.worker_observation(
         node,
         &Observation {
+            checkpoints: Vec::new(),
             management: Vec::new(),
             collected: Vec::new(),
             sequence: NonZeroU64::MIN,

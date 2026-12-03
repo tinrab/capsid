@@ -177,6 +177,7 @@ fn observation(
         cleanup,
     });
     Ok(Observation {
+        checkpoints: Vec::new(),
         management: Vec::new(),
         collected: Vec::new(),
         sequence: NonZeroU64::new(sequence).ok_or("zero sequence")?,
@@ -405,5 +406,86 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
     ));
     store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
     store.create_instance(NewInstance::new(request, small_spec("remote")).on(node))?;
+    Ok(())
+}
+
+#[test]
+fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_returns() -> Result {
+    use cell_model::checkpoint::{CreateRequest, State};
+
+    let mut store = testing::store()?;
+    let node = NodeId::new();
+    let source = store
+        .create_instance(NewInstance::new(RequestId::new(), small_spec("remote")).on(node))?
+        .instance;
+    let first = store.worker_command(node, None)?.ok_or("no command")?;
+    store.observe_instance(
+        source.id,
+        source.attempt,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        },
+    )?;
+    let record = store.create_checkpoint(&CreateRequest {
+        request_id: RequestId::new(),
+        instance: "remote".into(),
+        name: Some("parked".into()),
+    })?;
+    let capture = store
+        .worker_command(node, Some(&command_receipt(&first)?))?
+        .ok_or("no capture command")?;
+    assert_eq!(capture.instance.id, source.id);
+    assert_eq!(
+        capture
+            .checkpoints
+            .iter()
+            .map(|work| work.id)
+            .collect::<Vec<_>>(),
+        [record.id]
+    );
+    let mut accepted = command_receipt(&capture)?;
+    store.worker_command(node, Some(&accepted))?;
+
+    let mut progress = observation(
+        &capture,
+        1,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        },
+        CleanupState::Pending,
+    )?;
+    let mut captured = capture.checkpoints[0].clone();
+    captured.state = State::Captured;
+    progress.checkpoints = vec![captured];
+    store.worker_observation(node, &progress)?;
+    let mut ready = store.find_checkpoint("parked")?;
+    assert_eq!(ready.state, State::Captured);
+
+    ready.state = State::Ready;
+    store.observe_checkpoint(&ready)?;
+    let fork = store
+        .create_instance(
+            NewInstance::new(RequestId::new(), small_spec("fork"))
+                .on(node)
+                .fork(record.id),
+        )?
+        .instance;
+    let mut restore = None;
+    for _ in 0..4 {
+        let Some(command) = store.worker_command(node, Some(&accepted))? else {
+            break;
+        };
+        accepted = command_receipt(&command)?;
+        if command.instance.id == source.id {
+            assert!(command.checkpoints.is_empty());
+        }
+        if command.instance.id == fork.id {
+            restore = command.restore;
+        }
+    }
+    let restore = restore.ok_or("the fork's command has no restore")?;
+    assert!(restore.fork && restore.checkpoint == record.id);
     Ok(())
 }

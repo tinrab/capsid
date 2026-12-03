@@ -4,9 +4,10 @@ use cell_model::{
     api::Creation,
     checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
 };
-use cell_store::{NewInstance, PoolAccess};
+use cell_store::{NewInstance, Placement, PoolAccess, node::Capability};
 
 use crate::{
+    cluster,
     controller::{Context, Request},
     error::{Error, Result},
     supervisor::{
@@ -118,7 +119,12 @@ impl Request for Restore {
             ));
         }
 
-        if instance.desired != DesiredState::Stopped || !worker.restart_ready(&instance)? {
+        let ready = if instance.worker.is_some() {
+            store.remote_restart_ready(&instance)?
+        } else {
+            worker.restart_ready(&instance)?
+        };
+        if instance.desired != DesiredState::Stopped || !ready {
             return Err(Error::conflict(
                 "restore requires a stopped instance with confirmed VMM termination",
             ));
@@ -128,13 +134,20 @@ impl Request for Restore {
             .manifest
             .as_ref()
             .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
-        let config: SupervisorConfig =
-            cell_host::read_json(&root.attempt(checkpoint.source_attempt).supervisor())?;
-        verify_manifest(manifest, root, &config.runtime.firecracker()?.firecracker)?;
-        quota::reserve(root, manifest.stored_bytes())?;
-        worker.admit_restart(&instance, &store.list_instances()?)?;
+        // A worker verifies its own checkpoint files when the restore starts.
+        if instance.worker.is_none() {
+            let config: SupervisorConfig =
+                cell_host::read_json(&root.attempt(checkpoint.source_attempt).supervisor())?;
+            verify_manifest(manifest, root, &config.runtime.firecracker()?.firecracker)?;
+            quota::reserve(root, manifest.stored_bytes())?;
+            worker.admit_restart(&instance, &store.list_instances()?)?;
+        }
+
         let checkpoint = store.restore_checkpoint(&target, request)?;
-        worker.reserve_attempt(&store.find_instance(instance.id)?)?;
+        if instance.worker.is_none() {
+            worker.reserve_attempt(&store.find_instance(instance.id)?)?;
+        }
+
         let operation = store
             .get_operation_for_request(request, instance.id, OperationKind::Start)?
             .ok_or_else(|| Error::internal("accepted restore is missing its lifecycle receipt"))?;
@@ -161,7 +174,12 @@ impl Request for Fork {
     }
 
     fn run(self, context: Context<'_>) -> Result<Creation> {
-        let Context { worker, store, .. } = context;
+        let Context {
+            root,
+            worker,
+            store,
+            ..
+        } = context;
         let record = store.find_checkpoint(&self.target)?;
         let manifest = record
             .manifest
@@ -177,10 +195,22 @@ impl Request for Fork {
             return Err(Error::conflict("checkpoint is not ready to fork"));
         }
 
-        worker.validate(&spec)?;
-        let creation = store
-            .create_instance(NewInstance::new(self.request.request_id, spec).fork(record.id))?;
-        worker.reserve_attempt(&creation.instance)?;
+        // A fork starts on the host that holds the checkpoint's files.
+        let node = store.find_instance(record.instance)?.worker;
+        if let Some(node) = node {
+            cluster::require_worker(store, root, node, &[Capability::Execution])?;
+            worker.validate_image(&spec)?;
+        } else {
+            worker.validate(&spec)?;
+        }
+
+        let creation = store.create_instance(NewInstance {
+            placement: Placement::from_worker(node),
+            ..NewInstance::new(self.request.request_id, spec).fork(record.id)
+        })?;
+        if node.is_none() {
+            worker.reserve_attempt(&creation.instance)?;
+        }
         Ok(creation)
     }
 }
@@ -205,9 +235,14 @@ impl Request for Remove {
         // its VMM runs from the clones, the checkpoint can go.
         if !matches!(record.state, State::Deleted) {
             for instance in store.list_instances()? {
+                let terminated = if instance.worker.is_some() {
+                    store.remote_restart_ready(&instance)?
+                } else {
+                    worker.instance_terminated(&instance)?
+                };
                 if record.restores.contains(&instance.attempt)
                     && matches!(instance.observed, ObservedState::Pending { .. })
-                    && !worker.instance_terminated(&instance)?
+                    && !terminated
                 {
                     return Err(Error::conflict(
                         "a restore is still starting from this checkpoint",

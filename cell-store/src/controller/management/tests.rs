@@ -417,6 +417,7 @@ fn test_empty_management_fields_preserve_existing_wire_bytes_and_command_fingerp
             .is_none()
     );
     let observation = cell_model::execution::Observation {
+        checkpoints: Vec::new(),
         management: Vec::new(),
         collected: Vec::new(),
         sequence: NonZeroU64::MIN,

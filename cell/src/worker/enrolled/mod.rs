@@ -15,8 +15,8 @@ use cell_host::{
     secret::{HostKey, LaunchEnvironment},
 };
 use cell_model::{
-    Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, logs::RetainedLog,
-    worker::WorkerRecord,
+    Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, checkpoint::RestoreSource,
+    logs::RetainedLog, worker::WorkerRecord,
 };
 use cell_protocol::ErrorReport;
 use cell_store::{
@@ -28,6 +28,7 @@ pub(crate) use management::Handle as ManagementHandle;
 
 use super::{IntentStore, Worker};
 use crate::{
+    checkpoint,
     cluster::{egress_authority, secret_environment},
     error::{Error, Result},
     volume::{self, Controller as Volumes},
@@ -96,6 +97,18 @@ impl IntentStore for Journal<'_> {
 
     fn management_busy(&self, id: InstanceId) -> Result<bool> {
         Ok(self.journal.management_busy(id)?)
+    }
+
+    fn checkpoint_capture_pending(&self, instance: InstanceId) -> Result<bool> {
+        Ok(self.journal.checkpoint_capture_pending(instance)?)
+    }
+
+    fn checkpoint_restore_source(
+        &self,
+        instance: InstanceId,
+        attempt: AttemptId,
+    ) -> Result<Option<RestoreSource>> {
+        Ok(self.journal.checkpoint_restore_source(instance, attempt)?)
     }
 
     fn instances(&self) -> Result<Vec<Instance>> {
@@ -178,6 +191,10 @@ impl Enrolled {
 
                     if let Err(error) = management.poll(&mut worker, &mut intents) {
                         diagnostic::error!("worker management cleanup: {}", error.report());
+                    }
+
+                    if let Err(error) = checkpoint::poll_worker(&worker.root, &mut intents) {
+                        diagnostic::error!("worker checkpoints: {}", error.report());
                     }
 
                     let volume_result = poll_volumes(&mut volumes, &mut worker, &mut intents);

@@ -2,6 +2,7 @@ use std::{collections::HashSet, num::NonZeroU64};
 
 use cell_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState,
+    checkpoint::{Checkpoint, RestoreSource, State},
     execution::{self, Completion, Delivery, Observation, Receipt},
     logs::RetainedLog,
     versions,
@@ -55,6 +56,10 @@ const COLLECTIONS: &str = "
 pub struct Intent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     collect: Vec<AttemptId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checkpoints: Vec<Checkpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore: Option<RestoreSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     collected: Vec<WorkerRecord>,
     instance: Instance,
@@ -143,6 +148,7 @@ pub fn save(connection: &Connection, value: &Intent) -> Result<(), StoreError> {
     connection.execute(SAVE_INTENT, params![id, records::encode(value)?])?;
     let observation = Observation {
         management: super::management::worker_observations(connection, value.instance.id)?,
+        checkpoints: value.checkpoints.clone(),
         collected: value.collected.clone(),
         sequence: value.observation,
         command_sequence: value.command,
@@ -335,6 +341,50 @@ impl WorkerJournal {
             params![records::encode(&record)?, attempt, id],
         )?;
         Ok(tx.commit()?)
+    }
+
+    pub fn list_checkpoint_work(&self) -> Result<Vec<Checkpoint>, StoreError> {
+        let intents: Vec<Intent> = records::list(
+            &self.connection,
+            "SELECT record FROM execution_intents ORDER BY instance",
+            [],
+        )?;
+        Ok(intents
+            .into_iter()
+            .flat_map(|intent| intent.checkpoints)
+            .filter(|record| matches!(record.state, State::Creating | State::Deleting))
+            .collect())
+    }
+
+    pub fn observe_checkpoint_work(&mut self, record: &Checkpoint) -> Result<(), StoreError> {
+        let tx = self.connection.write()?;
+        let mut value = intent(&tx, record.instance)?;
+        let Some(old) = value.checkpoints.iter_mut().find(|old| old.id == record.id) else {
+            return Ok(());
+        };
+        old.clone_from(record);
+        value.observation = next(value.observation)?;
+        save(&tx, &value)?;
+        Ok(tx.commit()?)
+    }
+
+    pub fn checkpoint_capture_pending(&self, id: InstanceId) -> Result<bool, StoreError> {
+        Ok(get_intent(&self.connection, id)?.is_some_and(|value| {
+            value
+                .checkpoints
+                .iter()
+                .any(|record| matches!(record.state, State::Creating))
+        }))
+    }
+
+    pub fn checkpoint_restore_source(
+        &self,
+        id: InstanceId,
+        attempt: AttemptId,
+    ) -> Result<Option<RestoreSource>, StoreError> {
+        Ok(get_intent(&self.connection, id)?
+            .filter(|value| value.instance.attempt == attempt)
+            .and_then(|value| value.restore))
     }
 
     pub fn list_execution_observations(&self) -> Result<Vec<Observation>, StoreError> {
@@ -626,9 +676,24 @@ fn next_intent(
         .map(|p| next(p.observation))
         .transpose()?
         .unwrap_or(NonZeroU64::MIN);
+    // The worker's copy of a checkpoint carries its progress; a record the
+    // controller no longer sends is finished.
+    let checkpoints = command
+        .checkpoints
+        .iter()
+        .map(|incoming| {
+            previous
+                .as_ref()
+                .and_then(|p| p.checkpoints.iter().find(|old| old.id == incoming.id))
+                .unwrap_or(incoming)
+                .clone()
+        })
+        .collect();
     let Some(previous) = previous else {
         return Ok(Intent {
             collect: command.collect.clone(),
+            checkpoints,
+            restore: command.restore.clone(),
             collected: Vec::new(),
             instance,
             command: command.sequence,
@@ -643,6 +708,8 @@ fn next_intent(
     }
     Ok(Intent {
         collect: command.collect.clone(),
+        checkpoints,
+        restore: command.restore.clone(),
         collected: previous
             .collected
             .into_iter()

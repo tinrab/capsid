@@ -7,6 +7,7 @@ use cell_model::{
     versions,
 };
 use cell_protocol::{ErrorReport, reason};
+use cell_store::WorkerJournal;
 
 use crate::{
     controller::Context,
@@ -28,22 +29,21 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     for mut record in store.list_checkpoints()? {
         let old_state = record.state.clone();
         let old_error = record.last_error.clone();
+        // The worker that ran the source captures and deletes its checkpoint
+        // files and reports through its observations.
+        let remote = !matches!(record.state, State::Deleted)
+            && store.find_instance(record.instance)?.worker.is_some();
         match &record.state {
-            State::Creating => {
-                if let Err(error) = capture(root, &mut record) {
-                    // Missing or unreadable observations cannot release ownership.
-                    // Preserve the accepted operation and expose why it is pending.
-                    record.last_error = Some(format!(
-                        "checkpoint capture ownership could not be reconciled: {}",
-                        error.report()
-                    ));
-                }
-            }
+            State::Creating | State::Deleting if remote => {}
+            State::Creating => capture_or_explain(root, &mut record),
             State::Captured => {
                 let instance = store.find_instance(record.instance)?;
-                if instance.attempt == record.source_attempt
-                    && worker.instance_terminated(&instance)?
-                {
+                let terminated = if remote {
+                    store.remote_restart_ready(&instance)?
+                } else {
+                    worker.instance_terminated(&instance)?
+                };
+                if instance.attempt == record.source_attempt && terminated {
                     record.state = State::Ready;
                 }
             }
@@ -73,23 +73,52 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
                     _ => {}
                 }
             }
-            State::Deleting => {
-                let files = directory(root, record.id);
-                fs::remove_dir_all(&files).ignore_not_found()?;
-
-                if root.join("checkpoints").try_exists()? {
-                    cell_host::sync_directory(root.join("checkpoints"))?;
-                }
-
-                record.manifest = None;
-                record.state = State::Deleted;
-            }
+            State::Deleting => delete(root, &mut record)?,
             State::Ready | State::Failed { .. } | State::Deleted => {}
         }
         if record.state != old_state || record.last_error != old_error {
             store.observe_checkpoint(&record)?;
         }
     }
+    Ok(())
+}
+
+// A worker's share of `poll` for the checkpoints of instances it runs.
+pub(crate) fn poll_worker(root: &Path, journal: &mut WorkerJournal) -> Result<()> {
+    for mut record in journal.list_checkpoint_work()? {
+        let old_state = record.state.clone();
+        let old_error = record.last_error.clone();
+        match &record.state {
+            State::Creating => capture_or_explain(root, &mut record),
+            State::Deleting => delete(root, &mut record)?,
+            _ => {}
+        }
+        if record.state != old_state || record.last_error != old_error {
+            journal.observe_checkpoint_work(&record)?;
+        }
+    }
+    Ok(())
+}
+
+fn capture_or_explain(root: &Path, record: &mut Checkpoint) {
+    if let Err(error) = capture(root, record) {
+        // Missing or unreadable observations cannot release ownership.
+        // Preserve the accepted operation and expose why it is pending.
+        record.last_error = Some(format!(
+            "checkpoint capture ownership could not be reconciled: {}",
+            error.report()
+        ));
+    }
+}
+
+fn delete(root: &Path, record: &mut Checkpoint) -> Result<()> {
+    fs::remove_dir_all(directory(root, record.id)).ignore_not_found()?;
+    if root.join("checkpoints").try_exists()? {
+        cell_host::sync_directory(root.join("checkpoints"))?;
+    }
+
+    record.manifest = None;
+    record.state = State::Deleted;
     Ok(())
 }
 
